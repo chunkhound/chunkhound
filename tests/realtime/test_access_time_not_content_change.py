@@ -201,7 +201,14 @@ async def test_access_is_not_a_content_change_and_a_write_is(
         after_write = await _drain_until(
             queue, lambda item: item[1] == source.resolve(), timeout
         )
-        assert ("modified", source.resolve()) in after_write
+        # macOS FSEvents reports the first change to a file that already
+        # existed as created, and modified may follow in a later batch.
+        # Either event is a content change. The drain stops at the first
+        # event for this path, so the assertion accepts that event.
+        assert any(
+            kind in {"created", "modified"} and path == source.resolve()
+            for kind, path in after_write
+        )
     finally:
         observer.stop()
         observer.join(5)

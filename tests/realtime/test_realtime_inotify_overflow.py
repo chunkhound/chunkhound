@@ -67,43 +67,6 @@ def test_events_lost_requests_a_resync_and_a_write_stays_a_change(
     assert calls == [None]
 
 
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="inotify is Linux-only"
-)
-def test_linux_observer_watches_and_reports_events_lost(tmp_path: Path) -> None:
-    """The real Linux observer starts, and its handler accepts EventsLostEvent."""
-    watchdog_events = pytest.importorskip("watchdog.events")
-    events_lost_cls = getattr(watchdog_events, "EventsLostEvent", None)
-    if events_lost_cls is None:
-        pytest.skip("watchdog 6 drops the overflow record and emits no event")
-
-    import chunkhound.services.realtime.startup as startup_module
-
-    calls: list[None] = []
-    observer = startup_module._create_watchdog_observer()
-    handler = SimpleEventHandler(
-        None,
-        Config(target_dir=tmp_path),
-        None,
-        root_path=tmp_path,
-        events_lost_callback=lambda: calls.append(None),
-    )
-    observer.schedule(
-        handler,
-        str(tmp_path),
-        recursive=True,
-        event_filter=watchdog_event_filter(),
-    )
-    observer.start()
-    try:
-        assert observer.is_alive()
-        handler.dispatch(events_lost_cls(str(tmp_path), is_directory=True))
-        assert calls == [None]
-    finally:
-        observer.stop()
-        observer.join(timeout=1.0)
-
-
 @pytest.mark.asyncio
 async def test_overflow_requests_a_loss_of_sync_resync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

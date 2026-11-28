@@ -438,7 +438,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                     "sample_file_path": None,
                 },
             },
-            # Kernel inotify overflows that EventsLostEvent reported.
+            # EventsLostEvent deliveries. One kernel overflow emits one event
+            # per scheduled watch. Startup schedules one recursive watch.
+            # watchdog 6 has no EventsLostEvent, so this stays 0 there.
             "inotify_overflow": {
                 "count": 0,
                 "last_at": None,
