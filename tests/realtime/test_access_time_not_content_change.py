@@ -11,57 +11,21 @@ metadata (chmod and touch use the same signal) and stays a change.
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
-from chunkhound.core.config.config import Config
-from chunkhound.services.realtime.events import (
-    SimpleEventHandler,
-    watchdog_event_filter,
+from tests.realtime._watchdog_watch import (
+    _assert_quiet,
+    _write_events_after_a_quiet_read,
 )
-from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.utils.windows_compat import get_fs_event_timeout
 
 pytestmark = pytest.mark.skipif(
     sys.platform not in {"win32", "linux", "darwin"},
     reason="covered on Windows, Linux, and macOS",
 )
-
-# A missing event has to be waited out. The sibling Windows test uses this bound;
-# the full filesystem timeout is for the sentinel and the write.
-_SILENCE_TIMEOUT_SECONDS = 1.5
-
-
-def _handler(
-    tmp_path: Path, queue: asyncio.Queue, loop: asyncio.AbstractEventLoop
-) -> SimpleEventHandler:
-    return SimpleEventHandler(
-        queue,
-        config=Config(target_dir=tmp_path),
-        loop=loop,
-        root_path=tmp_path,
-    )
-
-
-async def _drain_until(
-    queue: asyncio.Queue, predicate, timeout: float
-) -> list[tuple[str, Path]]:
-    """Collect queue items until one matches `predicate` or `timeout` passes."""
-    items: list[tuple[str, Path]] = []
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            item = await asyncio.wait_for(queue.get(), 0.1)
-        except asyncio.TimeoutError:
-            continue
-        items.append(item)
-        if predicate(item):
-            break
-    return items
 
 
 def _set_access_time_only(path: Path) -> None:
@@ -136,79 +100,36 @@ def _assert_windows_notify_filter_omits_last_access(observer: object) -> None:
     assert notify_filter == (winapi.WATCHDOG_FILE_NOTIFY_FLAGS & ~last_access)
 
 
+async def _windows_access_time_stays_quiet(
+    source: Path, queue: asyncio.Queue[tuple[str, Path]]
+) -> None:
+    _set_access_time_only(source)
+    await _assert_quiet(queue)
+
+
 @pytest.mark.asyncio
 async def test_access_is_not_a_content_change_and_a_write_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A read and a Windows access-time update stay quiet. A write does not."""
-    import chunkhound.services.realtime.startup as startup_module
-
-    source = tmp_path / "module.py"
-    sentinel = tmp_path / "sentinel.py"
-    source.write_text("x = 1\n")
-    if sys.platform == "win32":
-        import watchdog.observers.winapi as winapi
-
-        # watchdog 6 clears a process-wide global. Restore the library default.
-        monkeypatch.setattr(
-            winapi, "WATCHDOG_FILE_NOTIFY_FLAGS", winapi.WATCHDOG_FILE_NOTIFY_FLAGS
-        )
-        # Aged before the watch exists: os.utime itself would notify.
-        before = source.stat()
-        os.utime(
-            source,
-            ns=(before.st_atime_ns - 3_600_000_000_000, before.st_mtime_ns),
-        )
-
-    queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue(
-        maxsize=RealtimeIndexingService._EVENT_QUEUE_MAXSIZE
+    on_windows = sys.platform == "win32"
+    source, after_write = await _write_events_after_a_quiet_read(
+        tmp_path,
+        monkeypatch,
+        source_text="x = 1\n",
+        age_access_hours=1.0 if on_windows else None,
+        arm_timeout=get_fs_event_timeout(),
+        write_timeout=get_fs_event_timeout(),
+        before_start=(
+            _assert_windows_notify_filter_omits_last_access if on_windows else None
+        ),
+        after_quiet_read=_windows_access_time_stays_quiet if on_windows else None,
     )
-    handler = _handler(tmp_path, queue, asyncio.get_running_loop())
-    observer = startup_module._create_watchdog_observer()
-    observer.schedule(
-        handler, str(tmp_path), recursive=True, event_filter=watchdog_event_filter()
+    # macOS FSEvents reports the first change to a file that already
+    # existed as created, and modified may follow in a later batch.
+    # Either event is a content change. The drain stops at the first
+    # event for this path, so the assertion accepts that event.
+    assert any(
+        kind in {"created", "modified"} and path == source.resolve()
+        for kind, path in after_write
     )
-    if sys.platform == "win32":
-        _assert_windows_notify_filter_omits_last_access(observer)
-    observer.start()
-    try:
-        timeout = get_fs_event_timeout()
-        sentinel.write_text("y = 1\n")
-        armed = await _drain_until(
-            queue, lambda item: item[1] == sentinel.resolve(), timeout
-        )
-        assert armed and armed[-1][1] == sentinel.resolve()
-        await asyncio.sleep(0.5)
-        while not queue.empty():
-            queue.get_nowait()
-
-        with source.open("rb") as handle:
-            handle.read()
-        after_read = await _drain_until(
-            queue, lambda item: False, _SILENCE_TIMEOUT_SECONDS
-        )
-        assert after_read == []
-
-        if sys.platform == "win32":
-            _set_access_time_only(source)
-            after_access = await _drain_until(
-                queue, lambda item: False, _SILENCE_TIMEOUT_SECONDS
-            )
-            assert after_access == []
-
-        with source.open("a", encoding="utf-8") as handle:
-            handle.write("z = 2\n")
-        after_write = await _drain_until(
-            queue, lambda item: item[1] == source.resolve(), timeout
-        )
-        # macOS FSEvents reports the first change to a file that already
-        # existed as created, and modified may follow in a later batch.
-        # Either event is a content change. The drain stops at the first
-        # event for this path, so the assertion accepts that event.
-        assert any(
-            kind in {"created", "modified"} and path == source.resolve()
-            for kind, path in after_write
-        )
-    finally:
-        observer.stop()
-        observer.join(5)
