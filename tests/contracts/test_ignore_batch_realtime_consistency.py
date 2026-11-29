@@ -28,10 +28,9 @@ from pathlib import Path
 import pytest
 
 from chunkhound.core.config.config import Config
-from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
 from tests.ignore import _backends
+from tests.ignore._batch_harness import batch_relpaths
 from tests.ignore._git_oracle import write_file
 from tests.realtime.test_filter_consistency_realtime_cleanup import _build_config
 
@@ -174,17 +173,15 @@ def _scoped_config(root: Path, tmp_path: Path, backend: str) -> Config:
 
 
 async def _batch_rels(root: Path, tmp_path: Path, backend: str) -> set[str]:
-    config = _scoped_config(root, tmp_path, backend)
-    provider = DuckDBProvider(tmp_path / "db.duckdb", base_directory=root)
-    provider.connect()
-    try:
-        coordinator = IndexingCoordinator(
-            database_provider=provider, base_directory=root, config=config
-        )
-        batch = await coordinator._discover_files(root, ["**/*"], [])
-        rels = {p.relative_to(root).as_posix() for p in batch}
-    finally:
-        provider.disconnect()
+    rels = await batch_relpaths(
+        root,
+        tmp_path,
+        backend,
+        config=_scoped_config(root, tmp_path, backend),
+        patterns=["**/*"],
+        exclude_patterns=[],
+        parallel_discovery=None,
+    )
     return {r for r in rels if not _is_git_internal(r)}
 
 

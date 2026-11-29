@@ -45,6 +45,12 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tests.ignore._backends import (
+    BACKEND_SPECS,
+    expected_evaluator_class,
+    require_known_backend,
+)
+
 if TYPE_CHECKING:
     from chunkhound.utils.ignore_engine import (
         RepoAwareIgnoreEvaluator,
@@ -110,24 +116,13 @@ def assert_engine_backend(
     (ignore_engine.py, RepoAwareLibgit2Evaluator.__init__). Nothing falls back
     to python there, so the open-repo check is what catches it.
     """
-    from chunkhound.utils.ignore_engine import (
-        RepoAwareIgnoreEvaluator,
-        RepoAwareLibgit2Evaluator,
-    )
-
-    expected = {
-        "python": RepoAwareIgnoreEvaluator,
-        "libgit2": RepoAwareLibgit2Evaluator,
-    }[backend]
+    spec = BACKEND_SPECS[require_known_backend(backend)]
+    expected = expected_evaluator_class(backend)
     assert type(eng) is expected, (
         f"requested backend {backend!r} but engine is {type(eng).__name__}"
     )
-    if isinstance(eng, RepoAwareLibgit2Evaluator):
-        opened = set(eng._repos)  # private: which pygit2 repos actually opened
-        assert opened == set(eng.repo_roots), (
-            f"libgit2 opened {len(opened)} of {len(eng.repo_roots)} repo(s); "
-            "the engine would silently ignore nothing for the rest"
-        )
+    if spec.verify is not None:
+        spec.verify(eng)
 
 
 def build_backend_engine(

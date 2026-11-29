@@ -27,16 +27,12 @@ from pathlib import Path
 
 import pytest
 
-from chunkhound.core.config.config import Config
-from chunkhound.core.types.common import Language
-from chunkhound.parsers.parser_factory import create_parser_for_language
-from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.realtime_path_filter import (
     RealtimePathFilter,
     RealtimePathFilterSettings,
 )
 from tests.ignore import _backends
+from tests.ignore._batch_harness import batch_relpaths
 from tests.ignore._git_oracle import git_ignored, run_git, write_file
 
 # Shared ``backend`` fixture (python, libgit2 with pygit2 skip).
@@ -99,40 +95,6 @@ def _plain_dir(tmp_path: Path) -> Path:
     plain.mkdir()
     _files(plain)
     return plain
-
-
-def _config(root: Path, tmp_path: Path, backend: str) -> Config:
-    return Config(
-        target_dir=root,
-        database={"path": str(tmp_path / "d.duckdb"), "provider": "duckdb"},
-        indexing={
-            "include": ["**/*"],
-            "index_unknown_files": True,
-            "gitignore_backend": backend,
-        },
-    )
-
-
-# NOTE: duplicated batch harness; also in tests/ignore/test_ignore_matrix_new_cases.py
-# and tests/contracts/test_ignore_batch_realtime_consistency.py. Consolidate later.
-async def _batch_rels(root: Path, tmp_path: Path, backend: str) -> list[str]:
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
-    db.connect()
-    try:
-        coordinator = IndexingCoordinator(
-            db,
-            root,
-            None,
-            {Language.PYTHON: create_parser_for_language(Language.PYTHON)},
-            None,
-            _config(root, tmp_path, backend),
-        )
-        files = await coordinator._discover_files(
-            root, patterns=["**/*"], exclude_patterns=[], parallel_discovery=False
-        )
-    finally:
-        db.disconnect()
-    return sorted(p.relative_to(root).as_posix() for p in files)
 
 
 def _realtime_admitted_in_fresh_interpreter(root: Path) -> set[str]:
@@ -199,7 +161,10 @@ async def test_batch_in_git_repo_applies_glob_but_not_dir_pattern(
     match files under scratch/ (file_patterns.should_exclude_path).
     """
     repo = _git_repo(tmp_path)
-    assert await _batch_rels(repo, tmp_path, backend) == ["keep.py", "scratch/a.py"]
+    assert await batch_relpaths(repo, tmp_path, backend, index_unknown_files=True) == [
+        "keep.py",
+        "scratch/a.py",
+    ]
 
 
 @pytest.mark.asyncio
@@ -218,7 +183,9 @@ async def test_batch_in_git_repo_applies_glob_but_not_dir_pattern(
 async def test_batch_in_git_repo_drops_scratch_dir_like_git(
     git_repo: Path, tmp_path: Path, backend: str
 ) -> None:
-    assert await _batch_rels(git_repo, tmp_path, backend) == ["keep.py"]
+    assert await batch_relpaths(
+        git_repo, tmp_path, backend, index_unknown_files=True
+    ) == ["keep.py"]
 
 
 # --- batch, plain directory (no git repo) -------------------------------------
@@ -238,7 +205,7 @@ async def test_batch_in_plain_dir_does_not_apply_core_excludes(
     a non-repo root. So all three files are kept on both backends.
     """
     plain = _plain_dir(tmp_path)
-    assert await _batch_rels(plain, tmp_path, backend) == [
+    assert await batch_relpaths(plain, tmp_path, backend, index_unknown_files=True) == [
         "keep.py",
         "scratch/a.py",
         "x.glob",

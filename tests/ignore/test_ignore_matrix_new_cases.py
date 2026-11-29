@@ -21,6 +21,7 @@ import pytest
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
+from tests.ignore._batch_harness import batch_relpaths
 from tests.ignore._git_oracle import (
     build_backend_engine,
     engine_ignored,
@@ -340,42 +341,17 @@ async def _batch_files(
     is the same path ``process_directory`` uses, not a direct ``exclude_patterns``
     argument. Returns the sorted repo-relative posix paths.
     """
-    from chunkhound.core.types.common import Language
-    from chunkhound.parsers.parser_factory import create_parser_for_language
-    from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-    from chunkhound.services.indexing_coordinator import IndexingCoordinator
-
     write_file(repo, "pkg/vendored/v.py")
     write_file(repo, "pkg/own.py")
-    config = Config(
-        target_dir=repo,
-        database={"path": str(tmp_path / "d.duckdb"), "provider": "duckdb"},
-        indexing={
-            "include": ["**/*.py"],
-            "exclude": list(exclude),
-            "gitignore_backend": backend,
-        },
+    return await batch_relpaths(
+        repo,
+        tmp_path,
+        backend,
+        include=("**/*.py",),
+        exclude=exclude,
+        patterns=("**/*.py",),
+        exclude_patterns=None,
     )
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
-    db.connect()
-    try:
-        coordinator = IndexingCoordinator(
-            db,
-            repo,
-            None,
-            {Language.PYTHON: create_parser_for_language(Language.PYTHON)},
-            None,
-            config,
-        )
-        files = await coordinator._discover_files(
-            repo,
-            patterns=["**/*.py"],
-            exclude_patterns=None,
-            parallel_discovery=False,
-        )
-    finally:
-        db.disconnect()
-    return sorted(p.relative_to(repo).as_posix() for p in files)
 
 
 @pytest.mark.asyncio
