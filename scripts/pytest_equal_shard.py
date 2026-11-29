@@ -1,7 +1,5 @@
 """Pytest plugin that splits a run into equal-count, round-robin CI shards."""
 
-from __future__ import annotations
-
 from typing import TypeVar
 
 import pytest

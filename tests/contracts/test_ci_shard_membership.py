@@ -2,12 +2,14 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check_ci_shards.py"
@@ -104,11 +106,7 @@ def test_ci_shard_check_requires_a_complete_collection(
 
 
 def test_workflow_shards_every_test_job_by_the_checked_count() -> None:
-    """Each sharded job must use the checker's shard count and no pytest-split."""
-    import re
-
-    import yaml
-
+    """Matrix length, --ci-splits and the checker's --shards must all agree."""
     workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8"
     )
@@ -116,9 +114,13 @@ def test_workflow_shards_every_test_job_by_the_checked_count() -> None:
     for name in ("tests", "site-tests"):
         matrix = jobs[name]["strategy"]["matrix"]["split"]
         assert matrix == list(range(1, len(matrix) + 1)), name
-        assert {int(c) for c in re.findall(r"--ci-splits (\d+)", str(jobs[name]))} == {
+        text = str(jobs[name])
+        assert {int(c) for c in re.findall(r"--ci-splits (\d+)", text)} == {
             len(matrix)
         }, name
+        assert {int(c) for c in re.findall(r"--shards (\d+)", text)} == {len(matrix)}, (
+            name
+        )
     assert "--splits" not in workflow and "--group" not in workflow
 
 

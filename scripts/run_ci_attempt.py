@@ -55,7 +55,8 @@ def run(evidence: Path, results: Path, pytest_arguments: list[str]) -> int:
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env
         )
-        assert process.stdout is not None
+        if process.stdout is None:
+            raise RuntimeError("pytest stdout pipe was not created")
         for line in process.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()

@@ -141,7 +141,7 @@ jobs:
       - name: Test collection check
         run: >-
           uv run python scripts/check_ci_shards.py
-          --output ci-evidence/collection -- tests/ --ignore=tests/site
+          --shards 3 --output ci-evidence/collection -- tests/ --ignore=tests/site
 
       - name: Run tests
         id: tests
@@ -226,7 +226,7 @@ jobs:
       - name: Test collection check
         run: >-
           uv run python scripts/check_ci_shards.py
-          --output ci-evidence/collection -- tests/site
+          --shards 3 --output ci-evidence/collection -- tests/site
 
       - name: Run site tests
         id: site-tests
@@ -245,7 +245,7 @@ jobs:
             uv run python scripts/run_ci_attempt.py run
             --evidence ci-evidence --results site-test-results.xml --
             tests/site -v --ci-splits 3 --ci-group ${{ matrix.split }}
-            --timeout=700 ${{ matrix.pytest_extra_args || '' }}
+            --timeout=700
 
       - name: Upload site test results
         if: always()
