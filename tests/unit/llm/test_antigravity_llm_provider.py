@@ -1318,7 +1318,11 @@ async def test_sdk_security_constraints(mock_antigravity_agent, sdk_provider):
     assert BuiltinTools.CREATE_FILE not in enabled_tools
     assert len(enabled_tools) == 5
 
-    assert config_passed.workspaces == [os.path.realpath("/tmp/chunkhound-test")]
+    # The real SDK resolves workspace paths (macOS /tmp -> /private/tmp) while the
+    # hermetic fake keeps them as given, so compare the resolved forms.
+    assert [os.path.realpath(w) for w in config_passed.workspaces] == [
+        os.path.realpath("/tmp/chunkhound-test")
+    ]
 
     # Policy safety contract, asserted on the RAW list we construct (captured
     # above) rather than the SDK-normalized `config.policies`. Structurally the
