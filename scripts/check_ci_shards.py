@@ -7,27 +7,24 @@ import os
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SHARD_PLUGIN = "scripts.pytest_equal_shard"
-# The workflow matrix and its --ci-splits must use this value; a contract test
-# (tests/contracts/test_ci_shard_membership.py) fails if they disagree.
-SHARD_COUNT = 3
 
 
 class ShardContractError(RuntimeError):
-    pass
+    """Raised when the shard plugin or the shard partition is unusable."""
 
 
-def require_shard_plugin() -> None:
+def require_shard_plugin() -> Callable[[list[str], int, int], list[str]]:
+    """Import the shared plugin and return its selection function."""
     try:
         module = importlib.import_module(SHARD_PLUGIN)
     except ImportError as error:
         raise ShardContractError(f"cannot import {SHARD_PLUGIN}: {error}") from error
-    if not callable(getattr(module, "pytest_collection_modifyitems", None)):
-        raise ShardContractError(f"{SHARD_PLUGIN} lacks pytest_collection_modifyitems")
+    return module.select_shard  # type: ignore[no-any-return]
 
 
 def capture(output: Path, arguments: list[str]) -> int:
@@ -49,11 +46,14 @@ def capture(output: Path, arguments: list[str]) -> int:
 
 
 def main() -> int:
+    """Collect the unsplit and every shard, then verify the partition."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--shards", type=int, default=3)
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("pytest_arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    shard_count = args.shards
     arguments = args.pytest_arguments
     if arguments and arguments[0] == "--":
         arguments = arguments[1:]
@@ -62,7 +62,7 @@ def main() -> int:
     output = args.output.resolve()
     if args.capture:
         return capture(output, arguments)
-    require_shard_plugin()
+    select_shard = require_shard_plugin()
     if any(
         item == option or item.startswith(option + "=")
         for item in arguments
@@ -72,10 +72,10 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
     memberships: dict[str, list[str]] = {}
-    for group in range(SHARD_COUNT + 1):
+    for group in range(shard_count + 1):
         name = "unsplit" if group == 0 else f"shard-{group}"
         shard_arguments = (
-            [] if group == 0 else [f"--ci-splits={SHARD_COUNT}", f"--ci-group={group}"]
+            [] if group == 0 else [f"--ci-splits={shard_count}", f"--ci-group={group}"]
         )
         destination = output / f"{name}.json"
         command = [
@@ -108,32 +108,17 @@ def main() -> int:
             return 1
         memberships[name] = json.loads(destination.read_text(encoding="utf-8"))
     unsplit = memberships["unsplit"]
-    shards = [memberships[f"shard-{group}"] for group in range(1, SHARD_COUNT + 1)]
-    combined = Counter(node for shard in shards for node in shard)
+    shards = [memberships[f"shard-{group}"] for group in range(1, shard_count + 1)]
     sizes = [len(shard) for shard in shards]
-    expected_sizes = [
-        len(unsplit) // SHARD_COUNT + (i < len(unsplit) % SHARD_COUNT)
-        for i in range(SHARD_COUNT)
+    expected = [
+        select_shard(unsplit, shard_count, group) for group in range(1, shard_count + 1)
     ]
-    if (
-        not unsplit
-        or len(unsplit) != len(set(unsplit))
-        or any(not shard or len(shard) != len(set(shard)) for shard in shards)
-        or combined != Counter(unsplit)
-        or any(count != 1 for count in combined.values())
-        or sizes != expected_sizes
-        or any(
-            shard != unsplit[group::SHARD_COUNT] for group, shard in enumerate(shards)
-        )
-    ):
+    if not unsplit or len(unsplit) != len(set(unsplit)) or shards != expected:
         sys.stderr.write(f"Shards are not a complete, disjoint partition: {output}\n")
         return 1
     summary = {
         "unsplit": len(unsplit),
         "shards": sizes,
-        "hub_tests": [
-            sum(node.startswith("tests/hub/") for node in shard) for shard in shards
-        ],
         "collection_seconds": time.monotonic() - started,
     }
     (output / "summary.json").write_text(

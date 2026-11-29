@@ -1,12 +1,38 @@
+"""Pytest plugin that splits a run into equal-count, round-robin CI shards."""
+
 from __future__ import annotations
 
+from typing import TypeVar
+
 import pytest
+
+T = TypeVar("T")
+
+
+def select_shard(items: list[T], splits: int, shard: int) -> list[T]:
+    """Return shard ``shard`` (1-based) of ``splits``: every Nth item by order.
+
+    Counts differ by at most one and membership depends only on collection
+    order. Dealing round-robin spreads each directory across all shards, so no
+    single shard inherits a slow cluster of tests.
+    """
+    return items[shard - 1 :: splits]
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("ci equal-count sharding")
-    group.addoption("--ci-splits", type=int, default=None)
-    group.addoption("--ci-group", type=int, default=None)
+    group.addoption(
+        "--ci-splits",
+        type=int,
+        default=None,
+        help="Total number of CI shards; requires --ci-group.",
+    )
+    group.addoption(
+        "--ci-group",
+        type=int,
+        default=None,
+        help="1-based shard to run out of --ci-splits.",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -32,12 +58,9 @@ def pytest_collection_modifyitems(
     shard = config.getoption("ci_group")
     if splits is None or shard is None:
         return
-    # Deal tests out round-robin so each shard gets every Nth collected test.
-    # Counts differ by at most one, membership depends only on collection order,
-    # and no directory's tests (e.g. the hub suite) concentrate in one shard.
-    group = shard - 1
-    selected = items[group::splits]
-    deselected = [item for index, item in enumerate(items) if index % splits != group]
+    selected = select_shard(items, splits, shard)
+    kept = {id(item) for item in selected}
+    deselected = [item for item in items if id(item) not in kept]
     if deselected:
         config.hook.pytest_deselected(items=deselected)
     items[:] = selected

@@ -157,55 +157,27 @@ jobs:
         with:
           timeout_minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
           max_attempts: 2
-          shell: bash
           command: >-
-            bash -c '
-            mkdir -p ci-evidence;
-            attempt=1;
-            while test -d "ci-evidence/attempt-$attempt"; do attempt=$((attempt + 1)); done;
-            directory="ci-evidence/attempt-$attempt";
-            mkdir "$directory" || exit 2;
-            printf "%s\n" "$directory" > ci-evidence/latest-attempt;
-            rm -f test-results.xml;
-            date -u +%FT%TZ > "$directory/started";
-            uv run pytest tests/ --ignore=tests/site -v
-            -p scripts.pytest_equal_shard
-            --junit-xml="$directory/test-results.xml"
+            uv run python scripts/run_ci_attempt.py run
+            --evidence ci-evidence --results test-results.xml --
+            tests/ --ignore=tests/site -v
             --ci-splits 3 --ci-group ${{ matrix.split }}
             --timeout=${{ matrix.pytest_timeout_seconds || 300 }}
             ${{ matrix.pytest_extra_args || '' }}
-            2>&1 | tee "$directory/pytest.log";
-            result=${PIPESTATUS[0]};
-            printf "%s\n" "$result" > "$directory/exit";
-            date -u +%FT%TZ > "$directory/finished";
-            if test -f "$directory/test-results.xml"; then
-            cp "$directory/test-results.xml" test-results.xml;
-            fi;
-            exit "$result"'
 
       - name: Upload test results and attempt evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-results-${{ matrix.os }}-py${{ matrix.python }}-split${{ matrix.split }}
-          path: |
-            ci-evidence/
-            test-results.xml
-          if-no-files-found: error
+          path: ci-evidence/
+          if-no-files-found: warn
 
       - name: Require a completed test attempt
         if: always()
-        shell: bash
-        run: |
-          test -f ci-evidence/latest-attempt || exit 1
-          directory=$(<ci-evidence/latest-attempt)
-          test -f "$directory/exit" || exit 1
-          test -f "$directory/finished" || exit 1
-          test -s "$directory/test-results.xml" || exit 1
-          result=$(<"$directory/exit")
-          # Exit status 0=success, 1=completed with failures. Collection/internal
-          # errors, interrupts, and killed attempts cannot use flaky relief.
-          test "$result" = 0 || test "$result" = 1
+        # Exit status 0/1 only: collection errors, interrupts and killed
+        # attempts cannot use flaky relief.
+        run: uv run python scripts/run_ci_attempt.py require --evidence ci-evidence
 
       - name: Check flaky annotations
         if: steps.tests.outcome == 'failure'
@@ -252,7 +224,9 @@ jobs:
           printf 'CHUNKHOUND_DOCS_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
 
       - name: Test collection check
-        run: uv run pytest tests/site --collect-only -q --tb=no
+        run: >-
+          uv run python scripts/check_ci_shards.py
+          --output ci-evidence/collection -- tests/site
 
       - name: Run site tests
         id: site-tests
@@ -267,15 +241,23 @@ jobs:
         with:
           timeout_minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
           max_attempts: 2
-          command: uv run pytest tests/site -v -p scripts.pytest_equal_shard --junit-xml=site-test-results.xml --ci-splits 3 --ci-group ${{ matrix.split }} --timeout=700 ${{ matrix.pytest_extra_args || '' }}
+          command: >-
+            uv run python scripts/run_ci_attempt.py run
+            --evidence ci-evidence --results site-test-results.xml --
+            tests/site -v --ci-splits 3 --ci-group ${{ matrix.split }}
+            --timeout=700 ${{ matrix.pytest_extra_args || '' }}
 
       - name: Upload site test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: site-test-results-${{ matrix.os }}-py${{ matrix.python }}-split${{ matrix.split }}
-          path: site-test-results.xml
-          if-no-files-found: ignore
+          path: ci-evidence/
+          if-no-files-found: warn
+
+      - name: Require a completed site test attempt
+        if: always()
+        run: uv run python scripts/run_ci_attempt.py require --evidence ci-evidence
 
       - name: Check flaky annotations
         if: steps.site-tests.outcome == 'failure'

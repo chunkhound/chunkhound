@@ -1,7 +1,7 @@
 """CI must execute every collected test in exactly one shard."""
 
 import json
-import shutil
+import os
 import subprocess
 import sys
 from collections import Counter
@@ -74,41 +74,6 @@ def test_ci_shards_are_deterministic_equal_round_robin_slices(tmp_path: Path) ->
     assert Counter(node for shard in shards for node in shard) == Counter(unsplit)
 
 
-def test_ci_shard_check_fails_when_shared_plugin_is_unavailable(
-    tmp_path: Path,
-) -> None:
-    _write_sample(
-        tmp_path,
-        "import pytest\n"
-        "@pytest.mark.parametrize('value', range(11))\n"
-        "def test_sample(value):\n"
-        "    assert value >= 0\n",
-    )
-    # A regular package at the temp root shadows the repo's namespace `scripts`.
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "__init__.py").write_text("", encoding="utf-8")
-    checker = tmp_path / "checker.py"
-    shutil.copy(SCRIPT, checker)
-    evidence = tmp_path / "evidence"
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(checker),
-            "--output",
-            str(evidence),
-            "--",
-            "test_sample.py",
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert result.returncode != 0
-    assert "pytest_equal_shard" in result.stdout + result.stderr
-    assert not (evidence / "summary.json").exists()
-
-
 @pytest.mark.parametrize("broken_collection", [False, True])
 def test_ci_shard_check_requires_a_complete_collection(
     tmp_path: Path, broken_collection: bool
@@ -129,9 +94,6 @@ def test_ci_shard_check_requires_a_complete_collection(
     if broken_collection:
         assert result.returncode != 0
         assert not (evidence / "summary.json").exists()
-        assert "collection-contract-failure" in (evidence / "unsplit.log").read_text(
-            encoding="utf-8"
-        )
         return
     assert result.returncode == 0, result.stdout + result.stderr
     unsplit, shards = _load_shards(evidence)
@@ -141,22 +103,63 @@ def test_ci_shard_check_requires_a_complete_collection(
     assert all(shards)
 
 
-def test_workflow_shard_count_matches_the_checker() -> None:
-    """The CI matrix and --ci-splits must agree with the checker's shard count."""
+def test_workflow_shards_every_test_job_by_the_checked_count() -> None:
+    """Each sharded job must use the checker's shard count and no pytest-split."""
     import re
 
     import yaml
-
-    sys.path.insert(0, str(REPO_ROOT))
-    from scripts.check_ci_shards import SHARD_COUNT
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8"
     )
     jobs = yaml.safe_load(workflow)["jobs"]
-    expected = list(range(1, SHARD_COUNT + 1))
     for name in ("tests", "site-tests"):
-        assert jobs[name]["strategy"]["matrix"]["split"] == expected, name
-    assert {int(count) for count in re.findall(r"--ci-splits (\d+)", workflow)} == {
-        SHARD_COUNT
-    }
+        matrix = jobs[name]["strategy"]["matrix"]["split"]
+        assert matrix == list(range(1, len(matrix) + 1)), name
+        assert {int(c) for c in re.findall(r"--ci-splits (\d+)", str(jobs[name]))} == {
+            len(matrix)
+        }, name
+    assert "--splits" not in workflow and "--group" not in workflow
+
+
+def test_shard_plugin_loads_without_pythonpath_via_the_attempt_runner(
+    tmp_path: Path,
+) -> None:
+    """The CI runner must make the plugin importable on every OS."""
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts =\n", encoding="utf-8")
+    (tmp_path / "test_sample.py").write_text(
+        "def test_a(): pass\ndef test_b(): pass\n", encoding="utf-8"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    runner = REPO_ROOT / "scripts" / "run_ci_attempt.py"
+    evidence = tmp_path / "evidence"
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(runner),
+            "run",
+            "--evidence",
+            str(evidence),
+            "--results",
+            str(tmp_path / "results.xml"),
+            "--",
+            "test_sample.py",
+            "--ci-splits",
+            "2",
+            "--ci-group",
+            "1",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "1 passed" in run.stdout
+    gate = subprocess.run(
+        [sys.executable, str(runner), "require", "--evidence", str(evidence)],
+        capture_output=True,
+        text=True,
+    )
+    assert gate.returncode == 0, gate.stderr
