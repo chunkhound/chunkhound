@@ -9,10 +9,10 @@ Git layouts resolve to ``git_only`` and enumerate with ``git ls-files``
 gitignore engine, so the backend cannot change their batch output. The non-repo
 layout takes the walk path, which does read the backend; it is a strict xfail in
 test_batch_is_backend_independent_per_layout. Therefore:
-- batch is checked once per layout and must be identical for both backends
-  (test_batch_is_backend_independent_per_layout);
-- the backend is varied on the realtime side only, and realtime is compared
-  against that single batch result (test_batch_and_realtime_agree_on_every_file).
+- batch is computed with the same backend as realtime, so each backend is
+  compared against its own batch result (test_batch_and_realtime_agree_on_every_file);
+- batch backend-independence is checked separately, per layout
+  (test_batch_is_backend_independent_per_layout).
 
 Layout-specific gaps are strict xfails that name the concrete disagreement;
 they are the same gaps the ignore matrix records
@@ -31,13 +31,16 @@ from chunkhound.core.config.config import Config
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
 from tests.ignore import _backends
 from tests.ignore._batch_harness import batch_relpaths
+from tests.ignore._git_isolation import isolated_git_config  # noqa: F401  (fixture)
 from tests.ignore._git_oracle import write_file
 from tests.realtime.test_filter_consistency_realtime_cleanup import _build_config
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("git") is None, reason="git required"),
     # Discovery and gitignore settings must come from the test, not the developer's env.
-    pytest.mark.usefixtures("clean_environment"),
+    # isolated_git_config hides global/system git config from the git CLI and from
+    # pygit2, which caches its config per process.
+    pytest.mark.usefixtures("clean_environment", "isolated_git_config"),
 ]
 
 # Shared ``backend`` fixture: parametrizes over IGNORE_BACKENDS and skips
@@ -131,17 +134,7 @@ LAYOUTS = [
         ),
     ),
     ("chignore", _layout_chignore, None),
-    (
-        "nonrepo_gitignore",
-        _layout_nonrepo_gitignore,
-        (
-            "libgit2",
-            "libgit2 realtime admits secret/a.py: the libgit2 evaluator returns "
-            "None when repo_roots is empty and no workspace overlay runs, so "
-            "RealtimePathFilter.should_index=True; batch excludes it",
-            {"secret/a.py"},
-        ),
-    ),
+    ("nonrepo_gitignore", _layout_nonrepo_gitignore, None),
 ]
 
 
@@ -255,16 +248,15 @@ async def test_batch_and_realtime_agree_on_every_file(
     Known-gap paths are excluded here so any other disagreement still fails.
     They are checked by test_known_batch_realtime_gap_paths.
 
-    Batch is computed with the python backend: in git layouts batch is
-    backend-independent (see test_batch_is_backend_independent_per_layout),
-    so the backend under test varies the realtime side only.
+    Batch uses the same backend, so each backend is checked against its own
+    batch result.
     """
     root = tmp_path / "repo"
     root.mkdir()
     builder(root)
     known = gap[2] if gap is not None and gap[0] == backend else set()
 
-    batch_rels = await _batch_rels(root, tmp_path, "python") - known
+    batch_rels = await _batch_rels(root, tmp_path, backend) - known
     rt_rels = _realtime_rels(root, tmp_path, backend) - known
     assert batch_rels == rt_rels, {
         "only_batch": sorted(batch_rels - rt_rels),
@@ -300,7 +292,7 @@ async def test_known_batch_realtime_gap_paths(
     builder(root)
     assert known <= set(_all_visible_files(root)), "gap paths missing from layout"
 
-    batch_rels = await _batch_rels(root, tmp_path, "python")
+    batch_rels = await _batch_rels(root, tmp_path, backend)
     rt_rels = _realtime_rels(root, tmp_path, backend)
     assert (batch_rels - known) == (rt_rels - known)
 

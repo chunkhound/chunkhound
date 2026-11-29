@@ -23,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ from chunkhound.services.realtime_path_filter import (
 )
 from tests.ignore import _backends
 from tests.ignore._batch_harness import batch_relpaths
+from tests.ignore._git_isolation import git_config_home
 from tests.ignore._git_oracle import git_ignored, run_git, write_file
 
 # Shared ``backend`` fixture (python, libgit2 with pygit2 skip).
@@ -43,7 +45,7 @@ ALL_FILES = ["keep.py", "x.glob", "scratch/a.py"]
 
 
 @pytest.fixture
-def global_excludes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def global_excludes(tmp_path: Path) -> Iterator[Path]:
     home = tmp_path / "home"
     home.mkdir()
     excludes = home / "global-ignore"
@@ -66,9 +68,9 @@ def global_excludes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         capture_output=True,
         text=True,
     )
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
-    monkeypatch.setenv("HOME", str(home))
-    return excludes
+    # Point both the git CLI and pygit2 at this config (pygit2 caches it).
+    with git_config_home(home):
+        yield excludes
 
 
 def _files(root: Path) -> None:
@@ -97,17 +99,20 @@ def _plain_dir(tmp_path: Path) -> Path:
     return plain
 
 
-def _realtime_admitted_in_fresh_interpreter(root: Path) -> set[str]:
+def _realtime_admitted_in_fresh_interpreter(root: Path, home: Path) -> set[str]:
     """Run the libgit2 realtime check in a new process (clean pygit2 config)."""
     script = (
         "import json,sys\n"
         "from pathlib import Path\n"
+        "from tests.ignore._git_isolation import git_config_home\n"
         "from tests.ignore.test_global_excludes_end_to_end import "
         "_realtime_admitted\n"
-        "print(json.dumps(sorted(_realtime_admitted(Path(sys.argv[1]), 'libgit2'))))\n"
+        "with git_config_home(Path(sys.argv[2])):\n"
+        "    admitted = _realtime_admitted(Path(sys.argv[1]), 'libgit2')\n"
+        "print(json.dumps(sorted(admitted)))\n"
     )
     proc = subprocess.run(
-        [sys.executable, "-c", script, str(root)],
+        [sys.executable, "-c", script, str(root), str(home)],
         capture_output=True,
         text=True,
         check=True,
@@ -231,7 +236,7 @@ def test_realtime_admission_of_core_excludes_files_per_backend(
     """
     repo = _git_repo(tmp_path)
     if backend == "libgit2":
-        admitted = _realtime_admitted_in_fresh_interpreter(repo)
+        admitted = _realtime_admitted_in_fresh_interpreter(repo, global_excludes.parent)
     else:
         admitted = _realtime_admitted(repo, backend)
     expected = {"keep.py"} if backend == "libgit2" else set(ALL_FILES)

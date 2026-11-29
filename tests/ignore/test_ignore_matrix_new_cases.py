@@ -6,15 +6,15 @@ Each case runs on every ``backend`` (see conftest.py). Expectations come from
 disagreements are strict xfails that name the concrete difference, so a fix
 flips them to XPASS and forces the marker to be removed.
 
-Setup and backend verification run unmarked. Only the semantic comparison sits
-inside ``_known_gap``, so a broken fixture fails as an error, not as an xfail.
+Setup and backend verification run unmarked. The xfail marker is applied
+immediately before the one comparison it covers (``request.applymarker``), never
+as a context manager that catches AssertionError. That keeps the expectation
+visible under ``--runxfail``: a real mismatch is still reported as a failure.
 """
 
 from __future__ import annotations
 
-import contextlib
 import os
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -31,19 +31,15 @@ from tests.ignore._git_oracle import (
 )
 
 
-@contextlib.contextmanager
-def _known_gap(reason: str) -> Iterator[None]:
-    """Mark only the enclosed comparison as a strict xfail.
+def _known_gap(request: pytest.FixtureRequest, reason: str) -> None:
+    """Mark the rest of the test as a strict xfail on AssertionError.
 
-    A mismatch (AssertionError) xfails. A match is a failure, the same as
-    ``strict=True``: the marker must be removed once the gap is closed.
+    Call it right before the comparison that is the known gap. A match is a
+    failure (XPASS strict), so the marker must be removed once the gap closes.
     """
-    try:
-        yield
-    except AssertionError:
-        pytest.xfail(reason)
-    else:
-        pytest.fail(f"XPASS(strict): {reason}", pytrace=False)
+    request.applymarker(
+        pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
+    )
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -135,7 +131,7 @@ def test_chignore_file_is_not_applied(tmp_path: Path, backend: str) -> None:
 
 
 def test_chignore_wiki_claim_python_honors_it(
-    tmp_path: Path, clean_environment: None
+    tmp_path: Path, request: pytest.FixtureRequest, clean_environment: None
 ) -> None:
     """Doc-vs-code gap, recorded as an xfail (not decided here).
 
@@ -159,12 +155,13 @@ def test_chignore_wiki_claim_python_honors_it(
     admitted = RealtimePathFilter(config=cfg, root_path=repo).should_index(
         repo / "a.tmp"
     )
-    with _known_gap(
+    _known_gap(
+        request,
         "doc-vs-code gap: wiki says python mode honors .chignore, but the "
         "'chignore' source was removed (ignore_engine.py build_ignore_engine); "
-        "a.tmp is admitted"
-    ):
-        assert admitted is False
+        "a.tmp is admitted",
+    )
+    assert admitted is False
 
 
 # --- tracked-but-ignored ------------------------------------------------------
@@ -190,7 +187,10 @@ def test_tracked_but_ignored_file_counts_as_ignored(
 
 @pytest.mark.asyncio
 async def test_tracked_but_ignored_batch_discovery_drops_it(
-    tmp_path: Path, backend: str, clean_environment: None
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    backend: str,
+    clean_environment: None,
 ) -> None:
     """Batch-level gap: git_only discovery keeps a tracked file that .gitignore matches.
 
@@ -202,12 +202,13 @@ async def test_tracked_but_ignored_batch_discovery_drops_it(
     write_file(repo, "pkg/tracked.py")
     assert run_git(["add", "-f", "pkg/tracked.py"], repo).returncode == 0
     rels = await _batch_files(tmp_path, repo, backend)
-    with _known_gap(
+    _known_gap(
+        request,
         "batch-vs-realtime gap: indexing_coordinator._discover_files_via_git "
         "returns a tracked file that .gitignore matches (git ls-files --cached); "
-        "realtime and git --no-index treat it as ignored"
-    ):
-        assert "pkg/tracked.py" not in rels
+        "realtime and git --no-index treat it as ignored",
+    )
+    assert "pkg/tracked.py" not in rels
 
 
 # --- Windows-style separators -------------------------------------------------
@@ -292,41 +293,35 @@ def test_submodule_contents_follow_nested_repo_boundary(
     }
 
 
-def test_submodule_contents_match_git_for_parent_rule(
-    tmp_path: Path, backend: str
-) -> None:
-    """Git oracle: git applies the parent '*.txt' inside the submodule path."""
+def test_submodule_contents_match_nested_repo_git(tmp_path: Path, backend: str) -> None:
+    """Oracle is git run inside the submodule, which owns vendor/lib/s.txt.
+
+    The parent's '*.txt' does not reach inside the nested repo: parent-level
+    ``git check-ignore --no-index`` would report it, but that bypasses the
+    submodule boundary, so the nested repo is the valid oracle.
+    """
     top = _make_submodule_repo(tmp_path)
     write_file(top, "vendor/lib/s.txt")
-    eng = build_backend_engine(top, backend)
-    got = {"vendor/lib/s.txt": eng.matches(top / "vendor/lib/s.txt", is_dir=False)}
-    with _known_gap(
-        "git ignores vendor/lib/s.txt via the parent '*.txt' rule; python and "
-        "libgit2 treat vendor/lib as a nested repo root "
-        "(ignore_engine.py, _detect_repo_roots / _nearest_repo) and admit it"
-    ):
-        assert {p: m is not None for p, m in got.items()} == git_ignored(
-            ["vendor/lib/s.txt"], top
-        )
+    expected = git_ignored(["s.txt"], top / "vendor" / "lib")
+    assert engine_ignored(["vendor/lib/s.txt"], top, backend) == {
+        "vendor/lib/s.txt": expected["s.txt"]
+    }
 
 
 def test_submodule_directory_is_not_ignored_by_parent(
-    tmp_path: Path, backend: str
+    tmp_path: Path, request: pytest.FixtureRequest, backend: str
 ) -> None:
     top = _make_submodule_repo(tmp_path)
     eng = build_backend_engine(top, backend)
     got = {"vendor/lib": eng.matches(top / "vendor/lib", is_dir=True) is not None}
     expected = git_ignored(["vendor/lib"], top)
-    gap = (
+    if backend == "libgit2":
         _known_gap(
+            request,
             "libgit2 reports the submodule directory vendor/lib as ignored; "
-            "git and python do not"
+            "git and python do not",
         )
-        if backend == "libgit2"
-        else contextlib.nullcontext()
-    )
-    with gap:
-        assert got == expected
+    assert got == expected
 
 
 # --- user exclude patterns through batch discovery ----------------------------
