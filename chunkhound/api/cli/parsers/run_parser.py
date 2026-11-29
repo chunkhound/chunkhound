@@ -138,7 +138,7 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
     add_common_arguments(run_parser)
 
     # Add config-specific arguments
-    add_config_arguments(run_parser, ["database", "embedding", "indexing", "mcp"])
+    add_config_arguments(run_parser, ["database", "embedding", "indexing"])
 
     # Simulate mode as a flag to preserve backward-compatible positional path usage
     run_parser.add_argument(
