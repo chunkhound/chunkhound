@@ -422,6 +422,14 @@ def main() -> None:
             sys.stdout.reconfigure(errors="backslashreplace")
         if hasattr(sys.stderr, "reconfigure"):
             sys.stderr.reconfigure(errors="backslashreplace")
+    if "CHUNKHOUND_MP_START_METHOD" in os.environ:
+        # stderr only: MCP stdio owns stdout.
+        sys.stderr.write(
+            "Warning: CHUNKHOUND_MP_START_METHOD is no longer supported "
+            "and is ignored; ChunkHound parser workers always use spawn. "
+            "Remove this setting.\n"
+        )
+        sys.stderr.flush()
     try:
         asyncio.run(async_main())
     except KeyboardInterrupt:
