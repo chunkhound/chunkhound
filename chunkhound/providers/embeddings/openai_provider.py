@@ -12,8 +12,8 @@ import httpx
 from loguru import logger
 from typing_extensions import NotRequired
 
+from chunkhound.core import analytics as ch_analytics
 from chunkhound.core.config.embedding_config import (
-    RERANK_BASE_URL_REQUIRED,
     validate_rerank_configuration,
 )
 from chunkhound.core.constants import OPENAI_DEFAULT_MODEL
@@ -22,21 +22,28 @@ from chunkhound.core.exceptions.embedding import (
     EmbeddingConfigurationError,
     EmbeddingDimensionError,
     EmbeddingProviderError,
+    RerankEndpointError,
 )
 from chunkhound.core.utils import EMBEDDING_CHARS_PER_TOKEN
 from chunkhound.core.utils.openai_utils import (
     is_azure_openai_endpoint,
     is_official_openai_endpoint,
 )
+from chunkhound.core.utils.rerank_url import resolve_rerank_url
+from chunkhound.core.utils.url_redaction import url_for_log
 from chunkhound.interfaces.embedding_provider import EmbeddingConfig, RerankResult
 from chunkhound.providers.embeddings.shared_utils import (
     apply_client_side_truncation,
     build_dimension_request_param,
     build_runtime_supported_dimensions,
+    ensure_vector_count,
+    require_non_blank_queries,
     validate_embedding_dims,
     validate_positive_output_dims,
     validate_runtime_output_dims_config,
 )
+
+from chunkhound.utils.hashing import compute_embedding_space_identity
 
 from .batch_utils import handle_token_limit_error
 
@@ -133,6 +140,27 @@ QWEN_MODEL_CONFIG: dict[str, dict[str, int]] = {
         "max_rerank_batch": 64,
     },
 }
+
+
+_qwen_detection_logged: set[str] = set()
+"""Model names already announced via 'Detected Qwen ... model' — the Rust
+pipeline's embed thread pool creates one provider instance per worker
+thread (see pipeline_bridge.py:_embed_batch), so without this guard the
+same detection message repeats once per thread instead of once per run."""
+
+_native_dims_discovery_logged: set[str] = set()
+"""Model names already announced via 'Discovered native embedding
+dimension'. The dimension is a static fact about the model, not something
+that changes per batch — without this guard it re-logs on every batch
+(the discovery condition trivially holds again once cached) and, per the
+same one-provider-per-thread reasoning as `_qwen_detection_logged` above,
+once per thread on top of that."""
+
+_client_side_truncation_logged: set[str] = set()
+"""Model names already announced via 'Applying client-side truncation'.
+The truncation ratio is fixed for a given model/config, not a per-batch
+event — same repeat-every-batch-and-thread problem as
+`_native_dims_discovery_logged` above."""
 
 
 def _validate_qwen_model_config() -> None:
@@ -277,6 +305,7 @@ class OpenAIEmbeddingProvider:
         api_version: str | None = None,
         azure_endpoint: str | None = None,
         azure_deployment: str | None = None,
+        max_concurrent_batches: int | None = None,
     ):
         """Initialize OpenAI embedding provider.
 
@@ -306,6 +335,11 @@ class OpenAIEmbeddingProvider:
             api_version: Azure OpenAI API version (e.g., '2024-02-01')
             azure_endpoint: Azure OpenAI endpoint URL
             azure_deployment: Azure OpenAI deployment name
+            max_concurrent_batches: Expected number of concurrent requests this
+                instance will serve (e.g. EmbeddingService's semaphore width).
+                Sizes the HTTP connection pool so legitimate concurrency isn't
+                bottlenecked on socket availability. None/unset falls back to
+                RECOMMENDED_CONCURRENCY-sized defaults.
         """
         if not OPENAI_AVAILABLE:
             raise ImportError(
@@ -343,6 +377,8 @@ class OpenAIEmbeddingProvider:
         self._rerank_ssl_verify: bool = (
             rerank_ssl_verify if rerank_ssl_verify is not None else ssl_verify
         )
+        self._max_concurrent_batches = max_concurrent_batches
+        self._embedding_space_generation = 0
 
         # Validate rerank configuration at initialization (fail-fast)
         # Match config validation logic: check if reranking is enabled
@@ -407,7 +443,8 @@ class OpenAIEmbeddingProvider:
         # Check if embedding model is a Qwen model
         if "qwen" in model_lower or model in QWEN_MODEL_CONFIG:
             qwen_config = QWEN_MODEL_CONFIG.get(model)
-            if qwen_config:
+            if qwen_config and model not in _qwen_detection_logged:
+                _qwen_detection_logged.add(model)
                 logger.info(f"Detected Qwen embedding model: {model}")
 
         # Check if rerank model is a Qwen model
@@ -416,7 +453,8 @@ class OpenAIEmbeddingProvider:
             "qwen" in rerank_model_lower or rerank_model in QWEN_MODEL_CONFIG
         ):
             qwen_rerank_config = QWEN_MODEL_CONFIG.get(rerank_model)
-            if qwen_rerank_config:
+            if qwen_rerank_config and rerank_model not in _qwen_detection_logged:
+                _qwen_detection_logged.add(rerank_model)
                 logger.info(f"Detected Qwen reranker model: {rerank_model}")
 
         # Apply Qwen batch size limits if detected
@@ -438,6 +476,33 @@ class OpenAIEmbeddingProvider:
 
         # Store rerank config separately for get_max_rerank_batch_size()
         self._qwen_rerank_config = qwen_rerank_config
+
+    @staticmethod
+    def _connection_limits(max_concurrent_batches: int | None) -> httpx.Limits:
+        """Bound the HTTP connection pool from configured concurrency.
+
+        Shared by the standard and Azure client paths — each Rust embed
+        thread gets its own provider instance (max_concurrent_batches=1
+        override, see pipeline_bridge.py), so an unbounded default pool per
+        instance risks FD exhaustion across N threads each holding onto idle
+        sockets with no explicit close() call.
+
+        A single shared instance can still serve genuinely concurrent
+        requests, though: EmbeddingService gates concurrent embed_batch()
+        calls on one provider instance with an
+        asyncio.Semaphore(max_concurrent_batches) (see
+        services/embedding_service.py), and max_concurrent_batches is
+        user-configurable with no upper bound. Size the pool to cover that
+        real concurrency instead of a flat cap, so a high explicit
+        concurrency setting doesn't get silently serialized down to 10.
+        """
+        requested_concurrency = max_concurrent_batches or 0
+        max_connections = max(10, requested_concurrency)
+        max_keepalive_connections = max(5, min(max_connections, requested_concurrency))
+        return httpx.Limits(
+            max_connections=max_connections,
+            max_keepalive_connections=max_keepalive_connections,
+        )
 
     async def _ensure_client(self) -> None:
         """Ensure the OpenAI client is initialized (must be called from async context)."""
@@ -470,16 +535,30 @@ class OpenAIEmbeddingProvider:
             "timeout": self._timeout,
         }
 
+        # ssl_verify only applies to custom/self-hosted endpoints — the
+        # official OpenAI endpoint always gets real TLS verification even if
+        # the caller set ssl_verify=False for some other (e.g. rerank) URL.
+        verify_tls: bool = True
         if self._base_url:
             client_kwargs["base_url"] = self._base_url
+            verify_tls = self._ssl_verify
             if not self._ssl_verify:
-                client_kwargs["http_client"] = httpx.AsyncClient(
-                    timeout=httpx.Timeout(timeout=self._timeout),
-                    verify=False,
-                )
+                base_log_url = url_for_log(self._base_url)
                 logger.debug(
-                    f"SSL verification disabled for embedding endpoint: {self._base_url}"
+                    f"SSL verification disabled for embedding endpoint: {base_log_url}"
                 )
+
+        # Bound the connection pool explicitly rather than relying on
+        # httpx's defaults (max_connections=100, max_keepalive_connections=20),
+        # which guards against FD exhaustion from *multiple* provider
+        # instances (e.g. one per Rust embed thread, see
+        # pipeline_bridge.py:_embed_batch) each holding onto idle sockets for
+        # their lifetime with no explicit close() call.
+        client_kwargs["http_client"] = httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout=self._timeout),
+            verify=verify_tls,
+            limits=self._connection_limits(self._max_concurrent_batches),
+        )
 
         # IMPORTANT: Create the client in async context to avoid TaskGroup errors on Ubuntu
         # This ensures the event loop is running when the client initializes its httpx instance
@@ -503,16 +582,27 @@ class OpenAIEmbeddingProvider:
             raise ValueError("Azure endpoint is required for Azure OpenAI")
 
         logger.debug(
-            f"Creating Azure OpenAI client: endpoint={self._azure_endpoint}, "
+            "Creating Azure OpenAI client: "
+            f"endpoint={url_for_log(self._azure_endpoint)}, "
             f"api_version={self._api_version}, deployment={self._azure_deployment}"
         )
 
-        # AzureOpenAI client has different constructor parameters
+        # AzureOpenAI client has different constructor parameters. No
+        # verify= override here (unlike _ensure_client): ssl_verify only
+        # applies to custom/self-hosted base_urls, and validate_azure_config()
+        # already enforces azure_endpoint/base_url mutual exclusivity, so
+        # httpx's own default (verify=True) is correct for a real Azure
+        # endpoint. http_client bounds the connection pool for the same
+        # FD-exhaustion reason _ensure_client does — see _connection_limits.
         self._client = openai.AsyncAzureOpenAI(
             api_key=self._api_key,
             api_version=self._api_version,
             azure_endpoint=self._azure_endpoint,
             timeout=self._timeout,
+            http_client=httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout=self._timeout),
+                limits=self._connection_limits(self._max_concurrent_batches),
+            ),
         )
         self._client_initialized = True
 
@@ -847,8 +937,21 @@ class OpenAIEmbeddingProvider:
 
     @property
     def base_url(self) -> str:
-        """Base URL for API requests."""
+        """Base URL for non-Azure API requests."""
         return self._base_url or "https://api.openai.com/v1"
+
+    @property
+    def embedding_space_identity(self) -> str:
+        """Opaque identity for the configured OpenAI-compatible model space."""
+        return compute_embedding_space_identity(
+            "openai-v2",
+            str(self._embedding_space_generation),
+            self._azure_endpoint or self.base_url,
+            self._azure_deployment or "",
+            self._api_version or "",
+            self._api_key or "",
+            str(self._client_side_truncation),
+        )
 
     @property
     def timeout(self) -> int:
@@ -981,6 +1084,15 @@ class OpenAIEmbeddingProvider:
 
             raise
 
+    async def embed_query(self, texts: list[str]) -> list[list[float]]:
+        """Generate embeddings for search queries.
+
+        OpenAI-compatible embedding APIs take no query/document input type, so
+        queries are embedded exactly like documents.
+        """
+        require_non_blank_queries(texts)
+        return await self.embed(texts)
+
     async def embed_single(self, text: str) -> list[float]:
         """Generate embedding for a single text."""
         embeddings = await self.embed([text])
@@ -998,6 +1110,7 @@ class OpenAIEmbeddingProvider:
         current_batch: list[str] = []
         current_tokens = 0
         token_limit = self.get_model_token_limit() - 100  # Safety margin
+        expected_vectors = 0
 
         for text in texts:
             # Handle individual texts that exceed token limit
@@ -1012,6 +1125,7 @@ class OpenAIEmbeddingProvider:
 
                 # Split oversized text and process chunks
                 chunks = self.chunk_text_by_tokens(text, token_limit)
+                expected_vectors += len(chunks)
                 for chunk in chunks:
                     chunk_embedding = await self._embed_batch_internal([chunk])
                     all_embeddings.extend(chunk_embedding)
@@ -1027,12 +1141,16 @@ class OpenAIEmbeddingProvider:
 
             current_batch.append(text)
             current_tokens += text_tokens
+            expected_vectors += 1
 
         # Process remaining batch
         if current_batch:
             batch_embeddings = await self._embed_batch_internal(current_batch)
             all_embeddings.extend(batch_embeddings)
 
+        # Oversized texts are split into several API inputs, so compare against
+        # the number of inputs actually sent rather than len(texts).
+        ensure_vector_count(all_embeddings, range(expected_vectors))
         return all_embeddings
 
     async def embed_streaming(self, texts: list[str]) -> AsyncIterator[list[float]]:
@@ -1049,12 +1167,36 @@ class OpenAIEmbeddingProvider:
 
         for attempt in range(self._retry_attempts):
             try:
-                logger.debug(
+                # TRACE, not DEBUG: fires once per batch per embed thread —
+                # at --verbose (DEBUG) this drowns out everything else when
+                # the Rust pipeline runs many embed threads concurrently.
+                logger.trace(
                     f"Generating embeddings for {len(texts)} texts (attempt {attempt + 1})"
                 )
 
-                response = await self._client.embeddings.create(
-                    **self._build_embedding_request_kwargs(texts, self._timeout)
+                try:
+                    response = await self._client.embeddings.create(
+                        **self._build_embedding_request_kwargs(texts, self._timeout)
+                    )
+                except Exception as embed_call_error:
+                    ch_analytics.record_provider_call(
+                        "embedding",
+                        self.name,
+                        self._model,
+                        False,
+                        error_type=type(embed_call_error).__name__,
+                    )
+                    raise
+                ch_analytics.record_provider_call(
+                    "embedding",
+                    self.name,
+                    self._model,
+                    True,
+                    input_tokens=(
+                        response.usage.total_tokens
+                        if hasattr(response, "usage") and response.usage
+                        else None
+                    ),
                 )
 
                 # Extract embeddings from response, sorted by original input order
@@ -1083,9 +1225,11 @@ class OpenAIEmbeddingProvider:
                         cast(int, raw_dim),
                         self._required_output_dims_for_client_truncation(),
                     )
-                    logger.debug(
-                        f"Applying client-side truncation: {cast(int, raw_dim)}→{output_dims}"
-                    )
+                    if self._model not in _client_side_truncation_logged:
+                        _client_side_truncation_logged.add(self._model)
+                        logger.debug(
+                            f"Applying client-side truncation: {cast(int, raw_dim)}→{output_dims}"
+                        )
                     truncated_embeddings = apply_client_side_truncation(
                         cast(list[list[float]], embeddings), output_dims
                     )
@@ -1097,7 +1241,7 @@ class OpenAIEmbeddingProvider:
                 if hasattr(response, "usage") and response.usage:
                     self._usage_stats["tokens_used"] += response.usage.total_tokens
 
-                logger.debug(f"Successfully generated {len(embeddings)} embeddings")
+                logger.trace(f"Successfully generated {len(embeddings)} embeddings")
 
                 # Discover native dims and validate output dims (INV-1).
                 # Custom endpoints may reuse official model names, so runtime
@@ -1111,7 +1255,12 @@ class OpenAIEmbeddingProvider:
                     cast(int, raw_dim),
                     server_side_truncation=server_side_truncation,
                 )
-                if self._discovered_native_dims == raw_dim and not server_side_truncation:
+                if (
+                    self._discovered_native_dims == raw_dim
+                    and not server_side_truncation
+                    and self._model not in _native_dims_discovery_logged
+                ):
+                    _native_dims_discovery_logged.add(self._model)
                     logger.debug(
                         f"Discovered native embedding dimension: {self._discovered_native_dims}"
                     )
@@ -1172,12 +1321,29 @@ class OpenAIEmbeddingProvider:
                     # Handle token limit exceeded errors
                     error_message = str(rate_error)
                     if (
-                        "maximum context length" in error_message
-                        and "tokens" in error_message
-                    ) or (
-                        "tokens" in error_message
-                        and "max" in error_message
-                        and "per request" in error_message
+                        (
+                            "maximum context length" in error_message
+                            and "tokens" in error_message
+                        )
+                        or (
+                            "tokens" in error_message
+                            and "max" in error_message
+                            and "per request" in error_message
+                        )
+                        or (
+                            "input length exceeds" in error_message
+                            and "context length" in error_message
+                        )
+                        # llama.cpp: https://github.com/ggml-org/llama.cpp/blob/ac8e1694d837b11ed0aab944a6a2eee34b9c4d80/tools/server/server-context.cpp#L4083
+                        or (
+                            "exceeds the available context size" in error_message
+                            and "tokens" in error_message
+                        )
+                        # llama.cpp: https://github.com/ggml-org/llama.cpp/blob/ac8e1694d837b11ed0aab944a6a2eee34b9c4d80/tools/server/server-context.cpp#L4074
+                        or (
+                            "is larger than the max context size" in error_message
+                            and "tokens" in error_message
+                        )
                     ):
                         total_tokens = self.estimate_batch_tokens(texts)
                         token_limit = (
@@ -1205,7 +1371,7 @@ class OpenAIEmbeddingProvider:
                     error_details: dict[str, Any] = {
                         "error_type": type(rate_error).__name__,
                         "error_message": str(rate_error),
-                        "base_url": self._base_url,
+                        "base_url": url_for_log(self._base_url or ""),
                         "model": self._model,
                         "timeout": self._timeout,
                         "attempt": attempt + 1,
@@ -1332,6 +1498,15 @@ class OpenAIEmbeddingProvider:
 
     def update_config(self, **kwargs: Any) -> None:
         """Update provider configuration."""
+        identity_keys = {
+            "api_key",
+            "base_url",
+            "model",
+            "output_dims",
+            "client_side_truncation",
+        }
+        if identity_keys & kwargs.keys():
+            self._embedding_space_generation += 1
         next_model = kwargs.get("model", self._model)
         next_base_url = kwargs.get("base_url", self._base_url)
         next_output_dims = self._output_dims
@@ -1582,6 +1757,55 @@ class OpenAIEmbeddingProvider:
         except ValueError:
             return False
 
+    async def _rerank_batch_with_retry(
+        self,
+        query: str,
+        documents: list[str],
+        top_k: int | None,
+        *,
+        label: str,
+    ) -> list[RerankResult]:
+        """Call _rerank_single_batch with the retry/backoff policy shared by every
+        rerank caller (VoyageAI pattern). Re-raises once attempts are exhausted;
+        callers that want to degrade gracefully instead (the multi-batch path)
+        catch the re-raised error themselves.
+        """
+        for attempt in range(self._retry_attempts):
+            try:
+                return await self._rerank_single_batch(query, documents, top_k)
+            except EmbeddingProviderError:
+                raise
+            except Exception as e:
+                exc = type(e).__name__  # httpx messages embed the request URL.
+                error_str = str(e).lower()
+                is_retryable = any(
+                    [
+                        "timeout" in error_str,
+                        "connection" in error_str,
+                        "503" in error_str,  # Service unavailable
+                        "429" in error_str,  # Rate limit
+                    ]
+                )
+
+                if is_retryable and attempt < self._retry_attempts - 1:
+                    # Exponential backoff
+                    delay = self._retry_delay * (2**attempt)
+                    logger.warning(
+                        f"{label} failed (attempt {attempt + 1}), "
+                        f"retrying in {delay}s: {exc}"
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                else:
+                    # Last attempt or non-retryable error
+                    logger.error(f"{label} failed after {attempt + 1} attempts: {exc}")
+                    if isinstance(e, httpx.HTTPError):
+                        # httpx text embeds the configured URL; callers log it.
+                        raise RerankEndpointError(
+                            e, resolve_rerank_url(self._rerank_url, self._base_url)
+                        ) from None
+                    raise
+
     async def rerank(
         self, query: str, documents: list[str], top_k: int | None = None
     ) -> list[RerankResult]:
@@ -1611,7 +1835,9 @@ class OpenAIEmbeddingProvider:
         # Single batch case - use original logic for efficiency
         if len(documents) <= batch_size_limit:
             logger.debug(f"Reranking {len(documents)} documents in single batch")
-            results = await self._rerank_single_batch(query, documents, top_k)
+            results = await self._rerank_batch_with_retry(
+                query, documents, top_k, label="Rerank"
+            )
 
             # Apply client-side top_k for formats without server-side support (TEI)
             # Cohere includes top_n in request, but we apply this uniformly for consistency
@@ -1645,46 +1871,22 @@ class OpenAIEmbeddingProvider:
             )
 
             # Retry logic for this batch (following VoyageAI pattern)
-            batch_results = None
-            for attempt in range(self._retry_attempts):
-                try:
-                    # Rerank this batch without top_k limit (we'll apply globally)
-                    batch_results = await self._rerank_single_batch(
-                        query, batch_documents, top_k=None
-                    )
-                    break  # Success - exit retry loop
-                except EmbeddingProviderError:
-                    raise
-                except Exception as e:
-                    # Classify error as retryable or not
-                    error_str = str(e).lower()
-                    is_retryable = any(
-                        [
-                            "timeout" in error_str,
-                            "connection" in error_str,
-                            "503" in error_str,  # Service unavailable
-                            "429" in error_str,  # Rate limit
-                        ]
-                    )
-
-                    if is_retryable and attempt < self._retry_attempts - 1:
-                        # Exponential backoff
-                        delay = self._retry_delay * (2**attempt)
-                        logger.warning(
-                            f"Batch {batch_idx + 1} failed (attempt {attempt + 1}), "
-                            f"retrying in {delay}s: {e}"
-                        )
-                        await asyncio.sleep(delay)
-                        continue
-                    else:
-                        # Last attempt or non-retryable error
-                        logger.error(
-                            f"Batch {batch_idx + 1} failed after {attempt + 1} attempts: {e}"
-                        )
-                        # Continue to next batch instead of failing entire operation
-                        batch_results = []
-                        failed_batches += 1
-                        break
+            try:
+                # Rerank this batch without top_k limit (we'll apply globally)
+                batch_results = await self._rerank_batch_with_retry(
+                    query, batch_documents, None, label=f"Batch {batch_idx + 1}"
+                )
+            except RerankEndpointError:
+                # Subclasses EmbeddingProviderError: classify before fatal branch.
+                batch_results = []
+                failed_batches += 1
+            except EmbeddingProviderError:
+                raise
+            except Exception:
+                # Already logged inside _rerank_batch_with_retry. Continue to
+                # next batch instead of failing the entire operation.
+                batch_results = []
+                failed_batches += 1
 
             # Process results if batch succeeded
             if batch_results:
@@ -1751,23 +1953,8 @@ class OpenAIEmbeddingProvider:
         """
         await self._ensure_client()
 
-        # Validate base_url exists for relative URLs (redundant check for safety)
-        if (
-            not self._rerank_url.startswith(("http://", "https://"))
-            and not self._base_url
-        ):
-            raise ValueError(RERANK_BASE_URL_REQUIRED)
-
-        # Build full rerank endpoint URL
-        if self._rerank_url.startswith(("http://", "https://")):
-            # Full URL - use as-is for separate reranking service
-            rerank_endpoint = self._rerank_url
-        else:
-            # Relative path - combine with base_url
-            assert self._base_url is not None
-            base_url = self._base_url.rstrip("/")
-            rerank_url = self._rerank_url.lstrip("/")
-            rerank_endpoint = f"{base_url}/{rerank_url}"
+        rerank_endpoint = resolve_rerank_url(self._rerank_url, self._base_url)
+        rerank_log_url = url_for_log(rerank_endpoint)
 
         # Resolve format and build payload
         format_to_use = self._resolve_rerank_format()
@@ -1781,22 +1968,35 @@ class OpenAIEmbeddingProvider:
             if not self._effective_rerank_ssl_verify(rerank_endpoint):
                 client_kwargs["verify"] = False
                 logger.debug(
-                    f"SSL verification disabled for rerank endpoint: {rerank_endpoint}"
+                    f"SSL verification disabled for rerank endpoint: {rerank_log_url}"
                 )
 
-            async with httpx.AsyncClient(**client_kwargs) as client:
-                headers = {"Content-Type": "application/json"}
+            try:
+                async with httpx.AsyncClient(**client_kwargs) as client:
+                    headers = {"Content-Type": "application/json"}
 
-                # Add Authorization header if API key is set (required for TEI with --api-key)
-                if self._api_key:
-                    headers["Authorization"] = f"Bearer {self._api_key}"
-                    logger.debug("Added Authorization header for rerank request")
+                    # Add Authorization header if API key is set (required for TEI with --api-key)
+                    if self._api_key:
+                        headers["Authorization"] = f"Bearer {self._api_key}"
+                        logger.debug("Added Authorization header for rerank request")
 
-                response = await client.post(
-                    rerank_endpoint, json=payload, headers=headers
+                    response = await client.post(
+                        rerank_endpoint, json=payload, headers=headers
+                    )
+                    response.raise_for_status()
+                    response_data = response.json()
+            except Exception as rerank_call_error:
+                ch_analytics.record_provider_call(
+                    "reranker",
+                    self.name,
+                    self._rerank_model or "unknown",
+                    False,
+                    error_type=type(rerank_call_error).__name__,
                 )
-                response.raise_for_status()
-                response_data = response.json()
+                raise
+            ch_analytics.record_provider_call(
+                "reranker", self.name, self._rerank_model or "unknown", True
+            )
 
             # Normalize response format: TEI servers may return bare array or wrapped dict
             # Real TEI servers: [{"index": 0, "score": 0.95}, ...]
@@ -1832,7 +2032,7 @@ class OpenAIEmbeddingProvider:
             # Connection failed - service not available
             self._usage_stats["errors"] += 1
             logger.error(
-                f"Failed to connect to rerank service at {rerank_endpoint}: {e}"
+                f"Failed to connect to rerank service at {rerank_log_url}: {e}"
             )
             raise
         except httpx.TimeoutException as e:

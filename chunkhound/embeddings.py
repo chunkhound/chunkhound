@@ -1,5 +1,6 @@
 """Embedding providers for ChunkHound - pluggable vector embedding generation."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -8,6 +9,7 @@ from loguru import logger
 from chunkhound.core.constants import OPENAI_DEFAULT_MODEL
 from chunkhound.interfaces.embedding_provider import (
     EmbeddingProvider,
+    EmbeddingSpaceIdentityProvider,
 )
 
 if TYPE_CHECKING:
@@ -27,6 +29,7 @@ class LocalEmbeddingResult:
     model: str
     provider: str
     dims: int
+    embedding_space_identity: str
     total_tokens: int | None = None
 
 
@@ -108,15 +111,73 @@ class EmbeddingManager:
             Embedding result with vectors and metadata
         """
         provider = self.get_provider(provider_name)
+        return await _embed_checked(provider, texts, provider.embed)
 
-        embeddings = await provider.embed(texts)
+    async def embed_query_texts(
+        self,
+        texts: list[str],
+        provider_name: str | None = None,
+    ) -> LocalEmbeddingResult:
+        """Like ``embed_texts``, for search queries compared against indexed chunks.
 
-        return LocalEmbeddingResult(
-            embeddings=embeddings,
-            model=provider.model,
-            provider=provider.name,
-            dims=provider.dims,
+        Uses the provider's ``embed_query``.
+        """
+        if any(not text.strip() for text in texts):
+            raise ValueError("Search query must not be blank")
+        provider = self.get_provider(provider_name)
+        return await _embed_checked(provider, texts, provider.embed_query)
+
+
+async def _embed_checked(
+    provider: EmbeddingProvider,
+    texts: list[str],
+    embed: Callable[[list[str]], Awaitable[list[list[float]]]],
+) -> LocalEmbeddingResult:
+    if not isinstance(provider, EmbeddingSpaceIdentityProvider):
+        raise ValueError(
+            f"Embedding provider {provider.name!r} must expose a non-empty "
+            "embedding_space_identity"
         )
+    identity_before = provider.embedding_space_identity
+    if not identity_before:
+        raise ValueError(
+            f"Embedding provider {provider.name!r} must expose a non-empty "
+            "embedding_space_identity"
+        )
+    metadata_before = (provider.name, provider.model, identity_before)
+
+    embeddings = await embed(texts)
+
+    metadata_after = (
+        provider.name,
+        provider.model,
+        provider.embedding_space_identity,
+    )
+    if metadata_after != metadata_before:
+        raise RuntimeError(
+            f"Embedding provider {provider.name!r} changed embedding space "
+            "during a request"
+        )
+    name, model, identity = metadata_before
+    if len(embeddings) != len(texts):
+        blanks = [i for i, t in enumerate(texts) if not t.strip()]
+        blank_note = f"; blank text indexes: {blanks[:20]}" if blanks else ""
+        raise RuntimeError(
+            f"Embedding provider {name!r} (model {model!r}) returned "
+            f"{len(embeddings)} vectors for {len(texts)} texts{blank_note}"
+        )
+    dims = len(embeddings[0]) if embeddings else provider.dims
+    if any(len(vector) != dims for vector in embeddings):
+        raise RuntimeError(
+            f"Embedding provider {name!r} returned inconsistent vector dimensions"
+        )
+    return LocalEmbeddingResult(
+        embeddings=embeddings,
+        model=model,
+        provider=name,
+        dims=dims,
+        embedding_space_identity=identity,
+    )
 
 
 def create_openai_provider(
@@ -137,6 +198,7 @@ def create_openai_provider(
     batch_size: int = 100,
     timeout: int = 30,
     retry_attempts: int = 3,
+    max_concurrent_batches: int | None = None,
 ) -> "OpenAIEmbeddingProvider":
     """Create an OpenAI embedding provider with default settings.
 
@@ -165,6 +227,8 @@ def create_openai_provider(
         batch_size: Max texts per embedding request (default: 100)
         timeout: Request timeout in seconds (default: 30)
         retry_attempts: Number of retry attempts on failure (default: 3)
+        max_concurrent_batches: Expected concurrent request width this
+            instance will serve; sizes the HTTP connection pool accordingly
 
     Returns:
         Configured OpenAI embedding provider
@@ -190,4 +254,5 @@ def create_openai_provider(
         batch_size=batch_size,
         timeout=timeout,
         retry_attempts=retry_attempts,
+        max_concurrent_batches=max_concurrent_batches,
     )

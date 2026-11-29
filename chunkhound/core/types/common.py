@@ -373,6 +373,7 @@ class Language(Enum):
             Language.GO,
             Language.HASKELL,
             Language.RUST,
+            Language.ZIG,
             Language.BASH,
             Language.MAKEFILE,
             Language.C,
@@ -482,6 +483,19 @@ class Language(Enum):
             if not key.startswith(".")
         }
         return patterns
+
+    @classmethod
+    def is_known_path(cls, path: Path) -> bool:
+        """Check whether a path's extension or filename is a supported language.
+
+        Case-insensitive on both the extension and the filename. Extensions
+        are lowercased here rather than relying on the registry to always
+        provide a lowercase sibling for mixed-case keys (e.g. ``.TcPOU``).
+        """
+        known_extensions = {ext.lower() for ext in cls.get_all_extensions()}
+        if path.suffix.lower() in known_extensions:
+            return True
+        return path.name.lower() in cls.get_all_filename_patterns()
 
     @classmethod
     def get_file_patterns(cls) -> list[str]:

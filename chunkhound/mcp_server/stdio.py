@@ -143,33 +143,18 @@ class StdioMCPServer(MCPServerBase):
         """Run the stdio server with proper lifecycle management."""
         try:
             if _MCP_AVAILABLE:
-                # Set initialization options with capabilities
-                from mcp.server.lowlevel import NotificationOptions
-                from mcp.server.models import InitializationOptions
-
-                init_options = InitializationOptions(
-                    server_name="ChunkHound Code Search",
-                    server_version=__version__,
-                    capabilities=self.server.get_capabilities(
-                        notification_options=NotificationOptions(),
-                        experimental_capabilities={},
-                    ),
-                )
-
-                # Run with lifespan management
                 async with self.server_lifespan():
-                    # Run the stdio server
-                    import mcp.server.stdio
+                    import contextlib
 
-                    async with mcp.server.stdio.stdio_server() as (
-                        read_stream,
-                        write_stream,
-                    ):
-                        self.debug_log("Stdio server started, awaiting requests")
-                        await self.server.run(
-                            read_stream,
-                            write_stream,
-                            init_options,
+                    from chunkhound.utils import stdio_lines
+
+                    frames = stdio_lines.iter_json_frames()
+                    read_frame = stdio_lines.make_stdin_frame_reader(frames)
+
+                    self.debug_log("Stdio server started, awaiting requests")
+                    async with contextlib.aclosing(frames):
+                        await self.serve_connection(
+                            read_frame, stdio_lines.write_json_frame
                         )
             else:
                 # Minimal fallback stdio: read initialize request,
@@ -301,11 +286,14 @@ def _respond_with_startup_error(error: Exception, config: Any = None) -> None:
         pass
 
 
-async def main(args: Any = None) -> None:
+async def main(args: Any = None, config: Config | None = None) -> None:
     """Main entry point for the MCP stdio server.
 
     Args:
         args: Pre-parsed arguments. If None, will parse from sys.argv.
+        config: Pre-validated configuration. If provided (e.g. by
+            ``mcp_command``, which already validated it once), validation is
+            not repeated; otherwise a fresh one is built and validated here.
     """
     # Silence loguru before any import that could emit a log record.
     _silence_loguru()
@@ -329,13 +317,16 @@ async def main(args: Any = None) -> None:
     # Mark process as MCP mode so downstream code avoids interactive prompts
     os.environ["CHUNKHOUND_MCP_MODE"] = "1"
 
-    # Create and validate configuration
-    config, validation_errors = create_validated_config(args, "mcp")
+    if config is None:
+        # Create and validate configuration
+        config, validation_errors = await create_validated_config(args, "mcp")
 
-    if validation_errors:
-        msg = "; ".join(str(e) for e in validation_errors)
-        _respond_with_startup_error(Exception(f"Configuration errors: {msg}"), config)
-        sys.exit(1)
+        if validation_errors:
+            msg = "; ".join(str(e) for e in validation_errors)
+            _respond_with_startup_error(
+                Exception(f"Configuration errors: {msg}"), config
+            )
+            sys.exit(1)
 
     # Create and run the stdio server
     try:

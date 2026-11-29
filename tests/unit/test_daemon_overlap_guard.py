@@ -5,20 +5,22 @@ import multiprocessing
 import os
 import socket
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 import chunkhound.daemon.discovery as discovery_module
+import chunkhound.utils.atomic_write as atomic_write_module
 from chunkhound.daemon.discovery import (
     DaemonDiscovery,
     DaemonStartupHandle,
     _normalized_project_dir,
     _roots_overlap,
-    _write_json_atomically,
 )
+from chunkhound.utils.atomic_write import write_json_atomically
 
 _RUNTIME_DIR_ENV = "CHUNKHOUND_DAEMON_RUNTIME_DIR"
 _REGISTRY_DIR_ENV = "CHUNKHOUND_DAEMON_REGISTRY_DIR"
@@ -58,7 +60,7 @@ def _atomic_write_race_worker(
     start_event.wait()
     for index in range(200):
         try:
-            _write_json_atomically(path, {"worker": os.getpid(), "index": index})
+            write_json_atomically(path, {"worker": os.getpid(), "index": index})
         except Exception as exc:
             result_queue.put((type(exc).__name__, str(exc)))
             return
@@ -1089,10 +1091,10 @@ def test_write_json_atomically_retries_transient_windows_replace_error(
             raise PermissionError("transient windows replace contention")
         return original_replace(self, target)
 
-    monkeypatch.setattr(discovery_module.sys, "platform", "win32")
+    monkeypatch.setattr(atomic_write_module.sys, "platform", "win32")
     monkeypatch.setattr(Path, "replace", flaky_replace)
 
-    _write_json_atomically(target_path, {"value": 1})
+    write_json_atomically(target_path, {"value": 1})
 
     assert attempts["count"] == 1
     assert json.loads(target_path.read_text()) == {"value": 1}
@@ -1232,3 +1234,109 @@ def test_format_startup_failure_parses_prefixed_breadcrumbs_and_keeps_legacy_sup
     assert "Last known startup phase: watchman_watch_project" in message
     assert "Elapsed startup duration so far: 12.000s" in message
     assert "Last startup error: watchman session bootstrap exploded" in message
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Python 3.10 lacks safe-path mode"
+)
+def test_module_subprocess_excludes_project_from_import_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import argparse
+    from importlib.metadata import version
+
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    # The fix covers the working directory only. -P leaves PYTHONPATH alone, so
+    # a relative entry such as "." would still put the project on the path, and
+    # that is the user's own setting. PYTHONSAFEPATH gives -P's effect without
+    # the flag, which would let the command main builds pass this test.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    args = argparse.Namespace(command="_daemon", verbose=False, debug=False)
+    with patch.object(subprocess, "Popen") as popen:
+        DaemonDiscovery(project_dir)._start_daemon_subprocess(
+            args, socket_path="tcp:127.0.0.1:54999"
+        )
+
+    cmd = popen.call_args.args[0]
+    cwd = Path(popen.call_args.kwargs["cwd"])
+    env = popen.call_args.kwargs["env"]
+    assert cwd.resolve() == project_dir.resolve()
+    module_index = cmd.index("chunkhound.api.cli.main")
+    assert cmd[module_index - 1] == "-m"
+    interpreter = cmd[: module_index - 1]
+    path_probe = "import json, sys; print(json.dumps(sys.path))"
+    paths = subprocess.run(
+        [*interpreter, "-c", path_probe],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    )
+
+    def normalize(path: Path) -> str:
+        return os.path.normcase(os.path.realpath(path))
+
+    # With -c, an empty sys.path entry denotes the child's working directory.
+    child_paths = [normalize(cwd / entry) for entry in json.loads(paths.stdout)]
+    project_path = normalize(cwd)
+    assert project_path not in child_paths, (
+        f"Project cwd on child import path: {project_path}"
+    )
+
+    cli = subprocess.run(
+        [*cmd[: module_index + 1], "--version"],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    )
+    assert cli.stdout.strip() == f"chunkhound {version('chunkhound')}"
+
+
+def test_start_daemon_subprocess_scrubs_mcp_mode_from_child_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The MCP proxy sets CHUNKHOUND_MCP_MODE=1 in its own process to keep
+    startup logs off stdio. The daemon writes to a log file, not to a client,
+    and its log_if_not_mcp diagnostics (duckdb / realtime / compaction) must
+    not be silenced by an inherited flag. Locks the scrub at spawn time.
+    """
+    import argparse
+
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    project_dir = tmp_path / "proj"
+    project_dir.mkdir()
+    discovery = DaemonDiscovery(project_dir)
+
+    monkeypatch.setenv("CHUNKHOUND_MCP_MODE", "1")
+
+    captured: dict[str, object] = {}
+
+    class _FakeProcess:
+        pid = 12345
+
+        def poll(self) -> int | None:
+            return None
+
+    def fake_popen(cmd: object, **kwargs: object) -> _FakeProcess:
+        captured["env"] = kwargs.get("env")
+        return _FakeProcess()
+
+    monkeypatch.setattr(discovery_module.subprocess, "Popen", fake_popen)
+
+    args = argparse.Namespace(command="_daemon", verbose=False, debug=False)
+    discovery._start_daemon_subprocess(args, socket_path="tcp:127.0.0.1:54999")
+
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env.get("CHUNKHOUND_DAEMON_MODE") == "true"
+    assert "CHUNKHOUND_MCP_MODE" not in env, (
+        f"CHUNKHOUND_MCP_MODE leaked into daemon subprocess env: {env}"
+    )

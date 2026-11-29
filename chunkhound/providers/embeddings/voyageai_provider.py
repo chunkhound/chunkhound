@@ -1,33 +1,49 @@
-"""VoyageAI embedding provider implementation for ChunkHound - concrete embedding provider using VoyageAI API."""
+"""VoyageAI embedding provider for ChunkHound.
+
+Concrete provider using the VoyageAI API.
+"""
 
 import asyncio
 import os
 from collections.abc import AsyncIterator, Sequence
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 import httpx
 from loguru import logger
 
+from chunkhound.core import analytics as ch_analytics
 from chunkhound.core.config.embedding_config import validate_rerank_configuration
 from chunkhound.core.constants import VOYAGE_DEFAULT_MODEL, VOYAGE_DEFAULT_RERANK_MODEL
 from chunkhound.core.exceptions.embedding import (
     EmbeddingConfigurationError,
     EmbeddingProviderError,
+    RerankEndpointError,
 )
 from chunkhound.core.utils import EMBEDDING_CHARS_PER_TOKEN
+from chunkhound.core.utils.rerank_url import (
+    drop_invalid_rerank_url_message,
+    drop_relative_rerank_url_message,
+    normalize_rerank_url,
+    resolve_rerank_url,
+)
+from chunkhound.core.utils.url_redaction import url_for_log
 from chunkhound.core.utils.voyageai_utils import (
     OFFICIAL_VOYAGEAI_BASE_V1,
     is_official_voyageai_endpoint,
 )
 from chunkhound.interfaces.embedding_provider import EmbeddingConfig, RerankResult
+from chunkhound.utils.hashing import compute_embedding_space_identity
 
 from .shared_utils import (
     apply_client_side_truncation,
     build_dimension_request_param,
     build_runtime_supported_dimensions,
     chunk_text_by_words,
+    embed_preserving_positions,
+    ensure_vector_count,
     get_dimensions_for_model,
     get_usage_stats_dict,
+    require_non_blank_queries,
     validate_embedding_dims,
     validate_positive_output_dims,
     validate_runtime_output_dims_config,
@@ -67,10 +83,21 @@ class VoyageModelConfig(TypedDict):
 # probes Cohere-style only when a rerank_model is configured.
 _RERANK_LIMIT_PARAM = {"voyage": "top_k", "cohere": "top_n"}
 
+# Voyage's embed `input_type`. Indexed chunks are embedded as "document" and
+# search queries as "query"; the two are embedded asymmetrically.
+VoyageInputType = Literal["query", "document"]
+
 
 # Official VoyageAI model configuration based on API documentation
 VOYAGE_MODEL_CONFIG: dict[str, VoyageModelConfig] = {
     # Models with 120,000 token limit per batch
+    "voyage-4-large": {
+        "max_tokens_per_batch": 120000,
+        "max_texts_per_batch": 1000,
+        "context_length": 32000,
+        "dimensions": [256, 512, 1024, 2048],
+        "default_dimension": 1024,
+    },
     "voyage-3-large": {
         "max_tokens_per_batch": 120000,
         "max_texts_per_batch": 1000,
@@ -114,6 +141,20 @@ VOYAGE_MODEL_CONFIG: dict[str, VoyageModelConfig] = {
         "default_dimension": 1024,
     },
     # Models with 320,000 token limit per batch
+    "voyage-code-4": {
+        "max_tokens_per_batch": 320000,
+        "max_texts_per_batch": 1000,
+        "context_length": 32000,
+        "dimensions": [256, 512, 1024, 2048],
+        "default_dimension": 1024,
+    },
+    "voyage-4": {
+        "max_tokens_per_batch": 320000,
+        "max_texts_per_batch": 1000,
+        "context_length": 32000,
+        "dimensions": [256, 512, 1024, 2048],
+        "default_dimension": 1024,
+    },
     "voyage-3.5": {
         "max_tokens_per_batch": 320000,
         "max_texts_per_batch": 1000,
@@ -128,7 +169,14 @@ VOYAGE_MODEL_CONFIG: dict[str, VoyageModelConfig] = {
         "dimensions": [1024],
         "default_dimension": 1024,
     },
-    # Model with 1,000,000 token limit per batch
+    # Models with 1,000,000 token limit per batch
+    "voyage-4-lite": {
+        "max_tokens_per_batch": 1000000,
+        "max_texts_per_batch": 1000,
+        "context_length": 32000,
+        "dimensions": [256, 512, 1024, 2048],
+        "default_dimension": 1024,
+    },
     "voyage-3.5-lite": {
         "max_tokens_per_batch": 1000000,
         "max_texts_per_batch": 1000,
@@ -207,7 +255,7 @@ def _classify_voyageai_error(e: Exception) -> str | None:
 
 
 class VoyageAIEmbeddingProvider:
-    """VoyageAI embedding provider using voyage-3.5 by default."""
+    """VoyageAI embedding provider; defaults to VOYAGE_DEFAULT_MODEL."""
 
     # Recommended concurrent batches for VoyageAI API
     # Aggressive value (40) leverages VoyageAI's high rate limits:
@@ -248,7 +296,8 @@ class VoyageAIEmbeddingProvider:
             retry_attempts: Number of retry attempts for failed requests
             retry_delay: Delay between retry attempts
             max_tokens: Maximum tokens per request (if applicable)
-            rerank_batch_size: Max documents per rerank batch (overrides default of 1000)
+            rerank_batch_size: Max documents per rerank batch
+                (overrides default of 1000).
             output_dims: Optional server-side output dimension override. Known
                 official Voyage models keep their whitelist. Unknown/custom
                 Voyage-compatible endpoints are trusted instead and prove
@@ -258,8 +307,9 @@ class VoyageAIEmbeddingProvider:
                 provider construction may defer the missing-output_dims failure
                 until the first embed() call, but it will fail explicitly.
             base_url: Custom API base URL (overrides https://api.voyageai.com/v1)
-            rerank_url: Separate reranker endpoint URL (absolute http/https).
-                When set, reranking uses HTTP instead of the VoyageAI SDK.
+            rerank_url: Reranker endpoint URL. An absolute http/https URL is
+                used as-is; a relative path resolves against base_url. When
+                set, reranking uses HTTP instead of the VoyageAI SDK.
             rerank_format: Reranking API format when using rerank_url.
                 'cohere' for Cohere-compatible APIs (requires rerank_model),
                 'tei' for HuggingFace TEI (model set at deployment),
@@ -298,11 +348,33 @@ class VoyageAIEmbeddingProvider:
         self._max_tokens = max_tokens or model_config["context_length"]
         self._api_key = api_key
         self._base_url = base_url
-        self._rerank_url = rerank_url
+        # Same contract as the factory: an unusable endpoint must not break
+        # construction and must not silently become an HTTP rerank target, so
+        # dropping it leaves the VoyageAI SDK reranker in charge. An empty
+        # endpoint is unset, not an HTTP target, so it collapses to None.
+        if rerank_url:
+            try:
+                rerank_url = normalize_rerank_url(rerank_url)
+            except ValueError as exc:
+                logger.warning(
+                    drop_invalid_rerank_url_message("VoyageAI", rerank_url, exc)
+                )
+                rerank_url = None
+            else:
+                if base_url:
+                    rerank_url = resolve_rerank_url(rerank_url, base_url, join=True)
+                elif not rerank_url.startswith(("http://", "https://")):
+                    # A relative path needs base_url to resolve against.
+                    logger.warning(
+                        drop_relative_rerank_url_message("VoyageAI", rerank_url)
+                    )
+                    rerank_url = None
+        self._rerank_url = rerank_url or None
         self._rerank_format = rerank_format
         self._model_config = model_config
         self._rerank_batch_size = rerank_batch_size
         self._discovered_native_dims: int | None = None
+        self._embedding_space_generation = 0
 
         self._output_dims = validate_positive_output_dims(output_dims, model=model)
         self._client_side_truncation = client_side_truncation
@@ -352,9 +424,7 @@ class VoyageAIEmbeddingProvider:
         # endpoints; the official VoyageAI API keeps the higher recommended
         # concurrency even when callers pass its base_url explicitly.
         if max_concurrent_batches is None:
-            max_concurrent_batches = (
-                1 if is_custom else self.RECOMMENDED_CONCURRENCY
-            )
+            max_concurrent_batches = 1 if is_custom else self.RECOMMENDED_CONCURRENCY
         self._embed_semaphore = asyncio.Semaphore(max_concurrent_batches)
 
     @property
@@ -371,6 +441,17 @@ class VoyageAIEmbeddingProvider:
     def base_url(self) -> str:
         """Base URL for API requests."""
         return self._base_url or OFFICIAL_VOYAGEAI_BASE_V1
+
+    @property
+    def embedding_space_identity(self) -> str:
+        """Opaque identity for the configured VoyageAI-compatible model space."""
+        return compute_embedding_space_identity(
+            "voyageai-v2",
+            str(self._embedding_space_generation),
+            self.base_url,
+            self._api_key or "",
+            str(self._client_side_truncation),
+        )
 
     @staticmethod
     def _resolve_http_verify_setting(
@@ -483,32 +564,60 @@ class VoyageAIEmbeddingProvider:
         )
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
-        """Generate embeddings for a list of texts with automatic retry on network errors.
+        """Generate embeddings for a list of texts.
 
-        Internally sub-batches to self._batch_size so that custom endpoints
-        (e.g. Azure ML) are never overwhelmed by a single oversized request.
+        Retries automatically on network errors. Internally sub-batches to
+        self._batch_size so that custom endpoints (e.g. Azure ML) are never
+        overwhelmed by a single oversized request. Texts are embedded as
+        documents (what gets indexed).
         """
+        return await self._embed_as(texts, "document")
+
+    async def embed_query(self, texts: list[str]) -> list[list[float]]:
+        """Embed search queries with input_type="query".
+
+        Voyage models embed queries and documents asymmetrically; a query
+        embedded as a document ranks as a document-vs-document match against
+        the indexed chunks. Callers reach this through
+        ``EmbeddingProvider.embed_query``.
+        """
+        require_non_blank_queries(texts)
+        return await self._embed_as(texts, "query")
+
+    async def _embed_as(
+        self, texts: list[str], input_type: VoyageInputType
+    ) -> list[list[float]]:
         if not texts:
             return []
 
-        validated_texts = validate_text_input(texts)
-        if not validated_texts:
-            return []
+        return await embed_preserving_positions(
+            texts,
+            lambda non_blank: self._embed_non_blank(non_blank, input_type),
+            fallback_dims=self.dims,
+        )
 
-        # Sub-batch when input exceeds batch_size (protects custom/low-throughput endpoints)
-        if len(validated_texts) > self._batch_size:
+    async def _embed_non_blank(
+        self, texts: list[str], input_type: VoyageInputType
+    ) -> list[list[float]]:
+        # Sub-batch when input exceeds batch_size
+        # (protects custom/low-throughput endpoints).
+        if len(texts) > self._batch_size:
             all_embeddings: list[list[float]] = []
-            for i in range(0, len(validated_texts), self._batch_size):
-                sub_batch = validated_texts[i : i + self._batch_size]
-                all_embeddings.extend(await self._embed_single_batch(sub_batch))
+            for i in range(0, len(texts), self._batch_size):
+                sub_batch = texts[i : i + self._batch_size]
+                all_embeddings.extend(
+                    await self._embed_single_batch(sub_batch, input_type)
+                )
             return all_embeddings
 
-        return await self._embed_single_batch(validated_texts)
+        return await self._embed_single_batch(texts, input_type)
 
-    async def _embed_single_batch(self, texts: list[str]) -> list[list[float]]:
+    async def _embed_single_batch(
+        self, texts: list[str], input_type: VoyageInputType
+    ) -> list[list[float]]:
         """Send one batch to the API with retry logic."""
         async with self._embed_semaphore:
-            return await self._embed_single_batch_locked(texts)
+            return await self._embed_single_batch_locked(texts, input_type)
 
     def _validate_output_dims_config_for(
         self,
@@ -537,7 +646,10 @@ class VoyageAIEmbeddingProvider:
             )
 
     def _validate_output_dims_config(self) -> None:
-        """Validate output_dims and client_side_truncation, enforcing VoyageAI whitelist."""
+        """Validate output_dims and client_side_truncation.
+
+        Enforces the VoyageAI whitelist.
+        """
         self._validate_output_dims_config_for(
             model=self._model,
             model_config=self._model_config,
@@ -581,7 +693,9 @@ class VoyageAIEmbeddingProvider:
                 f"for model {self._model}"
             )
 
-    async def _embed_single_batch_locked(self, texts: list[str]) -> list[list[float]]:
+    async def _embed_single_batch_locked(
+        self, texts: list[str], input_type: VoyageInputType
+    ) -> list[list[float]]:
         """Inner embed implementation, called while holding the semaphore."""
         # Retry loop for transient network errors
         for attempt in range(self._retry_attempts):
@@ -589,7 +703,7 @@ class VoyageAIEmbeddingProvider:
                 embed_kwargs: dict[str, Any] = {
                     "texts": texts,
                     "model": self._model,
-                    "input_type": "document",
+                    "input_type": input_type,
                     "truncation": True,
                 }
                 output_dims = validate_runtime_output_dims_config(
@@ -605,7 +719,24 @@ class VoyageAIEmbeddingProvider:
                 # Pass through; the API rejects unsupported dimensions on its own.
                 if dim_param is not None:
                     embed_kwargs["output_dimension"] = dim_param
-                result = await asyncio.to_thread(self._client.embed, **embed_kwargs)
+                try:
+                    result = await asyncio.to_thread(self._client.embed, **embed_kwargs)
+                except Exception as embed_call_error:
+                    ch_analytics.record_provider_call(
+                        "embedding",
+                        self.name,
+                        self._model,
+                        False,
+                        error_type=type(embed_call_error).__name__,
+                    )
+                    raise
+                ch_analytics.record_provider_call(
+                    "embedding",
+                    self.name,
+                    self._model,
+                    True,
+                    input_tokens=result.total_tokens,
+                )
 
                 self._requests_made += 1
                 self._tokens_used += result.total_tokens
@@ -623,9 +754,7 @@ class VoyageAIEmbeddingProvider:
                 # Validate raw API response dims before any client-side truncation
                 expected_raw = self._expected_raw_dims()
                 if raw_dims is not None and expected_raw is not None:
-                    validate_embedding_dims(
-                        raw_dims, expected_raw, model=self._model
-                    )
+                    validate_embedding_dims(raw_dims, expected_raw, model=self._model)
 
                 # Apply client-side truncation when server doesn't support dim param
                 if self._client_side_truncation:
@@ -662,11 +791,14 @@ class VoyageAIEmbeddingProvider:
                 else:
                     if category is not None:
                         logger.error(
-                            f"VoyageAI embedding failed after {self._retry_attempts} attempts: {e}"
+                            "VoyageAI embedding failed after {} attempts: {}",
+                            self._retry_attempts,
+                            e,
                         )
                     else:
                         logger.error(
-                            f"VoyageAI embedding failed with non-retryable error: {e}"
+                            "VoyageAI embedding failed with non-retryable error: {}",
+                            e,
                         )
                     raise RuntimeError(f"Embedding generation failed: {e}") from e
 
@@ -687,6 +819,16 @@ class VoyageAIEmbeddingProvider:
         if not texts:
             return []
 
+        return await embed_preserving_positions(
+            texts,
+            lambda non_blank: self._embed_non_blank_batches(non_blank, batch_size),
+            fallback_dims=self.dims,
+        )
+
+    async def _embed_non_blank_batches(
+        self, texts: list[str], batch_size: int | None
+    ) -> list[list[float]]:
+        """Batch non-blank texts before padding the complete logical batch."""
         effective_batch_size = batch_size or self._batch_size
         max_tokens_per_batch = self._model_config["max_tokens_per_batch"]
 
@@ -711,6 +853,7 @@ class VoyageAIEmbeddingProvider:
         if current_batch:
             all_embeddings.extend(await self.embed(current_batch))
 
+        ensure_vector_count(all_embeddings, texts)
         return all_embeddings
 
     async def embed_streaming(self, texts: list[str]) -> AsyncIterator[list[float]]:
@@ -805,6 +948,9 @@ class VoyageAIEmbeddingProvider:
 
     def update_config(self, **kwargs: Any) -> None:
         """Update provider configuration."""
+        identity_keys = {"model", "output_dims", "client_side_truncation"}
+        if identity_keys & kwargs.keys():
+            self._embedding_space_generation += 1
         next_model = kwargs.get("model", self._model)
         next_is_known_model = next_model in VOYAGE_MODEL_CONFIG
         next_model_config = VOYAGE_MODEL_CONFIG.get(
@@ -945,15 +1091,30 @@ class VoyageAIEmbeddingProvider:
         for attempt in range(self._retry_attempts):
             try:
                 logger.debug(
-                    f"VoyageAI reranking {len(documents)} documents with model {rerank_model}"
+                    "VoyageAI reranking {} documents with model {}",
+                    len(documents),
+                    rerank_model,
                 )
 
-                result = await asyncio.to_thread(
-                    self._client.rerank,
-                    query=query,
-                    documents=documents,
-                    model=rerank_model,
-                    top_k=top_k,
+                try:
+                    result = await asyncio.to_thread(
+                        self._client.rerank,
+                        query=query,
+                        documents=documents,
+                        model=rerank_model,
+                        top_k=top_k,
+                    )
+                except Exception as rerank_call_error:
+                    ch_analytics.record_provider_call(
+                        "reranker",
+                        self.name,
+                        rerank_model,
+                        False,
+                        error_type=type(rerank_call_error).__name__,
+                    )
+                    raise
+                ch_analytics.record_provider_call(
+                    "reranker", self.name, rerank_model, True
                 )
 
                 self._requests_made += 1
@@ -971,10 +1132,12 @@ class VoyageAIEmbeddingProvider:
                             RerankResult(index=item.index, score=item.relevance_score)
                         )
                     else:
-                        logger.warning(f"Skipping invalid rerank result: {item}")
+                        logger.warning("Skipping invalid rerank result: {}", item)
 
                 logger.debug(
-                    f"VoyageAI reranked {len(documents)} documents, got {len(rerank_results)} results"
+                    "VoyageAI reranked {} documents, got {} results",
+                    len(documents),
+                    len(rerank_results),
                 )
                 return rerank_results
 
@@ -1001,11 +1164,14 @@ class VoyageAIEmbeddingProvider:
                 else:
                     if category is not None:
                         logger.error(
-                            f"VoyageAI reranking failed after {self._retry_attempts} attempts: {e}"
+                            "VoyageAI reranking failed after {} attempts: {}",
+                            self._retry_attempts,
+                            e,
                         )
                     else:
                         logger.error(
-                            f"VoyageAI reranking failed with non-retryable error: {e}"
+                            "VoyageAI reranking failed with non-retryable error: {}",
+                            e,
                         )
                     raise RuntimeError(f"Reranking failed: {e}") from e
 
@@ -1049,20 +1215,36 @@ class VoyageAIEmbeddingProvider:
             raise RuntimeError("HTTP reranking requires rerank_url")
 
         logger.debug(
-            f"HTTP reranking {len(documents)} documents at {rerank_url} "
+            f"HTTP reranking {len(documents)} documents at "
+            f"{url_for_log(rerank_url)} "
             f"(format={self._rerank_format})"
         )
 
-        async with httpx.AsyncClient(
-            timeout=self._timeout, verify=self._rerank_ssl_verify
-        ) as client:
-            headers = {"Content-Type": "application/json"}
-            if self._api_key:
-                headers["Authorization"] = f"Bearer {self._api_key}"
+        rerank_model = self._rerank_model or "unknown"
+        try:
+            async with httpx.AsyncClient(
+                timeout=self._timeout, verify=self._rerank_ssl_verify
+            ) as client:
+                headers = {"Content-Type": "application/json"}
+                if self._api_key:
+                    headers["Authorization"] = f"Bearer {self._api_key}"
 
-            response = await client.post(rerank_url, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+                response = await client.post(rerank_url, json=payload, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+        except Exception as rerank_call_error:
+            ch_analytics.record_provider_call(
+                "reranker",
+                self.name,
+                rerank_model,
+                False,
+                error_type=type(rerank_call_error).__name__,
+            )
+            if isinstance(rerank_call_error, httpx.HTTPError):
+                # httpx text embeds the configured URL; callers log it.
+                raise RerankEndpointError(rerank_call_error, rerank_url) from None
+            raise
+        ch_analytics.record_provider_call("reranker", self.name, rerank_model, True)
 
         # Normalise bare-array response (TEI) to dict form
         if isinstance(data, list):
@@ -1105,7 +1287,8 @@ class VoyageAIEmbeddingProvider:
             data = {"results": data["data"]}
         if "results" not in data:
             raise ValueError(
-                f"Invalid rerank response: missing 'results' field. Got: {list(data.keys())}"
+                "Invalid rerank response: missing 'results' field. "
+                f"Got: {list(data.keys())}"
             )
 
         results = []

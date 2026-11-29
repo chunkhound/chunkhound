@@ -18,26 +18,28 @@ import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from chunkhound.core import analytics as ch_analytics
 from chunkhound.core.config import EmbeddingProviderFactory
 from chunkhound.core.config.config import Config
 from chunkhound.core.exceptions.core import ConfigurationError
 from chunkhound.database_factory import DatabaseServices, create_services
 from chunkhound.embeddings import EmbeddingManager
-from chunkhound.interfaces.embedding_provider import (
-    EmbeddingProvider as EmbeddingProviderProtocol,
-)
 from chunkhound.llm_manager import LLMManager
 from chunkhound.providers.database.serial_executor import (
     DatabaseCompactionInProgressError,
+    DatabaseRustPipelineInProgressError,
 )
-from chunkhound.services.directory_indexing_service import DirectoryIndexingService
+from chunkhound.services.directory_indexing_service import (
+    DirectoryIndexingError,
+    DirectoryIndexingService,
+)
 from chunkhound.services.realtime import RealtimeStartupStatusTracker
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.utils.logging_guard import log_if_not_mcp
@@ -51,8 +53,8 @@ from chunkhound.watchman_runtime.loader import (
 # hard-fails in environments without the SDK installed.
 _MCP_AVAILABLE = True
 try:  # runtime path
-    import mcp.types as types  # type: ignore  # noqa: F401
-    from mcp.server import Server  # type: ignore
+    import mcp.types as types  # noqa: F401
+    from mcp.server import Server
 except ImportError:  # pragma: no cover - optional dependency path
     _MCP_AVAILABLE = False
 
@@ -65,7 +67,11 @@ if TYPE_CHECKING:  # type-checkers only; avoid runtime hard deps on import
 # already-registered call_tool handler observe the patched behavior — the
 # handler closure below resolves this name from these module globals on
 # every call, not from a value captured once at registration time.
-from .common import first_error_tool_content, handle_tool_call  # noqa: E402
+from .common import (  # noqa: E402
+    handle_tool_call,
+    parse_mcp_arguments,
+    tool_call_failed,
+)
 
 _DATABASE_CLOSE_TIMEOUT_SECONDS = 10.0
 
@@ -80,6 +86,10 @@ class MCPServerBase(ABC):
     - _register_tools(): Register protocol-specific tool handlers
     - run(): Main server execution loop
     """
+
+    # Waits before each retry of an initial scan that failed transiently (a
+    # parse worker died). Two retries, three attempts in all.
+    _INITIAL_SCAN_RETRY_DELAYS_SECONDS: tuple[float, ...] = (15.0, 60.0)
 
     def __init__(self, config: Config, debug_mode: bool = False, args: Any = None):
         """Initialize base MCP server.
@@ -103,11 +113,20 @@ class MCPServerBase(ABC):
         self.llm_manager: LLMManager | None = None
         self.realtime_indexing: RealtimeIndexingService | None = None
 
-        # Underlying MCP protocol server. Constructed lazily in
-        # _register_common_tool_handlers() by subclasses that actually
-        # dispatch tools through the SDK (stdio/HTTP); left None for
-        # subclasses whose _register_tools() is a no-op (e.g. the daemon,
-        # which dispatches tools via its own JSON-RPC IPC loop instead).
+        # Constructed once for this server process's lifetime (opt-in via
+        # config.analytics.enabled; always a safe, usable object -- see
+        # build_recorder()'s docstring). Every tool call shares this one
+        # recorder/buffer, matching the design's per-process buffer model.
+        self.analytics_recorder = ch_analytics.build_recorder(
+            getattr(config, "analytics", None),
+            getattr(config, "target_dir", None) or Path.cwd(),
+        )
+
+        # Underlying MCP protocol server. Constructed in
+        # _register_common_tool_handlers(), which every concrete subclass's
+        # _register_tools() calls (stdio, HTTP, and the daemon) so that
+        # serve_connection()/build_streamable_http_app() always have a
+        # non-None self.server to drive.
         self._initialization_complete = asyncio.Event()
         self.server: Server | None = None
 
@@ -120,8 +139,15 @@ class MCPServerBase(ABC):
         # Background tasks
         self._deferred_start_task: asyncio.Task | None = None
         self._realtime_start_task: asyncio.Task | None = None
+        self._realtime_failure_recorded = False
         self._scan_task: asyncio.Task | None = None
         self._scan_lock = asyncio.Lock()
+        # The number of scans started, and the number of the latest scan that
+        # succeeded. Both are written under _scan_lock. The initial-scan retry
+        # reads _scan_generation without it: on the event loop that read is
+        # atomic, and a stale value costs at most one redundant scan.
+        self._scan_generation = 0
+        self._last_successful_scan_generation = 0
         self._scan_target_path: Path | None = None
         self._startup_failure_message: str | None = None
         self._startup_publish_complete = asyncio.Event()
@@ -145,9 +171,6 @@ class MCPServerBase(ABC):
                 startup_mode=self._realtime_startup_mode(),
             ),
         }
-
-        # Set MCP mode to suppress stderr output that interferes with JSON-RPC
-        os.environ["CHUNKHOUND_MCP_MODE"] = "1"
 
         # Register tools with the underlying MCP server
         self._register_tools()
@@ -385,6 +408,9 @@ class MCPServerBase(ABC):
             self._reset_warm_ready_tracking()
             self._warm_ready_started_monotonic = time.monotonic()
             self._scan_progress["realtime"] = self._default_realtime_scan_status()
+            self._realtime_failure_recorded = False
+            # A start task left from an earlier run belongs to a stopped service.
+            self._realtime_start_task = None
             if self._realtime_startup_mode() == "daemon":
                 self._startup_publish_complete.clear()
             else:
@@ -406,11 +432,8 @@ class MCPServerBase(ABC):
                 # Setup embedding provider (optional - continue if it fails)
                 try:
                     if self.config.embedding:
-                        provider = cast(
-                            EmbeddingProviderProtocol,
-                            EmbeddingProviderFactory.create_provider(
-                                self.config.embedding
-                            ),
+                        provider = EmbeddingProviderFactory.create_provider(
+                            self.config.embedding
                         )
                         self.embedding_manager.register_provider(
                             provider,
@@ -785,7 +808,7 @@ class MCPServerBase(ABC):
                     if task is not monitoring_task:
                         task.cancel()
 
-            await self._run_directory_scan(target_path, trigger="initial")
+            await self._run_initial_scan_with_retry(target_path)
             if ready_task in done:
                 initial_scan_completed_monotonic = time.monotonic()
                 initial_scan_total_duration = self._duration_seconds(
@@ -818,8 +841,46 @@ class MCPServerBase(ABC):
         realtime["startup"] = self._startup_tracker.snapshot()
         self._scan_progress["realtime"] = realtime
 
+    def _current_scan_progress(self) -> dict[str, Any]:
+        """scan_progress for a status read, with the realtime section built now.
+
+        The realtime service publishes its snapshot only when it records
+        something, so between publishes the published section can show a
+        drained queue as `busy` and cannot show `stalled`. A status
+        read therefore takes the service's state as of now. It keeps the
+        published section while the service has not started cleanly, once a
+        realtime failure was recorded (that record exists only in the published
+        section), and if building the snapshot fails: status must never break
+        a status read. Nothing is written back.
+        """
+        service = self.realtime_indexing
+        task = self._realtime_start_task
+        if (
+            service is None
+            or task is None
+            or not task.done()
+            or task.cancelled()
+            or task.exception() is not None
+            or self._realtime_failure_recorded
+        ):
+            return self._scan_progress
+        try:
+            realtime = service.health_snapshot()
+            realtime["startup"] = self._startup_tracker.snapshot()
+        except Exception as error:
+            self.debug_log(f"Realtime status read used the published one: {error}")
+            return self._scan_progress
+        return {**self._scan_progress, "realtime": realtime}
+
+    def _scan_progress_for_tool(self, tool_name: str) -> dict[str, Any]:
+        """The scan_progress a tool call gets; only daemon_status reads it."""
+        if tool_name == "daemon_status":
+            return self._current_scan_progress()
+        return self._scan_progress
+
     def _record_realtime_failure(self, message: str) -> None:
         """Persist a startup failure into the shared realtime status snapshot."""
+        self._realtime_failure_recorded = True
         realtime = copy.deepcopy(
             self._scan_progress.get("realtime") or self._default_realtime_scan_status()
         )
@@ -983,19 +1044,98 @@ class MCPServerBase(ABC):
                 )
                 self._emit_warm_ready_summary_if_ready()
 
+    async def _run_initial_scan_with_retry(self, target_path: Path) -> None:
+        """Run the initial scan, retrying it after a transient failure.
+
+        A scan fails transiently when a parse worker dies. The
+        worker pool is replaced at that point, so a later scan can succeed,
+        but nothing else would scan again until a realtime resync. Retries
+        wait _INITIAL_SCAN_RETRY_DELAYS_SECONDS first, and a retry is skipped
+        when a newer scan has succeeded meanwhile. A retry also runs the
+        missing-embedding pass: the failed run may have committed files
+        without embeddings, which the retry skips as unchanged.
+
+        Raises:
+            Exception: A non-transient failure at once, or the last transient
+                failure once every retry has failed. scan_error stays set.
+        """
+        delays = self._INITIAL_SCAN_RETRY_DELAYS_SECONDS
+        daemon_visible = self._realtime_startup_mode() == "daemon"
+        try:
+            await self._run_directory_scan(target_path, trigger="initial")
+            return
+        except DirectoryIndexingError as error:
+            if not error.transient or not delays:
+                raise
+            last_error = error
+        for attempt, delay in enumerate(delays, start=1):
+            failed_generation = self._scan_generation
+            self._timing_log(
+                "initial scan failed transiently; "
+                f"retry {attempt}/{len(delays)} in {delay:.0f}s error={last_error}",
+                daemon_visible=daemon_visible,
+            )
+            await asyncio.sleep(delay)
+            try:
+                await self._run_directory_scan(
+                    target_path,
+                    trigger="initial",
+                    reason=f"retry {attempt}/{len(delays)}",
+                    superseded_after=failed_generation,
+                    check_missing_embeddings=True,
+                )
+                return
+            except DirectoryIndexingError as error:
+                if not error.transient:
+                    raise
+                last_error = error
+        raise last_error
+
     async def _run_directory_scan(
         self,
         target_path: Path,
         trigger: str,
         reason: str | None = None,
         no_embeddings: bool = False,
-    ) -> None:
-        """Perform an initial or reconciliation scan without overlapping other scans."""
+        superseded_after: int | None = None,
+        check_missing_embeddings: bool = False,
+    ) -> bool:
+        """Perform an initial or reconciliation scan without overlapping other scans.
+
+        Args:
+            target_path: Directory to scan.
+            trigger: Label for logs ("initial", "realtime_resync").
+            reason: Optional detail for logs.
+            no_embeddings: Skip embedding generation.
+            superseded_after: A scan generation. If a scan started after it
+                has succeeded by the time this one holds the lock, this scan
+                is skipped: that scan already brought the index up to date.
+            check_missing_embeddings: Always run the missing-embedding pass;
+                see DirectoryIndexingService.process_directory().
+
+        Returns:
+            True if the scan ran and succeeded, False if it was skipped.
+
+        Raises:
+            Exception: Whatever the scan raised, after recording scan_error.
+        """
         scan_lock_wait_started_monotonic = time.monotonic()
         daemon_visible = self._realtime_startup_mode() == "daemon" and (
             trigger == "initial" or self._warm_ready_window_active()
         )
         async with self._scan_lock:
+            if (
+                superseded_after is not None
+                and self._last_successful_scan_generation > superseded_after
+            ):
+                self._timing_log(
+                    "directory scan skipped: a newer scan succeeded "
+                    f"trigger={trigger} reason={reason or 'none'}",
+                    daemon_visible=daemon_visible,
+                )
+                return False
+            self._scan_generation += 1
+            generation = self._scan_generation
             execution_started_monotonic = time.monotonic()
             lock_wait_duration = self._duration_seconds(
                 scan_lock_wait_started_monotonic,
@@ -1042,7 +1182,9 @@ class MCPServerBase(ABC):
 
                 # Perform scan with lower priority
                 stats = await indexing_service.process_directory(
-                    target_path, no_embeddings=no_embeddings
+                    target_path,
+                    no_embeddings=no_embeddings,
+                    check_missing_embeddings=check_missing_embeddings,
                 )
 
                 # Update final stats
@@ -1070,6 +1212,8 @@ class MCPServerBase(ABC):
                     f"files={stats.files_processed} chunks={stats.chunks_created}",
                     daemon_visible=daemon_visible,
                 )
+                self._last_successful_scan_generation = generation
+                return True
 
             except Exception as e:
                 self.debug_log(f"{trigger} scan failed: {e}")
@@ -1215,6 +1359,19 @@ class MCPServerBase(ABC):
             finally:
                 self._initialized = False
 
+        # Best-effort final flush, bounded so a slow/unreachable S3 endpoint
+        # can never hang server shutdown. Deliberately a plain synchronous
+        # call, not asyncio.to_thread: AnalyticsRecorder.shutdown() already
+        # bounds its own blocking time in Rust via timeout_ms, and
+        # asyncio.to_thread's own completion signaling depends on
+        # call_soon_threadsafe succeeding -- a dependency this path doesn't
+        # need and that can itself hang if the loop is already shutting down
+        # (see test_cleanup_ignores_closed_loop_race_when_close_thread_finishes,
+        # which mocks call_soon_threadsafe to fail for exactly this reason).
+        # A hard kill (SIGKILL) skips this entirely and relies on the orphan
+        # sweep on a subsequent process's startup instead.
+        ch_analytics.shutdown(self.analytics_recorder)
+
     async def ensure_tool_services(self, tool_name: str) -> DatabaseServices:
         """Return services for one tool without conflating daemon and DB lifecycles.
 
@@ -1236,17 +1393,22 @@ class MCPServerBase(ABC):
         Uses a lock to prevent concurrent connect() calls which would
         leak a DuckDB connection handle.
 
-        During DuckDB compaction the connection is temporarily closed
-        (is_connected \u2192 False).  Non-DB tools (daemon_status, websearch,
-        git history diff search) are handled by ensure_tool_services()
-        which skips reconnect for tools without *requires_db*.
+        During DuckDB compaction, or while the Rust indexing pipeline owns
+        write access to the database file, the connection is temporarily
+        closed (is_connected \u2192 False).  Non-DB tools (daemon_status,
+        websearch, git history diff search) are handled by
+        ensure_tool_services() which skips reconnect for tools without
+        *requires_db*.
 
-        For DB-backed tools the compaction guard in the provider raises
-        DatabaseCompactionInProgressError, which we re-raise so the
+        For DB-backed tools the compaction/Rust-pipeline guard in the
+        provider raises DatabaseCompactionInProgressError /
+        DatabaseRustPipelineInProgressError, which we re-raise so the
         calling MCP tool handler returns an explicit error instead of
-        silently returning empty results.  _compact_finalize() restores
-        the connection when compaction finishes.
+        silently returning empty results.  _compact_finalize() /
+        run_rust_indexing_phase() restore the connection when the
+        respective owner finishes.
         """
+        assert self.services is not None
         if self.services.provider.is_connected:
             return
         async with self._connect_lock:
@@ -1257,8 +1419,16 @@ class MCPServerBase(ABC):
                 except DatabaseCompactionInProgressError:
                     log_if_not_mcp(
                         "info",
-                        "Database compaction in progress \u2014 DB-backed MCP tools will be "
-                        "unavailable until compaction finishes. "
+                        "Database compaction in progress \u2014 DB-backed MCP tools "
+                        "will be unavailable until compaction finishes. "
+                        "Non-DB tools (daemon_status, websearch) are unaffected.",
+                    )
+                    raise
+                except DatabaseRustPipelineInProgressError:
+                    log_if_not_mcp(
+                        "info",
+                        "Rust indexing pipeline owns the database \u2014 DB-backed MCP "
+                        "tools will be unavailable until it finishes. "
                         "Non-DB tools (daemon_status, websearch) are unaffected.",
                     )
                     raise
@@ -1346,52 +1516,98 @@ class MCPServerBase(ABC):
 
         return tools
 
-    def _register_common_tool_handlers(self) -> None:
-        """Register call_tool/list_tools handlers shared by every transport.
+    def _validate_advertised_tool_arguments(
+        self, tool_name: str, arguments: dict[str, Any]
+    ) -> str | None:
+        """Validate arguments against the schema advertised via tools/list.
 
-        Transport subclasses call this from their ``_register_tools()``
-        implementation so tool dispatch never drifts between stdio and HTTP.
+        The MCP SDK 2.x no longer validates ``tools/call`` arguments, so do it
+        here. Uses ``_build_filtered_tool_dicts()`` -- the same source as
+        ``build_available_tools()`` -- so validation cannot diverge from what
+        clients are shown. Tools that are not advertised (unknown or hidden by
+        missing capabilities) are left to ``handle_tool_call``'s own error path.
+        """
+        from jsonschema import ValidationError
+        from jsonschema.validators import validator_for
+
+        schema = next(
+            (
+                d["inputSchema"]
+                for d in self._build_filtered_tool_dicts()
+                if d["name"] == tool_name
+            ),
+            None,
+        )
+        if schema is None:
+            return None
+        try:
+            # Skip validate()'s per-call check_schema(): the schema is ours.
+            validator_for(schema)(schema).validate(arguments)
+        except ValidationError as e:
+            return e.message
+        return None
+
+    def _register_common_tool_handlers(self) -> None:
+        """Build the shared SDK Server with tool-call/list-tools callbacks.
+
+        This is the single place in the codebase that builds an
+        ``mcp.server.Server``. Every transport (daemon, stdio, HTTP) reaches
+        it only through the inherited ``serve_connection()`` /
+        ``build_streamable_http_app()`` methods below -- none of them import
+        ``mcp`` directly.
         """
         if not _MCP_AVAILABLE:
             return  # no-op when SDK not available
 
-        self.server = Server("ChunkHound Code Search", version=__version__)
+        def _validation_error_result(message: str) -> types.CallToolResult:
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(
+                        type="text", text=f"Input validation error: {message}"
+                    )
+                ],
+                is_error=True,
+            )
 
-        # The MCP SDK's call_tool decorator expects a SINGLE handler function
-        # with signature (tool_name: str, arguments: dict) that handles ALL tools
-        @self.server.call_tool()  # type: ignore[misc]
-        async def handle_all_tools(
-            tool_name: str, arguments: dict[str, Any]
-        ) -> list[types.TextContent]:
+        async def on_call_tool(
+            ctx: Any,
+            params: types.CallToolRequestParams,
+        ) -> types.CallToolResult:
             """Universal tool handler that routes to the unified handler."""
+            arguments = params.arguments or {}
+            # Coerce first (e.g. ``page_size: "10"``) so validation sees the
+            # same values the tool will receive.
+            try:
+                arguments = parse_mcp_arguments(arguments)
+            except (ValueError, TypeError) as e:
+                return _validation_error_result(str(e))
+            validation_error = self._validate_advertised_tool_arguments(
+                params.name, arguments
+            )
+            if validation_error is not None:
+                return _validation_error_result(validation_error)
             text_contents = await handle_tool_call(
-                tool_name=tool_name,
+                tool_name=params.name,
                 arguments=arguments,
                 services=self.services,
                 embedding_manager=self.embedding_manager,
                 initialization_complete=self._initialization_complete,
                 debug_mode=self.debug_mode,
-                scan_progress=self._scan_progress,
+                scan_progress=self._scan_progress_for_tool(params.name),
                 llm_manager=self.llm_manager,
                 config=self.config,
                 ensure_services=self.ensure_tool_services,
+                analytics_recorder=self.analytics_recorder,
             )
-            error_content = first_error_tool_content(text_contents)
-            if error_content is not None:
-                raise RuntimeError(error_content.text)
-            return text_contents
+            return types.CallToolResult(
+                content=list(text_contents),
+                is_error=tool_call_failed(text_contents),
+            )
 
-        self._register_list_tools()
-
-    def _register_list_tools(self) -> None:
-        """Register the list_tools handler shared by every transport."""
-        # Only called from _register_common_tool_handlers(), which constructs
-        # self.server immediately before calling this.
-        assert self.server is not None
-
-        @self.server.list_tools()  # type: ignore[misc]
-        async def list_tools() -> list[types.Tool]:
-            """List available tools."""
+        async def on_list_tools(
+            ctx: Any,
+            params: types.PaginatedRequestParams | None,
+        ) -> types.ListToolsResult:
             # Wait for initialization
             try:
                 await asyncio.wait_for(
@@ -1400,8 +1616,14 @@ class MCPServerBase(ABC):
             except asyncio.TimeoutError:
                 # Return basic tools even if not fully initialized
                 pass
+            return types.ListToolsResult(tools=self.build_available_tools())
 
-            return self.build_available_tools()
+        self.server = Server(
+            "ChunkHound Code Search",
+            version=__version__,
+            on_call_tool=on_call_tool,
+            on_list_tools=on_list_tools,
+        )
 
     def build_available_tools(self) -> list[types.Tool]:
         """Build list of tools available based on current configuration.
@@ -1413,10 +1635,146 @@ class MCPServerBase(ABC):
             types.Tool(
                 name=d["name"],
                 description=d["description"],
-                inputSchema=d["inputSchema"],
+                input_schema=d["inputSchema"],
             )
             for d in self._build_filtered_tool_dicts()
         ]
+
+    async def serve_connection(
+        self,
+        read_frame: Callable[[], Awaitable[dict[str, Any] | None]],
+        write_frame: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        """Drive one dual-era SDK session over a generic duplex-frame transport.
+
+        ``read_frame``/``write_frame`` exchange plain JSON-RPC dicts; this
+        method owns everything SDK-specific. Callers never see an mcp type.
+
+        A frame that fails JSON-RPC shape validation is logged, and if it
+        carries a readable ``id`` this method replies itself with a -32600
+        "Invalid Request" error. The frame is then forwarded to the session as
+        an exception (mirroring the SDK's ``stdio_server``), which the SDK
+        dispatcher logs and drops; the session keeps serving. The error reply
+        is written inline before the exception is forwarded, so a slow client
+        whose ``write_frame`` blocks (drain) also stalls inbound reads. Only
+        ``read_frame`` returning ``None`` (or ``run()`` returning) ends it.
+
+        Used by:
+        - ChunkHoundDaemon, once per client IPC connection.
+        - StdioMCPServer, once per process, with read_frame/write_frame backed
+          by stdio line framing (no daemon, no IPC hop).
+        """
+        import anyio
+        from mcp.server.lowlevel import NotificationOptions
+        from mcp.server.models import InitializationOptions
+        from mcp.shared.message import SessionMessage
+        from mcp_types.jsonrpc import jsonrpc_message_adapter
+
+        assert self.server is not None  # _register_tools() always builds it
+
+        init_options = InitializationOptions(
+            server_name="ChunkHound Code Search",
+            server_version=__version__,
+            capabilities=self.server.get_capabilities(
+                notification_options=NotificationOptions(),
+                experimental_capabilities={},
+            ),
+        )
+
+        # Plain anyio streams satisfy the SDK's public ReadStream/WriteStream
+        # protocols; avoid the SDK-private context-stream wrappers.
+        read_stream_writer, read_stream = anyio.create_memory_object_stream[
+            SessionMessage | Exception
+        ](0)
+        write_stream, write_stream_reader = anyio.create_memory_object_stream[
+            SessionMessage
+        ](0)
+
+        # pump_in (invalid-request replies) and pump_out both write frames.
+        write_lock = anyio.Lock()
+
+        async def send_frame(payload: dict[str, Any]) -> None:
+            async with write_lock:
+                await write_frame(payload)
+
+        async def pump_in() -> None:
+            async with read_stream_writer:
+                while True:
+                    frame = await read_frame()
+                    if frame is None:
+                        break
+                    try:
+                        message = SessionMessage(
+                            message=jsonrpc_message_adapter.validate_python(frame)
+                        )
+                    except Exception as exc:
+                        self.debug_log(
+                            f"serve_connection: invalid JSON-RPC frame: {exc}"
+                        )
+                        request_id = (
+                            frame.get("id") if isinstance(frame, dict) else None
+                        )
+                        if isinstance(request_id, (str, int)) and not isinstance(
+                            request_id, bool
+                        ):
+                            # JSON-RPC 2.0: a request whose id is readable must
+                            # get an error reply, or the caller waits forever.
+                            await send_frame(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": request_id,
+                                    "error": {
+                                        "code": -32600,
+                                        "message": "Invalid Request",
+                                    },
+                                }
+                            )
+                        await read_stream_writer.send(exc)
+                        continue
+                    await read_stream_writer.send(message)
+
+        async def pump_out() -> None:
+            async with write_stream_reader:
+                async for session_message in write_stream_reader:
+                    payload = session_message.message.model_dump(
+                        by_alias=True, mode="json", exclude_unset=True
+                    )
+                    await send_frame(payload)
+
+        async with anyio.create_task_group() as tg:
+            # pump_in has its own scope so it can be cancelled alone: pump_out
+            # must keep draining responses already queued when run() returns.
+            in_scope = anyio.CancelScope()
+
+            async def pump_in_scoped() -> None:
+                with in_scope:
+                    try:
+                        await pump_in()
+                    except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+                        # run() ended (and closed read_stream) while a frame
+                        # was in flight; that is a normal shutdown, not an error.
+                        pass
+
+            tg.start_soon(pump_in_scoped)
+            tg.start_soon(pump_out)
+            try:
+                await self.server.run(read_stream, write_stream, init_options)
+            finally:
+                # Cancel before closing: pump_in may be blocked in read_frame()
+                # with no EOF coming, or in send() on the zero-buffer stream;
+                # closing the writer under it would raise inside pump_in.
+                in_scope.cancel()
+                await read_stream_writer.aclose()
+                # Closing the write side lets pump_out finish after delivering
+                # every response still in flight.
+                await write_stream.aclose()
+
+    def build_streamable_http_app(self, **kwargs: Any) -> Any:
+        """Wrap StreamableHTTPSessionManager construction for HttpMCPServer."""
+        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+        assert self.server is not None
+        return StreamableHTTPSessionManager(app=self.server, **kwargs)
 
     @abstractmethod
     def _register_tools(self) -> None:

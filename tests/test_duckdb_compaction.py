@@ -21,6 +21,7 @@ duckdb = pytest.importorskip("duckdb")
 
 from chunkhound.core.config.config import Config
 from chunkhound.core.config.database_config import DatabaseConfig
+from chunkhound.core.exceptions import DatabaseError
 from chunkhound.core.models import Chunk, Embedding, File
 from chunkhound.core.types.common import (
     ChunkType,
@@ -44,6 +45,7 @@ from chunkhound.providers.database.duckdb.schema_constants import (
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.providers.database.serial_executor import (
     DatabaseCompactionInProgressError,
+    DatabaseRustPipelineInProgressError,
 )
 from chunkhound.services.directory_indexing_service import DirectoryIndexingService
 from chunkhound.services.embedding_service import EmbeddingService
@@ -1488,7 +1490,8 @@ class TestIndexFlowCompaction:
             )
         )
         coordinator = SimpleNamespace(
-            compact_database_with_metrics=AsyncMock(side_effect=_compact_database_with_metrics)
+            compact_database_with_metrics=AsyncMock(side_effect=_compact_database_with_metrics),
+            resolve_rust_pipeline_decision=lambda log_reason=True: False,
         )
 
         stats = await _Service(coordinator, config).process_directory(
@@ -1807,6 +1810,72 @@ class TestIndexingCoordinatorCompactionContract:
             "compacted": False,
             "error": "boom",
         }
+
+
+class TestIndexingCoordinatorGetStatsContract:
+    """get_stats() must distinguish a Rust-owned window from a genuinely
+    disconnected/empty database instead of returning identical zeros for
+    both. Regression test for PR #380 review finding #9."""
+
+    @pytest.mark.asyncio
+    async def test_rust_pipeline_active_reports_status_alongside_zeros(
+        self, tmp_path: Path
+    ) -> None:
+        class _Db:
+            db_path = ":memory:"
+            is_connected = False
+
+            def is_rust_pipeline_in_progress(self) -> bool:
+                return True
+
+        result = await IndexingCoordinator(_Db(), tmp_path).get_stats()
+
+        assert result == {
+            "files": 0,
+            "chunks": 0,
+            "embeddings": 0,
+            "providers": 0,
+            "status": "rust_pipeline_active",
+        }
+
+    @pytest.mark.asyncio
+    async def test_plain_disconnect_reports_zeros_without_status(
+        self, tmp_path: Path
+    ) -> None:
+        """A genuinely disconnected/never-connected DB keeps today's
+        behavior -- zeros, with no misleading "status" key."""
+
+        class _Db:
+            db_path = ":memory:"
+            is_connected = False
+
+            def is_rust_pipeline_in_progress(self) -> bool:
+                return False
+
+        result = await IndexingCoordinator(_Db(), tmp_path).get_stats()
+
+        assert result == {
+            "files": 0,
+            "chunks": 0,
+            "embeddings": 0,
+            "providers": 0,
+        }
+
+    @pytest.mark.asyncio
+    async def test_connected_passes_through_real_stats(self, tmp_path: Path) -> None:
+        class _Db:
+            db_path = ":memory:"
+            is_connected = True
+
+            def is_rust_pipeline_in_progress(self) -> bool:
+                raise AssertionError("must not be consulted while connected")
+
+            async def get_stats_async(self) -> dict:
+                return {"files": 3, "chunks": 12, "embeddings": 12, "providers": 1}
+
+        result = await IndexingCoordinator(_Db(), tmp_path).get_stats()
+
+        assert result == {"files": 3, "chunks": 12, "embeddings": 12, "providers": 1}
 
 
 class TestDatabaseProcessDirectoryCompactionContract:
@@ -2777,6 +2846,244 @@ class TestConcurrentCompactionGuard:
             )
         )
         assert file_id > 0
+
+
+class TestRustPipelineGuard:
+    """rust_pipeline_in_progress flag blocks mutations and reconnects, mirroring
+    TestCompactionGuard/TestCompactionGuardExtended for the compaction flag."""
+
+    def test_mutations_blocked_while_rust_pipeline_owns_db(
+        self, file_backed_db: DuckDBProvider
+    ) -> None:
+        """Insert while Rust owns the file raises DatabaseRustPipelineInProgressError."""
+        file_backed_db._executor.set_rust_pipeline_in_progress(True)
+
+        file_model = File(
+            path="blocked_rust.py", mtime=0.0, language=Language.PYTHON, size_bytes=10
+        )
+        try:
+            with pytest.raises(DatabaseRustPipelineInProgressError):
+                file_backed_db._execute_in_db_thread_sync("insert_file", file_model)
+        finally:
+            file_backed_db._executor.set_rust_pipeline_in_progress(False)
+
+    def test_reads_blocked_while_rust_pipeline_owns_db(
+        self, file_backed_db: DuckDBProvider
+    ) -> None:
+        """search_regex while Rust owns the file raises DatabaseRustPipelineInProgressError."""
+        file_backed_db._executor.set_rust_pipeline_in_progress(True)
+
+        try:
+            with pytest.raises(DatabaseRustPipelineInProgressError):
+                file_backed_db.search_regex("pattern")
+        finally:
+            file_backed_db._executor.set_rust_pipeline_in_progress(False)
+
+    def test_connect_refused_while_rust_pipeline_owns_db(
+        self, tmp_path: Path
+    ) -> None:
+        """connect() fast-fails with DatabaseRustPipelineInProgressError."""
+        db_path = tmp_path / "guard_connect_rust.duckdb"
+        db = DuckDBProvider(db_path, base_directory=tmp_path)
+        db.config = DatabaseConfig(fragmentation_threshold_pct=30.0)
+        db.connect()
+        db.release_for_rust_pipeline()
+        # Order here doesn't need to match run_rust_indexing_phase() (which
+        # sets the flag *before* calling release_for_rust_pipeline(), see
+        # test_release_for_rust_pipeline_succeeds_when_flag_set_first) — this
+        # test only checks that connect() itself fast-fails once the flag is
+        # set, independent of how release_for_rust_pipeline() got here.
+        db._executor.set_rust_pipeline_in_progress(True)
+        try:
+            with pytest.raises(DatabaseRustPipelineInProgressError):
+                db.connect()
+        finally:
+            db._executor.set_rust_pipeline_in_progress(False)
+            db.connect()
+
+    def test_normal_operation_resumes_after_flag_cleared(
+        self, file_backed_db: DuckDBProvider
+    ) -> None:
+        """Provider is usable again once the Rust-pipeline flag is cleared."""
+        file_backed_db._executor.set_rust_pipeline_in_progress(True)
+        file_backed_db._executor.set_rust_pipeline_in_progress(False)
+
+        file_id = file_backed_db.insert_file(
+            File(
+                path="after_rust_pipeline.py",
+                mtime=0.0,
+                language=Language.PYTHON,
+                size_bytes=10,
+            )
+        )
+        assert file_id > 0
+
+    def test_is_rust_pipeline_in_progress_reflects_the_flag(
+        self, file_backed_db: DuckDBProvider
+    ) -> None:
+        """The public getter must track set_rust_pipeline_in_progress()."""
+        assert file_backed_db.is_rust_pipeline_in_progress() is False
+
+        file_backed_db._executor.set_rust_pipeline_in_progress(True)
+        try:
+            assert file_backed_db.is_rust_pipeline_in_progress() is True
+        finally:
+            file_backed_db._executor.set_rust_pipeline_in_progress(False)
+
+        assert file_backed_db.is_rust_pipeline_in_progress() is False
+
+    def test_write_blocks_during_concurrent_rust_pipeline_window(
+        self, file_backed_db: DuckDBProvider
+    ) -> None:
+        """A concurrently-published Rust-pipeline window blocks a write, and
+        clearing it unblocks subsequent operations."""
+        file_backed_db._executor.set_rust_pipeline_in_progress(True)
+        try:
+            with pytest.raises(DatabaseRustPipelineInProgressError):
+                file_backed_db.insert_file(
+                    File(
+                        path="blocked_conc_rust.py",
+                        mtime=0.0,
+                        language=Language.PYTHON,
+                        size_bytes=100,
+                    )
+                )
+        finally:
+            file_backed_db._executor.set_rust_pipeline_in_progress(False)
+
+        file_id = file_backed_db.insert_file(
+            File(
+                path="unblocked_conc_rust.py",
+                mtime=0.0,
+                language=Language.PYTHON,
+                size_bytes=100,
+            )
+        )
+        assert file_id > 0
+
+    def test_handover_after_first_write_submission_succeeds(
+        self,
+        file_backed_db: DuckDBProvider,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The resync handover can land right after a realtime file
+        write's first executor submission. The write must not leave a
+        transaction open across that point, so the release succeeds and the
+        file is stored."""
+        import asyncio
+
+        from chunkhound.services.batch_processor import ParsedFileResult
+
+        monkeypatch.setattr(
+            "chunkhound.providers.database.serial_executor.COMPACT_SAMPLE_INTERVAL", 0
+        )
+        db = file_backed_db
+        coord = IndexingCoordinator(database_provider=db, base_directory=tmp_path)
+        result = ParsedFileResult(
+            file_path=tmp_path / "handover.yaml",
+            chunks=[
+                {
+                    "symbol": "a",
+                    "code": "x: 1",
+                    "start_line": 1,
+                    "end_line": 1,
+                    "chunk_type": "key_value",
+                    "language": Language.YAML.value,
+                }
+            ],
+            language=Language.YAML,
+            file_size=4,
+            file_mtime=0.0,
+            status="ok",
+            error=None,
+            content_hash=None,
+        )
+
+        original_submit = db._execute_in_db_thread
+        handover: dict[str, Any] = {}
+
+        async def _submit_then_hand_over(operation_name: str, *a: Any, **k: Any):
+            value = await original_submit(operation_name, *a, **k)
+            if not handover:
+                handover["after"] = operation_name
+                db.set_rust_pipeline_in_progress(True)
+                try:
+                    db.release_for_rust_pipeline()
+                    handover["error"] = None
+                except DatabaseError as e:
+                    handover["error"] = e
+                with pytest.raises(DatabaseRustPipelineInProgressError):
+                    db.get_file_by_path("handover.yaml")
+            return value
+
+        monkeypatch.setattr(db, "_execute_in_db_thread", _submit_then_hand_over)
+        try:
+            stats = asyncio.run(coord._store_parsed_results([result]))
+        finally:
+            db.set_rust_pipeline_in_progress(False)
+            db.connect()
+
+        assert handover["error"] is None, handover
+        assert stats["total_files"] == 1 and not stats["errors"]
+        record = db.get_file_by_path("handover.yaml")
+        assert record is not None
+        assert len(db.get_chunks_by_file_id(record["id"])) == 1
+
+
+class TestCheckpointFailureSurfaces:
+    """A checkpoint failure during disconnect must raise, not just be logged.
+
+    Regression tests for PR #380 review finding #8: release_for_rust_pipeline()
+    used to treat "disconnect didn't raise" as proof the data was durably
+    flushed before handing the file to Rust, even when the underlying
+    CHECKPOINT silently failed.
+    """
+
+    def _fail_checkpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Make any DuckDB connection's CHECKPOINT call raise, other SQL unaffected."""
+        original_execute = duckdb.DuckDBPyConnection.execute
+
+        def _patched_execute(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if args and isinstance(args[0], str) and "CHECKPOINT" in args[0].upper():
+                raise RuntimeError("simulated checkpoint failure")
+            return original_execute(self, *args, **kwargs)
+
+        monkeypatch.setattr(duckdb.DuckDBPyConnection, "execute", _patched_execute)
+
+    def test_release_for_rust_pipeline_raises_on_checkpoint_failure(
+        self, file_backed_db: DuckDBProvider, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed CHECKPOINT must surface as DatabaseError, not be swallowed."""
+        self._fail_checkpoint(monkeypatch)
+
+        with pytest.raises(DatabaseError):
+            file_backed_db.release_for_rust_pipeline()
+
+    def test_release_for_rust_pipeline_succeeds_on_clean_checkpoint(
+        self, file_backed_db: DuckDBProvider
+    ) -> None:
+        """No regression on the happy path: a clean checkpoint still lets
+        release_for_rust_pipeline() (and a subsequent reconnect) return normally."""
+        file_backed_db.release_for_rust_pipeline()
+        file_backed_db.connect()
+        assert file_backed_db.is_connected
+
+    def test_release_for_rust_pipeline_succeeds_when_flag_set_first(
+        self, file_backed_db: DuckDBProvider
+    ) -> None:
+        """Regression test: run_rust_indexing_phase() calls
+        set_rust_pipeline_in_progress(True) *before* release_for_rust_pipeline()
+        (to close a handoff race window), not after. release_for_rust_pipeline()
+        must not fast-fail against its own flag."""
+        file_backed_db.set_rust_pipeline_in_progress(True)
+        try:
+            file_backed_db.release_for_rust_pipeline()
+        finally:
+            file_backed_db.set_rust_pipeline_in_progress(False)
+        file_backed_db.connect()
+        assert file_backed_db.is_connected
+
 
 def test_atomic_replace_retries_transient_windows_failures(
     monkeypatch: pytest.MonkeyPatch,

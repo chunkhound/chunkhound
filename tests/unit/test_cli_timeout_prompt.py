@@ -35,7 +35,9 @@ async def test_timeout_prompt_adds_exclusions(
     # Patch registry hooks used by run_command
     from chunkhound.api.cli.commands import run as run_mod
 
-    monkeypatch.setattr(run_mod, "configure_registry", lambda cfg: None)
+    monkeypatch.setattr(
+        run_mod, "configure_registry", lambda cfg, on_model_drift=None: None
+    )
     monkeypatch.setattr(run_mod, "create_indexing_coordinator", lambda: coord)
 
     # Pretend we are in a TTY and accept the prompt
@@ -44,10 +46,14 @@ async def test_timeout_prompt_adds_exclusions(
     monkeypatch.delenv("CHUNKHOUND_NO_PROMPTS", raising=False)
     monkeypatch.setattr("builtins.input", lambda *_: "y")
 
-    # Create minimal config file in the target directory
+    # A BOM-prefixed config is common from Windows tools. The accepted prompt
+    # must preserve existing exclusions while adding the timed-out file.
     proj_dir = tmp_path
     config_path = proj_dir / ".chunkhound.json"
-    config_path.write_text(json.dumps({}, indent=2))
+    config_path.write_text(
+        json.dumps({"indexing": {"exclude": ["already-excluded.py"]}}),
+        encoding="utf-8-sig",
+    )
 
     # Build args and config
     args = Namespace(
@@ -82,10 +88,11 @@ async def test_timeout_prompt_adds_exclusions(
     out = buf.getvalue()
     assert "Skipped Due to Timeout" in out
 
-    # Verify that the exclusion was appended
-    data = json.loads(config_path.read_text())
-    assert "indexing" in data and "exclude" in data["indexing"]
-    assert "big.bin" in data["indexing"]["exclude"]
+    # The observable update preserves the BOM file's existing exclusion.
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    assert data["indexing"]["exclude"] == ["already-excluded.py", "big.bin"]
+    # Rewrite normalizes the BOM file to plain UTF-8.
+    assert config_path.read_bytes()[:3] != b"\xef\xbb\xbf"
 
 
 @pytest.mark.asyncio
@@ -114,7 +121,9 @@ async def test_timeout_prompt_skipped_in_mcp_mode(
     from chunkhound.api.cli.commands import run as run_mod
 
     # Patch registry hooks used by run_command
-    monkeypatch.setattr(run_mod, "configure_registry", lambda cfg: None)
+    monkeypatch.setattr(
+        run_mod, "configure_registry", lambda cfg, on_model_drift=None: None
+    )
     monkeypatch.setattr(run_mod, "create_indexing_coordinator", lambda: coord)
 
     # Force MCP mode, pretend we are in TTY, but ensure input() would raise if called

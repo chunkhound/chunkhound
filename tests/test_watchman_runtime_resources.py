@@ -7,6 +7,7 @@ import os
 import queue
 import stat
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -85,7 +86,7 @@ def _build_deb_archive(*, data_member_name: str, tar_payload: bytes) -> bytes:
                 PurePosixPath("lib/libzstd.so.1"),
             ),
             "unix_socket",
-            ("manylinux_2_34_x86_64",),
+            ("manylinux_2_31_x86_64",),
             {"LD_LIBRARY_PATH": (PurePosixPath("lib"),)},
             9,
         ),
@@ -145,12 +146,7 @@ def test_build_watchman_runtime_command_prefix_uses_current_interpreter_for_brid
 ) -> None:
     runtime = replace(resolve_packaged_watchman_runtime(), launch_mode="python_bridge")
     binary_path = Path("/tmp/watchman")
-    monkeypatch.setattr(
-        watchman_runtime_loader_module.sys,
-        "executable",
-        "/tmp/chunkhound-python",
-        raising=False,
-    )
+    monkeypatch.setattr(sys, "executable", "/tmp/chunkhound-python")
 
     command = build_watchman_runtime_command_prefix(
         runtime=runtime,
@@ -159,6 +155,7 @@ def test_build_watchman_runtime_command_prefix_uses_current_interpreter_for_brid
 
     assert command == [
         "/tmp/chunkhound-python",
+        *(["-P"] if sys.version_info >= (3, 11) else []),
         "-m",
         "chunkhound.watchman_runtime.bridge",
     ]

@@ -2,11 +2,13 @@
 
 import asyncio
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
+from chunkhound.core.exceptions import DatabaseError
 from chunkhound.core.models import Chunk, File
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.file_discovery_cache import FileDiscoveryCache
@@ -102,6 +104,13 @@ class SerialDatabaseProvider(ABC):
         return self._db_path
 
     @property
+    def supports_rust_pipeline(self) -> bool:
+        """The Rust pipeline only implements a DuckDB backend; override to
+        True in providers it actually supports.
+        """
+        return False
+
+    @property
     def is_connected(self) -> bool:
         """Check if database connection is active."""
         # For serial providers, we consider it connected if executor exists
@@ -150,6 +159,42 @@ class SerialDatabaseProvider(ABC):
             self._executor.clear_thread_local()
             # Shutdown executor with Windows-specific handling
             self._executor.shutdown(wait=True)
+
+    def release_for_rust_pipeline(self) -> None:
+        """Close the DuckDB connection without shutting down the executor.
+
+        Called before handing write ownership to the Rust pipeline.  Unlike
+        disconnect(), this keeps the ThreadPoolExecutor alive so connect()
+        can reopen the connection once the Rust pipeline has finished.
+
+        Raises:
+            DatabaseError: if the connection could not be closed. The caller
+                must not proceed to hand write ownership to the Rust pipeline
+                in that case — Python's DuckDB connection would still be open
+                on the same file Rust is about to write to.
+        """
+        try:
+            self._execute_in_db_thread_sync(
+                "disconnect", False, _bypass_rust_pipeline_guard=True
+            )
+        except Exception as e:
+            raise DatabaseError(
+                operation="release_for_rust_pipeline",
+                reason=(
+                    "failed to close the Python DuckDB connection before "
+                    f"handing write ownership to the Rust pipeline: {e}"
+                ),
+            ) from e
+        finally:
+            self._executor.clear_thread_local()
+
+    def set_rust_pipeline_in_progress(self, active: bool) -> None:
+        """Publish whether the Rust pipeline currently owns the database file."""
+        self._executor.set_rust_pipeline_in_progress(active)
+
+    def is_rust_pipeline_in_progress(self) -> bool:
+        """Return True when the Rust pipeline currently owns the database file."""
+        return self._executor.is_rust_pipeline_in_progress()
 
     def _execute_in_db_thread_sync(self, operation_name: str, *args, **kwargs) -> Any:
         """Execute operation synchronously in DB thread."""
@@ -362,6 +407,78 @@ class SerialDatabaseProvider(ABC):
             return
         await self._execute_in_db_thread("rollback_transaction")
 
+    async def store_file_result_async(
+        self,
+        file: File,
+        plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
+    ) -> tuple[int, bool, list[int]]:
+        """Store one parsed file and its chunks in ONE executor submission."""
+        return cast(
+            tuple[int, bool, list[int]],
+            await self._execute_in_db_thread("store_file_result", file, plan_chunks),
+        )
+
+    def _executor_store_file_result(
+        self,
+        conn: Any,
+        state: dict[str, Any],
+        file: File,
+        plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
+    ) -> tuple[int, bool, list[int]]:
+        """Upsert a file and apply its chunk changes inside one transaction.
+
+        One submission, so no transaction is ever open between executor ops: a
+        Rust handover's disconnect queues behind it and runs after the commit.
+        Providers without transactions run the same steps plain.
+        """
+        transactional = hasattr(
+            self, "_executor_begin_transaction"
+        ) and not state.get("transaction_active", False)
+        if transactional:
+            self._executor_begin_transaction(conn, state)
+        try:
+            existing = cast(
+                dict[str, Any] | None,
+                self._executor_get_file_by_path(conn, state, str(file.path), False),
+            )
+            if existing:
+                file_id = int(existing["id"])
+                self._executor_update_file(
+                    conn,
+                    state,
+                    file_id,
+                    size_bytes=file.size_bytes,
+                    mtime=file.mtime,
+                    content_hash=file.content_hash,
+                )
+                existing_chunks = cast(
+                    list[Chunk],
+                    self._executor_get_chunks_by_file_id(conn, state, file_id, True),
+                )
+            else:
+                file_id = self._executor_insert_file(conn, state, file)
+                existing_chunks = []
+            delete_ids, to_insert = plan_chunks(file_id, existing_chunks)
+            if delete_ids and hasattr(self, "_executor_delete_chunks_batch"):
+                self._executor_delete_chunks_batch(conn, state, delete_ids)
+            inserted = (
+                self._executor_insert_chunks_batch(conn, state, to_insert)
+                if to_insert
+                else []
+            )
+            if transactional:
+                self._executor_commit_transaction(conn, state, False)
+        except BaseException:
+            if transactional:
+                try:
+                    self._executor_rollback_transaction(conn, state)
+                except Exception:
+                    logger.warning(
+                        f"Rollback failed after storing {file.path}", exc_info=True
+                    )
+            raise
+        return file_id, bool(existing), inserted
+
     async def get_file_by_path_async(
         self, path: str, as_model: bool = False
     ) -> dict[str, Any] | File | None:
@@ -374,6 +491,24 @@ class SerialDatabaseProvider(ABC):
     async def update_file_async(self, file_id: int, **kwargs: Any) -> None:
         """Async variant of update_file."""
         await self._execute_in_db_thread("update_file", file_id, **kwargs)
+
+    def refresh_file_mtimes(self, entries: list[tuple[str, float, str]]) -> int:
+        """Store the mtime of hash-confirmed unchanged files (see the interface)."""
+        if not entries:
+            return 0
+        return cast(
+            int, self._execute_in_db_thread_sync("refresh_file_mtimes", entries)
+        )
+
+    async def refresh_file_mtimes_async(
+        self, entries: list[tuple[str, float, str]]
+    ) -> int:
+        """Async variant of refresh_file_mtimes."""
+        if not entries:
+            return 0
+        return cast(
+            int, await self._execute_in_db_thread("refresh_file_mtimes", entries)
+        )
 
     async def insert_file_async(self, file: File) -> int:
         """Async variant of insert_file."""
@@ -708,6 +843,14 @@ class SerialDatabaseProvider(ABC):
         raise NotImplementedError(
             f"{self.__class__.__name__} does not support compaction"
         )
+
+    async def drop_all_hnsw_indexes_async(self) -> None:
+        """Compatibility no-op for providers without standalone HNSW indexes."""
+        pass
+
+    async def ensure_all_hnsw_indexes_async(self) -> None:
+        """Compatibility no-op for providers without standalone HNSW indexes."""
+        pass
 
     async def compact_database_async(self) -> int:
         """Async variant of compact_database."""

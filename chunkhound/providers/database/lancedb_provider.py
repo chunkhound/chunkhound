@@ -151,6 +151,11 @@ def _escape_like_pattern(value: str) -> str:
     return escape_like_pattern(value, escape_quotes=True)
 
 
+def _sql_text(value: str) -> str:
+    """A string literal for a LanceDB SQL filter or expression."""
+    return "'" + value.replace("'", "''") + "'"
+
+
 def _iter_batches(values: list[int], batch_size: int) -> list[list[int]]:
     """Split a list into fixed-size batches."""
     return [values[idx : idx + batch_size] for idx in range(0, len(values), batch_size)]
@@ -158,6 +163,11 @@ def _iter_batches(values: list[int], batch_size: int) -> list[list[int]]:
 
 class LanceDBProvider(SerialDatabaseProvider):
     """LanceDB implementation using serial executor pattern."""
+
+    @property
+    def supports_embedding_sql_queries(self) -> bool:
+        """LanceDB's SQL shim does not support chunk/embedding joins."""
+        return False
 
     def __init__(
         self,
@@ -779,6 +789,53 @@ class LanceDBProvider(SerialDatabaseProvider):
 
         except Exception as e:
             logger.error(f"Error updating file {file_id}: {e}")
+
+    def _executor_refresh_file_mtimes(
+        self,
+        conn: Any,
+        state: dict[str, Any],
+        entries: list[tuple[str, float, str]],
+    ) -> int:
+        """Executor method for refresh_file_mtimes - runs in DB thread.
+
+        Another process can index the same database (nothing locks the files
+        table across connections), so a row read here may be rewritten before
+        the write. The write is therefore a compare-and-swap: one merge keyed
+        on (path, content_hash, indexed_time) as read. Every write of a file's
+        content or skip state sets a new indexed_time, so the merge matches
+        only a row nobody rewrote since it was read, and stores that row with
+        the new modified_time and nothing else changed. A row rewritten in
+        between keeps that writer's values.
+
+        Lance 0.39 offers no per-row value in a conditional update (it rejects
+        CASE) and fails a merge whose source has fewer columns than the table,
+        so the merge carries the whole row as read.
+        """
+        if not self._files_table:
+            return 0
+        wanted = {  # type: ignore[unreachable]
+            path: (float(mtime), content_hash) for path, mtime, content_hash in entries
+        }
+        in_list = ", ".join(_sql_text(path) for path in wanted)
+        rows = (
+            self._files_table.search()
+            .where(f"path IN ({in_list})")
+            .limit(len(wanted))
+            .to_list()
+        )
+        confirmed = []
+        for row in rows:
+            mtime, content_hash = wanted[row["path"]]
+            if row.get("content_hash") == content_hash:
+                confirmed.append({**row, "modified_time": mtime})
+        if not confirmed:
+            return 0
+        result = (
+            self._files_table.merge_insert(["path", "content_hash", "indexed_time"])
+            .when_matched_update_all()
+            .execute(confirmed)
+        )
+        return int(result.num_updated_rows)
 
     def record_skipped_file(
         self,
@@ -1977,7 +2034,8 @@ class LanceDBProvider(SerialDatabaseProvider):
         LanceDB-specific implementation:
         - Embeddings stored inline in chunks table (no separate embeddings table)
         - Uses native .search() API with vector_column_name parameter
-        - Path filtering deferred (not yet implemented in LanceDB)
+        - Path filtering resolves file ids first and prefilters on them, so
+          out-of-scope neighbors cannot use up the limit
         """
         if self._chunks_table is None:
             raise RuntimeError("Chunks table not initialized")
@@ -2016,23 +2074,28 @@ class LanceDBProvider(SerialDatabaseProvider):
             query = self._chunks_table.search(
                 target_embedding, vector_column_name="embedding"
             )
-            query = query.where(
+            where_clause = (
                 f"provider = '{provider}' AND model = '{model}' "
                 f"AND embedding IS NOT NULL AND id != {chunk_id}"
             )
+
+            if path_filter:
+                if self._files_table is None:
+                    raise RuntimeError("Files table not initialized")
+                clause = self._build_path_like_clause(path_filter.replace("\\", "/"))
+                file_rows = self._files_table.search().where(clause).to_list()
+                if not file_rows:
+                    return []
+                file_ids = ",".join(str(int(row["id"])) for row in file_rows)
+                where_clause += f" AND file_id IN ({file_ids})"
+
+            query = query.where(where_clause, prefilter=True)
 
             # Note: Cannot filter by _distance in WHERE clause - it only exists in results
             # We'll filter after getting results if threshold is specified
             # Request more results than needed if using threshold
             fetch_limit = limit * 3 if threshold is not None else limit
             query = query.limit(fetch_limit)
-
-            # TODO(#107): Path filtering not yet implemented in LanceDB
-            # See https://github.com/chunkhound/chunkhound/issues/107
-            if path_filter:
-                logger.warning(
-                    "Path filtering not yet implemented for LanceDB find_similar_chunks"
-                )
 
             results = query.to_list()
 
@@ -2309,6 +2372,54 @@ class LanceDBProvider(SerialDatabaseProvider):
         except Exception as e:
             logger.error(f"Error getting provider stats: {e}")
             return {"provider": provider, "model": model, "embedding_count": 0}
+
+    def get_embedding_model_counts(self) -> list[dict[str, Any]]:
+        """Summarize stored vectors by provider, model and dimensions."""
+        return self._execute_in_db_thread_sync("get_embedding_model_counts")
+
+    def _executor_get_embedding_model_counts(
+        self, conn: Any, state: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Executor method for get_embedding_model_counts - runs in DB thread.
+
+        Vectors live on chunk rows here, so this groups the chunks table. Once
+        any vectors exist the column is fixed-size, which fixes the dimensions
+        for the whole table; a variable-size column is measured row by row.
+        """
+        if not self._chunks_table:
+            return []
+        import pyarrow.compute as pc
+
+        embedding_type = self._chunks_table.schema.field("embedding").type
+        fixed_dims = getattr(embedding_type, "list_size", None)
+        columns = ["provider", "model", "created_time"]
+        if not fixed_dims:
+            columns.append("embedding")
+        table = self._chunks_table.to_lance().to_table(
+            columns=columns,
+            filter="embedding IS NOT NULL AND provider != '' AND model != ''",
+        )
+        if table.num_rows == 0:
+            return []
+        if fixed_dims:
+            dims = pa.array([fixed_dims] * table.num_rows, pa.int64())
+        else:
+            dims = pc.list_value_length(table["embedding"])
+        grouped = (
+            table.append_column("dims", dims)
+            .group_by(["provider", "model", "dims"])
+            .aggregate([([], "count_all"), ("created_time", "max")])
+        )
+        return [
+            {
+                "provider": row["provider"],
+                "model": row["model"],
+                "dims": row["dims"],
+                "count": row["count_all"],
+                "latest": row["created_time_max"],
+            }
+            for row in grouped.to_pylist()
+        ]
 
     # Transaction and Bulk Operations
     def execute_query(

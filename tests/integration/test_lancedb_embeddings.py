@@ -7,9 +7,10 @@ chunks with NULL embedding columns.
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
 
 def test_lancedb_embeddings_stored_during_indexing(lancedb_provider, tmp_path):
     """Verify embeddings are stored in LanceDB during indexing with mock provider."""
@@ -205,6 +206,59 @@ def test_lancedb_embedding_update_finds_chunks(lancedb_provider, tmp_path):
         assert emb.vector is not None, f"Embedding vector should not be None"
 
 
+@pytest.mark.asyncio
+async def test_generate_missing_embeddings_uses_lancedb_fallback(
+    lancedb_provider,
+):
+    """The explicit backend capability keeps LanceDB on its supported fallback path."""
+    from chunkhound.core.models import Chunk, File
+    from chunkhound.core.types.common import ChunkType, Language
+    from chunkhound.services.embedding_service import EmbeddingService
+    from tests.contracts.mock_embed import MockEmbeddingProvider
+
+    file_id = lancedb_provider.insert_file(
+        File(
+            path="src/app.py",
+            mtime=1234567890.0,
+            language=Language.PYTHON,
+            size_bytes=100,
+        )
+    )
+    chunk_ids = lancedb_provider.insert_chunks_batch(
+        [
+            Chunk(
+                file_id=file_id,
+                code="def missing_embedding(): return 1",
+                start_line=1,
+                end_line=1,
+                chunk_type=ChunkType.FUNCTION,
+                language=Language.PYTHON,
+                symbol="missing_embedding",
+            )
+        ]
+    )
+    service = EmbeddingService(
+        database_provider=lancedb_provider,
+        embedding_provider=MockEmbeddingProvider(),
+    )
+
+    with patch.object(
+        lancedb_provider,
+        "execute_query",
+        side_effect=AssertionError(
+            "LanceDB must use the metadata fallback, not SQL joins"
+        ),
+    ):
+        result = await service.generate_missing_embeddings()
+
+    assert result["status"] == "success", f"unexpected status: {result}"
+    assert result["generated"] == 1
+    embedding = lancedb_provider.get_embedding_by_chunk_id(
+        chunk_ids[0], MockEmbeddingProvider.name, MockEmbeddingProvider.model
+    )
+    assert embedding is not None
+
+
 def test_lancedb_find_similar_chunks_basic(lancedb_provider, tmp_path):
     """Test that find_similar_chunks returns similar chunks ranked by score."""
     from chunkhound.core.models import Chunk, File
@@ -361,6 +415,109 @@ def test_lancedb_find_similar_chunks_excludes_source(lancedb_provider, tmp_path)
     assert chunk_ids[0] not in result_ids, "Source chunk should be excluded"
     assert chunk_ids[1] in result_ids, "Chunk 1 should be included"
     assert chunk_ids[2] in result_ids, "Chunk 2 should be included"
+
+
+def _insert_chunk_with_embedding(provider, path, embedding):
+    """Insert a file holding one embedded chunk and return the chunk id."""
+    from chunkhound.core.models import Chunk, File
+    from chunkhound.core.types.common import ChunkType, Language
+
+    file_id = provider.insert_file(
+        File(
+            path=path,
+            mtime=1234567890.0,
+            language=Language.PYTHON,
+            size_bytes=100,
+        )
+    )
+    chunk_id = provider.insert_chunks_batch(
+        [
+            Chunk(
+                file_id=file_id,
+                code=f"def fn_{file_id}(): pass",
+                start_line=1,
+                end_line=1,
+                chunk_type=ChunkType.FUNCTION,
+                language=Language.PYTHON,
+                symbol=f"fn_{file_id}",
+            )
+        ]
+    )[0]
+    provider.insert_embeddings_batch(
+        [
+            {
+                "chunk_id": chunk_id,
+                "provider": "test",
+                "model": "test-model",
+                "dims": len(embedding),
+                "embedding": embedding,
+            }
+        ]
+    )
+    return chunk_id
+
+
+def test_lancedb_find_similar_chunks_path_filter_scopes_results(
+    lancedb_provider, tmp_path
+):
+    """Closer neighbors outside path_filter must not displace in-scope results."""
+    source = _insert_chunk_with_embedding(
+        lancedb_provider, "src/source.py", [1.0, 0.0, 0.0, 0.0]
+    )
+    out_of_scope = [
+        _insert_chunk_with_embedding(
+            lancedb_provider, f"docs/near_{i}.py", [0.99, 0.01 * i, 0.0, 0.0]
+        )
+        for i in range(3)
+    ]
+    # More files than LanceDB's default query limit of 10.
+    in_scope = [
+        _insert_chunk_with_embedding(
+            lancedb_provider, f"src/far_{i}.py", [0.1, 0.9, 0.01 * i, 0.0]
+        )
+        for i in range(12)
+    ]
+
+    top_one = lancedb_provider.find_similar_chunks(
+        chunk_id=source,
+        provider="test",
+        model="test-model",
+        limit=1,
+        path_filter="src/",
+    )
+    assert len(top_one) == 1, "limit should be filled from inside the scope"
+    assert top_one[0]["chunk_id"] in in_scope
+
+    all_scoped = lancedb_provider.find_similar_chunks(
+        chunk_id=source,
+        provider="test",
+        model="test-model",
+        limit=50,
+        path_filter="src\\",
+    )
+    result_ids = {r["chunk_id"] for r in all_scoped}
+    assert result_ids == set(in_scope), "Should return every in-scope chunk"
+    assert not result_ids & set(out_of_scope)
+
+
+def test_lancedb_find_similar_chunks_path_filter_without_matches(
+    lancedb_provider, tmp_path
+):
+    """A path_filter matching no files returns nothing rather than everything."""
+    source = _insert_chunk_with_embedding(
+        lancedb_provider, "src/source.py", [1.0, 0.0, 0.0, 0.0]
+    )
+    _insert_chunk_with_embedding(lancedb_provider, "src/near.py", [0.9, 0.1, 0.0, 0.0])
+
+    similar = lancedb_provider.find_similar_chunks(
+        chunk_id=source,
+        provider="test",
+        model="test-model",
+        limit=10,
+        path_filter="does/not/exist/",
+    )
+
+    assert similar == []
 
 
 def test_lancedb_find_similar_chunks_no_embedding(lancedb_provider, tmp_path):

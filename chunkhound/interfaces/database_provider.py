@@ -1,5 +1,6 @@
 """DatabaseProvider protocol for ChunkHound - abstract interface for database implementations."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -35,6 +36,57 @@ class DatabaseProvider(Protocol):
     @property
     def db_path(self) -> Path | str:
         """Database connection path or identifier."""
+        ...
+
+    @property
+    def supports_rust_pipeline(self) -> bool:
+        """Whether this provider's backend can be driven by the Rust indexing
+        pipeline (chunkhound_native.IndexingPipeline), which only implements
+        a DuckDB backend.
+        """
+        ...
+
+    @property
+    def supports_embedding_sql_queries(self) -> bool:
+        """Whether targeted chunk/file/embedding SQL queries are supported."""
+        ...
+
+    def release_for_rust_pipeline(self) -> None:
+        """Release this provider's connection so the Rust pipeline can take
+        write ownership of the database file.
+
+        Only called when `supports_rust_pipeline` is True. Implementations
+        must leave themselves able to `connect()` again afterward, since the
+        coordinator always reconnects once the Rust pipeline finishes
+        (success or failure) so the process doesn't end up permanently
+        disconnected.
+
+        Raises:
+            DatabaseError: if the connection could not be closed.
+                Implementations must raise rather than swallow this — the
+                caller must not hand write ownership to the Rust pipeline
+                while Python's own connection to the same file may still be
+                open, or the database can be corrupted.
+        """
+        ...
+
+    def set_rust_pipeline_in_progress(self, active: bool) -> None:
+        """Publish whether the Rust pipeline currently owns write access to
+        the database file.
+
+        This is not set automatically as a side effect of
+        `release_for_rust_pipeline()` — callers must call this with `True`
+        only after that method returns successfully, and with `False` before
+        reconnecting once the Rust pipeline finishes. See
+        `chunkhound.services.rust_pipeline_runner.run_rust_indexing_phase()`
+        for the canonical (and currently sole) caller and the exact
+        set/clear boundaries.
+        """
+        ...
+
+    def is_rust_pipeline_in_progress(self) -> bool:
+        """Return True when the Rust pipeline currently owns write access to
+        the database file (see `set_rust_pipeline_in_progress`)."""
         ...
 
     def get_base_directory(self) -> Path:
@@ -94,6 +146,14 @@ class DatabaseProvider(Protocol):
         """
         ...
 
+    async def drop_all_hnsw_indexes_async(self) -> None:
+        """Drop provider-managed HNSW indexes without blocking the event loop."""
+        ...
+
+    async def ensure_all_hnsw_indexes_async(self) -> None:
+        """Rebuild provider-managed HNSW indexes without blocking the event loop."""
+        ...
+
     # File Operations
     def insert_file(self, file: File) -> int:
         """Insert file record and return file ID."""
@@ -143,6 +203,24 @@ class DatabaseProvider(Protocol):
 
     async def update_file_async(self, file_id: int, **kwargs: Any) -> None:
         """Update file record with new values (asynchronous)."""
+        ...
+
+    def refresh_file_mtimes(self, entries: list[tuple[str, float, str]]) -> int:
+        """Store the current mtime of files whose bytes were just confirmed
+        unchanged by hash, so the next run does not hash them again.
+
+        Each entry is (stored path, current st_mtime, content_hash just
+        confirmed). Sets modified_time only, and only on rows whose
+        content_hash still equals the confirmed hash, so a concurrent writer
+        that stored new content never gets an older mtime attached to it.
+        Returns the number of rows updated.
+        """
+        ...
+
+    async def refresh_file_mtimes_async(
+        self, entries: list[tuple[str, float, str]]
+    ) -> int:
+        """Asynchronous variant of refresh_file_mtimes."""
         ...
 
     async def record_skipped_file_async(
@@ -423,6 +501,15 @@ class DatabaseProvider(Protocol):
         """Get statistics for a specific embedding provider/model."""
         ...
 
+    def get_embedding_model_counts(self) -> list[dict[str, Any]]:
+        """Summarize stored vectors by provider, model and dimensions.
+
+        Returns one row per combination with ``provider``, ``model``,
+        ``dims``, ``count`` and ``latest``: the newest vector's write time as
+        a datetime or POSIX timestamp, or None when the backend records none.
+        """
+        ...
+
     # Transaction and Bulk Operations
     def execute_query(
         self, query: str, params: list[Any] | None = None
@@ -452,6 +539,20 @@ class DatabaseProvider(Protocol):
 
     async def rollback_transaction_async(self) -> None:
         """Rollback the current transaction (asynchronous)."""
+        ...
+
+    async def store_file_result_async(
+        self,
+        file: File,
+        plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
+    ) -> tuple[int, bool, list[int]]:
+        """Store one parsed file and its chunks as one atomic operation.
+
+        Upserts the file row, then calls ``plan_chunks(file_id, existing_chunks)``
+        for ``(chunk_ids_to_delete, chunks_to_insert)`` and applies both, all in
+        one database submission that commits or rolls back as a unit.
+        Returns ``(file_id, is_existing, inserted_chunk_ids)``.
+        """
         ...
 
     # File Processing Integration

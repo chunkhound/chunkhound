@@ -3,6 +3,9 @@
 # Editor / IDE config
 .mcp.json
 opencode.json
+
+# Local task-tracking tool metadata
+.pi/
 # temp TypeScript files created by tsx_runner.py
 /tmp*.mts
 # Byte-compiled / optimized / DLL files
@@ -12,12 +15,20 @@ __pycache__/
 
 # C extensions
 *.so
+*.dylib
+*.dll
+*.pyd
+
+# Leftover atomic-write temp files (see scripts/install_native.py and
+# scripts/copy_duckdb_runtime.py) if a build is interrupted mid-write
+*.tmp
 
 # Distribution / packaging
 .Python
 build/
 develop-eggs/
 dist/
+native-dist/
 downloads/
 eggs/
 .eggs/
@@ -25,6 +36,7 @@ lib/
 !site/src/lib/
 !site/src/lib/*.js
 !site/src/lib/*.ts
+!site/scripts/lib/
 lib64/
 parts/
 sdist/
@@ -324,9 +336,16 @@ site/.astro/
 # Generated — synced from root CHANGELOG.md at build time
 site/src/pages/docs/changelog.md
 
+# Generated — contributor count resolved from the GitHub API at build time
+site/src/lib/contributors.json
+
 # Generated — OG PNGs rendered from SVGs at build time
 site/public/og-image-dark.png
 site/public/og-image-light.png
+
+# Generated — llms.txt substrate built from docs at build time
+site/public/llms.txt
+site/public/llms-full.txt
 
 # Gemini-CLI
 .gemini/settings.json
@@ -336,5 +355,16 @@ plan.txt
 AGENT_REVIEW.md
 HUMAN_REVIEW.md
 
+# Sticker rendered artifacts — SVG is source of truth, PNGs are local renders
+brand/stickers/*.png
+brand/stickers/.outlined-text.svg
+brand/stickers/.outlined-text-vinyl.svg
+
 # Test artifacts (playwright, vitest, etc.)
 site/test-results/
+
+# xwin (Windows SDK cross-compile cache)
+.xwin-cache/
+
+# Codex CLI
+.codex/

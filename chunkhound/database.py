@@ -32,11 +32,9 @@ from chunkhound.core.config.database_config import DatabaseConfig
 from chunkhound.core.types.common import Language
 
 if TYPE_CHECKING:
-    from chunkhound.services.diff_aware_search_service import SearchServiceProtocol
     from chunkhound.services.embedding_service import EmbeddingService
     from chunkhound.services.indexing_coordinator import IndexingCoordinator
-
-from chunkhound.services.indexing_coordinator import run_batch_compaction_boundary
+    from chunkhound.services.search_service_protocol import SearchServiceProtocol
 
 # Provider imports
 # Registry import for service layer
@@ -46,6 +44,7 @@ from chunkhound.registry import (
     create_search_service,
     get_registry,
 )
+from chunkhound.services.indexing_coordinator import run_batch_compaction_boundary
 
 # Legacy imports for backward compatibility
 from .embeddings import EmbeddingManager
@@ -164,7 +163,13 @@ class Database:
         logger.info("✅ Database connected via service layer")
 
     def close(self) -> None:
-        """Close database connection."""
+        """Close the database connection.
+
+        Raises:
+            DatabaseError: If checkpointing or disconnecting the provider
+                fails. The failure is propagated so callers cannot mistake an
+                unsuccessful shutdown for a durable one.
+        """
         with self._connection_lock:
             if self._provider.is_connected:
                 self._provider.disconnect()
@@ -218,7 +223,13 @@ class Database:
             return result
 
         await self._run_batch_compaction_boundary()
-        await self._generate_missing_embeddings(exclude_patterns)
+        embed_result = await self._generate_missing_embeddings(exclude_patterns)
+        if embed_result.get("generated", 0) > 0:
+            # This retry pass wrote new embeddings after the Rust run's own
+            # internal compaction already ran — those rows were never
+            # compacted, so force the next boundary below to run for real
+            # instead of skipping.
+            self._indexing_coordinator.clear_compaction_skip()
         await self._run_batch_compaction_boundary()
         return result
 

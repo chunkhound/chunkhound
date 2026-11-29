@@ -128,7 +128,7 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
             # is skipped. The guard above (line 83) blocks --force-strategy with commit
             # params to prevent silent no-diff behaviour. Tracked for follow-up.
             if not embedding_manager or not embedding_manager.list_providers():
-                raise Exception(
+                raise ValueError(
                     "No embedding providers available. "
                     "Configure an embedding provider via:\n"
                     "1. Create .chunkhound.json with embedding configuration, OR\n"
@@ -143,7 +143,7 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
                 provider_name = default_provider_obj.name
                 model_name = default_provider_obj.model
             except ValueError:
-                raise Exception(
+                raise ValueError(
                     "No default embedding provider configured. "
                     "Configure a default provider in config."
                 )
@@ -195,16 +195,25 @@ def _format_search_results(
         return
 
     # Display header
-    total = pagination.get("total", len(results))
     offset = pagination.get("offset", 0)
     page_size = pagination.get("page_size", len(results))
+    total = pagination.get("total")
+    if total is None:
+        # Fall back to what this page shows so the header never renders "of None".
+        total = offset + len(results)
+    corpus_total = pagination.get("corpus_total")
+    beyond_window = corpus_total is not None and corpus_total > total
 
     formatter.section_header(f"{search_type.title()} Search Results")
     formatter.info(f"Query: '{query}'")
     start_idx = offset + 1
     end_idx = offset + len(results)
+    # `total` only counts what the paging window can serve, so name the full
+    # match count separately whenever it is larger.
+    scope = f"{total} reachable" if beyond_window else f"{total}"
+    matches = f", {corpus_total} matches" if beyond_window else ""
     formatter.info(
-        f"Results: {len(results)} of {total} (showing {start_idx}-{end_idx})"
+        f"Results: {len(results)} of {scope} (showing {start_idx}-{end_idx}{matches})"
     )
 
     # Display each result
