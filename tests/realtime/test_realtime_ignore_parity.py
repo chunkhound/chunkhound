@@ -9,7 +9,11 @@ import pytest
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime.events import SimpleEventHandler
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
+from tests.ignore import _backends
 from tests.ignore._git_oracle import git_ignored
+
+# Shared ``backend`` fixture (python / libgit2), same as tests/ignore/conftest.py.
+backend = _backends.backend
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -71,7 +75,9 @@ def test_realtime_nested_subrepo_boundary_respected(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")
-def test_realtime_nonrepo_workspace_gitignore_overlay(tmp_path: Path) -> None:
+def test_realtime_nonrepo_workspace_gitignore_overlay(
+    tmp_path: Path, request: pytest.FixtureRequest, backend: str
+) -> None:
     ws = tmp_path / "ws"
     # Workspace-level .gitignore (not a repo) excludes datasets/
     (ws / ".gitignore").parent.mkdir(parents=True, exist_ok=True)
@@ -98,6 +104,7 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(tmp_path: Path) -> None:
                 "exclude": [],
                 "exclude_sentinel": ".gitignore",
                 "workspace_gitignore_nonrepo": True,
+                "gitignore_backend": backend,
             },
             "target_dir": ws,
         }
@@ -106,11 +113,24 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(tmp_path: Path) -> None:
     handler = SimpleEventHandler(event_queue=None, config=cfg, loop=None)
     path_filter = RealtimePathFilter(config=cfg, root_path=ws)
 
-    # Non-repo datasets file should be excluded; repo file should be included
-    assert handler._should_index(nonrepo_file) is False
+    # Repo file is admitted on every backend.
     assert handler._should_index(tracked) is True
-    assert path_filter.should_index(nonrepo_file) is False
     assert path_filter.should_index(tracked) is True
+
+    # Non-repo datasets file must be excluded. libgit2 does not apply the
+    # workspace overlay here: its evaluator returns None when repo_roots is empty
+    # and no overlay runs, so the file is admitted.
+    if backend == "libgit2":
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason="libgit2 admits non-repo datasets/data.json: evaluator "
+                "returns None with empty repo_roots and no workspace overlay runs",
+            )
+        )
+    assert handler._should_index(nonrepo_file) is False
+    assert path_filter.should_index(nonrepo_file) is False
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")

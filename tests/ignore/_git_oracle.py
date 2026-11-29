@@ -1,26 +1,37 @@
 """Shared git-as-oracle helpers for tests/ignore/ parity tests.
 
-Helper-test mapping (Phase 1). Helper tests stay until Phase 6; the behavior
-they protect is covered by these behavior-level tests:
+Helper-test mapping (Phase 1). Helper tests stay until Phase 6. Each row
+names the behavior-level test that covers the same behavior, or says it is
+not yet covered.
 
-- test_fnmatch_to_gitignore.py      -> ignore/test_ignore_matrix_new_cases.py
-                                       (test_user_exclude_subtree_pattern_*)
-- unit/test_prune_helpers.py        -> ignore/test_ignore_matrix_new_cases.py
-                                       (test_user_exclude_subtree_pattern_*)
-- unit/test_global_gitignore.py     -> ignore/test_global_excludes_end_to_end.py
-- unit/test_discovery_backend_gitignore_prune.py
-                                    -> parity tests (cache key is internal)
-- ignore/test_detect_repo_roots_gitignore_prune.py
-                                    -> ignore/test_git_parity*.py
-- test_rust_scanner.py (fast-path decline)
-                                    -> test_rust_scanner.py itself. Owner:
-                                       test_heavy_dir_anchor_conflict_declines_
-                                       rust_fast_path. NOT covered by
+- tests/test_fnmatch_to_gitignore.py (_fnmatch_to_gitignore table)
+                                    -> NOT YET COVERED at behavior level;
+                                       only the helper test checks it.
+- tests/unit/test_prune_helpers.py (_extract_include_prefixes,
+  _can_prune_dir_by_prefix, _should_prune_heavy_dir)
+                                    -> NOT YET COVERED at behavior level.
+                                       ignore/test_ignore_matrix_new_cases.py
+                                       test_user_exclude_subtree_pattern_walk_
+                                       uses_requested_backend covers only the
+                                       plain-dir walk user exclude.
+- tests/unit/test_global_gitignore.py (mocked git config)
+                                    -> ignore/test_global_excludes_end_to_end.py
+                                       (real core.excludesFile; batch + realtime).
+- tests/unit/test_discovery_backend_gitignore_prune.py (repo-root prune gate)
+                                    -> NOT YET COVERED at behavior level in
+                                       tests/ignore; the unit file is the only
+                                       coverage.
+- tests/ignore/test_detect_repo_roots_gitignore_prune.py (detect_repo_roots prune)
+                                    -> itself; no git-parity test covers prune.
+- tests/test_rust_scanner.py::test_heavy_dir_anchor_conflict_declines_
+  rust_fast_path (fast-path decline)
+                                    -> itself. NOT covered by
                                        contracts/test_ignore_batch_realtime_
                                        consistency.py, which uses only
                                        include=['**/*'] and no anchored pattern.
-- realtime/test_realtime_ignore_parity.py (log-once)
-                                    -> KEPT: wrapper must still log errors once
+- tests/realtime/test_realtime_ignore_parity.py::test_realtime_path_filter_
+  logs_*_once (log-once)
+                                    -> KEPT: wrapper must still log errors once.
 
 Git is the oracle: decisions come from `git check-ignore --no-index`.
 Engines are built through build_repo_aware_ignore_engine, so each ``backend``
@@ -65,11 +76,26 @@ def write_file(repo: Path, rel: str, text: str = "x") -> None:
     path.write_text(text, encoding="utf-8")
 
 
+class GitCheckIgnoreError(subprocess.CalledProcessError):
+    """``git check-ignore`` failed (exit code not 0 or 1); stderr is in the message."""
+
+    def __str__(self) -> str:
+        return f"{super().__str__()}: {(self.stderr or '').strip()}"
+
+
 def git_ignored(paths: Iterable[str], repo: Path) -> dict[str, bool]:
-    """Return {path: is_ignored} from ``git check-ignore -q --no-index``."""
+    """Return {path: is_ignored} from ``git check-ignore -q --no-index``.
+
+    Exit 0 means ignored, exit 1 means not ignored. Any other exit code is an
+    error (bad repo, bad args, ...) and raises instead of reading as "not ignored".
+    """
     out: dict[str, bool] = {}
     for p in paths:
-        proc = run_git(["check-ignore", "-q", "--no-index", p], repo)
+        proc = run_git(["check-ignore", "-q", "--no-index", "--", p], repo)
+        if proc.returncode not in (0, 1):
+            raise GitCheckIgnoreError(
+                proc.returncode, proc.args, output=proc.stdout, stderr=proc.stderr
+            )
         out[p] = proc.returncode == 0
     return out
 

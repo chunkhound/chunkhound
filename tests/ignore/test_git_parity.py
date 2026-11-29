@@ -1,9 +1,10 @@
-"""Git-as-oracle parity tests for future IgnoreEngine implementation.
+"""Per-backend parity with ``git check-ignore``.
 
-These tests construct a temporary git repository with a .gitignore file
-and a small file tree, then compare decisions from `git check-ignore`
-with our yet-to-be-implemented IgnoreEngine. For now, these will fail
-until the engine is implemented, as part of TDD.
+Builds one temporary git repo with a root .gitignore and a small file tree,
+then checks that each ``backend`` (python, libgit2; see _backends.py) returns
+the same ignored/not-ignored decision as ``git check-ignore --no-index`` for
+every path. Engines are built through the production builder via
+``engine_ignored``, which also verifies the engine really is that backend.
 """
 
 from __future__ import annotations

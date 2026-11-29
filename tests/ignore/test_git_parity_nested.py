@@ -1,7 +1,10 @@
 """Nested .gitignore parity tests.
 
-We validate that IgnoreEngine matches Git's behavior for .gitignore files in
-subdirectories, including negation and anchored patterns.
+Checks that each ``backend`` matches ``git check-ignore`` for .gitignore files
+in subdirectories, including negation and anchored patterns.
+
+The libgit2 disagreement on ``sub/keep.log`` is the only strict xfail. Setup,
+backend verification and every other path are normal assertions.
 """
 
 from __future__ import annotations
@@ -10,7 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.ignore._git_oracle import engine_ignored, git_ignored, run_git, write_file
+from tests.ignore._git_oracle import (
+    build_backend_engine,
+    engine_ignored,
+    git_ignored,
+    run_git,
+    write_file,
+)
 
 KEEP_LOG = "sub/keep.log"
 
@@ -51,11 +60,18 @@ def _build_nested_repo(tmp_path: Path) -> tuple[Path, list[str]]:
     return repo, rels
 
 
+@pytest.fixture
+def nested_repo(tmp_path: Path) -> tuple[Path, list[str]]:
+    return _build_nested_repo(tmp_path)
+
+
 @pytest.mark.asyncio
 async def test_git_parity_nested_negation_and_anchoring(
-    tmp_path: Path, backend: str
+    nested_repo: tuple[Path, list[str]], backend: str
 ) -> None:
-    repo, rels = _build_nested_repo(tmp_path)
+    repo, rels = nested_repo
+    # Unmarked: fails loudly if the requested backend is not the engine built.
+    build_backend_engine(repo, backend)
     if backend == "libgit2":
         # The known mismatch is isolated in test_libgit2_nested_keep_log_known_gap.
         rels = [r for r in rels if r != KEEP_LOG]
@@ -68,15 +84,18 @@ async def test_git_parity_nested_negation_and_anchoring(
 
 @pytest.mark.asyncio
 async def test_libgit2_nested_keep_log_known_gap(
-    tmp_path: Path, backend: str, request: pytest.FixtureRequest
+    nested_repo: tuple[Path, list[str]], backend: str, request: pytest.FixtureRequest
 ) -> None:
     if backend != "libgit2":
         pytest.skip("known gap is libgit2-only")
+    repo, _ = nested_repo
+    # Unmarked: the engine must really be libgit2 before the gap is checked.
+    build_backend_engine(repo, backend)
+    # Only the comparison below is expected to fail. The marker is applied
+    # here, after setup and backend verification, so those still fail loudly.
     request.applymarker(
         pytest.mark.xfail(
             strict=True, raises=AssertionError, reason=LIBGIT2_KNOWN_MISMATCH
         )
     )
-    repo, _ = _build_nested_repo(tmp_path)
-
     assert engine_ignored([KEEP_LOG], repo, backend) == git_ignored([KEEP_LOG], repo)

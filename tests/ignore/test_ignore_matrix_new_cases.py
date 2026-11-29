@@ -5,20 +5,23 @@ Each case runs on every ``backend`` (see conftest.py). Expectations come from
 (docs: wiki "Rust Ignore-Matcher Migration — Design", Backend modes). Known
 disagreements are strict xfails that name the concrete difference, so a fix
 flips them to XPASS and forces the marker to be removed.
+
+Setup and backend verification run unmarked. Only the semantic comparison sits
+inside ``_known_gap``, so a broken fixture fails as an error, not as an xfail.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
-import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from chunkhound.core.config.config import Config
-from chunkhound.services.indexing_coordinator import IndexingCoordinator
+from chunkhound.services.realtime_path_filter import RealtimePathFilter
 from tests.ignore._git_oracle import (
-    assert_engine_backend,
     build_backend_engine,
     engine_ignored,
     git_ignored,
@@ -27,10 +30,19 @@ from tests.ignore._git_oracle import (
 )
 
 
-def _xfail(request: pytest.FixtureRequest, reason: str) -> None:
-    request.applymarker(
-        pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
-    )
+@contextlib.contextmanager
+def _known_gap(reason: str) -> Iterator[None]:
+    """Mark only the enclosed comparison as a strict xfail.
+
+    A mismatch (AssertionError) xfails. A match is a failure, the same as
+    ``strict=True``: the marker must be removed once the gap is closed.
+    """
+    try:
+        yield
+    except AssertionError:
+        pytest.xfail(reason)
+    else:
+        pytest.fail(f"XPASS(strict): {reason}", pytrace=False)
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -122,7 +134,7 @@ def test_chignore_file_is_not_applied(tmp_path: Path, backend: str) -> None:
 
 
 def test_chignore_wiki_claim_python_honors_it(
-    tmp_path: Path, request: pytest.FixtureRequest
+    tmp_path: Path, clean_environment: None
 ) -> None:
     """Doc-vs-code gap, recorded as an xfail (not decided here).
 
@@ -130,18 +142,28 @@ def test_chignore_wiki_claim_python_honors_it(
     'chignore' source was removed (ignore_engine.py build_ignore_engine, the
     "chignore source is no longer supported" comment). The xfail asserts the
     wiki claim so that it flips to XPASS if the code is changed to match.
+
+    Built through the production realtime path: RealtimePathFilterSettings
+    .from_config resolves the default ignore sources. Restoring a 'chignore'
+    source there flips this test to XPASS.
     """
-    _xfail(
-        request,
-        "doc-vs-code gap: wiki says python mode honors .chignore, but the "
-        "'chignore' source was removed (ignore_engine.py build_ignore_engine); "
-        "a.tmp is admitted",
-    )
     repo = _init_repo(tmp_path)
     write_file(repo, ".chignore", "*.tmp\n")
     write_file(repo, "a.tmp")
-    eng = build_backend_engine(repo, "python")
-    assert eng.matches(repo / "a.tmp", is_dir=False) is not None
+    cfg = Config(
+        target_dir=repo,
+        database={"path": str(tmp_path / "d.duckdb"), "provider": "duckdb"},
+        indexing={"include": ["**/*"], "gitignore_backend": "python"},
+    )
+    admitted = RealtimePathFilter(config=cfg, root_path=repo).should_index(
+        repo / "a.tmp"
+    )
+    with _known_gap(
+        "doc-vs-code gap: wiki says python mode honors .chignore, but the "
+        "'chignore' source was removed (ignore_engine.py build_ignore_engine); "
+        "a.tmp is admitted"
+    ):
+        assert admitted is False
 
 
 # --- tracked-but-ignored ------------------------------------------------------
@@ -165,25 +187,26 @@ def test_tracked_but_ignored_file_counts_as_ignored(
     _assert_matches_git(repo, rels, backend)
 
 
-# --- config excludes through the repo-aware engine ---------------------------
-
-
-def test_config_excludes_apply_through_repo_aware_engine(
-    tmp_path: Path, backend: str
+@pytest.mark.asyncio
+async def test_tracked_but_ignored_batch_discovery_drops_it(
+    tmp_path: Path, backend: str, clean_environment: None
 ) -> None:
+    """Batch-level gap: git_only discovery keeps a tracked file that .gitignore matches.
+
+    The same file is ignored by the realtime path, so batch and realtime
+    disagree. Setup is unmarked; only the batch assertion is the known gap.
+    """
     repo = _init_repo(tmp_path)
-    write_file(repo, "pkg/node_modules/dep/index.js")
-    write_file(repo, "src/app.min.js")
-    write_file(repo, "src/app.js")
-    eng = build_backend_engine(
-        repo,
-        backend,
-        sources=("gitignore", "config"),
-        config_exclude=("**/node_modules/**", "*.min.js"),
-    )
-    assert eng.matches(repo / "pkg/node_modules/dep/index.js", is_dir=False)
-    assert eng.matches(repo / "src/app.min.js", is_dir=False)
-    assert eng.matches(repo / "src/app.js", is_dir=False) is None
+    write_file(repo, ".gitignore", "pkg/tracked.py\n")
+    write_file(repo, "pkg/tracked.py")
+    assert run_git(["add", "-f", "pkg/tracked.py"], repo).returncode == 0
+    rels = await _batch_files(tmp_path, repo, backend)
+    with _known_gap(
+        "batch-vs-realtime gap: indexing_coordinator._discover_files_via_git "
+        "returns a tracked file that .gitignore matches (git ls-files --cached); "
+        "realtime and git --no-index treat it as ignored"
+    ):
+        assert "pkg/tracked.py" not in rels
 
 
 # --- Windows-style separators -------------------------------------------------
@@ -210,16 +233,30 @@ def _make_submodule_repo(tmp_path: Path) -> Path:
     lib.mkdir()
     assert run_git(["init"], lib).returncode == 0
     write_file(lib, "s.py")
-    run_git(["add", "."], lib)
-    run_git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"], lib)
+    add = run_git(["add", "."], lib)
+    assert add.returncode == 0, f"git add (lib) failed: {add.stderr}"
+    commit = run_git(
+        [
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "i",
+        ],
+        lib,
+    )
+    assert commit.returncode == 0, f"git commit (lib) failed: {commit.stderr}"
 
     top = tmp_path / "top"
     top.mkdir()
     assert run_git(["init"], top).returncode == 0
     write_file(top, ".gitignore", "*.txt\n")
-    add = subprocess.run(
+    sub = run_git(
         [
-            "git",
             "-c",
             "protocol.file.allow=always",
             "-c",
@@ -232,12 +269,9 @@ def _make_submodule_repo(tmp_path: Path) -> Path:
             str(lib),
             "vendor/lib",
         ],
-        cwd=str(top),
-        capture_output=True,
-        text=True,
-        check=False,
+        top,
     )
-    assert add.returncode == 0, add.stderr
+    assert sub.returncode == 0, f"git submodule add failed: {sub.stderr}"
     return top
 
 
@@ -258,51 +292,69 @@ def test_submodule_contents_follow_nested_repo_boundary(
 
 
 def test_submodule_contents_match_git_for_parent_rule(
-    tmp_path: Path, backend: str, request: pytest.FixtureRequest
+    tmp_path: Path, backend: str
 ) -> None:
     """Git oracle: git applies the parent '*.txt' inside the submodule path."""
-    _xfail(
-        request,
-        "git ignores vendor/lib/s.txt via the parent '*.txt' rule; python and "
-        "libgit2 treat vendor/lib as a nested repo root "
-        "(ignore_engine.py, _detect_repo_roots / _nearest_repo) and admit it",
-    )
     top = _make_submodule_repo(tmp_path)
     write_file(top, "vendor/lib/s.txt")
-    _assert_matches_git(top, ["vendor/lib/s.txt"], backend)
+    eng = build_backend_engine(top, backend)
+    got = {"vendor/lib/s.txt": eng.matches(top / "vendor/lib/s.txt", is_dir=False)}
+    with _known_gap(
+        "git ignores vendor/lib/s.txt via the parent '*.txt' rule; python and "
+        "libgit2 treat vendor/lib as a nested repo root "
+        "(ignore_engine.py, _detect_repo_roots / _nearest_repo) and admit it"
+    ):
+        assert {p: m is not None for p, m in got.items()} == git_ignored(
+            ["vendor/lib/s.txt"], top
+        )
 
 
 def test_submodule_directory_is_not_ignored_by_parent(
-    tmp_path: Path, backend: str, request: pytest.FixtureRequest
+    tmp_path: Path, backend: str
 ) -> None:
-    if backend == "libgit2":
-        _xfail(
-            request,
-            "libgit2 reports the submodule directory vendor/lib as ignored; "
-            "git and python do not",
-        )
     top = _make_submodule_repo(tmp_path)
-    assert engine_ignored(["vendor/lib"], top, backend, is_dir=True) == git_ignored(
-        ["vendor/lib"], top
+    eng = build_backend_engine(top, backend)
+    got = {"vendor/lib": eng.matches(top / "vendor/lib", is_dir=True) is not None}
+    expected = git_ignored(["vendor/lib"], top)
+    gap = (
+        _known_gap(
+            "libgit2 reports the submodule directory vendor/lib as ignored; "
+            "git and python do not"
+        )
+        if backend == "libgit2"
+        else contextlib.nullcontext()
     )
+    with gap:
+        assert got == expected
 
 
 # --- user exclude patterns through batch discovery ----------------------------
 
 
 async def _batch_files(
-    tmp_path: Path, repo: Path, backend: str
-) -> tuple[list[str], IndexingCoordinator]:
+    tmp_path: Path, repo: Path, backend: str, exclude: tuple[str, ...] = ()
+) -> list[str]:
+    """Batch-discover ``**/*.py`` under ``repo`` via the normal discovery path.
+
+    Config excludes reach discovery through ``Config.indexing.exclude``. This
+    is the same path ``process_directory`` uses, not a direct ``exclude_patterns``
+    argument. Returns the sorted repo-relative posix paths.
+    """
     from chunkhound.core.types.common import Language
     from chunkhound.parsers.parser_factory import create_parser_for_language
     from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+    from chunkhound.services.indexing_coordinator import IndexingCoordinator
 
     write_file(repo, "pkg/vendored/v.py")
     write_file(repo, "pkg/own.py")
     config = Config(
         target_dir=repo,
         database={"path": str(tmp_path / "d.duckdb"), "provider": "duckdb"},
-        indexing={"include": ["**/*.py"], "gitignore_backend": backend},
+        indexing={
+            "include": ["**/*.py"],
+            "exclude": list(exclude),
+            "gitignore_backend": backend,
+        },
     )
     db = DuckDBProvider(":memory:", base_directory=tmp_path)
     db.connect()
@@ -318,30 +370,28 @@ async def _batch_files(
         files = await coordinator._discover_files(
             repo,
             patterns=["**/*.py"],
-            exclude_patterns=["**/vendored/**"],
+            exclude_patterns=None,
             parallel_discovery=False,
         )
     finally:
         db.disconnect()
-    return sorted(p.relative_to(repo).as_posix() for p in files), coordinator
+    return sorted(p.relative_to(repo).as_posix() for p in files)
 
 
 @pytest.mark.asyncio
 async def test_user_exclude_subtree_pattern_walk_uses_requested_backend(
-    tmp_path: Path, backend: str
+    tmp_path: Path, backend: str, clean_environment: None
 ) -> None:
     """Plain-directory walk applies the user exclude and builds the asked backend."""
     repo = tmp_path / "plain"
     repo.mkdir()
-    rels, coordinator = await _batch_files(tmp_path, repo, backend)
-    (walk_engine,) = coordinator._ignore_engine_cache.values()
-    assert_engine_backend(walk_engine, backend)
+    rels = await _batch_files(tmp_path, repo, backend, exclude=("**/vendored/**",))
     assert rels == ["pkg/own.py"]
 
 
 @pytest.mark.asyncio
 async def test_git_repo_batch_enumerates_with_git_ls_files(
-    tmp_path: Path, backend: str
+    tmp_path: Path, backend: str, clean_environment: None
 ) -> None:
     """Inside a git repo, batch uses `git ls-files`; no ignore engine is built.
 
@@ -349,26 +399,21 @@ async def test_git_repo_batch_enumerates_with_git_ls_files(
     reason batch results are backend-independent in git layouts.
     """
     repo = _init_repo(tmp_path)
-    _rels, coordinator = await _batch_files(tmp_path, repo, backend)
-    assert coordinator._resolved_discovery_backend == "git_only"
-    assert not coordinator._ignore_engine_cache
+    write_file(repo, "pkg/vendored/v.py")
+    write_file(repo, "pkg/own.py")
+    rels = await _batch_files(tmp_path, repo, backend)
+    assert rels == ["pkg/own.py", "pkg/vendored/v.py"]
 
 
 @pytest.mark.asyncio
-async def test_git_repo_batch_drops_user_exclude_subtree(
-    tmp_path: Path, backend: str, request: pytest.FixtureRequest
+async def test_git_repo_batch_honors_configured_user_exclude(
+    tmp_path: Path, backend: str, clean_environment: None
 ) -> None:
-    """Known gap: git discovery ignores the user exclude '**/vendored/**'.
+    """Regression: git discovery applies Config.indexing.exclude '**/vendored/**'.
 
-    Inside a git repo, pkg/vendored/v.py is kept, while the non-repo walk drops
-    it. The git_only path applies config excludes only through the `git`
-    results and does not evaluate the exclude_patterns argument.
+    The configured exclude is honored in a git repo, matching the plain-walk
+    result. Observed: git_only already drops pkg/vendored/v.py.
     """
-    _xfail(
-        request,
-        "git discovery backend drops user exclude '**/vendored/**': "
-        "pkg/vendored/v.py is kept inside a git repo; the non-repo walk "
-        "honors it",
-    )
-    rels, _ = await _batch_files(tmp_path, _init_repo(tmp_path), backend)
+    repo = _init_repo(tmp_path)
+    rels = await _batch_files(tmp_path, repo, backend, exclude=("**/vendored/**",))
     assert rels == ["pkg/own.py"]

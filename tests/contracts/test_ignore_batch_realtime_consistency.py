@@ -4,12 +4,13 @@ For each shared layout, every file is classified by:
 - batch: IndexingCoordinator._discover_files (walk / git discovery path)
 - realtime: RealtimePathFilter.should_index (per-event path)
 
-Every layout here is a git repo, so batch resolves to ``git_only`` and
-enumerates with ``git ls-files`` (indexing_coordinator.py, _discover_files_via_git).
-That path does not build a gitignore engine, so the gitignore backend cannot
-change batch output. Therefore:
+Git layouts resolve to ``git_only`` and enumerate with ``git ls-files``
+(indexing_coordinator.py, _discover_files_via_git), which does not build a
+gitignore engine, so the backend cannot change their batch output. The non-repo
+layout takes the walk path, which does read the backend; it is a strict xfail in
+test_batch_is_backend_independent_per_layout. Therefore:
 - batch is checked once per layout and must be identical for both backends
-  (test_batch_is_backend_independent_in_git_layouts);
+  (test_batch_is_backend_independent_per_layout);
 - the backend is varied on the realtime side only, and realtime is compared
   against that single batch result (test_batch_and_realtime_agree_on_every_file).
 
@@ -31,10 +32,8 @@ from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
 from tests.ignore import _backends
-from tests.realtime.test_filter_consistency_realtime_cleanup import (
-    _build_config,
-    _build_gitignored_worktree_layout,
-)
+from tests.ignore._git_oracle import write_file
+from tests.realtime.test_filter_consistency_realtime_cleanup import _build_config
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 
@@ -43,52 +42,62 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git require
 backend = _backends.backend
 
 
-def _write(path: Path, text: str = "x") -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-
-
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
 
 
-def _layout_nested_gitignore(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _layout_nested_gitignore(root: Path) -> None:
     _git(root, "init")
-    _write(root / ".gitignore", "*.log\nbuild/\n")
-    _write(root / "src" / ".gitignore", "gen/\n!keep.log\n")
-    _write(root / "src" / "a.py")
-    _write(root / "src" / "gen" / "g.py")
-    _write(root / "src" / "keep.log")
-    _write(root / "src" / "b.log")
-    _write(root / "build" / "x.py")
-    _write(root / "lib" / "c.py")
+    write_file(root, ".gitignore", "*.log\nbuild/\n")
+    write_file(root, "src/.gitignore", "gen/\n!keep.log\n")
+    write_file(root, "src/a.py")
+    write_file(root, "src/gen/g.py")
+    write_file(root, "src/keep.log")
+    write_file(root, "src/b.log")
+    write_file(root, "build/x.py")
+    write_file(root, "lib/c.py")
 
 
-def _layout_char_class(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _layout_char_class(root: Path) -> None:
     _git(root, "init")
-    _write(root / ".gitignore", "[ab].py\n[!c]x.py\nq?.py\n")
+    write_file(root, ".gitignore", "[ab].py\n[!c]x.py\nq?.py\n")
     for name in ["a.py", "b.py", "c.py", "ax.py", "cx.py", "q1.py", "qq.py"]:
-        _write(root / name)
+        write_file(root, name)
 
 
-def _layout_gitignored_worktree(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Shared layout from the realtime consistency suite: .gitignore excludes a
-    # subtree that contains a file, and a sibling file must still be admitted.
-    _build_gitignored_worktree_layout(root)
+def _layout_gitignored_worktree(root: Path) -> None:
+    # Same shape as the realtime consistency layout, built locally: .gitignore
+    # excludes a dot-subtree that holds a file, and a sibling file must still
+    # be admitted. The repo is created at ``root`` so discovery sees it as git.
+    _git(root, "init")
+    write_file(root, ".gitignore", ".gitignored/\n")
+    write_file(
+        root,
+        ".gitignored/worktrees/feature/tracked.py",
+        "def tracked():\n    return 1\n",
+    )
+    write_file(root, "src/included.py", "def included():\n    return 1\n")
 
 
-def _layout_info_exclude(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _layout_info_exclude(root: Path) -> None:
     _git(root, "init")
     (root / ".git" / "info" / "exclude").write_text("sec/\n", encoding="utf-8")
-    _write(root / "sec" / "a.py")
-    _write(root / "pub" / "a.py")
+    write_file(root, "sec/a.py")
+    write_file(root, "pub/a.py")
 
 
-def _layout_chignore(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _layout_chignore(root: Path) -> None:
     _git(root, "init")
-    _write(root / ".chignore", "*.gen.py\n")
-    _write(root / "a.py")
-    _write(root / "a.gen.py")
+    write_file(root, ".chignore", "*.gen.py\n")
+    write_file(root, "a.py")
+    write_file(root, "a.gen.py")
+
+
+def _layout_nonrepo_gitignore(root: Path) -> None:
+    # Plain directory, no .git: only the root .gitignore applies.
+    write_file(root, ".gitignore", "secret/\n")
+    write_file(root, "secret/a.py")
+    write_file(root, "pub/a.py")
 
 
 # (layout name, builder, gap). gap is None or (backend, reason, paths): the named
@@ -119,15 +128,39 @@ LAYOUTS = [
         ),
     ),
     ("chignore", _layout_chignore, None),
+    (
+        "nonrepo_gitignore",
+        _layout_nonrepo_gitignore,
+        (
+            "libgit2",
+            "libgit2 realtime admits secret/a.py: the libgit2 evaluator returns "
+            "None when repo_roots is empty and no workspace overlay runs, so "
+            "RealtimePathFilter.should_index=True; batch excludes it",
+            {"secret/a.py"},
+        ),
+    ),
 ]
+
+
+def _is_git_internal(rel: str) -> bool:
+    # Exclude only .git; ignored dot-subtrees such as .gitignored/ are compared.
+    return ".git" in Path(rel).parts
+
+
+NON_GIT_LAYOUTS = frozenset({"nonrepo_gitignore"})
+NON_GIT_LAYOUT_BATCH_GAP = (
+    "libgit2 batch admits secret/a.py in a non-repo dir (walk path; libgit2 "
+    "evaluator returns None with empty repo_roots); python batch excludes it"
+)
 
 
 def _all_visible_files(root: Path) -> list[str]:
     return sorted(
-        p.relative_to(root).as_posix()
-        for p in root.rglob("*")
-        if p.is_file()
-        and not any(part.startswith(".") for part in p.relative_to(root).parts)
+        rel
+        for rel in (
+            p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
+        )
+        if not _is_git_internal(rel)
     )
 
 
@@ -152,7 +185,7 @@ async def _batch_rels(root: Path, tmp_path: Path, backend: str) -> set[str]:
         rels = {p.relative_to(root).as_posix() for p in batch}
     finally:
         provider.disconnect()
-    return {r for r in rels if not any(part.startswith(".") for part in Path(r).parts)}
+    return {r for r in rels if not _is_git_internal(r)}
 
 
 def _realtime_rels(root: Path, tmp_path: Path, backend: str) -> set[str]:
@@ -167,9 +200,9 @@ def _realtime_rels(root: Path, tmp_path: Path, backend: str) -> set[str]:
     ids=[layout[0] for layout in LAYOUTS],
 )
 @pytest.mark.asyncio
-async def test_batch_is_backend_independent_in_git_layouts(
+async def test_batch_is_backend_independent_per_layout(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
     name: str,
     builder,
     gap: tuple[str, str, set[str]] | None,
@@ -184,9 +217,19 @@ async def test_batch_is_backend_independent_in_git_layouts(
     root_lg = tmp_path / "lg" / "repo"
     for root in (root_py, root_lg):
         root.mkdir(parents=True)
-        builder(root, monkeypatch)
+        builder(root)
     batch_py = await _batch_rels(root_py, tmp_path / "py", "python")
     batch_lg = await _batch_rels(root_lg, tmp_path / "lg", "libgit2")
+    if name in NON_GIT_LAYOUTS:
+        # No .git: batch falls back to the walk path, which does read the
+        # gitignore backend, so batch itself differs by backend here.
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason=NON_GIT_LAYOUT_BATCH_GAP,
+            )
+        )
     assert batch_py == batch_lg, {
         "only_python": sorted(batch_py - batch_lg),
         "only_libgit2": sorted(batch_lg - batch_py),
@@ -201,7 +244,6 @@ async def test_batch_is_backend_independent_in_git_layouts(
 @pytest.mark.asyncio
 async def test_batch_and_realtime_agree_on_every_file(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     backend: str,
     name: str,
     builder,
@@ -213,12 +255,12 @@ async def test_batch_and_realtime_agree_on_every_file(
     They are checked by test_known_batch_realtime_gap_paths.
 
     Batch is computed with the python backend: in git layouts batch is
-    backend-independent (see test_batch_is_backend_independent_in_git_layouts),
+    backend-independent (see test_batch_is_backend_independent_per_layout),
     so the backend under test varies the realtime side only.
     """
     root = tmp_path / "repo"
     root.mkdir()
-    builder(root, monkeypatch)
+    builder(root)
     known = gap[2] if gap is not None and gap[0] == backend else set()
 
     batch_rels = await _batch_rels(root, tmp_path, "python") - known
@@ -237,33 +279,38 @@ async def test_batch_and_realtime_agree_on_every_file(
 @pytest.mark.asyncio
 async def test_known_batch_realtime_gap_paths(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
     backend: str,
     name: str,
     builder,
     gap: tuple[str, str, set[str]],
 ) -> None:
-    """Only the documented disagreeing paths are xfail; the gap is strict."""
+    """Only the documented disagreeing paths are strict xfail.
+
+    Setup, backend-independent batch, and every non-gap path are unmarked normal
+    assertions. The xfail marker is applied only immediately before the gap-path
+    comparison, so setup errors and unexpected disagreements still fail.
+    """
     gap_backend, reason, known = gap
     if backend != gap_backend:
         pytest.skip(f"known gap is {gap_backend}-only")
-    request.applymarker(
-        pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
-    )
     root = tmp_path / "repo"
     root.mkdir()
-    builder(root, monkeypatch)
+    builder(root)
+    assert known <= set(_all_visible_files(root)), "gap paths missing from layout"
 
     batch_rels = await _batch_rels(root, tmp_path, "python")
     rt_rels = _realtime_rels(root, tmp_path, backend)
+    assert (batch_rels - known) == (rt_rels - known)
+
+    request.applymarker(
+        pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
+    )
     assert {p: p in batch_rels for p in known} == {p: p in rt_rels for p in known}
 
 
 @pytest.mark.asyncio
-async def test_info_exclude_per_side_behavior(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
-) -> None:
+async def test_info_exclude_per_side_behavior(tmp_path: Path, backend: str) -> None:
     """Records what each side does today for .git/info/exclude 'sec/'.
 
     Batch in a git repo goes through git ls-files --exclude-standard (git_only),
@@ -272,7 +319,7 @@ async def test_info_exclude_per_side_behavior(
     """
     root = tmp_path / "repo"
     root.mkdir()
-    _layout_info_exclude(root, monkeypatch)
+    _layout_info_exclude(root)
     batch_rels = await _batch_rels(root, tmp_path, backend)
     assert batch_rels == {"pub/a.py"}
     expect_rt_sec = backend == "python"

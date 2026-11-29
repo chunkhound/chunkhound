@@ -53,11 +53,22 @@ def global_excludes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     excludes = home / "global-ignore"
     excludes.write_text(GLOBAL_PATTERNS, encoding="utf-8")
     gitconfig = home / ".gitconfig"
-    # Use as_posix(): git config treats backslash as an escape character, so
-    # a bare WindowsPath string (backslashes) makes git fail with "bad config
-    # line" on Windows. Forward slashes are accepted by git config on every OS.
-    gitconfig.write_text(
-        f"[core]\n\texcludesFile = {excludes.as_posix()}\n", encoding="utf-8"
+    gitconfig.touch()
+    # Let git escape the value: '#', ';', backslashes, etc. in the path would
+    # otherwise be parsed as comments or escapes. as_posix() keeps Windows
+    # paths free of backslash escapes.
+    subprocess.run(
+        [
+            "git",
+            "config",
+            "--file",
+            str(gitconfig),
+            "core.excludesFile",
+            excludes.as_posix(),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("HOME", str(home))
@@ -75,6 +86,12 @@ def _git_repo(tmp_path: Path) -> Path:
     assert run_git(["init"], repo).returncode == 0
     _files(repo)
     return repo
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path, global_excludes: Path) -> Path:
+    """Setup for xfail tests: runs unmarked so only the semantic check is xfail."""
+    return _git_repo(tmp_path)
 
 
 def _plain_dir(tmp_path: Path) -> Path:
@@ -96,6 +113,8 @@ def _config(root: Path, tmp_path: Path, backend: str) -> Config:
     )
 
 
+# NOTE: duplicated batch harness; also in tests/ignore/test_ignore_matrix_new_cases.py
+# and tests/contracts/test_ignore_batch_realtime_consistency.py. Consolidate later.
 async def _batch_rels(root: Path, tmp_path: Path, backend: str) -> list[str]:
     db = DuckDBProvider(":memory:", base_directory=tmp_path)
     db.connect()
@@ -169,6 +188,7 @@ def test_fixture_gives_git_the_global_file(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("clean_environment")
 async def test_batch_in_git_repo_applies_glob_but_not_dir_pattern(
     tmp_path: Path, global_excludes: Path, backend: str
 ) -> None:
@@ -183,30 +203,29 @@ async def test_batch_in_git_repo_applies_glob_but_not_dir_pattern(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("clean_environment")
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "git ignores scratch/a.py via core.excludesFile 'scratch/', but "
+        "batch keeps it: _extend_with_global_gitignore "
+        "(indexing_coordinator.py) flattens it to '**/scratch/', which "
+        "file_patterns.should_exclude_path does not match for files "
+        "under the directory"
+    ),
+)
 async def test_batch_in_git_repo_drops_scratch_dir_like_git(
-    tmp_path: Path, global_excludes: Path, backend: str, request: pytest.FixtureRequest
+    git_repo: Path, tmp_path: Path, backend: str
 ) -> None:
-    request.applymarker(
-        pytest.mark.xfail(
-            strict=True,
-            raises=AssertionError,
-            reason=(
-                "git ignores scratch/a.py via core.excludesFile 'scratch/', but "
-                "batch keeps it: _extend_with_global_gitignore "
-                "(indexing_coordinator.py) flattens it to '**/scratch/', which "
-                "file_patterns.should_exclude_path does not match for files "
-                "under the directory"
-            ),
-        )
-    )
-    repo = _git_repo(tmp_path)
-    assert await _batch_rels(repo, tmp_path, backend) == ["keep.py"]
+    assert await _batch_rels(git_repo, tmp_path, backend) == ["keep.py"]
 
 
 # --- batch, plain directory (no git repo) -------------------------------------
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("clean_environment")
 async def test_batch_in_plain_dir_does_not_apply_core_excludes(
     tmp_path: Path, global_excludes: Path, backend: str
 ) -> None:
@@ -261,8 +280,5 @@ def test_realtime_admission_of_core_excludes_files_per_backend(
         "realtime_path_filter.py) has no global-excludes source"
     ),
 )
-def test_realtime_python_drops_core_excludes_files_like_git(
-    tmp_path: Path, global_excludes: Path
-) -> None:
-    repo = _git_repo(tmp_path)
-    assert _realtime_admitted(repo, "python") == {"keep.py"}
+def test_realtime_python_drops_core_excludes_files_like_git(git_repo: Path) -> None:
+    assert _realtime_admitted(git_repo, "python") == {"keep.py"}
