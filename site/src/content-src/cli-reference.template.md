@@ -122,97 +122,9 @@ chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..H
 
 {{CLI_COMMAND:mcp}}
 
-## `chunkhound map`
+{{CLI_COMMAND:map}}
 
-Generate agent-facing documentation from your codebase using Code Mapper.
-
-```bash
-chunkhound map [path] [options]
-```
-
-| Argument | Description |
-|---|---|
-| `path` | Directory to document |
-
-**Options:**
-
-| Flag | Description |
-|---|---|
-| `--out DIR` | Output directory (required) |
-| `--plan` | Only run the planning pass |
-| `--audience {technical,balanced,end-user}` | Target audience |
-| `--context PATH` | Authoritative context file |
-| `--combined / --no-combined` | Write combined markdown output |
-| `-j, --jobs N` | Concurrent research jobs |
-| `--comprehensiveness {minimal,low,medium,high,ultra}` | Mapping depth |
-| `--minimal` | Alias for `--comprehensiveness minimal` |
-| `--low` | Alias for `--comprehensiveness low` |
-| `--medium` | Alias for `--comprehensiveness medium` |
-| `--high` | Alias for `--comprehensiveness high` |
-| `--ultra` | Alias for `--comprehensiveness ultra` |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
-
-**Examples:**
-
-```bash
-# Generate documentation
-chunkhound map /path/to/project --out docs/
-
-# Planning pass only
-chunkhound map /path/to/project --out docs/ --plan
-
-# High-detail documentation
-chunkhound map /path/to/project --out docs/ --high -j 4
-```
-
-## `chunkhound autodoc`
-
-Generate an Astro documentation site from Code Mapper output.
-
-```bash
-chunkhound autodoc [map-in] [options]
-```
-
-| Argument | Description |
-|---|---|
-| `map-in` | Directory with Code Mapper outputs |
-
-**Options:**
-
-| Flag | Description |
-|---|---|
-| `--out-dir DIR` | Output directory (required) |
-| `--force` | Allow deletion of existing topics |
-| `--assets-only` | Update only Astro assets |
-| `--site-title TEXT` | Override site title |
-| `--site-tagline TEXT` | Override site tagline |
-| `--cleanup-mode {llm}` | Cleanup pass mode |
-| `--cleanup-batch-size N` | Sections per LLM batch |
-| `--cleanup-max-tokens N` | Max tokens per cleanup |
-| `--audience {technical,balanced,end-user}` | Target audience |
-| `--index-pattern GLOB` | Override index globs |
-| `--map-out-dir DIR` | Output directory for auto-generated maps |
-| `--map-comprehensiveness {minimal,low,medium,high,ultra}` | Mapping depth |
-| `--map-audience` | Audience for auto-generated maps |
-| `--map-context PATH` | Context file for mapper |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
-
-**Examples:**
-
-```bash
-# Generate docs site from existing map output
-chunkhound autodoc map-output/ --out-dir docs-site/
-
-# Update only the generated docs site assets
-chunkhound autodoc --assets-only --out-dir docs-site/
-
-# Full pipeline: map and generate docs
-chunkhound autodoc --out-dir docs-site/ --map-out-dir map-output/ --map-comprehensiveness high
-```
+{{CLI_COMMAND:autodoc}}
 
 ## `chunkhound calibrate`
 

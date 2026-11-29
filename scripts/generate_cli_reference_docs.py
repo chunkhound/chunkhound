@@ -52,11 +52,12 @@ SHARED_FLAGS = (
 
 # Commands documented on the page. Every other visible command is an error,
 # so a new command cannot appear undocumented silently.
-DOCUMENTED_COMMANDS = ("index", "search", "mcp")
+DOCUMENTED_COMMANDS = ("index", "search", "mcp", "map", "autodoc")
 
-# Probe query used to check argument examples. Examples are argument fragments
-# such as "--page-size 5"; they are appended to this so the parse is complete.
-PROBE_QUERY = "probe"
+# Placeholder values used to build a minimal valid invocation for a command, so
+# an argument example can be parsed on its own. Required positionals get
+# "probe"; required options get "probe" as well.
+PROBE_VALUE = "probe"
 
 
 def _escape(text: str) -> str:
@@ -167,6 +168,19 @@ def _render_arguments(parser: argparse.ArgumentParser, name: str) -> str:
     return "\n".join(lines)
 
 
+def _minimal_invocation(sub: argparse.ArgumentParser) -> list[str]:
+    """Tokens for the command's required arguments, so one example parses alone."""
+    tokens: list[str] = []
+    for action in sub._actions:
+        if isinstance(action, (argparse._HelpAction, argparse._SubParsersAction)):
+            continue
+        if action.option_strings and action.required:
+            tokens += [action.option_strings[0], PROBE_VALUE]
+        elif not action.option_strings and action.nargs in (None, 1):
+            tokens.append(PROBE_VALUE)
+    return tokens
+
+
 def _check_examples(root: argparse.ArgumentParser, command: str) -> None:
     """Every example must parse through the real parser, or the build fails."""
     sub = _command_parsers(root)[command]
@@ -184,7 +198,7 @@ def _check_examples(root: argparse.ArgumentParser, command: str) -> None:
 
     for action in _iter_visible_args(sub):
         for fragment in get_argument_examples(action):
-            tokens = [command, PROBE_QUERY, *shlex.split(fragment)]
+            tokens = [command, *_minimal_invocation(sub), *shlex.split(fragment)]
             try:
                 root.parse_args(tokens)
             except SystemExit as exc:
@@ -210,10 +224,11 @@ def _usage(sub: argparse.ArgumentParser, command: str) -> str:
     for a in _iter_visible_args(sub):
         if a.option_strings:
             continue
+        name = a.metavar or a.dest
         if a.nargs == "?":
-            parts.append(f"[{a.dest}]")
+            parts.append(f"[{name}]")
         else:
-            parts.append(f"<{a.dest}>")
+            parts.append(f"<{name}>")
     parts.append("[options]")
     return " ".join(parts)
 

@@ -260,7 +260,7 @@ chunkhound mcp --transport http --host 0.0.0.0 --port 5173 --auth-token "$TOKEN"
 
 ## `chunkhound map`
 
-Generate agent-facing documentation from your codebase using Code Mapper.
+Generate agent-facing documentation for a folder using a two-phase pipeline: plan points of interest, then run deep research per point and write topic artifacts plus an index.
 
 ```bash
 chunkhound map [path] [options]
@@ -268,44 +268,43 @@ chunkhound map [path] [options]
 
 | Argument | Description |
 |---|---|
-| `path` | Directory to document |
+| `path` | Directory to document (default: current directory) |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--out DIR` | Output directory (required) |
-| `--plan` | Only run the planning pass |
-| `--audience {technical,balanced,end-user}` | Target audience |
-| `--context PATH` | Authoritative context file |
-| `--combined / --no-combined` | Write combined markdown output |
-| `-j, --jobs N` | Concurrent research jobs |
-| `--comprehensiveness {minimal,low,medium,high,ultra}` | Mapping depth |
-| `--minimal` | Alias for `--comprehensiveness minimal` |
-| `--low` | Alias for `--comprehensiveness low` |
-| `--medium` | Alias for `--comprehensiveness medium` |
-| `--high` | Alias for `--comprehensiveness high` |
-| `--ultra` | Alias for `--comprehensiveness ultra` |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
+| Flag | Description | Example |
+|---|---|---|
+| `--plan` | Only plan: list the points of interest and stop before the research and writing steps | `--plan --out docs/` |
+| `--audience AUDIENCE` | Audience the generated topics are written for: technical, balanced, or end-user (default: balanced) | `--audience end-user` |
+| `--context CONTEXT` | Markdown or text file to use as the only planning context. When set, it replaces the context ChunkHound builds from the code (file lists and code snippets) |  |
+| `--out OUT` | Output directory. Writes an index file and one markdown file per point of interest | `--out docs/` |
+| `--combined` | Also write one combined markdown file. Without this flag, the CH_CODE_MAPPER_WRITE_COMBINED environment variable decides |  |
+| `-j JOBS` | Number of points of interest researched in parallel (default: from CH_CODE_MAPPER_POI_CONCURRENCY, or a built-in default) |  |
+| `--minimal` | Same as --comprehensiveness minimal: 1 point of interest |  |
+| `--low` | Same as --comprehensiveness low: 5 points of interest |  |
+| `--medium` | Same as --comprehensiveness medium: 10 points of interest (default) |  |
+| `--high` | Same as --comprehensiveness high: 15 points of interest |  |
+| `--ultra` | Same as --comprehensiveness ultra: 20 points of interest |  |
+| `--comprehensiveness {minimal,low,medium,high,ultra}` | How many points of interest to plan and how much code to sample: minimal, low, medium (default), high, or ultra |  |
+
+> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
+> **Note:** `map` needs a database, an embedding provider for reranking, and an LLM provider. Set them in the configuration file, or with the flags on the configuration page.
+
+> **Note:** `path` must be inside the project that was indexed. Paths are resolved relative to the project root used for indexing.
 
 **Examples:**
 
 ```bash
-# Generate documentation
 chunkhound map /path/to/project --out docs/
-
-# Planning pass only
 chunkhound map /path/to/project --out docs/ --plan
-
-# High-detail documentation
 chunkhound map /path/to/project --out docs/ --high -j 4
 ```
 
+
 ## `chunkhound autodoc`
 
-Generate an Astro documentation site from Code Mapper output.
+Transform an existing AutoDoc output folder into a polished Astro documentation site with a final technical-writer cleanup pass.
 
 ```bash
 chunkhound autodoc [map-in] [options]
@@ -313,42 +312,46 @@ chunkhound autodoc [map-in] [options]
 
 | Argument | Description |
 |---|---|
-| `map-in` | Directory with Code Mapper outputs |
+| `map_in` | Folder with the Code Mapper output (an index file and topic files). If omitted, AutoDoc offers to run `map` first (interactive terminals only) |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--out-dir DIR` | Output directory (required) |
-| `--force` | Allow deletion of existing topics |
-| `--assets-only` | Update only Astro assets |
-| `--site-title TEXT` | Override site title |
-| `--site-tagline TEXT` | Override site tagline |
-| `--cleanup-mode {llm}` | Cleanup pass mode |
-| `--cleanup-batch-size N` | Sections per LLM batch |
-| `--cleanup-max-tokens N` | Max tokens per cleanup |
-| `--audience {technical,balanced,end-user}` | Target audience |
-| `--index-pattern GLOB` | Override index globs |
-| `--map-out-dir DIR` | Output directory for auto-generated maps |
-| `--map-comprehensiveness {minimal,low,medium,high,ultra}` | Mapping depth |
-| `--map-audience` | Audience for auto-generated maps |
-| `--map-context PATH` | Context file for mapper |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
+| Flag | Description | Example |
+|---|---|---|
+| `--out-dir OUT_DIR` | Folder where the Astro site is written |  |
+| `--force` | Replace the existing generated topic pages in --out-dir. Required for non-interactive runs |  |
+| `--assets-only` | Refresh only the layout, styles, and config in --out-dir. Keeps the existing topic pages | `--assets-only --out-dir docs-site/` |
+| `--site-title SITE_TITLE` | Replace the generated site title |  |
+| `--site-tagline SITE_TAGLINE` | Replace the generated site tagline |  |
+| `--cleanup-mode {llm}` | Cleanup pass for the generated docs (only llm is supported) |  |
+| `--cleanup-batch-size CLEANUP_BATCH_SIZE` | Number of topic sections to send per LLM cleanup batch. |  |
+| `--cleanup-max-tokens CLEANUP_MAX_TOKENS` | Maximum completion tokens per cleanup response. |  |
+| `--audience AUDIENCE` | Controls the intended audience for the generated docs (LLM cleanup only). Accepted: 1\|technical, 2\|balanced, 3\|end-user. |  |
+| `--index-pattern INDEX_PATTERNS` | Override index filename glob(s). Can be provided multiple times, e.g. --index-pattern '*_autodoc_index.md'. |  |
+| `--map-out-dir MAP_OUT_DIR` | When AutoDoc offers to run Code Mapper automatically (because the provided `map-in` directory does not contain an index), write the generated map outputs to this directory. If omitted, AutoDoc will prompt (TTY only). |  |
+| `--map-minimal` | Same as --map-comprehensiveness minimal |  |
+| `--map-low` | Same as --map-comprehensiveness low |  |
+| `--map-medium` | Same as --map-comprehensiveness medium |  |
+| `--map-high` | Same as --map-comprehensiveness high |  |
+| `--map-ultra` | Same as --map-comprehensiveness ultra |  |
+| `--map-comprehensiveness {minimal,low,medium,high,ultra}` | Mapping depth for the maps that AutoDoc runs for you. If omitted, AutoDoc asks (interactive terminals only) |  |
+| `--map-audience MAP_AUDIENCE` | When AutoDoc offers to run Code Mapper automatically, controls the intended audience for generated map topics. If omitted, AutoDoc will prompt (TTY only). Accepted: 1\|2\|3 or technical\|balanced\|end-user. |  |
+| `--map-context MAP_CONTEXT` | When AutoDoc offers to run Code Mapper automatically, pass a context file through to Code Mapper planning as `chunkhound map --context ...`. If omitted, AutoDoc will prompt (TTY only). |  |
+
+> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
+> **Note:** If the `map-in` folder has no index, AutoDoc offers to run `map` first. This works only in an interactive terminal. In scripts, pass a `map-in` folder that already has an index, or let AutoDoc run `map` with `--map-out-dir`.
+
+> **Note:** `--assets-only` needs a site that was already generated into `--out-dir`.
 
 **Examples:**
 
 ```bash
-# Generate docs site from existing map output
 chunkhound autodoc map-output/ --out-dir docs-site/
-
-# Update only the generated docs site assets
 chunkhound autodoc --assets-only --out-dir docs-site/
-
-# Full pipeline: map and generate docs
 chunkhound autodoc --out-dir docs-site/ --map-out-dir map-output/ --map-comprehensiveness high
 ```
+
 
 ## `chunkhound calibrate`
 
