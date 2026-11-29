@@ -107,3 +107,15 @@ def test_config_note_names_only_the_sections_a_command_takes(parser):
         "database"
         not in calibrate.split("\n## ", 1)[0].split("**Config options:**")[1][:40]
     )
+
+
+def test_generated_cli_reference_page_is_not_tracked():
+    # The page is built from the parser at build time, so it must not be committed.
+    import subprocess
+
+    tracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", "site/src/pages/docs/cli-reference.md"],
+        cwd=ROOT,
+        capture_output=True,
+    )
+    assert tracked.returncode != 0

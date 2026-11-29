@@ -153,7 +153,12 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
     ]
     for flag in SHARED_FLAGS:
         a = by_flag[flag]
-        lines.append(f"| {_flag_label(a)} | {_help_text(a, 'global')} |")
+        text = _help_text(a, "global")
+        if flag in SHARED_FLAG_LINKS:
+            text += (
+                f" See [{SHARED_FLAG_LINKS[flag][0]}]({SHARED_FLAG_LINKS[flag][1]})."
+            )
+        lines.append(f"| {_flag_label(a)} | {text} |")
     return "\n".join(lines)
 
 
@@ -226,6 +231,16 @@ def _render_examples(sub: argparse.ArgumentParser) -> str:
 
 
 CONFIG_PAGE = "/docs/configuration/#configuration-precedence"
+
+# Docs-only links added to a shared flag's row. The help text stays plain.
+REMOTE_CONFIG_LINK = (
+    "Remote Configuration",
+    "/docs/configuration/#remote-configuration",
+)
+SHARED_FLAG_LINKS: dict[str, tuple[str, str]] = {
+    "--remote-config-url": REMOTE_CONFIG_LINK,
+    "--remote-config-auth-header": REMOTE_CONFIG_LINK,
+}
 
 
 def _config_sections(sub: argparse.ArgumentParser) -> list[str]:

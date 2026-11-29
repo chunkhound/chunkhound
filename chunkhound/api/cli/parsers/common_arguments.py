@@ -69,7 +69,7 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--config",
         type=Path,
-        help="Configuration file path",
+        help=("Path to a configuration file. Same as setting CHUNKHOUND_CONFIG_FILE"),
     )
     add_remote_config_arguments(parser)
     parser.add_argument(
