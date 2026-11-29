@@ -517,20 +517,7 @@ When `embedding.model` is unset, the VoyageAI provider falls back to `voyage-3.5
 
 ### Embedding Options
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `base_url` | `string` | `null` | Custom embedding endpoint. Required for self-hosted OpenAI-compatible embeddings. |
-| `ssl_verify` | `boolean` | `true` | Verify TLS certificates for requests sent to `base_url`. Ignored when `base_url` is unset. |
-| `rerank_model` | `string` | `null` | Reranking model name (enables multi-hop reranking) |
-| `rerank_url` | `string` | `null` | Separate rerank endpoint URL (optional when reranking is served from `base_url`) |
-| `rerank_ssl_verify` | `boolean` | `null` | Verify TLS certificates for rerank requests. Inherits `ssl_verify` when unset. |
-| `rerank_format` | `string` | `"auto"` | Reranking API format: `cohere`, `tei`, `voyage`, or `auto` (`voyage` for native VoyageAI-compatible endpoints such as MongoDB Atlas — uses `top_k` and returns a `data` array) |
-| `rerank_batch_size` | `number` | `null` | Max documents per rerank request |
-| `timeout` | `number` | `30` | Request timeout in seconds |
-| `max_retries` | `number` | `3` | Max retry attempts on failure |
-| `api_version` | `string` | `null` | Azure OpenAI API version (`YYYY-MM-DD`) |
-| `azure_endpoint` | `string` | `null` | Azure OpenAI endpoint (mutually exclusive with `base_url`) |
-| `azure_deployment` | `string` | `null` | Azure OpenAI deployment name |
+{{CONFIG_TABLE:embedding}}
 
 ## Database Backends
 
@@ -588,13 +575,7 @@ path for older installations. If no path is configured, the default is
 
 ### Database Options
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `max_disk_usage_mb` | `number` | `null` | Max DB size in MB before indexing stops (CLI flag uses GB) |
-| `fragmentation_threshold_pct` | `number` | `30` | Background/auto-compaction trigger: file-size overhead above the provider's estimated live DB size (%). 30 = compact when the DB is ~30% larger than live data. 0 = always, null = never. This does not disable the fixed `chunkhound index` compaction boundaries. CLI: `--fragmentation-threshold-pct`. |
-| `execute_timeout_seconds` | `number` | `null` | Timeout for **synchronous** serial DB executor waits (`execute_sync` / `_execute_in_db_thread_sync`) in seconds. `null` = built-in defaults (30s normal ops, 660s compaction). When set, replaces both defaults for every sync operation including compaction, HNSW rebuild, and queries. Does **not** apply to async dispatch (`execute_async`), which remains unbounded. CLI: `--db-execute-timeout`. Env: `CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS` (or legacy `CHUNKHOUND_DB_EXECUTE_TIMEOUT`). |
-| `lancedb_index_type` | `string` | `null` | LanceDB vector index type: `auto`, `ivf_hnsw_sq`, or `ivf_rq` |
-| `lancedb_optimize_fragment_threshold` | `number` | `100` | Fragment count to trigger LanceDB compaction |
+{{CONFIG_TABLE:database}}
 
 DuckDB also compacts during `chunkhound index` at two fixed batch boundaries: once after chunking and before embedding generation, then again at the end of the indexing pass. Those boundary calls are unconditional, including `--no-embeddings` and noop re-index runs. If a batch compaction fails with `status: "error"`, the index run is aborted. Providers that report compaction as unsupported/`skipped` keep indexing normally. Sampled/background auto-compaction (triggered by fragmentation threshold during normal operations) does NOT fail the original operation — failures are logged and skipped.
 
@@ -602,21 +583,7 @@ DuckDB compaction rebuilds a fresh canonical ChunkHound database file and swaps 
 
 ## Indexing Options
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `exclude` | `string[]` | *built-in list* | Glob patterns to exclude from indexing |
-| `include` | `string[]` | all supported file types | Glob patterns limiting which files are indexed; files not matching any pattern are skipped |
-| `exclude_mode` | `string` | `null` | `combined`, `config_only`, or `gitignore_only`. When an explicit `exclude` list is provided, defaults to `"combined"`; otherwise defaults to `"gitignore_only"` |
-| `force_reindex` | `boolean` | `false` | Force re-indexing of all files |
-| `max_concurrent` | `number` | `5` | Max concurrent parser workers |
-| `cleanup` | `boolean` | `true` | Remove orphaned DB records after indexing |
-| `max_file_size_mb` | `number` | `10` | Skip files larger than this (MB) |
-| `config_file_size_threshold_kb` | `number` | `20` | Skip structured config files (JSON/YAML/TOML) larger than this (KB); 0 to disable |
-| `per_file_timeout_seconds` | `number` | `3.0` | Max parse time per file (0 to disable) |
-| `batch_size` | `number` | `50` | Files per parsing batch |
-| `db_batch_size` | `number` | `100` | Chunks per database write batch |
-| `detect_embedded_sql` | `boolean` | `true` | Index SQL in string literals |
-| `per_file_timeout_min_size_kb` | `number` | `128` | Only apply per-file timeout to files at least this large (KB) |
+{{CONFIG_TABLE:indexing}}
 
 By default, ChunkHound excludes common noise directories (`node_modules`, `dist`, `__pycache__`, `.git`, lock files, build artifacts). Set `exclude_mode: "config_only"` and `exclude: []` to start with a clean slate.
 
@@ -654,6 +621,8 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | cheapaimodel | `cheapaimodel` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v4-1-flash`) | Must be set explicitly (configurator defaults to `deepseek-v4-1-flash`) | cheapaimodel API. Registry providers require explicit `model`. |
 | UberLLM | `uberllm` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | UberLLM API. Registry providers require explicit `model`. |
 | AIGROW | `aigrow` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-haiku-5.5`) | Must be set explicitly (configurator defaults to `claude-haiku-5.5`) | AIGROW API. Registry providers require explicit `model`. |
+| TeamoRouter | `teamorouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly | Must be set explicitly | TeamoRouter API. Registry providers require explicit `model`. |
+| LLMTR | `llmtr` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | LLMTR API. Registry providers require explicit `model`. |
 
 `"model"` is a convenience shorthand that sets both `utility_model` and `synthesis_model` to the same value. To use different models per role, set `utility_model` and `synthesis_model` explicitly.
 
@@ -700,19 +669,7 @@ The environment variables are `CHUNKHOUND_LLM_CLAUDE_APPEND_SYSTEM_PROMPT` and `
 
 ### LLM Options
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `utility_provider` | `string` | `null` | Override provider for utility operations |
-| `synthesis_provider` | `string` | `null` | Override provider for synthesis operations |
-| `timeout` | `number` | `120` | LLM request timeout in seconds |
-| `max_retries` | `number` | `3` | Max retry attempts |
-| `output_limits_enabled` | `boolean` | `false` | Restore the exact legacy numeric output limits for research synthesis instead of provider-managed limits. |
-| `output_limit_fallback` | `number` | `64000` | Positive output-token fallback used when a synthesis provider cannot authoritatively omit a limit or declare one. |
-| `claude_append_system_prompt` | `string` | `file` | `file` or `inline`. One mode cannot fit every machine: `file` stays off `cmd.exe` and beside a wrapper's `--append-system-prompt`; `inline` is for a file-flag wrapper or Claude Code older than 2.0.34. |
-| `claude_temp_dir` | `string` | system temp | Optional override for the Claude instruction file, MCP config file and settings file, such as Docker or a limited user. |
-| `codex_reasoning_effort` | `string` | `null` | Default reasoning effort for Codex/OpenAI: `minimal`, `low`, `medium`, `high`, `xhigh` |
-| `codex_reasoning_effort_utility` | `string` | `null` | Reasoning effort override for utility stage |
-| `codex_reasoning_effort_synthesis` | `string` | `null` | Reasoning effort override for synthesis stage |
+{{CONFIG_TABLE:llm}}
 
 ### Research Synthesis Output Limits
 
@@ -789,45 +746,7 @@ If both are unset, ChunkHound sends no Gemini thinking config and the model uses
 
 Controls the `code_research` MCP tool and `chunkhound research` command.
 
-| Option | Type | Default | Env Var | Description |
-|---|---|---|---|---|
-| `algorithm` | `"v1"\|"v2"\|"v3"` | `"v3"` | `CHUNKHOUND_RESEARCH_ALGORITHM` | Research algorithm version |
-| `query_expansion_enabled` | `bool` | `true` | `CHUNKHOUND_RESEARCH_QUERY_EXPANSION_ENABLED` | LLM-based query expansion for broader coverage |
-| `num_expanded_queries` | `int` | `2` | `CHUNKHOUND_RESEARCH_NUM_EXPANDED_QUERIES` | Number of additional queries to generate (1-5) |
-| `initial_page_size` | `int` | `30` | `CHUNKHOUND_RESEARCH_INITIAL_PAGE_SIZE` | Results per vector query in multi-hop search (10-100) |
-| `relevance_threshold` | `number` | `0.5` | `CHUNKHOUND_RESEARCH_RELEVANCE_THRESHOLD` | Min rerank score for chunk inclusion (0.3-0.8) |
-| `max_symbols` | `int` | `5` | `CHUNKHOUND_RESEARCH_MAX_SYMBOLS` | Max symbols to extract for regex search augmentation (1-20) |
-| `regex_augmentation_ratio` | `number` | `0.3` | `CHUNKHOUND_RESEARCH_REGEX_AUGMENTATION_RATIO` | Regex target as fraction of semantic count (0.1-1.0) |
-| `regex_min_results` | `int` | `20` | `CHUNKHOUND_RESEARCH_REGEX_MIN_RESULTS` | Min regex results regardless of augmentation ratio (10-100) |
-| `regex_scan_page_size` | `int` | `100` | `CHUNKHOUND_RESEARCH_REGEX_SCAN_PAGE_SIZE` | Internal pagination batch size for regex exclusion scanning (50-200) |
-| `multi_hop_time_limit` | `number` | `5.0` | `CHUNKHOUND_RESEARCH_MULTI_HOP_TIME_LIMIT` | Max seconds for evidence expansion (1.0-15.0) |
-| `multi_hop_result_limit` | `int` | `500` | `CHUNKHOUND_RESEARCH_MULTI_HOP_RESULT_LIMIT` | Max chunks accumulated during multi-hop expansion (100-2000) |
-| `multi_hop_min_candidates` | `int` | `5` | `CHUNKHOUND_RESEARCH_MULTI_HOP_MIN_CANDIDATES` | Min candidates above threshold to continue expansion (1-20) |
-| `multi_hop_score_degradation` | `number` | `0.15` | `CHUNKHOUND_RESEARCH_MULTI_HOP_SCORE_DEGRADATION` | Max score drop in top-5 before terminating expansion (0.05-0.5) |
-| `multi_hop_min_relevance` | `number` | `0.3` | `CHUNKHOUND_RESEARCH_MULTI_HOP_MIN_RELEVANCE` | Quality floor for expansion candidates (0.1-0.8) |
-| `depth_exploration_enabled` | `bool` | `true` | `CHUNKHOUND_RESEARCH_DEPTH_EXPLORATION_ENABLED` | Enable depth exploration to find more chunks in discovered files |
-| `max_exploration_files` | `int` | `5` | `CHUNKHOUND_RESEARCH_MAX_EXPLORATION_FILES` | Max files to explore for additional aspects, top-K by score (1-15) |
-| `exploration_queries_per_file` | `int` | `2` | `CHUNKHOUND_RESEARCH_EXPLORATION_QUERIES_PER_FILE` | Number of aspect-based queries to generate per file (1-3) |
-| `depth_exploration_max_completion_tokens` | `int` | `10000` | `CHUNKHOUND_RESEARCH_DEPTH_EXPLORATION_MAX_COMPLETION_TOKENS` | Token budget for depth exploration query generation (1-50000) |
-| `min_gaps` | `int` | `1` | `CHUNKHOUND_RESEARCH_MIN_GAPS` | Minimum gaps to process after selection (0-5) |
-| `max_gaps` | `int` | `10` | `CHUNKHOUND_RESEARCH_MAX_GAPS` | Maximum gaps to fill after selection (5-30) |
-| `gap_similarity_threshold` | `number` | `0.25` | `CHUNKHOUND_RESEARCH_GAP_SIMILARITY_THRESHOLD` | Cosine distance threshold for clustering similar gaps (0.1-0.5) |
-| `shard_budget` | `int` | `40000` | `CHUNKHOUND_RESEARCH_SHARD_BUDGET` | Token budget per gap detection shard for LLM processing (20000-60000) |
-| `min_cluster_size` | `int` | `5` | `CHUNKHOUND_RESEARCH_MIN_CLUSTER_SIZE` | Minimum cluster size for HDBSCAN clustering (1-20) |
-| `target_tokens` | `int` | `20000` | `CHUNKHOUND_RESEARCH_TARGET_TOKENS` | Output token budget for final synthesis (10000-100000) |
-| `max_compression_iterations` | `int` | `5` | `CHUNKHOUND_RESEARCH_MAX_COMPRESSION_ITERATIONS` | Max compression loop iterations before error (1-10) |
-| `max_boundary_expansion_lines` | `int` | `300` | `CHUNKHOUND_RESEARCH_MAX_BOUNDARY_EXPANSION_LINES` | Max lines to expand for complete functions/classes (50-500) |
-| `max_chunks_per_file_repr` | `int` | `5` | `CHUNKHOUND_RESEARCH_MAX_CHUNKS_PER_FILE_REPR` | Top chunks per file for representative document creation (1-10) |
-| `max_tokens_per_file_repr` | `int` | `2000` | `CHUNKHOUND_RESEARCH_MAX_TOKENS_PER_FILE_REPR` | Token limit per file representative document (500-5000) |
-| `context_window` | `int` | `150000` | `CHUNKHOUND_RESEARCH_CONTEXT_WINDOW` | Max tokens for LLM context window (50000-200000) |
-| `compression_max_depth` | `int` | `10` | `CHUNKHOUND_RESEARCH_COMPRESSION_MAX_DEPTH` | Max recursion depth for hierarchical compression (1-20) |
-| `final_synthesis_threshold` | `int` | `75000` | `CHUNKHOUND_RESEARCH_FINAL_SYNTHESIS_THRESHOLD` | Max tokens for final synthesis LLM call (30000-200000) |
-| `window_expansion_enabled` | `bool` | `true` | `CHUNKHOUND_RESEARCH_WINDOW_EXPANSION_ENABLED` | Enable neighboring chunk expansion for context |
-| `window_expansion_lines` | `int` | `50` | `CHUNKHOUND_RESEARCH_WINDOW_EXPANSION_LINES` | Lines to expand before/after retrieved chunks (10-200) |
-| `import_resolution_enabled` | `bool` | `true` | `CHUNKHOUND_RESEARCH_IMPORT_RESOLUTION_ENABLED` | Automatically fetch source files for imports in retrieved chunks |
-| `import_resolution_max_files` | `int` | `10` | `CHUNKHOUND_RESEARCH_IMPORT_RESOLUTION_MAX_FILES` | Max import source files to fetch per synthesis (1-50) |
-| `exhaustive_mode` | `bool` | `false` | `CHUNKHOUND_RESEARCH_EXHAUSTIVE_MODE` | Enable exhaustive retrieval (no result limit, 600s timeout) |
-| `exhaustive_time_limit` | `number` | `600.0` | `CHUNKHOUND_RESEARCH_EXHAUSTIVE_TIME_LIMIT` | Safety timeout for exhaustive mode in seconds (60-1800) |
+{{CONFIG_TABLE:research}}
 
 ```json
 {
@@ -952,8 +871,6 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_INDEXING__BATCH_SIZE` | Files per parsing batch (default: 50) |
 | `CHUNKHOUND_INDEXING__DB_BATCH_SIZE` | Chunks per database write batch (default: 100) |
 | `CHUNKHOUND_INDEXING__MAX_CONCURRENT` | Max concurrent parser workers (default: 5) |
-| `CHUNKHOUND_INDEXING__CHUNK_OVERLAP` | Internal chunk overlap (default: 50) |
-| `CHUNKHOUND_INDEXING__MIN_CHUNK_SIZE` | Internal min chunk size (default: 50) |
 | `CHUNKHOUND_INDEXING__INDEX_UNKNOWN_FILES` | Index files with unrecognized extensions as plain text (default: false) |
 | `CHUNKHOUND_INDEXING__DETECT_EMBEDDED_SQL` | Enable embedded SQL detection (default: true) |
 | `CHUNKHOUND_INDEXING__DISCOVERY_BACKEND` | File discovery backend: `auto`, `python`, `git`, `git_only` (default: `auto`) |

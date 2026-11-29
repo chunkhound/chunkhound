@@ -151,6 +151,8 @@ LLMProviderLiteral = Literal[
     "cheapaimodel",
     "uberllm",
     "aigrow",
+    "teamorouter",
+    "llmtr",
     "opencode-cli",
 ]
 
@@ -200,6 +202,8 @@ CLI_PROVIDER_CHOICES = (
     "cheapaimodel",
     "uberllm",
     "aigrow",
+    "teamorouter",
+    "llmtr",
     "opencode-cli",
 )
 
@@ -314,6 +318,12 @@ class LLMConfig(BaseSettings):
             "Default reasoning effort forwarded to codex-cli, grok, openai, "
             "and opencode-cli providers"
         ),
+        json_schema_extra={
+            "docs": (
+                "Default reasoning effort for Codex/OpenAI: `minimal`, `low`, "
+                "`medium`, `high`, `xhigh`"
+            )
+        },
     )
     codex_reasoning_effort_utility: ReasoningEffortLiteral | None = Field(
         default=None,
@@ -341,6 +351,13 @@ class LLMConfig(BaseSettings):
             "when the wrapper uses the file flag or Claude Code is older "
             "than 2.0.34. Ignored by every other provider."
         ),
+        json_schema_extra={
+            "docs": (
+                "`file` or `inline`. One mode cannot fit every machine: `file` stays "
+                "off `cmd.exe` and beside a wrapper's `--append-system-prompt`; "
+                "`inline` is for a file-flag wrapper or Claude Code older than 2.0.34."
+            )
+        },
     )
     claude_temp_dir: str | None = Field(
         default=None,
@@ -351,6 +368,12 @@ class LLMConfig(BaseSettings):
             "Set this for a special case such as Docker or a limited user. "
             "Ignored by every other provider."
         ),
+        json_schema_extra={
+            "docs": (
+                "Optional override for the Claude instruction file, MCP config file "
+                "and settings file, such as Docker or a limited user."
+            )
+        },
     )
 
     map_hyde_provider: LLMProviderLiteral | None = Field(
@@ -464,6 +487,13 @@ class LLMConfig(BaseSettings):
             "xhigh on Opus 4.7/4.8. high is the API default; Sonnet 4.6 "
             "recommends medium."
         ),
+        json_schema_extra={
+            "docs": (
+                "Token-usage effort: `low`, `medium`, `high`, `xhigh`, `max`. `xhigh` "
+                "is Opus 4.7/4.8 only; `max` is Opus 4.6+. Unsupported levels are "
+                "dropped with a warning."
+            )
+        },
     )
 
     # Anthropic Prompt Caching (opt-in, ephemeral)
@@ -484,6 +514,12 @@ class LLMConfig(BaseSettings):
             "each hit. Use '1h' (2x write cost) for workloads that reuse the "
             "same prefix less often than every 5 minutes."
         ),
+        json_schema_extra={
+            "docs": (
+                "Prompt-cache TTL such as `1h`. `null` uses the API default of 5 "
+                "minutes."
+            )
+        },
     )
 
     # Anthropic Task Budgets (beta, Opus 4.7 only)
@@ -496,6 +532,12 @@ class LLMConfig(BaseSettings):
             "is visible to the model so it can pace itself. Min 20000. Leave "
             "unset for open-ended work where quality matters over throughput."
         ),
+        json_schema_extra={
+            "docs": (
+                "Advisory agentic-loop token budget (beta). Opus 4.7/4.8 only; minimum "
+                "20000."
+            )
+        },
     )
 
     # Anthropic Context Management
@@ -505,6 +547,9 @@ class LLMConfig(BaseSettings):
             "Enable automatic context management "
             "(tool result and thinking block clearing)"
         ),
+        json_schema_extra={
+            "docs": "Automatic clearing of tool results and thinking blocks (beta)."
+        },
     )
 
     anthropic_clear_thinking_keep_turns: int | None = Field(
@@ -551,6 +596,12 @@ class LLMConfig(BaseSettings):
             "When set, forwarded as ``ThinkingConfig(thinking_budget=...)`` "
             "to the Google Gen AI SDK."
         ),
+        json_schema_extra={
+            "docs": (
+                "Fixed thinking token budget for Gemini 2.5+ models. Forwarded to the "
+                "Google Gen AI SDK as `thinking_budget`."
+            )
+        },
     )
 
     api_key: SecretStr | None = Field(
@@ -572,11 +623,11 @@ class LLMConfig(BaseSettings):
         ),
     )
 
-    # Internal settings
+    # LLM request settings
     timeout: int = Field(
-        default=DEFAULT_LLM_TIMEOUT, description="Internal timeout for LLM calls"
+        default=DEFAULT_LLM_TIMEOUT, description="LLM request timeout in seconds"
     )
-    max_retries: int = Field(default=3, description="Internal max retries")
+    max_retries: int = Field(default=3, description="Max retry attempts on failure")
     supports_structured_outputs: bool | None = Field(
         default=None,
         description=(
@@ -591,6 +642,12 @@ class LLMConfig(BaseSettings):
             "Use exact legacy synthesis output limits instead of provider-managed "
             "output limits"
         ),
+        json_schema_extra={
+            "docs": (
+                "Restore the exact legacy numeric output limits for research synthesis "
+                "instead of provider-managed limits."
+            )
+        },
     )
     output_limit_fallback: Annotated[StrictInt, Field(gt=0)] = Field(
         default=64_000,
@@ -598,6 +655,12 @@ class LLMConfig(BaseSettings):
             "Output-token limit used for provider-managed synthesis when the "
             "selected provider cannot authoritatively omit or declare a limit"
         ),
+        json_schema_extra={
+            "docs": (
+                "Positive output-token fallback used when a synthesis provider cannot "
+                "authoritatively omit a limit or declare one."
+            )
+        },
     )
 
     @model_validator(mode="before")
