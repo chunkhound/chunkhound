@@ -8,7 +8,7 @@ variables, config files, CLI arguments).
 
 import argparse
 import os
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Any, Literal, assert_never, get_args
 
 from pydantic import (
     Field,
@@ -26,7 +26,6 @@ from pydantic_settings import (
     SecretsSettingsSource,
     SettingsConfigDict,
 )
-from typing_extensions import assert_never
 
 from chunkhound.core.config.claude_model_resolution import (
     CLAUDE_HAIKU_SENTINEL,

@@ -391,7 +391,7 @@ async def _start_chrome(browser: zd.Browser) -> zd.Browser:
     try:
         await asyncio.wait_for(browser.start(), timeout=_BROWSER_START_TIMEOUT_S)
         return browser
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         await _cleanup_browser(browser)
         raise _launch_timeout() from exc
     except BaseException:
@@ -404,7 +404,7 @@ async def _shutdown_browser(browser: zd.Browser) -> None:
     cancelled = False
     try:
         await asyncio.wait_for(browser.stop(), timeout=_BROWSER_STOP_TIMEOUT_S)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("Chrome stop exceeded {:g}s", _BROWSER_STOP_TIMEOUT_S)
     except asyncio.CancelledError:
         cancelled = True
@@ -879,7 +879,7 @@ async def _close_tab_quietly(tab: zd.Tab) -> None:
     """
     try:
         await asyncio.wait_for(tab.close(), timeout=5)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         pass
 
 
@@ -1031,7 +1031,7 @@ async def _fetch_page(
                     timeout=10,
                 )
                 cookie_header = "; ".join(f"{c.name}={c.value}" for c in cookies)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 cookie_header = ""
             # Close the tab *before* urllib so Chrome stops holding the
             # in-flight PDF download. _close_tab_quietly only swallows

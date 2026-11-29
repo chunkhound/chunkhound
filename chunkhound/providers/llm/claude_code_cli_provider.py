@@ -332,7 +332,7 @@ class ClaudeCodeCLIProvider(BaseCLIProvider):
 
                     return stdout.decode("utf-8").strip()
 
-                except asyncio.TimeoutError as e:
+                except TimeoutError as e:
                     last_error = RuntimeError(
                         f"CLI command timed out after {request_timeout}s"
                     )

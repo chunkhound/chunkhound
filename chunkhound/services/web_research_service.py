@@ -572,7 +572,7 @@ async def _parse_pdf_isolated(content: bytes, source_url: str) -> list[Chunk]:
         payload = await asyncio.wait_for(
             asyncio.shield(task), timeout=max(0.0, deadline - time.monotonic())
         )
-    except asyncio.TimeoutError as error:
+    except TimeoutError as error:
         stop.set()
         task.add_done_callback(_consume_pdf_task_exception)
         raise TimeoutError(

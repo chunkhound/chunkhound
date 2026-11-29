@@ -335,7 +335,7 @@ jobs:
   # scripts/smoke_linux_wheel_install.sh:
   # - ubuntu:20.04 (glibc 2.31) proves the manylinux_2_31 floor at runtime
   #   (auditwheel repair enforces it statically during the build).
-  # - ubuntu:22.04 + its system Python 3.10 covers a common LTS user setup.
+  # - ubuntu:22.04 (glibc 2.35) covers a common LTS host, on Python 3.12.
   # Both are below the packaged Watchman payload's min_glibc, so both must
   # default to the watchdog realtime backend.
   old-linux-wheel-smoke:
@@ -350,10 +350,10 @@ jobs:
             image_var: UBUNTU_20_04_IMAGE
             apt_packages: ca-certificates curl
             python: '3.12'
-          - name: Ubuntu 22.04 + Python 3.10
+          - name: Ubuntu 22.04 + Python 3.12
             image_var: UBUNTU_22_04_IMAGE
-            apt_packages: ca-certificates curl python3.10 python3.10-venv
-            python: /usr/bin/python3.10
+            apt_packages: ca-certificates curl
+            python: '3.12'
 
     steps:
       - name: Checkout code

@@ -174,10 +174,7 @@ def _classify_and_raise_if_terminal(e: BaseException) -> None:
         raise e  # Unknown ValueError shape — safer to surface than to loop.
 
     # 5. Transient network / timeout errors — retryable.
-    # asyncio.TimeoutError is a distinct class on Python 3.10 (not an alias
-    # for the builtin TimeoutError until 3.11) — keep both until
-    # requires-python >= 3.11.
-    if isinstance(e, (URLError, TimeoutError, asyncio.TimeoutError, socket.timeout)):
+    if isinstance(e, (URLError, TimeoutError, socket.timeout)):
         return
 
     # 6. Anything else — fail closed.

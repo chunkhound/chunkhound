@@ -1346,7 +1346,7 @@ class MCPServerBase(ABC):
                     asyncio.shield(self._close_provider_in_background()),
                     timeout=_DATABASE_CLOSE_TIMEOUT_SECONDS,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self.debug_log(
                     "Database close exceeded "
                     f"{_DATABASE_CLOSE_TIMEOUT_SECONDS:.1f}s and will continue in "
@@ -1612,7 +1612,7 @@ class MCPServerBase(ABC):
                 await asyncio.wait_for(
                     self._initialization_complete.wait(), timeout=5.0
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Return basic tools even if not fully initialized
                 pass
             return types.ListToolsResult(tools=self.build_available_tools())

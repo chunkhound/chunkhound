@@ -86,7 +86,7 @@ ARTIFACTS:
   └── SHA256SUMS                           # Checksums
 
 REQUIREMENTS:
-  - Python 3.10+ with uv package manager
+  - Python 3.11+ with uv package manager
   - Docker (for Ubuntu builds)
   - macOS host (for macOS builds)
 

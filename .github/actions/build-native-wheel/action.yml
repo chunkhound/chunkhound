@@ -55,7 +55,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install Python 3.12  # abi3 wheel runs on Python 3.10+
+    - name: Install Python 3.12  # abi3 wheel runs on Python 3.11+
       shell: bash
       run: uv python install 3.12
 

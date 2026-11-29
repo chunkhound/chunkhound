@@ -93,7 +93,7 @@ async def run_websearch(
     Discovery (expansion + DuckDuckGo) is capped at a quarter of the total,
     at most 60s. Fetch overlaps research under whatever time remains. Research
     stays on the same task as the page async generator: wrapping only
-    research in wait_for moves iteration to a child task and hangs on 3.10.
+    research in wait_for moves iteration onto a child task.
 
     When the total deadline expires, this function responds immediately and
     lets cooperative task/generator cleanup finish in the background. Callers
@@ -199,9 +199,8 @@ async def run_websearch(
         raise
     except WebSearchTimeoutError:
         raise
-    except (asyncio.TimeoutError, TimeoutError):
-        # On 3.11+ asyncio.TimeoutError is the builtin, so provider/socket
-        # timeouts are indistinguishable by type. Only the budget decides.
+    except TimeoutError:
+        # Provider and socket timeouts share this class. Only the budget decides.
         if loop.time() >= deadline:
             raise _timeout("research", total) from None
         raise

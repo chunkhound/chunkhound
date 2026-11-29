@@ -179,7 +179,7 @@ async def validate_url(
             addrs = await asyncio.wait_for(
                 loop.getaddrinfo(hostname, None), timeout=dns_timeout
             )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise SsrfBlockedError(
             f"DNS resolution timed out for {hostname!r} (>{dns_timeout:g}s)"
         ) from None
