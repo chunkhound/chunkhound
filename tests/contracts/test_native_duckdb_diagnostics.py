@@ -162,3 +162,45 @@ def test_stale_build_missing_symbol_does_not_blame_duckdb(monkeypatch):
     message = str(exc_info.value)
     assert "scan_files" in message
     assert "duckdb" not in message.lower()
+
+
+def _import_stub_in_subprocess(tmp_path, with_cargo_toml):
+    """Copy the real __init__.py, alone, into a fake checkout and import it in
+    a fresh interpreter with that checkout first on sys.path -- the layout a
+    clean `uv sync --locked` checkout has before `make dev`."""
+    import subprocess
+
+    import chunkhound_native as native_pkg
+
+    stub_dir = tmp_path / "chunkhound_native"
+    stub_dir.mkdir()
+    stub_dir.joinpath("__init__.py").write_bytes(Path(native_pkg.__file__).read_bytes())
+    if with_cargo_toml:
+        (tmp_path / "Cargo.toml").write_text("")
+    result = subprocess.run(
+        [sys.executable, "-c", "import chunkhound_native"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    return result.stderr
+
+
+def test_source_tree_stub_without_extension_names_shadowing(tmp_path):
+    """A source checkout without a built extension shadows the installed
+    wheel; telling the user to reinstall that wheel can't fix it (#594)."""
+    stderr = _import_stub_in_subprocess(tmp_path, with_cargo_toml=True)
+
+    assert "source tree" in stderr
+    assert "make dev" in stderr
+    assert "force-reinstall" not in stderr
+
+
+def test_installed_package_missing_extension_keeps_reinstall_advice(tmp_path):
+    """Outside a source checkout a missing extension really is a broken
+    install, so the reinstall advice still applies."""
+    stderr = _import_stub_in_subprocess(tmp_path, with_cargo_toml=False)
+
+    assert "force-reinstall" in stderr
+    assert "make dev" not in stderr
