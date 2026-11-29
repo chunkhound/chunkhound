@@ -210,6 +210,24 @@ class EmbeddingService(BaseService):
             )
             return 0
 
+    def _embedding_target(
+        self, provider_name: str | None = None, model_name: str | None = None
+    ) -> tuple[str, str] | None:
+        if self._embedding_provider is None:
+            return None
+        return (
+            provider_name or self._embedding_provider.name,
+            model_name or self._embedding_provider.model,
+        )
+
+    async def count_chunks_missing_embeddings(self) -> int | None:
+        """Count chunks without a vector for the configured provider and model."""
+        target = self._embedding_target()
+        if target is None:
+            return None
+        ids = await asyncio.to_thread(self._get_chunk_ids_without_embeddings, *target)
+        return len(ids)
+
     async def generate_missing_embeddings(
         self,
         provider_name: str | None = None,
@@ -227,16 +245,15 @@ class EmbeddingService(BaseService):
             Dictionary with generation statistics
         """
         try:
-            if not self._embedding_provider:
+            target = self._embedding_target(provider_name, model_name)
+            if target is None:
                 return {
                     "status": "error",
                     "error": "No embedding provider configured",
                     "generated": 0,
                 }
 
-            # Use provided provider/model or fall back to configured defaults
-            target_provider = provider_name or self._embedding_provider.name
-            target_model = model_name or self._embedding_provider.model
+            target_provider, target_model = target
 
             chunk_ids_without_embeddings = await asyncio.to_thread(
                 self._get_chunk_ids_without_embeddings, target_provider, target_model, exclude_patterns,

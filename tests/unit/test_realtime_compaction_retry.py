@@ -221,12 +221,13 @@ async def test_embed_processing_retries_when_compaction_is_active(
     attempts = 0
     completed = asyncio.Event()
 
-    async def flaky_generate_missing_embeddings() -> None:
+    async def flaky_generate_missing_embeddings() -> dict:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise DatabaseCompactionInProgressError("busy")
         completed.set()
+        return {"status": "success", "generated": 1}
 
     service.services = SimpleNamespace(
         indexing_coordinator=SimpleNamespace(

@@ -1,158 +1,154 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from chunkhound.services.realtime.service import RealtimeIndexingService
+from tests.contracts.mock_embed import MockEmbeddingProvider
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.parametrize("realtime_setup", [MockEmbeddingProvider], indirect=True),
+]
 
 
-@pytest.fixture
-async def service():
-    svc = RealtimeIndexingService(
-        services=MagicMock(),
-        config=MagicMock(),
-    )
-    yield svc
-    await svc.stop()
+async def _seed_unembedded(services, path: Path):
+    path.write_text("def initial():\n    return 1\n", encoding="utf-8")
+    await services.indexing_coordinator.process_file(path, skip_embeddings=True)
+    assert await services.embedding_service.count_chunks_missing_embeddings() > 0
 
 
-@pytest.mark.asyncio
-async def test_overdue_embed_runs_ahead_of_queued_changes(
-    service: RealtimeIndexingService,
-    tmp_path: Path,
-) -> None:
-    """A steady stream of changes must not starve embeds forever.
-
-    Embeds rank below changes, so before this fix an embed waited until the change
-    queue was empty, which never happens while files keep being edited.
-    """
-    embedded = tmp_path / "embedded.py"
-    changed = tmp_path / "changed.py"
-    embedded.write_text("def a():\n    return 1\n", encoding="utf-8")
-    changed.write_text("def b():\n    return 2\n", encoding="utf-8")
-
-    calls: list[str] = []
-    done = asyncio.Event()
-
-    async def generate_missing_embeddings() -> None:
-        calls.append("embed")
-
-    async def process_file(file_path: Path, skip_embeddings: bool = False) -> dict:
-        calls.append(f"change:{file_path.name}")
-        done.set()
-        return {"chunks": 1, "embeddings": 0}
-
-    service.services = SimpleNamespace(
-        indexing_coordinator=SimpleNamespace(
-            generate_missing_embeddings=generate_missing_embeddings,
-            process_file=process_file,
-        ),
-        provider=SimpleNamespace(flush=AsyncMock()),
-    )
-    service.add_file = AsyncMock(return_value=True)
-
-    old = (datetime.now(timezone.utc) - timedelta(minutes=5)).replace(microsecond=0)
-    await service._enqueue_mutation(
-        service._build_mutation("embed", embedded, first_queued_at=old.isoformat())
-    )
-    await service._enqueue_mutation(service._build_mutation("change", changed))
-
-    process_task = asyncio.create_task(service._process_loop())
-    service.process_task = process_task
-    try:
-        await asyncio.wait_for(done.wait(), timeout=2.0)
-        # Let the loop drain the superseded embed entry.
-        for _ in range(20):
-            if service.file_queue.empty():
-                break
+async def _wait_for_coverage(service, status, missing=None):
+    async def poll():
+        while True:
+            health = await service.get_health()
+            coverage = health["embedding_coverage"]
+            if coverage["status"] == status and coverage["missing_chunks"] == missing:
+                return health
             await asyncio.sleep(0.01)
+
+    return await asyncio.wait_for(poll(), timeout=5)
+
+
+async def test_overdue_embed_runs_ahead_of_queued_changes(realtime_setup, monkeypatch):
+    service, root, _, services = realtime_setup
+    embedded, changed = root / "embedded.py", root / "changed.py"
+    await _seed_unembedded(services, embedded)
+    changed.write_text("def changed():\n    return 2\n", encoding="utf-8")
+    monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
+    await service.add_file(embedded, priority="embed")
+    await service.add_file(changed, priority="scan")
+    deleted = root / "deleted.py"
+    await service.add_file(deleted, priority="delete")
+
+    completed_paths = []
+    changed_done = asyncio.Event()
+
+    def observe(health):
+        path = health["pipeline"]["last_processing_completed_path"]
+        if path and (not completed_paths or completed_paths[-1] != path):
+            completed_paths.append(path)
+        if path == str(changed):
+            changed_done.set()
+
+    service._status_callback = observe
+    task = service.process_task = asyncio.create_task(service._process_loop())
+    try:
+        await asyncio.wait_for(changed_done.wait(), timeout=5)
     finally:
         await service.stop()
-        assert process_task.cancelled()
+    assert task.cancelled()
+    assert completed_paths[:3] == [str(deleted), str(embedded), str(changed)]
+    rows = services.provider.execute_query(
+        "SELECT COUNT(*) AS n FROM embeddings_8 WHERE provider = ? AND model = ?",
+        [MockEmbeddingProvider.name, MockEmbeddingProvider.model],
+    )
+    assert rows[0]["n"] > 0
 
-    # The overdue embed ran before the change, and its queue entry did not run again.
-    assert calls == ["embed", "change:changed.py"]
-    assert not any(op == "embed" for op, _ in service._pending_mutations)
 
-
-@pytest.mark.asyncio
 async def test_idle_server_repairs_chunks_missing_vectors_and_reports_coverage(
-    service: RealtimeIndexingService,
-) -> None:
-    """Chunks left without a vector (e.g. a shutdown cut an embed short) are found
-    when the queue goes idle, embedded with no file event needed, and the remaining
-    count is published in the health snapshot."""
-    missing = [531]
-    repaired = asyncio.Event()
-
-    async def count_chunks_missing_embeddings() -> int:
-        return missing[0]
-
-    async def generate_missing_embeddings() -> None:
-        missing[0] = 0
-
-    service.services = SimpleNamespace(
-        indexing_coordinator=SimpleNamespace(
-            count_chunks_missing_embeddings=count_chunks_missing_embeddings,
-            generate_missing_embeddings=generate_missing_embeddings,
-        ),
-    )
-    original_emit = service._emit_status_update
-
-    def emit() -> None:
-        original_emit()
-        if service._embedding_coverage["missing_chunks"] == 0:
-            repaired.set()
-
-    service._emit_status_update = emit  # type: ignore[method-assign]
-
-    process_task = asyncio.create_task(service._process_loop())
-    service.process_task = process_task
-    try:
-        await asyncio.wait_for(repaired.wait(), timeout=2.0)
-    finally:
-        await service.stop()
-        assert process_task.cancelled()
-
-    coverage = service._build_health_snapshot()["embedding_coverage"]
-    assert coverage["missing_chunks"] == 0
-    assert coverage["checked_at"] is not None
+    realtime_setup,
+):
+    service, root, _, services = realtime_setup
+    await _seed_unembedded(services, root / "unembedded.py")
+    health = await service.get_health()
+    assert health["embedding_coverage"]["status"] == "not_measured"
+    service.process_task = asyncio.create_task(service._process_loop())
+    health = await _wait_for_coverage(service, "measured", 0)
+    assert health["embedding_coverage"]["checked_at"] is not None
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
 
 
-@pytest.mark.asyncio
 async def test_chunks_an_embed_pass_cannot_fix_are_reported_not_retried_in_a_loop(
-    service: RealtimeIndexingService,
-) -> None:
-    """When an embed pass leaves chunks without a vector (provider down, a chunk the
-    model rejects), the idle loop must not queue pass after pass: one repair pass,
-    then the count is reported and the loop waits for the next change."""
-    passes: list[int] = []
+    realtime_setup,
+    monkeypatch,
+):
+    service, root, _, services = realtime_setup
+    await _seed_unembedded(services, root / "unembedded.py")
+    missing = await services.embedding_service.count_chunks_missing_embeddings()
+    attempts = 0
 
-    async def count_chunks_missing_embeddings() -> int:
-        await asyncio.sleep(0)  # the real count runs in a thread, so it yields
-        return 7
+    async def failed_pass():
+        nonlocal attempts
+        attempts += 1
+        return {
+            "status": "error",
+            "error": "embedding provider offline",
+            "generated": 0,
+        }
 
-    async def generate_missing_embeddings() -> None:
-        passes.append(1)
-
-    service.services = SimpleNamespace(
-        indexing_coordinator=SimpleNamespace(
-            count_chunks_missing_embeddings=count_chunks_missing_embeddings,
-            generate_missing_embeddings=generate_missing_embeddings,
-        ),
+    monkeypatch.setattr(
+        services.indexing_coordinator, "generate_missing_embeddings", failed_pass
     )
+    service.process_task = asyncio.create_task(service._process_loop())
+    await _wait_for_coverage(service, "measured", missing)
+    await asyncio.sleep(0.1)
+    health = await service.get_health()
+    assert attempts == 1
+    assert "embedding provider offline" in health["last_warning"]
+    assert health["embedding_coverage"]["missing_chunks"] == missing
 
-    process_task = asyncio.create_task(service._process_loop())
-    service.process_task = process_task
-    try:
-        await asyncio.sleep(0.3)
-    finally:
-        await service.stop()
-        assert process_task.cancelled()
 
-    assert len(passes) == 1
-    coverage = service._build_health_snapshot()["embedding_coverage"]
-    assert coverage["missing_chunks"] == 7
+async def test_failed_promoted_pass_leaves_embed_queued_for_retry(
+    realtime_setup,
+    monkeypatch,
+):
+    service, root, _, services = realtime_setup
+    path = root / "unembedded.py"
+    await _seed_unembedded(services, path)
+    query = services.provider.execute_query
+    failed = False
+
+    def fail_first_query(*args, **kwargs):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise RuntimeError("embedding query unavailable")
+        return query(*args, **kwargs)
+
+    monkeypatch.setattr(services.provider, "execute_query", fail_first_query)
+    monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
+    await service.add_file(path, priority="embed")
+    await service.add_file(root / "removed.py", priority="scan")
+    service.process_task = asyncio.create_task(service._process_loop())
+
+    # A failed promotion must leave the original entry for normal queue dispatch.
+    async def wait_until_idle():
+        while (await service.get_health())["embedding_coverage"]["checked_at"] is None:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_until_idle(), timeout=5)
+    health = await service.get_health()
+    assert health["embedding_coverage"]["missing_chunks"] == 0
+    assert "embedding query unavailable" in health["last_warning"]
+
+
+async def test_failed_coverage_check_publishes_warning(realtime_setup, monkeypatch):
+    service, _, _, services = realtime_setup
+
+    def fail_query(*args, **kwargs):
+        raise RuntimeError("count unavailable")
+
+    monkeypatch.setattr(services.provider, "execute_query", fail_query)
+    service.process_task = asyncio.create_task(service._process_loop())
+    health = await _wait_for_coverage(service, "error")
+    assert "count unavailable" in health["last_warning"]

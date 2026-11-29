@@ -168,10 +168,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self.pending_files: set[Path] = set()
         self._pending_mutations: dict[tuple[str, str], RealtimeMutation] = {}
         self._last_promoted_embed_attempt: float | None = None
-        self._embedding_coverage: dict[str, Any] = {
-            "missing_chunks": None,
-            "checked_at": None,
-        }
+        self._embedding_coverage = self._default_embedding_coverage()
         # True until coverage is measured once, and again after any work.
         self._coverage_dirty = True
         # True once an embed pass has run since the last non-embed mutation. A pass
@@ -371,6 +368,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "last_observed_at": None,
         }
 
+    @staticmethod
+    def _default_embedding_coverage() -> dict[str, Any]:
+        return {"status": "not_measured", "missing_chunks": None, "checked_at": None}
+
     @classmethod
     def _default_pending_mutation_snapshot(cls) -> dict[str, Any]:
         counts_by_operation = {
@@ -441,7 +442,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             # Chunks with no vector for the current model, measured after start-up and
             # after every embed pass. Such chunks are invisible to semantic search while
             # regex search still finds them, so a non-zero count is the only signal.
-            "embedding_coverage": {"missing_chunks": None, "checked_at": None},
+            "embedding_coverage": cls._default_embedding_coverage(),
             "last_warning": None,
             "last_warning_at": None,
             "last_error": None,
