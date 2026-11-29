@@ -105,3 +105,20 @@ def test_advertised_llm_providers_are_not_removed_providers() -> None:
         # Removed providers are rejected by the same validator the docs now mirror.
         with pytest.raises(ValidationError, match="has been removed"):
             LLMConfig(**{field: "ollama"})
+
+
+def test_azure_api_version_docs_name_the_preview_suffix_form() -> None:
+    """Runtime accepts YYYY-MM-DD and YYYY-MM-DD-<suffix> (e.g. -preview). The
+    generated table must name both, or users are told a valid value is invalid."""
+    table = gen._render_table(gen.SECTIONS["embedding"])
+    row = re.search(r"^\| `api_version` \|.*$", table, flags=re.MULTILINE)
+    assert row, "api_version row missing"
+    assert "YYYY-MM-DD-<suffix>" in row.group(0)
+    # And the runtime still accepts the suffix form the docs promise.
+    from chunkhound.core.config.embedding_config import EmbeddingConfig
+
+    EmbeddingConfig(
+        provider="openai",
+        api_version="2024-02-01-preview",
+        base_url="https://x.openai.azure.com",
+    )

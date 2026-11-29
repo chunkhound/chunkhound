@@ -171,7 +171,10 @@ class EmbeddingConfig(BaseSettings):
     api_version: str | None = Field(
         default=None, description="Azure OpenAI API version (e.g., '2024-02-01')",
         json_schema_extra={
-            "docs": "Azure OpenAI API version (`YYYY-MM-DD`)"
+            "docs": (
+                "Azure OpenAI API version: `YYYY-MM-DD` or "
+                "`YYYY-MM-DD-<suffix>` (e.g. `2024-02-01-preview`)"
+            )
         },
     )
 
