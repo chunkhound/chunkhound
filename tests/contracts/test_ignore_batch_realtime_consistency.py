@@ -34,7 +34,11 @@ from tests.ignore._batch_harness import batch_relpaths
 from tests.ignore._git_oracle import write_file
 from tests.realtime.test_filter_consistency_realtime_cleanup import _build_config
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("git") is None, reason="git required"),
+    # Discovery and gitignore settings must come from the test, not the developer's env.
+    pytest.mark.usefixtures("clean_environment"),
+]
 
 # Shared ``backend`` fixture: parametrizes over IGNORE_BACKENDS and skips
 # libgit2 when pygit2 is missing (tests/ignore/_backends.py).
