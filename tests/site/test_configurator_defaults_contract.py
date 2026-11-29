@@ -95,9 +95,7 @@ def _changelog() -> str:
 def _configuration_docs() -> str:
     return (
         ROOT / "site" / "src" / "content-src" / "configuration.template.md"
-    ).read_text(
-        encoding="utf-8"
-    )
+    ).read_text(encoding="utf-8")
 
 
 def _llm_models_by_provider() -> dict[str, str]:

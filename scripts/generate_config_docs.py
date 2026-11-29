@@ -106,7 +106,7 @@ def _render_type(annotation: Any) -> str:
         return "`string[]`"
     if isinstance(annotation, type):
         name = annotation.__name__
-        mapping = {"bool": "`bool`", "int": "`int`", "float": "`number`"}
+        mapping = {"bool": "`boolean`", "int": "`number`", "float": "`number`"}
         if name in mapping:
             return mapping[name]
         if name in ("str", "Path", "PurePath", "SecretStr"):
