@@ -77,3 +77,18 @@ def test_shared_flags_are_not_repeated_in_generated_command_tables(parser):
     search = page.split("## `chunkhound search`", 1)[1].split("\n## ", 1)[0]
     for flag in gen.SHARED_FLAGS:
         assert f"`{flag}" not in search, flag
+
+
+def test_mcp_transport_flags_are_documented_on_the_mcp_command(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    mcp = page.split("## `chunkhound mcp`", 1)[1].split("\n## ", 1)[0]
+    for flag in ("`--transport", "`--host", "`--port", "`--auth-token", "`--cors"):
+        assert flag in mcp, flag
+
+
+def test_config_model_flags_are_not_repeated_in_command_tables(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    mcp = page.split("## `chunkhound mcp`", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in mcp.splitlines() if line.startswith("| `--")]
+    assert not any(row.startswith("| `--llm-") for row in rows)
+    assert not any(row.startswith("| `--db") for row in rows)

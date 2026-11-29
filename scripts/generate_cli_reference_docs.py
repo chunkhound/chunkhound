@@ -52,7 +52,7 @@ SHARED_FLAGS = (
 
 # Commands documented on the page. Every other visible command is an error,
 # so a new command cannot appear undocumented silently.
-DOCUMENTED_COMMANDS = ("search",)
+DOCUMENTED_COMMANDS = ("search", "mcp")
 
 # Probe query used to check argument examples. Examples are argument fragments
 # such as "--page-size 5"; they are appended to this so the parse is complete.
@@ -198,9 +198,26 @@ def _render_examples(sub: argparse.ArgumentParser) -> str:
     return "\n".join(lines)
 
 
+CONFIG_PAGE = "/docs/configuration/#configuration-precedence"
+
+
+def _usage(sub: argparse.ArgumentParser, command: str) -> str:
+    """Usage line built from the real positionals, so it cannot drift."""
+    parts = [f"chunkhound {command}"]
+    for a in _iter_visible_args(sub):
+        if a.option_strings:
+            continue
+        if a.nargs == "?":
+            parts.append(f"[{a.dest}]")
+        else:
+            parts.append(f"<{a.dest}>")
+    parts.append("[options]")
+    return " ".join(parts)
+
+
 def _render_command(root: argparse.ArgumentParser, command: str) -> str:
     sub = _command_parsers(root)[command]
-    usage_line = f"chunkhound {command} <query> [path] [options]"
+    usage_line = _usage(sub, command)
     parts = [
         f"## `chunkhound {command}`",
         "",
@@ -212,6 +229,13 @@ def _render_command(root: argparse.ArgumentParser, command: str) -> str:
         "",
         _render_arguments(sub, command),
     ]
+    if any(_is_config_section(a) for a in _iter_visible_args(sub)):
+        parts += [
+            "",
+            f"> **Config options:** settings for the database, embedding, indexing, "
+            f"and LLM providers can also be set with flags not listed here. "
+            f"See [Configuration precedence]({CONFIG_PAGE}).",
+        ]
     for note in get_command_notes(sub):
         parts += ["", f"> **Note:** {note}"]
     parts += ["", _render_examples(sub)]

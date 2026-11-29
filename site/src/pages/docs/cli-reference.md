@@ -103,6 +103,8 @@ chunkhound search <query> [path] [options]
 | `--last-n LAST_N_COMMITS` | Last N commits reachable from HEAD (merge commits count). A value above the available history covers the full history. With merged branches the range can include substantially more than N commits (up to ~100 extra in a large repository). |  |
 | `--vector-source VECTOR_SOURCE` | Search scope when commit input given: 'diff' (default), 'both', or 'db'. |  |
 
+> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
 > **Note:** Pass the project directory as the positional `path` so its `.chunkhound.json` resolves. A wrong `--db` subpath silently returns 0 results, so verify with a regex search first.
 
 > **Note:** `--regex` ignores git diff flags (`--last-n`, `--commit-range`, `--commit-hash`). For diff-scoped search, use semantic search (default).
@@ -227,7 +229,7 @@ chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..H
 
 ## `chunkhound mcp`
 
-Run ChunkHound as an MCP (Model Context Protocol) server for AI assistant integration.
+Start the MCP server for integration with MCP-compatible clients
 
 ```bash
 chunkhound mcp [path] [options]
@@ -235,48 +237,37 @@ chunkhound mcp [path] [options]
 
 | Argument | Description |
 |---|---|
-| `path` | Project directory (default: `.`) |
+| `path` | Project directory to serve (default: current directory) |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--no-daemon` | Run without daemon (single client mode) |
-| `--read-only` | Open the database read-only; disables indexing/watcher and runs without the daemon (DuckDB only) |
-| `--stdio` | Use stdio transport (default, without the daemon) |
-| `--show-setup` | Display MCP setup instructions and exit |
-| `--transport {stdio,http}` | Transport type for MCP server (default: `stdio`) |
-| `--host HOST` | Host to bind the HTTP transport to (default: `127.0.0.1`) |
-| `--port PORT` | Port to bind the HTTP transport to (default: `5173`) |
-| `--auth-token TOKEN` | Bearer token required to authenticate HTTP transport requests |
-| `--cors` | Enable CORS for the HTTP transport (for browser-based clients) |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
+| Flag | Description | Example |
+|---|---|---|
+| `--no-daemon` | Run in this process without the shared daemon (single-client mode). Implied by --stdio and by --read-only. |  |
+| `--read-only` | Open the database read-only. Disables indexing and file watching, and runs without the daemon. DuckDB only. | `--read-only` |
+| `--stdio` | Serve over stdio in this process, without the shared daemon. Ignored with --transport http. |  |
+| `--show-setup` | Print client setup instructions and exit |  |
+| `--transport TRANSPORT` | Transport for MCP clients: stdio (default) or http. HTTP serves over a local port and is needed for remote clients. |  |
+| `--host HOST` | Address the HTTP transport listens on (default: 127.0.0.1). A non-loopback address requires --auth-token. |  |
+| `--port PORT` | Port the HTTP transport listens on (default: 5173) |  |
+| `--auth-token AUTH_TOKEN` | Bearer token that HTTP clients must send. Required for a non-loopback --host and for --cors. Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))" |  |
+| `--cors` | Allow browser clients to call the HTTP transport. Requires --auth-token. |  |
+
+> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
+> **Note:** Binding a non-loopback `--host` without `--auth-token` is refused at startup. `--cors` also requires `--auth-token`, because without a token any website open in the same browser could read from the HTTP transport, even on the default loopback host.
+
+> **Note:** For a project with its own `.chunkhound.json`, pass the project directory as the positional `path`. If you must use `--db`, use the exact `database.path` from that file, because a wrong subpath silently returns 0 results.
 
 **Examples:**
 
 ```bash
-# Start MCP server for current directory (stdio)
 chunkhound mcp
-
-# Start MCP server for a specific project
 chunkhound mcp /path/to/project
-
-# Start MCP server over HTTP transport
 chunkhound mcp --transport http --port 5173
-
-# HTTP transport bound to all interfaces, with auth required
 chunkhound mcp --transport http --host 0.0.0.0 --port 5173 --auth-token "$TOKEN" --cors
 ```
 
-> **Note:** binding to a non-loopback `--host` without `--auth-token` is refused at startup.
-> `--cors` also requires `--auth-token` — without a token, any website open in the same
-> browser could read from the HTTP transport, even on the default loopback host.
->
-> **Tip:** for a project with its own `.chunkhound.json`, pass the project
-> directory as the positional `path`. If you must use `--db`, use the exact
-> `database.path` from that file — a wrong subpath silently returns 0 results.
 
 ## `chunkhound map`
 
