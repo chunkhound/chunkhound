@@ -24,6 +24,7 @@ import {
   UBERLLM_SVG,
   AIGROW_SVG,
   TEAMOROUTER_SVG,
+  LLMTR_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -237,7 +238,7 @@ export const embeddingProviders: ConfiguratorEmbeddingProviderOption[] = [
       rerank_model: "Qwen/Qwen3-Reranker-0.6B",
       // vLLM serves one model per process, so the reranker is a second service.
       // The Qwen reranker needs `--task score` + HF overrides to expose the
-      // Cohere-compatible /rerank API (see docs/configuration.md "vLLM").
+      // Cohere-compatible /rerank API (see docs/configuration.template.md "vLLM").
       rerank_url: "http://localhost:8001/v1/rerank",
       rerank_format: "cohere",
     },
@@ -256,7 +257,7 @@ vllm serve Qwen/Qwen3-Reranker-0.6B --task score --hf-overrides '{"architectures
 ];
 
 // Model IDs verified against live catalogs; CATALOG_VERIFIED in constants.ts
-// owns the date, and configuration.md plus CHANGELOG.md hold guarded copies.
+// owns the date, and configuration.template.md plus CHANGELOG.md hold guarded copies.
 // OpenRouter's API (openrouter.ai/api/v1/models), Vercel AI Gateway (ai-gateway.vercel.sh/v1/models),
 // models.dev (orcarouter, opencode), and provider docs (ai.google.dev,
 // api-docs.deepseek.com, docs.x.ai). The backend does not validate LLM model IDs —
@@ -420,6 +421,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.teamorouterApiKey],
     recommendation:
       "<strong>DeepSeek V4 Flash</strong> — the OpenAI-compatible route through TeamoRouter.",
+  },
+  {
+    id: "llmtr",
+    name: "LLMTR",
+    svg: LLMTR_SVG,
+    description: "Recommended model: Qwen3.8 Flash",
+    config: { provider: "llmtr", model: "qwen/qwen3.8-flash" },
+    apiKeyPlaceholder: "<YOUR_LLMTR_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.llmtrApiKey],
+    recommendation:
+      "<strong>Qwen3.8 Flash</strong> — the OpenAI-compatible route through LLMTR.",
   },
   {
     id: "anthropic",

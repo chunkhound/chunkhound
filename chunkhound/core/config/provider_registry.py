@@ -18,7 +18,7 @@ To add a new OpenAI-compatible provider you must also touch:
   - then regenerate the derived site catalog and run the drift guard:
     ``uv run python scripts/generate_site_provider_catalog.py``
     ``uv run pytest tests/site/test_configurator_catalog_drift.py``
-  - ``site/src/pages/docs/configuration.md``
+  - ``site/src/content-src/configuration.template.md``
   - ``CHANGELOG.md``
 """
 
@@ -218,5 +218,14 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         synthesis_concurrency=5,
         docs_url="https://teamorouter.com/docs",
         auth_url="https://teamorouter.com/dashboard?tab=api-keys",
+    ),
+    "llmtr": OpenAICompatibleSpec(
+        name="llmtr",
+        default_base_url="https://llmtr.com/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://llmtr.com/docs/en/",
+        auth_url="https://llmtr.com/dashboard/keys",
     ),
 }

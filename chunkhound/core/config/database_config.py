@@ -49,6 +49,9 @@ class DatabaseConfig(BaseModel):
         default=None,
         ge=0.0,
         description="Maximum database size in MB before indexing is stopped (None = no limit)",
+        json_schema_extra={
+            "docs": "Max DB size in MB before indexing stops (CLI flag uses GB)"
+        },
     )
 
     # Read-only mode. The --read-only flag is registered only on the mcp
@@ -75,6 +78,15 @@ class DatabaseConfig(BaseModel):
         "30 = compact when the DB is ~30% larger than live data. "
         "0 = compact whenever any overhead exists, None = never auto-compact. "
         "Does not disable the fixed compaction boundaries in chunkhound index.",
+        json_schema_extra={
+            "docs": (
+                "Background/auto-compaction trigger: file-size overhead above the "
+                "provider's estimated live DB size (%). 30 = compact when the DB is "
+                "~30% larger than live data. 0 = always, null = never. This does not "
+                "disable the fixed `chunkhound index` compaction boundaries. CLI: "
+                "`--fragmentation-threshold-pct`."
+            )
+        },
     )
 
     # Serial executor operation timeout (execute_sync waits only)
@@ -91,6 +103,18 @@ class DatabaseConfig(BaseModel):
             "Env: CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS or legacy "
             "CHUNKHOUND_DB_EXECUTE_TIMEOUT. CLI: --db-execute-timeout."
         ),
+        json_schema_extra={
+            "docs": (
+                "Timeout for **synchronous** serial DB executor waits (`execute_sync` "
+                "/ `_execute_in_db_thread_sync`) in seconds. `null` = built-in "
+                "defaults (30s normal ops, 660s compaction). When set, replaces both "
+                "defaults for every sync operation including compaction, HNSW rebuild, "
+                "and queries. Does **not** apply to async dispatch (`execute_async`), "
+                "which remains unbounded. CLI: `--db-execute-timeout`. Env: "
+                "`CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS` (or legacy "
+                "`CHUNKHOUND_DB_EXECUTE_TIMEOUT`)."
+            )
+        },
     )
 
     @field_validator("path")
