@@ -7,14 +7,38 @@ every batch-side check goes through the same Config and coordinator wiring.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import contextlib
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 from chunkhound.core.config.config import Config
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.parser_factory import create_parser_for_language
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
+from tests.ignore._git_oracle import assert_engine_backend
+
+
+@contextlib.contextmanager
+def _record_built_engines() -> Iterator[list[Any]]:
+    """Collect engines that discovery builds.
+
+    Walk discovery builds an engine; git ls-files discovery builds none.
+    """
+    from chunkhound.utils import ignore_engine
+
+    original = ignore_engine.build_repo_aware_ignore_engine
+    built: list[Any] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        eng = original(*args, **kwargs)
+        built.append(eng)
+        return eng
+
+    with mock.patch.object(ignore_engine, "build_repo_aware_ignore_engine", spy):
+        yield built
 
 
 def make_batch_config(
@@ -85,14 +109,25 @@ async def batch_relpaths(
             None,
             config,
         )
-        files = await coordinator._discover_files(
-            root,
-            patterns=list(patterns if patterns is not None else include),
-            exclude_patterns=None
-            if exclude_patterns is None
-            else list(exclude_patterns),
-            parallel_discovery=parallel_discovery,
-        )
+        with _record_built_engines() as built:
+            files = await coordinator._discover_files(
+                root,
+                patterns=list(patterns if patterns is not None else include),
+                exclude_patterns=None
+                if exclude_patterns is None
+                else list(exclude_patterns),
+                parallel_discovery=parallel_discovery,
+            )
     finally:
         db.disconnect()
+    # The requested backend must be what discovery actually used. Git-only
+    # discovery (git ls-files) builds no engine, so it has nothing to check,
+    # but a walk that built nothing is a silent gap and must fail.
+    if built:
+        for eng in built:
+            assert_engine_backend(eng, backend)  # type: ignore[arg-type]
+    else:
+        assert (root / ".git").exists(), (
+            "walk discovery built no ignore engine; backend was not exercised"
+        )
     return sorted(p.relative_to(root).as_posix() for p in files)

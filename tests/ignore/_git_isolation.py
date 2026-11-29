@@ -32,9 +32,15 @@ def git_config_home(home: Path) -> Iterator[None]:
     missing and may be empty.
     """
     home.mkdir(parents=True, exist_ok=True)
+    # HOME/USERPROFILE/XDG_CONFIG_HOME are redirected too: production falls back
+    # to Path.home() and $XDG_CONFIG_HOME/git/ignore when git reports no
+    # core.excludesFile (chunkhound/utils/git_safe.py get_global_excludes_file).
     env = {
         "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"),
         "GIT_CONFIG_NOSYSTEM": "1",
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
     }
     saved_env = {key: os.environ.get(key) for key in env}
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -32,7 +33,7 @@ from chunkhound.services.realtime_path_filter import RealtimePathFilter
 from tests.ignore import _backends
 from tests.ignore._batch_harness import batch_relpaths
 from tests.ignore._git_isolation import isolated_git_config  # noqa: F401  (fixture)
-from tests.ignore._git_oracle import write_file
+from tests.ignore._git_oracle import assert_engine_backend, write_file
 from tests.realtime.test_filter_consistency_realtime_cleanup import _build_config
 
 pytestmark = [
@@ -185,7 +186,11 @@ async def _batch_rels(root: Path, tmp_path: Path, backend: str) -> set[str]:
 def _realtime_rels(root: Path, tmp_path: Path, backend: str) -> set[str]:
     config = _scoped_config(root, tmp_path, backend)
     realtime = RealtimePathFilter(config=config, root_path=root)
-    return {r for r in _all_visible_files(root) if realtime.should_index(root / r)}
+    admitted = {r for r in _all_visible_files(root) if realtime.should_index(root / r)}
+    # The filter can degrade to Python (or to no engine) without failing; check
+    # the engine it actually built, so backend coverage is not silently lost.
+    assert_engine_backend(realtime._engine, backend)  # type: ignore[arg-type]
+    return admitted
 
 
 @pytest.mark.parametrize(
@@ -198,7 +203,7 @@ async def test_batch_is_backend_independent_per_layout(
     tmp_path: Path,
     request: pytest.FixtureRequest,
     name: str,
-    builder,
+    builder: Callable[[Path], None],
     gap: tuple[str, str, set[str]] | None,
 ) -> None:
     """Batch output is the same for python and libgit2 in git repos.
@@ -207,6 +212,10 @@ async def test_batch_is_backend_independent_per_layout(
     ChunkHound check. If batch ever starts reading the gitignore backend, this
     fails and the realtime comparison below must be revisited.
     """
+    if name in NON_GIT_LAYOUTS:
+        # Only the non-repo layout reads the libgit2 backend in batch; without
+        # pygit2 it would silently run python and report a false XPASS.
+        _backends.skip_if_backend_unavailable("libgit2")
     root_py = tmp_path / "py" / "repo"
     root_lg = tmp_path / "lg" / "repo"
     for root in (root_py, root_lg):
@@ -240,7 +249,7 @@ async def test_batch_and_realtime_agree_on_every_file(
     tmp_path: Path,
     backend: str,
     name: str,
-    builder,
+    builder: Callable[[Path], None],
     gap: tuple[str, str, set[str]] | None,
 ) -> None:
     """Realtime (this backend) must admit exactly the files batch admits.
@@ -275,7 +284,7 @@ async def test_known_batch_realtime_gap_paths(
     request: pytest.FixtureRequest,
     backend: str,
     name: str,
-    builder,
+    builder: Callable[[Path], None],
     gap: tuple[str, str, set[str]],
 ) -> None:
     """Only the documented disagreeing paths are strict xfail.
