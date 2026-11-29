@@ -18,7 +18,7 @@ To add a new OpenAI-compatible provider you must also touch:
   - then regenerate the derived site catalog and run the drift guard:
     ``uv run python scripts/generate_site_provider_catalog.py``
     ``uv run pytest tests/site/test_configurator_catalog_drift.py``
-  - ``site/src/pages/docs/configuration.md``
+  - ``site/src/content-src/configuration.template.md``
   - ``CHANGELOG.md``
 """
 
