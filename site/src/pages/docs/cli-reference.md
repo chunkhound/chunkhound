@@ -21,7 +21,7 @@ These flags are accepted by every documented command:
 
 ## `chunkhound index`
 
-Index a directory for code search. Parses source files, generates embeddings, and stores chunks in the database.
+Scan and index a directory for code search, generating embeddings for semantic search.
 
 ```bash
 chunkhound index [path] [options]
@@ -29,50 +29,39 @@ chunkhound index [path] [options]
 
 | Argument | Description |
 |---|---|
-| `path` | Directory to index (default: `.`) |
+| `path` | Project directory to index (default: current directory) |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--config PATH` | Path to configuration file |
-| `--simulate` | Dry-run: show which files would be indexed without making changes |
-| `--json` | Output as JSON (with `--simulate` or `--check-ignores`) |
-| `--all-discovered` | Show files before change-detection pruning |
-| `--show-sizes` | Include file sizes in output |
-| `--sort {path,size,size_desc}` | Sort output |
-| `--check-ignores` | Compare ignore decisions vs git |
-| `--vs {git}` | Sentinel for `--check-ignores` |
-| `--debug-ignores` | Print ignore context to stderr |
-| `--profile-startup` | Emit phase timings as JSON to stderr |
-| `--discovery-backend {auto,python,git,git_only}` | Override file discovery backend |
-| `--perf-diagnostics` | Collect per-batch timing metrics |
-| `--perf-output PATH` | Output path for performance JSON |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
+| Flag | Description | Example |
+|---|---|---|
+| `--simulate` | Dry run: list the files that would be indexed, without changing the database | `--simulate` |
+| `--json` | Print --simulate or --check-ignores results as JSON | `--simulate --json` |
+| `--all-discovered` | With --simulate: list every discovered file, before files that are unchanged since the last index are removed |  |
+| `--show-sizes` | With --simulate: include file sizes in the text output |  |
+| `--sort {path,size,size_desc}` | With --simulate: sort by path, by size, or by size descending (largest first) | `--sort size_desc` |
+| `--debug-ignores` | With --simulate: print the root directory, the active ignore sources, and the first 10 default excludes to stderr |  |
+| `--check-ignores` | Compare ChunkHound's ignore decisions with git's, and report the files where they differ | `--check-ignores --vs git` |
+| `--vs {git}` | Tool to compare with, for --check-ignores (default: git) |  |
+| `--profile-startup` | Print timings for discovery, cleanup, and the change scan to stderr as JSON |  |
+| `--discovery-backend {auto,python,git,git_only}` | How to find files for this run: auto, python, git, or git_only (overrides the configured backend) |  |
+| `--perf-diagnostics` | Record timing for each embedding batch and write an analysis report |  |
+| `--perf-output PERF_OUTPUT` | Path for the performance report JSON (default: next to the database, with a timestamp) |  |
 
-**Config-override flags** (override values from `.chunkhound.json`):
+> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
 
-Database, embedding, and indexing options can be set via CLI flags. These follow the pattern `--database-provider`, `--embedding-model`, `--indexing-exclude`, etc.
+> **Note:** `--simulate` is a dry run: it lists the files that would be indexed and does not change the database.
 
 **Examples:**
 
 ```bash
-# Index current directory
 chunkhound index
-
-# Index a specific project
 chunkhound index /path/to/project
-
-# Dry-run to see what would be indexed
 chunkhound index --simulate
-
-# Dry-run with JSON output
 chunkhound index --simulate --json
-
-# Compare ignore decisions against git
 chunkhound index --check-ignores --vs git
 ```
+
 
 ## `chunkhound search`
 
@@ -101,7 +90,7 @@ chunkhound search <query> [path] [options]
 | `--commit-range COMMIT_RANGE` | Git revision range (e.g. 'HEAD~10..HEAD', 'v1.0..v2.0'). |  |
 | `--commit-hash COMMIT_HASH` | Single commit hash — searches only that commit's diff (<hash>^..<hash>). |  |
 | `--last-n LAST_N_COMMITS` | Last N commits reachable from HEAD (merge commits count). A value above the available history covers the full history. With merged branches the range can include substantially more than N commits (up to ~100 extra in a large repository). |  |
-| `--vector-source VECTOR_SOURCE` | Search scope when commit input given: 'diff' (default), 'both', or 'db'. |  |
+| `--vector-source {diff,db,both}` | Search scope when commit input given: 'diff' (default), 'both', or 'db'. |  |
 
 > **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
 
@@ -247,7 +236,7 @@ chunkhound mcp [path] [options]
 | `--read-only` | Open the database read-only. Disables indexing and file watching, and runs without the daemon. DuckDB only. | `--read-only` |
 | `--stdio` | Serve over stdio in this process, without the shared daemon. Ignored with --transport http. |  |
 | `--show-setup` | Print client setup instructions and exit |  |
-| `--transport TRANSPORT` | Transport for MCP clients: stdio (default) or http. HTTP serves over a local port and is needed for remote clients. |  |
+| `--transport {stdio,http}` | Transport for MCP clients: stdio (default) or http. HTTP serves over a local port and is needed for remote clients. |  |
 | `--host HOST` | Address the HTTP transport listens on (default: 127.0.0.1). A non-loopback address requires --auth-token. |  |
 | `--port PORT` | Port the HTTP transport listens on (default: 5173) |  |
 | `--auth-token AUTH_TOKEN` | Bearer token that HTTP clients must send. Required for a non-loopback --host and for --cors. Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))" |  |

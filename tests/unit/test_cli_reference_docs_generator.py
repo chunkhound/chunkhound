@@ -92,3 +92,8 @@ def test_config_model_flags_are_not_repeated_in_command_tables(parser):
     rows = [line for line in mcp.splitlines() if line.startswith("| `--")]
     assert not any(row.startswith("| `--llm-") for row in rows)
     assert not any(row.startswith("| `--db") for row in rows)
+
+
+def test_choice_flags_list_their_values(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert "`--sort {path,size,size_desc}`" in page

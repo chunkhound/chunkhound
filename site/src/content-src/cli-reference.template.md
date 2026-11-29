@@ -9,60 +9,7 @@ All ChunkHound commands and their options.
 
 {{CLI_GLOBAL_OPTIONS}}
 
-## `chunkhound index`
-
-Index a directory for code search. Parses source files, generates embeddings, and stores chunks in the database.
-
-```bash
-chunkhound index [path] [options]
-```
-
-| Argument | Description |
-|---|---|
-| `path` | Directory to index (default: `.`) |
-
-**Options:**
-
-| Flag | Description |
-|---|---|
-| `--config PATH` | Path to configuration file |
-| `--simulate` | Dry-run: show which files would be indexed without making changes |
-| `--json` | Output as JSON (with `--simulate` or `--check-ignores`) |
-| `--all-discovered` | Show files before change-detection pruning |
-| `--show-sizes` | Include file sizes in output |
-| `--sort {path,size,size_desc}` | Sort output |
-| `--check-ignores` | Compare ignore decisions vs git |
-| `--vs {git}` | Sentinel for `--check-ignores` |
-| `--debug-ignores` | Print ignore context to stderr |
-| `--profile-startup` | Emit phase timings as JSON to stderr |
-| `--discovery-backend {auto,python,git,git_only}` | Override file discovery backend |
-| `--perf-diagnostics` | Collect per-batch timing metrics |
-| `--perf-output PATH` | Output path for performance JSON |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
-
-**Config-override flags** (override values from `.chunkhound.json`):
-
-Database, embedding, and indexing options can be set via CLI flags. These follow the pattern `--database-provider`, `--embedding-model`, `--indexing-exclude`, etc.
-
-**Examples:**
-
-```bash
-# Index current directory
-chunkhound index
-
-# Index a specific project
-chunkhound index /path/to/project
-
-# Dry-run to see what would be indexed
-chunkhound index --simulate
-
-# Dry-run with JSON output
-chunkhound index --simulate --json
-
-# Compare ignore decisions against git
-chunkhound index --check-ignores --vs git
-```
+{{CLI_COMMAND:index}}
 
 {{CLI_COMMAND:search}}
 

@@ -52,7 +52,7 @@ SHARED_FLAGS = (
 
 # Commands documented on the page. Every other visible command is an error,
 # so a new command cannot appear undocumented silently.
-DOCUMENTED_COMMANDS = ("search", "mcp")
+DOCUMENTED_COMMANDS = ("index", "search", "mcp")
 
 # Probe query used to check argument examples. Examples are argument fragments
 # such as "--page-size 5"; they are appended to this so the parse is complete.
@@ -88,7 +88,10 @@ def _flag_label(action: argparse.Action) -> str:
         flag = action.option_strings[0]
         if action.nargs == 0:
             return f"`{flag}`"
-        metavar = action.metavar or action.dest.upper()
+        if action.choices:
+            metavar = "{" + ",".join(str(c) for c in action.choices) + "}"
+        else:
+            metavar = action.metavar or action.dest.upper()
         return f"`{flag} {metavar}`"
     return f"`{action.dest}`"
 
