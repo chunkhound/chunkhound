@@ -1,5 +1,6 @@
 """LLM Manager with factory pattern for ChunkHound deep research."""
 
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -10,12 +11,15 @@ from chunkhound.core.config.llm_config import (
     NO_DEFAULT_MODEL_PROVIDERS,
     OPENAI_COMPATIBLE_LLM_PROVIDERS,
     REASONING_EFFORT_PROVIDERS,
+    WORKSPACE_SCOPED_LLM_PROVIDERS,
 )
 from chunkhound.core.config.provider_registry import OPENAI_COMPATIBLE_PROVIDERS
 from chunkhound.core.exceptions.core import ConfigurationError
 from chunkhound.core.utils.openai_utils import is_official_openai_endpoint
 from chunkhound.interfaces.llm_provider import LLMProvider, OutputLimitCapability
 from chunkhound.providers.llm.anthropic_llm_provider import AnthropicLLMProvider
+from chunkhound.providers.llm.antigravity_cli_provider import AntigravityCLIProvider
+from chunkhound.providers.llm.antigravity_llm_provider import AntigravityLLMProvider
 from chunkhound.providers.llm.claude_code_cli_provider import ClaudeCodeCLIProvider
 from chunkhound.providers.llm.codex_cli_provider import CodexCLIProvider
 from chunkhound.providers.llm.gemini_llm_provider import GeminiLLMProvider
@@ -40,19 +44,26 @@ class LLMManager:
         "codex-cli": CodexCLIProvider,
         "gemini": GeminiLLMProvider,
         "opencode-cli": OpenCodeCLIProvider,
+        "antigravity-sdk": AntigravityLLMProvider,
+        "antigravity-cli": AntigravityCLIProvider,
     }
 
     def __init__(
-        self, utility_config: dict[str, Any], synthesis_config: dict[str, Any]
+        self,
+        utility_config: dict[str, Any],
+        synthesis_config: dict[str, Any],
+        target_dir: Path | str | None = None,
     ):
         """Initialize LLM manager with dual providers.
 
         Args:
             utility_config: Configuration for utility operations provider
             synthesis_config: Configuration for synthesis operations provider
+            target_dir: Optional target workspace directory path
         """
         self._utility_config = utility_config
         self._synthesis_config = synthesis_config
+        self._target_dir = target_dir
         self._utility_provider: LLMProvider | None = None
         self._synthesis_provider: LLMProvider | None = None
 
@@ -124,6 +135,11 @@ class LLMManager:
             }
             if model_name:
                 provider_kwargs["model"] = model_name
+            if (
+                getattr(self, "_target_dir", None)
+                and provider_name in WORKSPACE_SCOPED_LLM_PROVIDERS
+            ):
+                provider_kwargs["target_dir"] = self._target_dir
 
             # Only providers that support custom endpoints should receive base_url.
             if provider_name in BASE_URL_CAPABLE_LLM_PROVIDERS:

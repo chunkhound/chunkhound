@@ -477,6 +477,32 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.claudeCode],
   },
   {
+    id: "antigravity-cli",
+    name: "Antigravity CLI",
+    svg: GEMINI_SVG,
+    description: "Google Antigravity CLI (agy)",
+    config: { provider: "antigravity-cli" },
+    // Older agy builds reject the --disable-slash-commands and --output-format
+    // flags ChunkHound passes and exit with code 2.
+    setupHint: "# Needs agy 1.1.9 or newer\nagy update",
+    group: "agent",
+    requirements: [requirements.antigravityCli],
+  },
+  {
+    id: "antigravity-sdk",
+    name: "Antigravity SDK",
+    svg: GEMINI_SVG,
+    description: "Google Antigravity SDK",
+    config: { provider: "antigravity-sdk" },
+    apiKeyPlaceholder: "<YOUR_GEMINI_API_KEY>",
+    // The SDK ships platform-specific wheels only; with no wheel for the
+    // platform, the antigravity-cli preset is the fallback.
+    setupHint:
+      "# Install into the same environment ChunkHound runs from\nuv tool install \"chunkhound[antigravity]\"",
+    group: "cloud",
+    requirements: [requirements.geminiApiKey, requirements.antigravitySdk],
+  },
+  {
     id: "gemini",
     name: "Gemini",
     svg: GEMINI_SVG,

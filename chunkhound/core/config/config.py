@@ -116,6 +116,12 @@ def _hide_nested_basesettings_env() -> Iterator[None]:
         os.environ.update(saved)
 
 
+# Commands whose workspace root comes from the config file's location rather than
+# a positional path: for ``map`` the path is a documentation scope that must not
+# change config discovery, and ``autodoc`` has no positional path at all.
+WORKSPACE_FROM_CONFIG_COMMANDS = frozenset({"map", "autodoc"})
+
+
 class Config(BaseModel):
     """Centralized configuration for ChunkHound.
 
@@ -216,7 +222,7 @@ class Config(BaseModel):
         # 1. Smart config file resolution (before env vars)
         config_file = None
         command = getattr(args, "command", None) if args else None
-        is_map = command == "map"
+        workspace_from_config = command in WORKSPACE_FROM_CONFIG_COMMANDS
 
         # Extract target_dir from kwargs first (for testing)
         target_dir = kwargs.pop("target_dir", None)
@@ -232,13 +238,13 @@ class Config(BaseModel):
 
             # For most commands, args.path represents the project root used for config
             # discovery. For map, args.path is a documentation scope and must
-            # not change config discovery.
-            if not is_map:
+            # not change config discovery. AutoDoc has no positional path.
+            if not workspace_from_config:
                 # Get target directory from args.path (overrides kwargs)
                 if hasattr(args, "path") and args.path:
                     target_dir = Path(args.path)
             elif target_dir is None and config_file is not None:
-                # For map, treat explicit --config as the workspace root.
+                # For map/autodoc, treat explicit --config as the workspace root.
                 target_dir = config_file.parent
 
         # If no config file from args, check environment variable
@@ -247,8 +253,8 @@ class Config(BaseModel):
             if env_config_file:
                 config_file = Path(env_config_file)
 
-        if is_map and target_dir is None and config_file is not None:
-            # For map, treat CHUNKHOUND_CONFIG_FILE as the workspace root.
+        if workspace_from_config and target_dir is None and config_file is not None:
+            # For map/autodoc, treat CHUNKHOUND_CONFIG_FILE as the workspace root.
             target_dir = config_file.parent
 
         # Only detect project root if target_dir not provided
@@ -256,7 +262,9 @@ class Config(BaseModel):
             from chunkhound.utils.project_detection import find_project_root
 
             target_dir = find_project_root(
-                None if is_map else (getattr(args, "path", None) if args else None)
+                None
+                if workspace_from_config
+                else (getattr(args, "path", None) if args else None)
             )
 
         skips = skip_layers or set()

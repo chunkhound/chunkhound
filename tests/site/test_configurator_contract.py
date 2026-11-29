@@ -1191,7 +1191,14 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
     # carry a fitted model (native/agent-backed providers omit `model` and
     # defer to the product default). Adding a preset without pinning its model
     # here would otherwise leave it unverified.
-    native_or_modeless = {"anthropic", "openai-llm", "codex-cli", "claude-code-cli"}
+    native_or_modeless = {
+        "anthropic",
+        "openai-llm",
+        "codex-cli",
+        "claude-code-cli",
+        "antigravity-cli",
+        "antigravity-sdk",
+    }
     catalog_ids = {row["id"] for row in rendered}
     assert set(expected_models) == catalog_ids - native_or_modeless, (
         "expected_models drifted from the catalog's modelled providers: "

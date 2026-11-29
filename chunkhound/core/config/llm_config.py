@@ -128,6 +128,7 @@ NO_KEY_PROVIDERS: tuple[str, ...] = (
     "claude-code-cli",
     "codex-cli",
     "opencode-cli",
+    "antigravity-cli",
 )
 
 LLMProviderLiteral = Literal[
@@ -154,6 +155,8 @@ LLMProviderLiteral = Literal[
     "teamorouter",
     "llmtr",
     "opencode-cli",
+    "antigravity-sdk",
+    "antigravity-cli",
 ]
 
 _PROVIDER_CHOICES: list[str] = list(get_args(LLMProviderLiteral))
@@ -170,6 +173,9 @@ OPENAI_COMPATIBLE_LLM_PROVIDERS: set[str] = {"openai"} | set(
 BASE_URL_CAPABLE_LLM_PROVIDERS: set[str] = OPENAI_COMPATIBLE_LLM_PROVIDERS | {
     "anthropic"
 }
+# Providers that run agent sessions against the project workspace and so must
+# be told which directory that is (LLMManager forwards ``target_dir`` to them).
+WORKSPACE_SCOPED_LLM_PROVIDERS: set[str] = {"antigravity-sdk"}
 
 # Native providers without a baked-in default model — user must set llm.model explicitly
 NO_DEFAULT_MODEL_PROVIDERS: set[str] = {"gemini"}
@@ -205,7 +211,10 @@ CLI_PROVIDER_CHOICES = (
     "teamorouter",
     "llmtr",
     "opencode-cli",
+    "antigravity-sdk",
+    "antigravity-cli",
 )
+
 
 
 def _parse_llm_provider_arg(value: str) -> str:
@@ -1038,6 +1047,8 @@ class LLMConfig(BaseSettings):
             # OpenCode CLI: No universal default — model depends on user config.
             # User must set model in provider/model format.
             return ("", "")
+        elif provider in ("antigravity-sdk", "antigravity-cli"):
+            return ("gemini-3.5-flash", "gemini-3.1-pro")
         else:
             # Type-level exhaustiveness check — mypy will flag if a new
             # LLMProviderLiteral variant is added without a matching branch.
@@ -1192,7 +1203,12 @@ class LLMConfig(BaseSettings):
         The current config model has a single top-level base_url shared by
         OpenAI-compatible roles. Non-OpenAI-compatible providers ignore it.
         """
-        if provider in {"claude-code-cli", "codex-cli", "opencode-cli"}:
+        if provider in {
+            "claude-code-cli",
+            "codex-cli",
+            "opencode-cli",
+            "antigravity-cli",
+        }:
             return False
         if provider in OPENAI_COMPATIBLE_LLM_PROVIDERS:
             return is_official_openai_endpoint(self._base_url_for_provider(provider))

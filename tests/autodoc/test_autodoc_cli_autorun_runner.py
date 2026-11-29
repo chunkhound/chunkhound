@@ -26,11 +26,13 @@ async def test_autorun_code_mapper_for_autodoc_returns_plan_out_dir(
         audience="technical",
         map_context=tmp_path / "ctx.md",
     )
-    monkeypatch.setattr(
-        autorun,
-        "resolve_auto_map_options",
-        lambda *, args, output_dir: options,
-    )
+    resolved: dict[str, object] = {}
+
+    def fake_resolve(*, args, output_dir, target_dir):  # type: ignore[no-untyped-def]
+        resolved["target_dir"] = target_dir
+        return options
+
+    monkeypatch.setattr(autorun, "resolve_auto_map_options", fake_resolve)
 
     async def fake_run(**kwargs):  # type: ignore[no-untyped-def]
         called.update(kwargs)
@@ -48,7 +50,7 @@ async def test_autorun_code_mapper_for_autodoc_returns_plan_out_dir(
 
     out_dir = await autorun.autorun_code_mapper_for_autodoc(
         args=args,
-        config=SimpleNamespace(),  # type: ignore[arg-type]
+        config=SimpleNamespace(target_dir=tmp_path),  # type: ignore[arg-type]
         formatter=formatter,  # type: ignore[arg-type]
         output_dir=tmp_path / "site",
         question="Proceed?",
@@ -58,6 +60,8 @@ async def test_autorun_code_mapper_for_autodoc_returns_plan_out_dir(
 
     assert out_dir == options.map_out_dir
     assert called["map_out_dir"] == options.map_out_dir
+    # The map is scoped to the configured workspace, never the shell CWD.
+    assert resolved["target_dir"] == tmp_path
     assert called["map_context"] == options.map_context
     assert called["comprehensiveness"] == options.comprehensiveness
     assert called["audience"] == options.audience

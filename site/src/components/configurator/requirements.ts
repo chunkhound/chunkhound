@@ -174,6 +174,18 @@ export const requirements = {
     url: "https://aistudio.google.com/api-keys",
     svg: GEMINI_SVG,
   }),
+  antigravityCli: {
+    id: "antigravity-cli",
+    label: "Antigravity CLI 1.1.9+ (signed in)",
+    url: "https://antigravity.google/docs/cli/install",
+    svg: GEMINI_SVG,
+  },
+  antigravitySdk: {
+    id: "antigravity-sdk",
+    label: "google-antigravity SDK (optional extra)",
+    url: "https://pypi.org/project/google-antigravity/",
+    svg: GEMINI_SVG,
+  },
   deepseekApiKey: apiKeyRequirement({
     id: "deepseek-api-key",
     label: "DeepSeek API key",
