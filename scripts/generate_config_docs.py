@@ -36,7 +36,7 @@ from pydantic_core import PydanticUndefined
 from chunkhound.core.config.database_config import DatabaseConfig
 from chunkhound.core.config.embedding_config import EmbeddingConfig
 from chunkhound.core.config.indexing_config import IndexingConfig
-from chunkhound.core.config.llm_config import LLMConfig
+from chunkhound.core.config.llm_config import REMOVED_PROVIDERS, LLMConfig
 from chunkhound.core.config.research_config import ResearchConfig
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -104,7 +104,10 @@ def _render_type(annotation: Any) -> str:
     annotation = _unwrap_optional(annotation)
     origin = get_origin(annotation)
     if origin is Literal:
-        return " \\| ".join(f'`"{value}"`' for value in get_args(annotation))
+        # Values the runtime rejects (REMOVED_PROVIDERS) stay in the Literal for
+        # migration handling, but must not be advertised as choices.
+        values = [v for v in get_args(annotation) if v not in REMOVED_PROVIDERS]
+        return " \\| ".join(f'`"{value}"`' for value in values)
     if origin is list:
         return "`string[]`"
     if isinstance(annotation, type):

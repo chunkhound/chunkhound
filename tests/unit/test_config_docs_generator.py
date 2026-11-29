@@ -11,8 +11,10 @@ import re
 import sys
 
 import pytest
+from pydantic import ValidationError
 
 from chunkhound.core.config.indexing_config import IndexingConfig
+from chunkhound.core.config.llm_config import REMOVED_PROVIDERS, LLMConfig
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
@@ -82,3 +84,24 @@ def test_rendered_page_has_no_leftover_placeholders() -> None:
     """The output must be a finished page: no raw slot text reaches readers."""
     page = gen.render_page(TEMPLATE)
     assert "{{CONFIG_TABLE:" not in page
+
+
+def test_advertised_llm_providers_are_not_removed_providers() -> None:
+    """The LLM table must not advertise a provider that config rejects as removed
+    (e.g. ollama), for any field that takes a provider."""
+    table = gen._render_table(gen.SECTIONS["llm"])
+    for field in (
+        "provider",
+        "utility_provider",
+        "synthesis_provider",
+        "map_hyde_provider",
+        "autodoc_cleanup_provider",
+    ):
+        row = re.search(rf"^\| `{field}` \| (.*)$", table, flags=re.MULTILINE)
+        assert row, field
+        advertised = re.findall(r'`"([a-z0-9\-]+)"`', row.group(1))
+        assert advertised, field
+        assert not set(advertised) & set(REMOVED_PROVIDERS), field
+        # Removed providers are rejected by the same validator the docs now mirror.
+        with pytest.raises(ValidationError, match="has been removed"):
+            LLMConfig(**{field: "ollama"})
