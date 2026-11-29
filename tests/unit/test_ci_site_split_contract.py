@@ -26,12 +26,17 @@ def _needs(job: dict[str, Any]) -> list[str]:
 
 
 def _pytest_commands(job: dict[str, Any]) -> list[str]:
-    """Every pytest invocation a job runs, including retry-action commands."""
+    """Every pytest invocation a job runs, including retry-action commands and
+    the run_ci_attempt.py wrapper that launches pytest."""
     commands = (
         step.get("run") or step.get("with", {}).get("command", "")
         for step in job["steps"]
     )
-    return [command for command in commands if "pytest" in command]
+    return [
+        command
+        for command in commands
+        if "pytest" in command or "run_ci_attempt.py run" in command
+    ]
 
 
 def test_main_tests_job_excludes_site_and_does_not_wait_for_site_build() -> None:

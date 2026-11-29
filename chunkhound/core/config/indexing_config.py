@@ -42,21 +42,30 @@ class IndexingConfig(BaseModel):
         default=False, description="Force re-indexing of all files"
     )
 
-    # Internal settings - not exposed to users
-    batch_size: int = Field(default=50, description="Internal batch size")
-    db_batch_size: int = Field(default=100, description="Internal DB batch size")
-    max_concurrent: int = Field(default=5, description="Internal concurrency")
-    cleanup: bool = Field(default=True, description="Internal cleanup setting")
-    ignore_gitignore: bool = Field(
-        default=False, description="Internal gitignore setting"
+    # Advanced tuning settings (user-settable)
+    batch_size: int = Field(default=50, description="Files per parsing batch")
+    db_batch_size: int = Field(
+        default=100, description="Chunks per database write batch"
     )
-    max_file_size_mb: int = Field(default=10, description="Internal file size limit")
+    max_concurrent: int = Field(
+        default=5, description="Max concurrent parser workers"
+    )
+    cleanup: bool = Field(
+        default=True, description="Remove orphaned DB records after indexing"
+    )
+    max_file_size_mb: int = Field(
+        default=10, description="Skip files larger than this (MB)"
+    )
     config_file_size_threshold_kb: int = Field(
         default=20,
         description="Skip structured config files (JSON/YAML/TOML) larger than this (KB)",
+        json_schema_extra={
+            "docs": (
+                "Skip structured config files (JSON/YAML/TOML) larger than this (KB); "
+                "0 to disable"
+            )
+        },
     )
-    chunk_overlap: int = Field(default=50, description="Internal chunk overlap")
-    min_chunk_size: int = Field(default=50, description="Internal min chunk size")
     detect_embedded_sql: bool = Field(
         default=True,
         description="Detect and index SQL embedded in string literals",
@@ -111,6 +120,12 @@ class IndexingConfig(BaseModel):
     include: list[str] = Field(
         default_factory=lambda: _get_default_include_patterns(),
         description="Glob patterns for files to include (all supported languages)",
+        json_schema_extra={
+            "docs": (
+                "Glob patterns limiting which files are indexed; files not matching "
+                "any pattern are skipped. Default: all supported file types"
+            )
+        },
     )
 
     # NOTE: For backwards-compatibility, users may set indexing.exclude to
@@ -226,6 +241,13 @@ class IndexingConfig(BaseModel):
     exclude_mode: str | None = Field(
         default=None,
         description="Exclude source mode: combined|config_only|gitignore_only",
+        json_schema_extra={
+            "docs": (
+                "`combined`, `config_only`, or `gitignore_only`. When an explicit "
+                "`exclude` list is provided, defaults to `\"combined\"`; otherwise "
+                "defaults to `\"gitignore_only\"`"
+            )
+        },
     )
 
     # Root-level file name for ChunkHound-specific ignores (gitwildmatch syntax)

@@ -145,7 +145,13 @@ class EmbeddingConfig(BaseSettings):
     )
 
     base_url: str | None = Field(
-        default=None, description="Base URL for the embedding API"
+        default=None, description="Base URL for the embedding API",
+        json_schema_extra={
+            "docs": (
+                "Custom embedding endpoint. Required for self-hosted OpenAI-compatible "
+                "embeddings."
+            )
+        },
     )
     ssl_verify: bool = Field(
         default=True,
@@ -153,16 +159,31 @@ class EmbeddingConfig(BaseSettings):
             "Verify TLS certificates for embedding requests sent via explicit "
             "custom endpoints. Ignored when base_url is not set."
         ),
+        json_schema_extra={
+            "docs": (
+                "Verify TLS certificates for requests sent to `base_url`. Ignored when "
+                "`base_url` is unset."
+            )
+        },
     )
 
     # Azure OpenAI Configuration
     api_version: str | None = Field(
-        default=None, description="Azure OpenAI API version (e.g., '2024-02-01')"
+        default=None, description="Azure OpenAI API version (e.g., '2024-02-01')",
+        json_schema_extra={
+            "docs": (
+                "Azure OpenAI API version: `YYYY-MM-DD` or "
+                "`YYYY-MM-DD-<suffix>` (e.g. `2024-02-01-preview`)"
+            )
+        },
     )
 
     azure_endpoint: str | None = Field(
         default=None,
         description="Azure OpenAI endpoint URL (e.g., 'https://myresource.openai.azure.com')",
+        json_schema_extra={
+            "docs": "Azure OpenAI endpoint (mutually exclusive with `base_url`)"
+        },
     )
 
     azure_deployment: str | None = Field(
@@ -181,6 +202,12 @@ class EmbeddingConfig(BaseSettings):
             "as-is for separate services. Relative paths combined "
             "with base_url for same-server reranking."
         ),
+        json_schema_extra={
+            "docs": (
+                "Separate rerank endpoint URL (optional when reranking is served from "
+                "`base_url`)"
+            )
+        },
     )
     rerank_ssl_verify: bool | None = Field(
         default=None,
@@ -219,8 +246,8 @@ class EmbeddingConfig(BaseSettings):
         ),
     )
 
-    # Internal settings - not exposed to users
-    batch_size: int = Field(default=100, description="Internal batch size")
+    # Advanced tuning settings (user-settable)
+    batch_size: int = Field(default=100, description="Texts per embedding batch")
     rerank_batch_size: int | None = Field(
         default=None,
         description=(
@@ -228,11 +255,14 @@ class EmbeddingConfig(BaseSettings):
             "(overrides model defaults, bounded by model caps)"
         ),
     )
-    timeout: int = Field(default=30, description="Internal timeout")
-    max_retries: int = Field(default=3, description="Internal max retries")
+    timeout: int = Field(default=30, description="Request timeout in seconds")
+    max_retries: int = Field(default=3, description="Max retry attempts on failure")
     max_concurrent_batches: int | None = Field(
         default=None,
-        description="Internal concurrency (auto-detected from provider if not set)",
+        description=(
+            "Max concurrent embedding batches "
+            "(auto-detected from provider if not set)"
+        ),
     )
 
     @field_validator("rerank_batch_size")
