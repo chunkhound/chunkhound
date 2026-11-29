@@ -657,6 +657,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | UberLLM | `uberllm` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | UberLLM API. Registry providers require explicit `model`. |
 | AIGROW | `aigrow` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-haiku-5.5`) | Must be set explicitly (configurator defaults to `claude-haiku-5.5`) | AIGROW API. Registry providers require explicit `model`. |
 | TeamoRouter | `teamorouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly | Must be set explicitly | TeamoRouter API. Registry providers require explicit `model`. |
+| LLMTR | `llmtr` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | LLMTR API. Registry providers require explicit `model`. |
 
 > [!NOTE]
 > The `google-antigravity` SDK dependency is optional to keep base installations lightweight and compatible.
