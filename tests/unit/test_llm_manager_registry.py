@@ -159,6 +159,9 @@ def test_llm_manager_registry_antigravity_providers():
     )
     assert captured_cli["model"] == "gemini-3.1-pro"
     assert captured_cli["timeout"] == 60
+    # Only workspace-scoped providers are told the workspace; the CLI runs in its
+    # own sandbox dir and takes no ``target_dir``.
+    assert "target_dir" not in captured_cli
 
 
 def test_llm_manager_registry_antigravity_sdk_missing_dependency(monkeypatch):

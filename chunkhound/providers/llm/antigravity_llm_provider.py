@@ -1,13 +1,25 @@
 import asyncio
 import contextlib
-from typing import Any
+import json
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 from loguru import logger
 
 from chunkhound.core.config.llm_config import DEFAULT_LLM_TIMEOUT
 
 # Import contracts
-from chunkhound.interfaces.llm_provider import LLMProvider, LLMResponse
+from chunkhound.interfaces.llm_provider import (
+    LLMProvider,
+    LLMResponse,
+    OutputLimitCapability,
+    OutputLimitIntent,
+    OutputLimitMetadata,
+)
+from chunkhound.utils.json_extraction import (
+    extract_json_from_response,
+    parse_and_validate_structured_json,
+)
 
 try:
     from google.antigravity import Agent  # type: ignore
@@ -15,6 +27,8 @@ try:
     SDK_AVAILABLE = True
 except ImportError:
     SDK_AVAILABLE = False
+
+_T = TypeVar("_T")
 
 
 async def _collect_thoughts(response: Any) -> str:
@@ -41,6 +55,9 @@ class AntigravityLLMProvider(LLMProvider):
     # Upper bound on Agent session teardown after a timeout/cancellation, so a
     # hung ``Agent.__aexit__`` cannot extend a request past its deadline.
     CLEANUP_GRACE_TIMEOUT = 5
+    # Sessions abandoned past the grace window stay tracked until they finish.
+    # Warn when this many pile up: it means teardown is hanging repeatedly.
+    ABANDONED_TEARDOWNS_WARN_THRESHOLD = 16
 
     def __init__(
         self,
@@ -56,7 +73,8 @@ class AntigravityLLMProvider(LLMProvider):
             api_key: Google API key
             model: Model name to use
             timeout: Request timeout in seconds
-            max_retries: Number of retry attempts
+            max_retries: Accepted so the provider factory can construct every
+                provider the same way. Unused: an SDK session has no retry loop.
         """
         if not SDK_AVAILABLE:
             raise RuntimeError(
@@ -81,7 +99,6 @@ class AntigravityLLMProvider(LLMProvider):
         self._api_key = api_key
         self._model = model
         self._timeout = timeout
-        self._max_retries = max_retries
         self._target_dir = kwargs.get("target_dir")
         if not self._target_dir:
             raise ValueError(
@@ -89,7 +106,6 @@ class AntigravityLLMProvider(LLMProvider):
                 "workspaces; refusing to fall back to the process working "
                 "directory."
             )
-        self._extra_kwargs = kwargs
 
         # Usage statistics tracking
         self._requests_made = 0
@@ -116,6 +132,11 @@ class AntigravityLLMProvider(LLMProvider):
     def timeout(self) -> int:
         """Request timeout in seconds."""
         return self._timeout
+
+    @property
+    def output_limit_metadata(self) -> OutputLimitMetadata:
+        """The SDK never receives an output cap, so omitting one is always valid."""
+        return OutputLimitMetadata(omission=OutputLimitCapability.SUPPORTED)
 
     def _build_agent_config(
         self,
@@ -166,44 +187,50 @@ class AntigravityLLMProvider(LLMProvider):
 
         ``asyncio.wait_for`` on the session coroutine would otherwise block on
         the ``Agent.__aexit__`` unwind, so a hung teardown could exceed the
-        request deadline. Here the task is shielded and cancelled with a bounded
+        request deadline. Here the task is cancelled and awaited with a bounded
         grace period; if teardown does not finish in time it is abandoned so
         control returns to the caller.
+
+        ``asyncio.wait`` is used on purpose: unlike ``wait_for`` plus a blanket
+        ``suppress``, it never swallows a cancellation aimed at the caller, so a
+        caller cancelled during the grace window still sees ``CancelledError``.
         """
+        if not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait({task}, timeout=self.CLEANUP_GRACE_TIMEOUT)
+            finally:
+                if not task.done():
+                    self._abandon_teardown(task)
         if task.done():
-            # Retrieve any result/exception so it is not reported as
-            # "exception was never retrieved".
+            # Drain any result/exception so it is not reported as "exception
+            # was never retrieved".
             with contextlib.suppress(BaseException):
                 task.result()
-            return
-        task.cancel()
-        with contextlib.suppress(
-            asyncio.TimeoutError, asyncio.CancelledError, Exception
-        ):
-            await asyncio.wait_for(
-                asyncio.shield(task), timeout=self.CLEANUP_GRACE_TIMEOUT
-            )
-        if task.done():
-            # Teardown honored cancellation within the grace window. Drain the
-            # result/exception so it is not reported as "never retrieved".
-            with contextlib.suppress(BaseException):
-                task.result()
-            return
-        # Teardown ignored cancellation past the grace window. Retain ownership
-        # so the still-running session task is not silently orphaned or garbage
-        # collected mid-flight ("Task was destroyed but it is pending!"), and
-        # warn that local Agent work continues in the background while control
-        # returns to the caller. An uncooperative coroutine cannot be
-        # force-killed, so tracking + warning is the honest bound here.
+
+    def _abandon_teardown(self, task: asyncio.Task[Any]) -> None:
+        # Teardown outlived the grace window (or the caller was cancelled while
+        # waiting). Retain ownership so the still-running session task is not
+        # silently orphaned or garbage collected mid-flight ("Task was destroyed
+        # but it is pending!"), and warn that local Agent work continues in the
+        # background while control returns to the caller. An uncooperative
+        # coroutine cannot be force-killed, so tracking + warning is the honest
+        # bound here.
         self._abandoned_teardowns.add(task)
         task.add_done_callback(self._on_abandoned_teardown_done)
         logger.warning(
-            "Antigravity SDK session teardown exceeded the "
+            "Antigravity SDK session teardown did not finish within the "
             f"{self.CLEANUP_GRACE_TIMEOUT}s grace window; it continues in the "
             "background while control returns to the caller."
         )
+        if len(self._abandoned_teardowns) >= self.ABANDONED_TEARDOWNS_WARN_THRESHOLD:
+            logger.warning(
+                f"{len(self._abandoned_teardowns)} Antigravity SDK session "
+                "teardowns are still running in the background; teardown keeps "
+                "hanging."
+            )
 
-    def _on_abandoned_teardown_done(self, task: "asyncio.Task[Any]") -> None:
+    def _on_abandoned_teardown_done(self, task: asyncio.Task[Any]) -> None:
         # Drain the late result so a teardown that finally raises past the grace
         # window is not reported as "exception was never retrieved", and surface
         # the real cleanup failure for operators. Runs on the loop when the task
@@ -217,135 +244,43 @@ class AntigravityLLMProvider(LLMProvider):
                     f"the {self.CLEANUP_GRACE_TIMEOUT}s grace window: {exc!r}"
                 )
 
-    async def complete(
-        self,
-        prompt: str,
-        system: str | None = None,
-        max_completion_tokens: int = 4096,
-        timeout: int | None = None,
-    ) -> LLMResponse:
-        """Generate a completion for the given prompt.
+    def _warn_if_output_limit_ignored(
+        self, requested: int | OutputLimitIntent
+    ) -> None:
+        """Warn when a caller asked for a numeric output cap this provider ignores.
 
-        Args:
-            prompt: User prompt
-            system: Optional system message
-            max_completion_tokens: Maximum completion tokens to generate.
-                Note: Unsupported by the underlying SDK and ignored.
-            timeout: Optional timeout override
-
-        Returns:
-            LLMResponse with content and metadata
+        The request goes through the shared output-limit policy like every other
+        provider. Because ``output_limit_metadata`` declares omission as
+        supported, provider-managed requests resolve to "no cap" and stay quiet.
         """
-        if max_completion_tokens is not None and max_completion_tokens != 4096:
+        decision = self.resolve_synthesis_output_limit(requested)
+        if decision.max_tokens is not None and decision.max_tokens != 4096:
             logger.warning(
-                "Antigravity SDK does not support limiting output tokens "
-                "via max_completion_tokens. "
-                f"Requested limit of {max_completion_tokens} is ignored."
+                "The Antigravity SDK provider does not apply "
+                "max_completion_tokens (output length is left to the SDK). "
+                f"Requested limit of {decision.max_tokens} is ignored."
             )
 
-        request_timeout = timeout if timeout is not None else self._timeout
-        config = self._build_agent_config(system=system)
+    async def _run_bounded(
+        self,
+        session: Callable[[], Awaitable[_T]],
+        request_timeout: float,
+        label: str,
+    ) -> _T:
+        """Run one SDK session under the request timeout with bounded teardown.
 
+        The session is shielded so a timeout returns control immediately;
+        teardown is then bounded explicitly via ``_bounded_cancel``. ``label``
+        names the call in error messages ("call" / "structured call").
+        """
+        session_task = asyncio.create_task(session())
         try:
-            logger.debug(
-                f"Starting Antigravity SDK Agent session with model: {self._model}"
-            )
-
-            async def _run_session() -> LLMResponse:
-                # The entire session lifecycle (__aenter__, chat, text drain,
-                # usage extraction, __aexit__) is bounded by the outer
-                # ``wait_for`` so a hang in session open/close is also covered
-                # by the request timeout. On timeout ``wait_for`` cancels this
-                # coroutine and ``async with`` runs ``__aexit__`` on unwind.
-                async with Agent(config=config) as agent:
-                    logger.debug(f"Executing chat prompt (timeout: {request_timeout}s)")
-                    res = await agent.chat(prompt)
-                    content = await res.text()
-                    if not content or not content.strip():
-                        raise RuntimeError("Antigravity SDK returned an empty response")
-
-                    # Retrieve token usage from agent conversation
-                    prompt_tokens = 0
-                    completion_tokens = 0
-                    total_tokens = 0
-                    try:
-                        if (
-                            hasattr(agent, "conversation")
-                            and agent.conversation is not None
-                        ):
-                            total_usage = getattr(
-                                agent.conversation, "total_usage", None
-                            )
-                            if total_usage is not None:
-                                total_tokens = (
-                                    getattr(total_usage, "total_token_count", 0) or 0
-                                )
-                                prompt_tokens = (
-                                    getattr(total_usage, "prompt_token_count", 0) or 0
-                                )
-                                candidates = (
-                                    getattr(
-                                        total_usage,
-                                        "candidates_token_count",
-                                        0,
-                                    )
-                                    or 0
-                                )
-                                thoughts_tokens = (
-                                    getattr(
-                                        total_usage,
-                                        "thoughts_token_count",
-                                        0,
-                                    )
-                                    or 0
-                                )
-                                completion_tokens = candidates + thoughts_tokens
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to extract token count from SDK agent context: {e}"
-                        )
-
-                    if not total_tokens:
-                        if prompt_tokens or completion_tokens:
-                            # SDK provided component counts but no populated
-                            # total; sum them rather than discarding real
-                            # numbers for a character estimate.
-                            total_tokens = prompt_tokens + completion_tokens
-                        else:
-                            # No usage data at all; estimate from prompt +
-                            # response length + thoughts.
-                            prompt_tokens = len(prompt) // 4
-                            if system:
-                                prompt_tokens += len(system) // 4
-                            thoughts = await _collect_thoughts(res)
-                            completion_tokens = len(content + thoughts) // 4
-                            total_tokens = prompt_tokens + completion_tokens
-
-                    self._requests_made += 1
-                    self._tokens_used += total_tokens
-                    self._prompt_tokens += prompt_tokens
-                    self._completion_tokens += completion_tokens
-
-                    logger.debug(
-                        "Antigravity SDK complete. Content length: "
-                        f"{len(content)}, tokens: {total_tokens}"
-                    )
-                    return LLMResponse(
-                        content=content,
-                        tokens_used=total_tokens,
-                        model=self._model,
-                        finish_reason="stop",
-                    )
-
-            # Shield the session so a timeout returns control immediately;
-            # teardown is then bounded explicitly via ``_bounded_cancel``.
-            session_task = asyncio.create_task(_run_session())
             return await asyncio.wait_for(
                 asyncio.shield(session_task), timeout=request_timeout
             )
         except asyncio.TimeoutError as e:
             await self._bounded_cancel(session_task)
-            msg = f"Antigravity SDK call failed: timed out after {request_timeout}s"
+            msg = f"Antigravity SDK {label} failed: timed out after {request_timeout}s"
             logger.error(msg)
             raise RuntimeError(msg) from e
         except asyncio.CancelledError:
@@ -355,12 +290,124 @@ class AntigravityLLMProvider(LLMProvider):
             await self._bounded_cancel(session_task)
             raise
         except Exception as e:
-            logger.error(f"Antigravity SDK call failed: {e}")
-            raise RuntimeError(f"Antigravity SDK call failed: {e}") from e
+            logger.error(f"Antigravity SDK {label} failed: {e}")
+            raise RuntimeError(f"Antigravity SDK {label} failed: {e}") from e
+
+    async def _token_usage(
+        self,
+        agent: Any,
+        prompt: str,
+        system: str | None,
+        completion_text: Callable[[], Awaitable[str]],
+    ) -> tuple[int, int, int]:
+        """Return ``(prompt, completion, total)`` tokens for one SDK turn and
+        record them in the usage stats.
+
+        Prefers the usage the SDK reports. When only components are present they
+        are summed. With no usage data at all the counts are estimated from text
+        length; ``completion_text`` is awaited only on that path, so callers can
+        pass a lazy fetch that is never run when the SDK reports usage.
+        """
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
+        try:
+            conversation = agent.conversation
+            total_usage = (
+                getattr(conversation, "total_usage", None)
+                if conversation is not None
+                else None
+            )
+            if total_usage is not None:
+                total_tokens = getattr(total_usage, "total_token_count", 0) or 0
+                prompt_tokens = getattr(total_usage, "prompt_token_count", 0) or 0
+                candidates = getattr(total_usage, "candidates_token_count", 0) or 0
+                thoughts_tokens = getattr(total_usage, "thoughts_token_count", 0) or 0
+                completion_tokens = candidates + thoughts_tokens
+        except Exception as e:
+            logger.warning(f"Failed to extract token count from SDK agent context: {e}")
+
+        if not total_tokens:
+            if prompt_tokens or completion_tokens:
+                # SDK provided component counts but no populated total; sum them
+                # rather than discarding real numbers for a character estimate.
+                total_tokens = prompt_tokens + completion_tokens
+            else:
+                prompt_tokens = len(prompt) // 4
+                if system:
+                    prompt_tokens += len(system) // 4
+                completion_tokens = len(await completion_text()) // 4
+                total_tokens = prompt_tokens + completion_tokens
+
+        self._requests_made += 1
+        self._tokens_used += total_tokens
+        self._prompt_tokens += prompt_tokens
+        self._completion_tokens += completion_tokens
+        return prompt_tokens, completion_tokens, total_tokens
+
+    async def complete(
+        self,
+        prompt: str,
+        system: str | None = None,
+        max_completion_tokens: int | OutputLimitIntent = 4096,
+        timeout: int | None = None,
+    ) -> LLMResponse:
+        """Generate a completion for the given prompt.
+
+        Args:
+            prompt: User prompt
+            system: Optional system message
+            max_completion_tokens: Maximum completion tokens to generate.
+                Note: Not applied by this provider and ignored. The SDK has a
+                ``max_output_tokens`` model option, but it is not wired here.
+            timeout: Optional timeout override
+
+        Returns:
+            LLMResponse with content and metadata
+        """
+        self._warn_if_output_limit_ignored(max_completion_tokens)
+
+        request_timeout = timeout if timeout is not None else self._timeout
+        config = self._build_agent_config(system=system)
+
+        logger.debug(
+            f"Starting Antigravity SDK Agent session with model: {self._model}"
+        )
+
+        async def _run_session() -> LLMResponse:
+            # The entire session lifecycle (__aenter__, chat, text drain, usage
+            # extraction, __aexit__) is bounded by the request timeout so a hang
+            # in session open/close is covered too. On timeout the session task
+            # is cancelled and ``async with`` runs ``__aexit__`` on unwind.
+            async with Agent(config=config) as agent:
+                logger.debug(f"Executing chat prompt (timeout: {request_timeout}s)")
+                res = await agent.chat(prompt)
+                content = await res.text()
+                if not content or not content.strip():
+                    raise RuntimeError("Antigravity SDK returned an empty response")
+
+                async def _completion_text() -> str:
+                    return content + await _collect_thoughts(res)
+
+                _, _, total_tokens = await self._token_usage(
+                    agent, prompt, system, _completion_text
+                )
+                logger.debug(
+                    "Antigravity SDK complete. Content length: "
+                    f"{len(content)}, tokens: {total_tokens}"
+                )
+                return LLMResponse(
+                    content=content,
+                    tokens_used=total_tokens,
+                    model=self._model,
+                    finish_reason="stop",
+                )
+
+        return await self._run_bounded(_run_session, request_timeout, "call")
 
     @staticmethod
     def _resolve_ref(schema: Any, defs: dict[str, Any]) -> Any:
-        """Resolve a ``$ref`` against ``defs``; return ``schema`` unchanged otherwise."""
+        """Resolve a ``$ref`` against ``defs``; else return ``schema`` unchanged."""
         if isinstance(schema, dict) and "$ref" in schema:
             ref_name = schema["$ref"].split("/")[-1]
             if ref_name in defs:
@@ -619,7 +666,7 @@ class AntigravityLLMProvider(LLMProvider):
         prompt: str,
         json_schema: dict[str, Any],
         system: str | None = None,
-        max_completion_tokens: int = 4096,
+        max_completion_tokens: int | OutputLimitIntent = 4096,
         timeout: int | None = None,
     ) -> dict[str, Any]:
         """Generate a structured JSON completion conforming to the given schema.
@@ -629,18 +676,14 @@ class AntigravityLLMProvider(LLMProvider):
             json_schema: JSON Schema definition for structured output
             system: Optional system message
             max_completion_tokens: Maximum completion tokens to generate.
-                Note: Unsupported by the underlying SDK and ignored.
+                Note: Not applied by this provider and ignored. The SDK has a
+                ``max_output_tokens`` model option, but it is not wired here.
             timeout: Optional timeout override
 
         Returns:
             Parsed JSON object conforming to schema
         """
-        if max_completion_tokens is not None and max_completion_tokens != 4096:
-            logger.warning(
-                "Antigravity SDK does not support limiting output tokens "
-                "via max_completion_tokens. "
-                f"Requested limit of {max_completion_tokens} is ignored."
-            )
+        self._warn_if_output_limit_ignored(max_completion_tokens)
 
         request_timeout = timeout if timeout is not None else self._timeout
 
@@ -650,309 +693,237 @@ class AntigravityLLMProvider(LLMProvider):
             system=system, response_schema=pydantic_schema
         )
 
-        try:
-            logger.debug(
-                "Starting Antigravity SDK Agent session for structured completion"
-            )
+        logger.debug(
+            "Starting Antigravity SDK Agent session for structured completion"
+        )
 
-            async def _run_session() -> dict[str, Any]:
-                # Entire session lifecycle bounded by the outer wait_for
-                # (see complete() for rationale).
-                async with Agent(config=config) as agent:
-                    logger.debug(
-                        "Executing chat prompt for structured completion "
-                        f"(timeout: {request_timeout}s)"
+        async def _run_session() -> dict[str, Any]:
+            # Entire session lifecycle bounded by the outer wait_for
+            # (see complete() for rationale).
+            async with Agent(config=config) as agent:
+                logger.debug(
+                    "Executing chat prompt for structured completion "
+                    f"(timeout: {request_timeout}s)"
+                )
+                res = await agent.chat(prompt)
+                structured_val = None
+                try:
+                    if hasattr(res, "structured_output"):
+                        structured_val = await res.structured_output()
+                except Exception as e:
+                    logger.warning(
+                        f"structured_output() failed: {e}. Falling back to text."
                     )
-                    res = await agent.chat(prompt)
-                    structured_val = None
-                    try:
-                        if hasattr(res, "structured_output"):
-                            structured_val = await res.structured_output()
-                    except Exception as e:
-                        logger.warning(
-                            f"structured_output() failed: {e}. Falling back to text."
-                        )
-                    # Fetch the model's text output lazily and at most once. The
-                    # structured-success path never consumes it, so awaiting it
-                    # eagerly could let a slow or hung ``res.text()`` time out an
-                    # already-valid structured result. Only the token-count
-                    # estimate fallback and the text fallbacks below read it.
-                    _text_cache: dict[str, str] = {}
+                # Fetch the model's text output lazily and at most once. The
+                # structured-success path never consumes it, so awaiting it
+                # eagerly could let a slow or hung ``res.text()`` time out an
+                # already-valid structured result. Only the text fallbacks below
+                # (and the token estimate when there is no structured result)
+                # read it.
+                _text_cache: dict[str, str] = {}
 
-                    async def _get_text_content() -> str:
-                        if "value" not in _text_cache:
-                            try:
-                                _text_cache["value"] = await res.text()
-                            except Exception:
-                                _text_cache["value"] = ""
-                        return _text_cache["value"]
+                async def _get_text_content() -> str:
+                    if "value" not in _text_cache:
+                        try:
+                            _text_cache["value"] = await res.text()
+                        except Exception:
+                            _text_cache["value"] = ""
+                    return _text_cache["value"]
 
-                    # Retrieve token usage from agent conversation
-                    prompt_tokens = 0
-                    completion_tokens = 0
-                    total_tokens = 0
-                    try:
-                        if (
-                            hasattr(agent, "conversation")
-                            and agent.conversation is not None
-                        ):
-                            total_usage = getattr(
-                                agent.conversation, "total_usage", None
-                            )
-                            if total_usage is not None:
-                                total_tokens = (
-                                    getattr(total_usage, "total_token_count", 0) or 0
-                                )
-                                prompt_tokens = (
-                                    getattr(total_usage, "prompt_token_count", 0) or 0
-                                )
-                                candidates = (
-                                    getattr(
-                                        total_usage,
-                                        "candidates_token_count",
-                                        0,
-                                    )
-                                    or 0
-                                )
-                                thoughts_tokens = (
-                                    getattr(
-                                        total_usage,
-                                        "thoughts_token_count",
-                                        0,
-                                    )
-                                    or 0
-                                )
-                                completion_tokens = candidates + thoughts_tokens
-                    except Exception as e:
-                        logger.warning(
-                            "Failed to extract token count from SDK agent context "
-                            f"in complete_structured: {e}"
-                        )
+                async def _completion_text() -> str:
+                    # A valid structured result is the completion, so count
+                    # that: waiting on ``res.text()`` (which can hang) just to
+                    # estimate tokens would discard a good result on timeout.
+                    if structured_val is not None:
+                        return json.dumps(structured_val, default=str)
+                    return await _get_text_content() + await _collect_thoughts(res)
 
-                    if not total_tokens:
-                        if prompt_tokens or completion_tokens:
-                            # SDK provided component counts but no populated
-                            # total; sum them rather than discarding real
-                            # numbers for a character estimate.
-                            total_tokens = prompt_tokens + completion_tokens
-                        else:
-                            # No usage data at all; estimate from length.
-                            prompt_tokens = len(prompt) // 4
-                            if system:
-                                prompt_tokens += len(system) // 4
-                            content = await _get_text_content()
-                            thoughts = await _collect_thoughts(res)
-                            completion_tokens = len(content + thoughts) // 4
-                            total_tokens = prompt_tokens + completion_tokens
+                await self._token_usage(agent, prompt, system, _completion_text)
 
-                    self._requests_made += 1
-                    self._tokens_used += total_tokens
-                    self._prompt_tokens += prompt_tokens
-                    self._completion_tokens += completion_tokens
+                # Drop None only for OPTIONAL keys, so an optional field
+                # validates as "absent" instead of failing on null, while
+                # a required field that legitimately holds null is kept
+                # (dropping it would fail the original schema's `required`).
+                # Recurses into nested objects and object arrays, deciding
+                # required-ness from each level's schema. Ambiguous shapes
+                # (anyOf/oneOf/allOf, or a non-object subschema) are left
+                # untouched to avoid dropping a field a composition branch
+                # requires. Applied uniformly to every return shape below
+                # (raw dict, pydantic model, plain object, and text
+                # fallback) so the same payload validates consistently.
+                defs = json_schema.get("$defs", {})
 
-                    import json
+                def _object_schema(schema: Any) -> dict[str, Any] | None:
+                    resolved = self._resolve_ref(schema, defs)
+                    if (
+                        isinstance(resolved, dict)
+                        and resolved.get("type") == "object"
+                        and isinstance(resolved.get("properties"), dict)
+                    ):
+                        return resolved
+                    return None
 
-                    from chunkhound.utils.json_extraction import (
-                        extract_json_from_response,
-                        parse_and_validate_structured_json,
+                def _schema_permits_null(schema: Any) -> bool:
+                    # True only when the (ref-resolved) property schema
+                    # affirmatively allows null, so an explicit null on an
+                    # optional field is preserved instead of dropped. Returns
+                    # False for unknown/non-nullable schemas, keeping the
+                    # drop-the-unfilled-null workaround for those.
+                    resolved = (
+                        self._resolve_ref(schema, defs)
+                        if schema is not None
+                        else None
                     )
-
-                    # Drop None only for OPTIONAL keys, so an optional field
-                    # validates as "absent" instead of failing on null, while
-                    # a required field that legitimately holds null is kept
-                    # (dropping it would fail the original schema's `required`).
-                    # Recurses into nested objects and object arrays, deciding
-                    # required-ness from each level's schema. Ambiguous shapes
-                    # (anyOf/oneOf/allOf, or a non-object subschema) are left
-                    # untouched to avoid dropping a field a composition branch
-                    # requires. Applied uniformly to every return shape below
-                    # (raw dict, pydantic model, plain object, and text
-                    # fallback) so the same payload validates consistently.
-                    defs = json_schema.get("$defs", {})
-
-                    def _object_schema(schema: Any) -> dict[str, Any] | None:
-                        resolved = self._resolve_ref(schema, defs)
-                        if (
-                            isinstance(resolved, dict)
-                            and resolved.get("type") == "object"
-                            and isinstance(resolved.get("properties"), dict)
-                        ):
-                            return resolved
-                        return None
-
-                    def _schema_permits_null(schema: Any) -> bool:
-                        # True only when the (ref-resolved) property schema
-                        # affirmatively allows null, so an explicit null on an
-                        # optional field is preserved instead of dropped. Returns
-                        # False for unknown/non-nullable schemas, keeping the
-                        # drop-the-unfilled-null workaround for those.
-                        resolved = (
-                            self._resolve_ref(schema, defs)
-                            if schema is not None
-                            else None
-                        )
-                        if not isinstance(resolved, dict):
-                            return False
-                        t = resolved.get("type")
-                        if t == "null" or (isinstance(t, list) and "null" in t):
-                            return True
-                        for comp_key in ("anyOf", "oneOf"):
-                            for branch in resolved.get(comp_key, []) or []:
-                                if _schema_permits_null(branch):
-                                    return True
+                    if not isinstance(resolved, dict):
                         return False
+                    t = resolved.get("type")
+                    if t == "null" or (isinstance(t, list) and "null" in t):
+                        return True
+                    if "const" in resolved and resolved["const"] is None:
+                        return True
+                    enum_values = resolved.get("enum")
+                    if isinstance(enum_values, list) and None in enum_values:
+                        return True
+                    for comp_key in ("anyOf", "oneOf"):
+                        for branch in resolved.get(comp_key, []) or []:
+                            if _schema_permits_null(branch):
+                                return True
+                    return False
 
-                    def _drop_optional_none(
-                        data: dict[str, Any], schema: Any
-                    ) -> dict[str, Any]:
-                        required_keys = set(schema.get("required", []))
-                        props = schema.get("properties", {})
-                        if not isinstance(props, dict):
-                            props = {}
-                        cleaned: dict[str, Any] = {}
-                        for k, v in data.items():
-                            sub = props.get(k)
+                def _drop_optional_none(
+                    data: dict[str, Any], schema: Any
+                ) -> dict[str, Any]:
+                    required_keys = set(schema.get("required", []))
+                    props = schema.get("properties", {})
+                    if not isinstance(props, dict):
+                        props = {}
+                    cleaned: dict[str, Any] = {}
+                    for k, v in data.items():
+                        sub = props.get(k)
+                        if (
+                            v is None
+                            and k not in required_keys
+                            and not _schema_permits_null(sub)
+                        ):
+                            continue
+                        if isinstance(v, dict):
+                            sub_obj = _object_schema(sub)
+                            cleaned[k] = (
+                                _drop_optional_none(v, sub_obj)
+                                if sub_obj is not None
+                                else v
+                            )
+                        elif isinstance(v, list):
+                            resolved_sub = (
+                                self._resolve_ref(sub, defs)
+                                if sub is not None
+                                else None
+                            )
+                            item_obj = None
                             if (
-                                v is None
-                                and k not in required_keys
-                                and not _schema_permits_null(sub)
+                                isinstance(resolved_sub, dict)
+                                and resolved_sub.get("type") == "array"
                             ):
-                                continue
-                            if isinstance(v, dict):
-                                sub_obj = _object_schema(sub)
-                                cleaned[k] = (
-                                    _drop_optional_none(v, sub_obj)
-                                    if sub_obj is not None
-                                    else v
-                                )
-                            elif isinstance(v, list):
-                                resolved_sub = (
-                                    self._resolve_ref(sub, defs)
-                                    if sub is not None
-                                    else None
-                                )
-                                item_obj = None
-                                if (
-                                    isinstance(resolved_sub, dict)
-                                    and resolved_sub.get("type") == "array"
-                                ):
-                                    item_obj = _object_schema(resolved_sub.get("items"))
-                                if item_obj is not None:
-                                    cleaned[k] = [
-                                        _drop_optional_none(item, item_obj)
-                                        if isinstance(item, dict)
-                                        else item
-                                        for item in v
-                                    ]
-                                else:
-                                    cleaned[k] = v
+                                item_obj = _object_schema(resolved_sub.get("items"))
+                            if item_obj is not None:
+                                cleaned[k] = [
+                                    _drop_optional_none(item, item_obj)
+                                    if isinstance(item, dict)
+                                    else item
+                                    for item in v
+                                ]
                             else:
                                 cleaned[k] = v
-                        return cleaned
-
-                    # Merge a root ``allOf`` so _drop_optional_none can read
-                    # properties/required from the branch — matching what
-                    # _compile_schema_to_pydantic hands the SDK. See
-                    # ``_cleanup_root_schema`` for why anyOf/oneOf are excluded.
-                    root_schema = self._cleanup_root_schema(json_schema, defs)
-
-                    def _validate_text(text: str) -> dict[str, Any]:
-                        # Normalize optional-null the same way as the
-                        # structured-object branches: parse the model text,
-                        # drop optional None keys, then validate. Fall back to
-                        # strict validation if the text is not a JSON object we
-                        # can clean.
-                        try:
-                            parsed = json.loads(extract_json_from_response(text))
-                        except (ValueError, TypeError):
-                            return parse_and_validate_structured_json(text, json_schema)
-                        if isinstance(parsed, dict):
-                            cleaned = _drop_optional_none(parsed, root_schema)
-                            return parse_and_validate_structured_json(
-                                json.dumps(cleaned, default=str), json_schema
-                            )
-                        return parse_and_validate_structured_json(text, json_schema)
-
-                    # Extract structured output if supported
-                    if hasattr(res, "structured_output") and structured_val is not None:
-                        result = structured_val
-                        result_dict = None
-
-                        if isinstance(result, dict):
-                            # The real SDK returns a raw dict (json.loads of the
-                            # model JSON), so this is the production path.
-                            result_dict = _drop_optional_none(result, root_schema)
-                        elif hasattr(result, "model_dump"):
-                            result_dict = _drop_optional_none(
-                                result.model_dump(), root_schema
-                            )
-                        elif hasattr(result, "dict"):
-                            result_dict = _drop_optional_none(
-                                result.dict(), root_schema
-                            )
-                        elif hasattr(result, "__dict__"):
-                            result_dict = _drop_optional_none(
-                                dict(result.__dict__), root_schema
-                            )
                         else:
-                            try:
-                                result_dict = _drop_optional_none(
-                                    dict(result), root_schema
-                                )
-                            except (TypeError, ValueError):
-                                pass
+                            cleaned[k] = v
+                    return cleaned
 
-                        if result_dict is not None:
-                            try:
-                                return parse_and_validate_structured_json(
-                                    json.dumps(result_dict, default=str),
-                                    json_schema,
-                                )
-                            except Exception as structured_err:
-                                # Structured payload failed schema validation;
-                                # fall back to the text output if we have one
-                                # before surfacing the error.
-                                logger.warning(
-                                    f"Structured result failed schema validation: "
-                                    f"{structured_err}; attempting text fallback."
-                                )
-                                fallback_text = await _get_text_content()
-                                if fallback_text:
-                                    try:
-                                        return _validate_text(fallback_text)
-                                    except Exception:
-                                        pass
-                                raise
+                # Merge a root ``allOf`` so _drop_optional_none can read
+                # properties/required from the branch — matching what
+                # _compile_schema_to_pydantic hands the SDK. See
+                # ``_cleanup_root_schema`` for why anyOf/oneOf are excluded.
+                root_schema = self._cleanup_root_schema(json_schema, defs)
 
-                    # Fallback to parsing text output
-                    return _validate_text(await _get_text_content())
+                def _validate_text(text: str) -> dict[str, Any]:
+                    # Normalize optional-null the same way as the
+                    # structured-object branches: parse the model text,
+                    # drop optional None keys, then validate. Fall back to
+                    # strict validation if the text is not a JSON object we
+                    # can clean.
+                    try:
+                        parsed = json.loads(extract_json_from_response(text))
+                    except (ValueError, TypeError):
+                        return parse_and_validate_structured_json(text, json_schema)
+                    if isinstance(parsed, dict):
+                        cleaned = _drop_optional_none(parsed, root_schema)
+                        return parse_and_validate_structured_json(
+                            json.dumps(cleaned, default=str), json_schema
+                        )
+                    return parse_and_validate_structured_json(text, json_schema)
 
-            # Shield the session so a timeout returns control immediately;
-            # teardown is then bounded explicitly via ``_bounded_cancel``.
-            session_task = asyncio.create_task(_run_session())
-            return await asyncio.wait_for(
-                asyncio.shield(session_task), timeout=request_timeout
-            )
-        except asyncio.TimeoutError as e:
-            await self._bounded_cancel(session_task)
-            msg = (
-                "Antigravity SDK structured call failed: "
-                f"timed out after {request_timeout}s"
-            )
-            logger.error(msg)
-            raise RuntimeError(msg) from e
-        except asyncio.CancelledError:
-            await self._bounded_cancel(session_task)
-            raise
-        except Exception as e:
-            logger.error(f"Antigravity SDK structured call failed: {e}")
-            raise RuntimeError(f"Antigravity SDK structured call failed: {e}") from e
+                # Extract structured output if supported
+                if hasattr(res, "structured_output") and structured_val is not None:
+                    result = structured_val
+                    result_dict = None
+
+                    if isinstance(result, dict):
+                        # The real SDK returns a raw dict (json.loads of the
+                        # model JSON), so this is the production path.
+                        result_dict = _drop_optional_none(result, root_schema)
+                    elif hasattr(result, "model_dump"):
+                        result_dict = _drop_optional_none(
+                            result.model_dump(), root_schema
+                        )
+                    elif hasattr(result, "dict"):
+                        result_dict = _drop_optional_none(
+                            result.dict(), root_schema
+                        )
+                    elif hasattr(result, "__dict__"):
+                        result_dict = _drop_optional_none(
+                            dict(result.__dict__), root_schema
+                        )
+                    else:
+                        try:
+                            result_dict = _drop_optional_none(
+                                dict(result), root_schema
+                            )
+                        except (TypeError, ValueError):
+                            pass
+
+                    if result_dict is not None:
+                        try:
+                            return parse_and_validate_structured_json(
+                                json.dumps(result_dict, default=str),
+                                json_schema,
+                            )
+                        except Exception as structured_err:
+                            # Structured payload failed schema validation;
+                            # fall back to the text output if we have one
+                            # before surfacing the error.
+                            logger.warning(
+                                f"Structured result failed schema validation: "
+                                f"{structured_err}; attempting text fallback."
+                            )
+                            fallback_text = await _get_text_content()
+                            if fallback_text:
+                                try:
+                                    return _validate_text(fallback_text)
+                                except Exception:
+                                    pass
+                            raise
+
+                # Fallback to parsing text output
+                return _validate_text(await _get_text_content())
+
+        return await self._run_bounded(
+            _run_session, request_timeout, "structured call"
+        )
 
     async def batch_complete(
         self,
         prompts: list[str],
         system: str | None = None,
-        max_completion_tokens: int = 4096,
+        max_completion_tokens: int | OutputLimitIntent = 4096,
     ) -> list[LLMResponse]:
         """Generate completions for multiple prompts concurrently."""
         concurrency = self.get_synthesis_concurrency()

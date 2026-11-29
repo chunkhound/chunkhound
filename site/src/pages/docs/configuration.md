@@ -666,6 +666,8 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 > - Pip venv: `pip install "chunkhound[antigravity]"`
 > - Global tool: `uv tool install "chunkhound[antigravity]"`
 >
+> **Output limits:** ChunkHound does not apply output-token limits to the Antigravity providers. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
+>
 > **Platform support:** `google-antigravity` is published as platform-specific wheels with no source distribution, so which OS/architectures it installs on depends on the wheels the SDK version you resolve happens to ship. If `pip install "chunkhound[antigravity]"` (or `uv sync --extra antigravity`) reports no compatible wheel for your platform, use the `antigravity-cli` provider instead — it needs only the external `agy`/`antigravity` CLI, no Python extra. See the [`google-antigravity` page on PyPI](https://pypi.org/project/google-antigravity/#files) for the current wheel list.
 
 `"model"` is a convenience shorthand that sets both `utility_model` and `synthesis_model` to the same value. To use different models per role, set `utility_model` and `synthesis_model` explicitly.

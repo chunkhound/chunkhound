@@ -67,7 +67,7 @@ except ImportError:
 import pytest
 from pydantic import BaseModel
 
-from chunkhound.interfaces.llm_provider import LLMResponse
+from chunkhound.interfaces.llm_provider import PROVIDER_MANAGED_OUTPUT, LLMResponse
 from chunkhound.providers.llm.antigravity_cli_provider import AntigravityCLIProvider
 from chunkhound.providers.llm.antigravity_llm_provider import (
     SDK_AVAILABLE,
@@ -400,6 +400,28 @@ _CONFIDENCE_SCHEMA = {
             {"profile": {}},
             id="nested-optional-none-dropped-from-text",
         ),
+        pytest.param(
+            {
+                "type": "object",
+                "properties": {"a": {"enum": ["x", None]}},
+                "required": [],
+            },
+            {"a": None},
+            "",
+            {"a": None},
+            id="optional-enum-null-kept",
+        ),
+        pytest.param(
+            {
+                "type": "object",
+                "properties": {"a": {"const": None}},
+                "required": [],
+            },
+            {"a": None},
+            "",
+            {"a": None},
+            id="optional-const-null-kept",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -681,6 +703,13 @@ async def test_cli_prompt_sent_via_stdin_not_argv(mock_subprocess):
     assert not any(prompt in str(arg) for arg in cmd_args)
     assert not any(system in str(arg) for arg in cmd_args)
 
+    # Flags the CLI contract depends on: sandboxed run, slash commands off (source
+    # snippets often start with '/', which agy would otherwise expand as a command)
+    # and the JSON envelope that separates "empty answer" from "failed run".
+    assert "--sandbox" in cmd_args
+    assert "--disable-slash-commands" in cmd_args
+    assert cmd_args[cmd_args.index("--output-format") + 1] == "json"
+
     # The merged prompt must be piped via stdin instead.
     stdin_input = mock_process.communicate.call_args.kwargs.get("input")
     assert stdin_input is not None
@@ -857,7 +886,9 @@ async def test_cli_returns_envelope_response_verbatim(mock_subprocess):
     """The envelope's ``response`` is unwrapped and passed through untouched.
 
     Structured completions parse this string as JSON, so the envelope must be
-    stripped away and its payload must not be reshaped.
+    stripped away and its payload must not be reshaped. ``complete()`` shows the
+    payload byte for byte (a stray ``strip()`` would drop the trailing newline,
+    which parsing it as JSON would hide).
     """
     provider = AntigravityCLIProvider(model="gemini-3.5-flash")
 
@@ -869,6 +900,8 @@ async def test_cli_returns_envelope_response_verbatim(mock_subprocess):
         b"",
     )
     mock_subprocess.return_value = mock_process
+
+    assert (await provider.complete("What is 2+2?")).content == '{"answer": "4"}\n'
 
     parsed = await provider.complete_structured(
         "What is 2+2?",
@@ -1587,3 +1620,255 @@ def test_sdk_root_union_schema_fails_closed(
         provider._compile_schema_to_pydantic(schema)
 
 
+
+
+# --- Review follow-ups ---
+
+
+class _RecordingPolicy:
+    """Delegates to the SDK's policy helpers and records which rules we ask for."""
+
+    def __init__(self, real):
+        self._real = real
+        self.calls: list[tuple[str, ...]] = []
+
+    def deny_all(self):
+        self.calls.append(("deny_all",))
+        return self._real.deny_all()
+
+    def allow(self, tool):
+        self.calls.append(("allow", tool))
+        return self._real.allow(tool)
+
+
+def test_sdk_policy_is_deny_all_then_read_only_allowlist(monkeypatch, sdk_provider):
+    """The tool policy is a deny-all baseline followed by exactly the five
+    read-only inspection tools. Asserted on the rules we request, so it holds
+    with the real SDK and with the hermetic fake alike: a swapped-in write-capable
+    allow rule fails here even when the SDK package is not installed."""
+    import importlib
+
+    hooks = importlib.import_module("google.antigravity.hooks")
+    recorder = _RecordingPolicy(hooks.policy)
+    monkeypatch.setattr(hooks, "policy", recorder)
+
+    sdk_provider()._build_agent_config()
+
+    assert recorder.calls == [
+        ("deny_all",),
+        ("allow", "list_directory"),
+        ("allow", "search_directory"),
+        ("allow", "find_file"),
+        ("allow", "view_file"),
+        ("allow", "finish"),
+    ]
+
+
+def test_sdk_requires_target_dir(sdk_provider):
+    """Without a workspace the SDK would fall back to the process working
+    directory, so construction fails instead of guessing."""
+    with pytest.raises(ValueError, match="target_dir"):
+        sdk_provider(target_dir=None)
+
+
+@pytest.mark.asyncio
+async def test_sdk_structured_result_not_blocked_by_slow_text_without_usage(
+    mock_antigravity_agent, sdk_provider
+):
+    """The same guarantee when the SDK reports no usage at all: the token
+    estimate counts the structured result itself instead of waiting on a hung
+    ``res.text()``, which would time the session out and discard a valid result."""
+    agent_mock = _make_agent_mock(mock_antigravity_agent)
+    resp_mock, _ = _make_sdk_response("{}")
+
+    async def _hang(*_args, **_kwargs):
+        await asyncio.sleep(30)
+        return "{}"
+
+    resp_mock.text = AsyncMock(side_effect=_hang)
+    agent_mock.chat = AsyncMock(return_value=resp_mock)
+    agent_mock.conversation = None  # no usage data -> the estimate path
+
+    schema = {
+        "type": "object",
+        "properties": {"key": {"type": "string"}},
+        "required": ["key"],
+    }
+    provider = sdk_provider()
+    result = await provider.complete_structured(
+        "Structured prompt", json_schema=schema, timeout=1
+    )
+
+    assert result == {"key": "val"}
+    resp_mock.text.assert_not_awaited()
+    assert provider.get_usage_stats()["completion_tokens"] > 0
+
+
+class _StuckAgent:
+    """Agent whose chat never returns and whose teardown resists cancellation."""
+
+    def __init__(self, *_args, **_kwargs):
+        self.conversation = None
+
+    async def __aenter__(self):
+        return self
+
+    async def chat(self, _prompt):
+        await asyncio.sleep(3600)
+
+    async def __aexit__(self, *_exc):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 1.5
+        while loop.time() < deadline:
+            try:
+                await asyncio.sleep(1.5)
+            except asyncio.CancelledError:
+                continue
+        return False
+
+
+@pytest.mark.asyncio
+async def test_sdk_caller_cancellation_during_teardown_grace_is_not_swallowed(
+    mock_antigravity_agent, sdk_provider
+):
+    """If the caller is cancelled while a timed-out session is still tearing down,
+    the cancellation must reach the caller. Swallowing it would turn a cancelled
+    request into a normal timeout error and let a cancelled batch carry on."""
+    provider = sdk_provider()
+    provider.CLEANUP_GRACE_TIMEOUT = 1.0
+    mock_antigravity_agent.side_effect = _StuckAgent
+
+    task = asyncio.create_task(provider.complete("hi", timeout=0.2))
+    await asyncio.sleep(0.5)  # request timeout fired; teardown grace is running
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Let the stuck teardown finish so nothing outlives the test.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5.0
+    while provider._abandoned_teardowns and loop.time() < deadline:
+        await asyncio.sleep(0.1)
+    assert not provider._abandoned_teardowns
+
+
+@pytest.mark.asyncio
+async def test_sdk_provider_managed_output_request_logs_no_limit_warning(
+    mock_antigravity_agent, sdk_provider
+):
+    """With output limits off, research asks for provider-managed output. The SDK
+    cannot apply a cap and declares that omitting one is fine, so there is nothing
+    to warn about (earlier it logged "limit of OutputLimitIntent... is ignored")."""
+    provider = sdk_provider()
+    provider.configure_synthesis_output_limit_policy(
+        output_limits_enabled=False, fallback_tokens=64_000
+    )
+    agent_mock = _make_agent_mock(mock_antigravity_agent)
+    resp_mock, conv_mock = _make_sdk_response("ok")
+    agent_mock.chat = AsyncMock(return_value=resp_mock)
+    agent_mock.conversation = conv_mock
+
+    with patch(
+        "chunkhound.providers.llm.antigravity_llm_provider.logger.warning"
+    ) as warn:
+        result = await provider.complete(
+            "hi", max_completion_tokens=PROVIDER_MANAGED_OUTPUT
+        )
+
+    assert result.content == "ok"
+    warn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cli_provider_managed_output_request_logs_no_limit_warning(
+    mock_subprocess,
+):
+    """Same for the CLI: provider-managed output resolves to "no cap" instead of
+    the 64k fallback, so no "limit of 64000 is ignored" warning on every call."""
+    provider = AntigravityCLIProvider(model="gemini-3.5-flash")
+    provider.configure_synthesis_output_limit_policy(
+        output_limits_enabled=False, fallback_tokens=64_000
+    )
+    mock_process = AsyncMock()
+    mock_process.pid = 12345
+    mock_process.returncode = 0
+    mock_process.communicate.return_value = (
+        json.dumps({"status": "SUCCESS", "response": "ok"}).encode(),
+        b"",
+    )
+    mock_subprocess.return_value = mock_process
+
+    with patch(
+        "chunkhound.providers.llm.antigravity_cli_provider.logger.warning"
+    ) as warn:
+        result = await provider.complete(
+            "hi", max_completion_tokens=PROVIDER_MANAGED_OUTPUT
+        )
+
+    assert result.content == "ok"
+    warn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cli_binary_path_is_absolute_because_the_run_uses_another_cwd(
+    mock_subprocess,
+):
+    """The CLI runs with its sandbox dir as ``cwd``. A relative path from a
+    relative PATH entry would be looked up there and fail, so it is resolved to an
+    absolute path before spawning."""
+    provider = AntigravityCLIProvider(model="gemini-3.5-flash")
+    mock_process = AsyncMock()
+    mock_process.pid = 12345
+    mock_process.returncode = 0
+    mock_process.communicate.return_value = (
+        json.dumps({"status": "SUCCESS", "response": "ok"}).encode(),
+        b"",
+    )
+    mock_subprocess.return_value = mock_process
+
+    with patch("shutil.which", return_value="relative-bin/agy"):
+        await provider.complete("hi")
+
+    assert mock_subprocess.call_args.args[0] == os.path.abspath("relative-bin/agy")
+
+
+@pytest.mark.asyncio
+async def test_cli_windows_cleanup_leaves_the_pid_alone_once_process_is_reaped():
+    """After taskkill fails and the process is then reaped, its pid may already
+    belong to an unrelated process, so the psutil fallback must not touch it."""
+    import types
+
+    provider = AntigravityCLIProvider(model="gemini-3.5-flash")
+
+    process = AsyncMock()
+    process.pid = 12345
+    process.returncode = None
+
+    def _exit_while_waiting():
+        process.returncode = 0
+        return 0
+
+    process.wait = AsyncMock(side_effect=_exit_while_waiting)
+
+    psutil_pids: list[int] = []
+    fake_psutil = types.ModuleType("psutil")
+    fake_psutil.Error = Exception
+    fake_psutil.Process = lambda pid: psutil_pids.append(pid)
+
+    taskkill_result = MagicMock()
+    taskkill_result.returncode = 1  # taskkill fails -> the psutil fallback is eligible
+    taskkill_result.stderr = b""
+
+    with (
+        patch(
+            "chunkhound.providers.llm.antigravity_cli_provider.sys.platform",
+            "win32",
+        ),
+        patch("shutil.which", return_value="taskkill"),
+        patch("subprocess.run", return_value=taskkill_result),
+        patch.dict(sys.modules, {"psutil": fake_psutil}),
+    ):
+        await provider._kill_process_tree(process)
+
+    assert psutil_pids == []

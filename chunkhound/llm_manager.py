@@ -11,20 +11,21 @@ from chunkhound.core.config.llm_config import (
     NO_DEFAULT_MODEL_PROVIDERS,
     OPENAI_COMPATIBLE_LLM_PROVIDERS,
     REASONING_EFFORT_PROVIDERS,
+    WORKSPACE_SCOPED_LLM_PROVIDERS,
 )
 from chunkhound.core.config.provider_registry import OPENAI_COMPATIBLE_PROVIDERS
 from chunkhound.core.exceptions.core import ConfigurationError
 from chunkhound.core.utils.openai_utils import is_official_openai_endpoint
 from chunkhound.interfaces.llm_provider import LLMProvider, OutputLimitCapability
 from chunkhound.providers.llm.anthropic_llm_provider import AnthropicLLMProvider
+from chunkhound.providers.llm.antigravity_cli_provider import AntigravityCLIProvider
+from chunkhound.providers.llm.antigravity_llm_provider import AntigravityLLMProvider
 from chunkhound.providers.llm.claude_code_cli_provider import ClaudeCodeCLIProvider
 from chunkhound.providers.llm.codex_cli_provider import CodexCLIProvider
 from chunkhound.providers.llm.gemini_llm_provider import GeminiLLMProvider
 from chunkhound.providers.llm.openai_compatible_provider import OpenAICompatibleProvider
 from chunkhound.providers.llm.openai_llm_provider import OpenAILLMProvider
 from chunkhound.providers.llm.opencode_cli_provider import OpenCodeCLIProvider
-from chunkhound.providers.llm.antigravity_llm_provider import AntigravityLLMProvider
-from chunkhound.providers.llm.antigravity_cli_provider import AntigravityCLIProvider
 
 
 class LLMManager:
@@ -134,7 +135,10 @@ class LLMManager:
             }
             if model_name:
                 provider_kwargs["model"] = model_name
-            if getattr(self, "_target_dir", None) and provider_name == "antigravity-sdk":
+            if (
+                getattr(self, "_target_dir", None)
+                and provider_name in WORKSPACE_SCOPED_LLM_PROVIDERS
+            ):
                 provider_kwargs["target_dir"] = self._target_dir
 
             # Only providers that support custom endpoints should receive base_url.

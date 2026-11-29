@@ -10,13 +10,28 @@ from typing import Any
 
 from loguru import logger
 
-from chunkhound.providers.llm.base_cli_provider import BaseCLIProvider
+from chunkhound.interfaces.llm_provider import (
+    OutputLimitCapability,
+    OutputLimitMetadata,
+)
+from chunkhound.providers.llm.base_cli_provider import (
+    BaseCLIProvider,
+    build_cli_argv,
+    resolve_cli_binary,
+)
 from chunkhound.utils.text_sanitization import sanitize_error_text
 from chunkhound.utils.windows_constants import get_utf8_env
 
 
 class AntigravityCLIProvider(BaseCLIProvider):
-    """CLI LLM provider wrapping the agy / antigravity CLI command."""
+    """CLI LLM provider wrapping the agy / antigravity CLI command.
+
+    Synthesis concurrency is inherited from ``BaseCLIProvider`` (3) and should
+    stay above 1: ``agy`` is an agent CLI that carries a large fixed system
+    prompt (~19k input tokens even for a one-line prompt), so a research run
+    issues dozens of multi-second spawns. At concurrency 1 a single run took ~7
+    minutes, long enough for callers to give up before the answer arrived.
+    """
 
     # Delay before re-spawning after an attempt that exited 0 without a usable
     # payload. Shaped like the repo's only other async retry delay
@@ -29,6 +44,35 @@ class AntigravityCLIProvider(BaseCLIProvider):
     def _get_provider_name(self) -> str:
         """Get the provider name."""
         return "antigravity-cli"
+
+    @property
+    def output_limit_metadata(self) -> OutputLimitMetadata:
+        """The CLI is never given an output cap, so omitting one is always valid."""
+        return OutputLimitMetadata(omission=OutputLimitCapability.SUPPORTED)
+
+    @staticmethod
+    def _resolve_binary() -> str:
+        """Absolute path to ``agy``, falling back to ``antigravity``.
+
+        Uses the shared resolver (PATHEXT-aware, so Windows ``.cmd`` shims are
+        found). ``shutil.which`` may return a path relative to the current
+        directory when PATH has a relative entry; the subprocess runs with a
+        different ``cwd`` (its sandbox dir), so the path is made absolute here.
+
+        Raises:
+            RuntimeError: If neither binary is installed. Raised directly with
+                actionable guidance; ``BaseCLIProvider.complete()`` re-raises
+                ``RuntimeError`` unchanged so the user sees this message.
+        """
+        for name in ("agy", "antigravity"):
+            try:
+                return os.path.abspath(resolve_cli_binary(name))
+            except FileNotFoundError:
+                continue
+        raise RuntimeError(
+            "Antigravity CLI binary ('agy' or 'antigravity') not found. "
+            "Ensure it is installed and configured in your system PATH."
+        )
 
     async def _run_cli_command(
         self,
@@ -69,19 +113,9 @@ class AntigravityCLIProvider(BaseCLIProvider):
 
         request_timeout = timeout if timeout is not None else self._timeout
 
-        binary_path = shutil.which("agy")
-        if not binary_path:
-            binary_path = shutil.which("antigravity")
-
-        if not binary_path:
-            # Raise the actionable guidance directly. BaseCLIProvider.complete()
-            # re-raises RuntimeError unchanged, so the user sees this message;
-            # the shutil.which lookup happens before the try block below, so the
-            # in-loop `except FileNotFoundError` handler cannot cover this case.
-            raise RuntimeError(
-                "Antigravity CLI binary ('agy' or 'antigravity') not found. "
-                "Ensure it is installed and configured in your system PATH."
-            )
+        # Resolved before the try block below, so the in-loop
+        # `except FileNotFoundError` handler cannot cover a missing binary.
+        binary_path = self._resolve_binary()
 
         # Merge system prompt if provided
         merged_prompt = self._merge_prompts(prompt, system)
@@ -96,8 +130,7 @@ class AntigravityCLIProvider(BaseCLIProvider):
         # and run headless, reading the prompt from stdin — keeping source
         # snippets, paths, and secrets out of argv/`ps` and avoiding ARG_MAX
         # limits, consistent with the other CLI providers.
-        cmd = [
-            binary_path,
+        flags = [
             "--sandbox",
             # Indexed source content routinely starts with '/' (paths, comments).
             # Without this flag agy would expand such a prompt as a slash command
@@ -112,7 +145,10 @@ class AntigravityCLIProvider(BaseCLIProvider):
             "json",
         ]
         if self._model:
-            cmd.extend(["--model", self._model])
+            flags.extend(["--model", self._model])
+        # build_cli_argv wraps Windows ``.cmd`` shims (a direct CreateProcess of
+        # one raises WinError 193); every flag must go through it, not after it.
+        cmd = build_cli_argv(binary_path, *flags)
 
         # Clone and sanitize environment variables to prevent credentials
         # or plugin hijacking
@@ -425,7 +461,9 @@ class AntigravityCLIProvider(BaseCLIProvider):
             except (asyncio.TimeoutError, ProcessLookupError):
                 pass
 
-            if not taskkill_success:
+            # Only reach for the pid when the process is still ours: once it has
+            # exited and been reaped the pid can belong to an unrelated process.
+            if not taskkill_success and process.returncode is None:
                 try:
                     import psutil
 
@@ -512,15 +550,3 @@ class AntigravityCLIProvider(BaseCLIProvider):
                 "provider": self.name,
                 "error": str(e),
             }
-
-    def get_synthesis_concurrency(self) -> int:
-        """Get recommended concurrency for parallel synthesis operations.
-
-        Matches the BaseCLIProvider default of 3. Serializing synthesis is far
-        more expensive here than for a plain completion endpoint: agy is an
-        agent CLI that carries a large fixed system prompt on every invocation
-        (~19k input tokens even for a one-line prompt), so a research run issues
-        dozens of multi-second spawns. At concurrency 1 a single run took ~7
-        minutes, long enough for callers to give up before the answer arrived.
-        """
-        return 3
