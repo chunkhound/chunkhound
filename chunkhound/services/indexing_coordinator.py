@@ -2154,6 +2154,9 @@ class IndexingCoordinator(BaseService):
 
         Returns:
             Dictionary with generation results
+
+        Raises:
+            DatabaseTemporarilyUnavailableError: Retry when the database is available.
         """
         if not self._embedding_provider:
             return {
@@ -2191,6 +2194,8 @@ class IndexingCoordinator(BaseService):
             )
             return result
 
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             logger.error(
                 f"[IndexCoord-Missing] Failed to generate missing embeddings: {e}"

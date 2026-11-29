@@ -9,6 +9,7 @@ from typing import Any
 from loguru import logger
 
 from chunkhound.core.diagnostics.batch_metrics import BatchMetricsCollector
+from chunkhound.services.embedding_service import best_effort_embedding_result
 from chunkhound.services.indexing_coordinator import run_batch_compaction_boundary
 from chunkhound.utils.file_patterns import normalize_include_patterns
 
@@ -277,9 +278,11 @@ class DirectoryIndexingService:
         self, exclude_patterns: list[str]
     ) -> dict[str, Any]:
         """Extracted from run.py:287-312 - embedding generation workflow."""
-        embed_result = await self.indexing_coordinator.generate_missing_embeddings(
-            exclude_patterns=exclude_patterns,
-            metrics_collector=self._metrics_collector,
+        embed_result = await best_effort_embedding_result(
+            self.indexing_coordinator.generate_missing_embeddings(
+                exclude_patterns=exclude_patterns,
+                metrics_collector=self._metrics_collector,
+            )
         )
 
         if embed_result["status"] not in ["success", "up_to_date", "complete"]:

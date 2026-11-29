@@ -40,6 +40,7 @@ from chunkhound.services.directory_indexing_service import (
     DirectoryIndexingError,
     DirectoryIndexingService,
 )
+from chunkhound.services.embedding_service import best_effort_embedding_result
 from chunkhound.services.realtime import RealtimeStartupStatusTracker
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.utils.logging_guard import log_if_not_mcp
@@ -993,7 +994,7 @@ class MCPServerBase(ABC):
                 f"reason={reason} loss_of_sync_reason={loss_of_sync_reason or 'none'}",
                 daemon_visible=daemon_visible,
             )
-            embed_result = await (
+            embed_result = await best_effort_embedding_result(
                 self.services.indexing_coordinator.generate_missing_embeddings(
                     exclude_patterns=exclude_patterns
                 )
