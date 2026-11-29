@@ -7,6 +7,10 @@ Two readers need pinning:
   caches it. Changing environment variables later has no effect, so the search
   path is set through pygit2.option and restored on exit.
 
+Command-scope config (GIT_CONFIG_COUNT / GIT_CONFIG_KEY_* / GIT_CONFIG_VALUE_*,
+GIT_CONFIG_PARAMETERS, and the legacy GIT_CONFIG) outranks GIT_CONFIG_GLOBAL,
+so it is cleared for the duration and restored afterwards.
+
 ``isolated_git_config`` is the shared fixture. Tests that need a real
 core.excludesFile (test_global_excludes_end_to_end.py) nest
 ``git_config_home`` with their own directory.
@@ -21,6 +25,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+_COMMAND_SCOPE_EXACT = frozenset(
+    {"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"}
+)
+_COMMAND_SCOPE_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+
+def _command_scope_keys() -> list[str]:
+    return [
+        key
+        for key in os.environ
+        if key in _COMMAND_SCOPE_EXACT or key.startswith(_COMMAND_SCOPE_PREFIXES)
+    ]
 
 
 @contextlib.contextmanager
@@ -42,7 +59,8 @@ def git_config_home(home: Path) -> Iterator[None]:
         "USERPROFILE": str(home),
         "XDG_CONFIG_HOME": str(home / ".config"),
     }
-    saved_env = {key: os.environ.get(key) for key in env}
+    command_scope = _command_scope_keys()
+    saved_env = {key: os.environ.get(key) for key in [*env, *command_scope]}
 
     pygit2: Any
     try:
@@ -64,6 +82,8 @@ def git_config_home(home: Path) -> Iterator[None]:
             for level in levels
         }
 
+    for key in command_scope:
+        os.environ.pop(key, None)
     os.environ.update(env)
     try:
         if pygit2 is not None:
