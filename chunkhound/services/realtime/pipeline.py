@@ -415,7 +415,9 @@ class RealtimePipelineMixin:
             or provider.is_compaction_in_progress()
         )
 
-    def _schedule_compaction_retry(self, mutation: RealtimeMutation) -> bool:
+    def _schedule_compaction_retry(
+        self, mutation: RealtimeMutation, op_desc: str | None = None
+    ) -> bool:
         """Retry realtime work later when compaction temporarily owns the DB."""
         if self._database_held_by_owner():
             parked_mutation = self._build_mutation(
@@ -432,11 +434,13 @@ class RealtimePipelineMixin:
                     parked_mutation, 0, wait_for_release=True
                 )
             )
-            self._debug(
-                "waiting for the database owner to release the database "
-                f"operation={parked_mutation.operation} "
-                f"path={parked_mutation.path}"
+            message = (
+                "Waiting for the Rust run or compaction to release the database "
+                f"for realtime {op_desc or mutation.operation} on {mutation.path}"
             )
+            if op_desc is not None:
+                log_if_not_mcp("info", message)
+            self._debug(message)
             self._emit_status_update()
             return True
 
@@ -460,6 +464,13 @@ class RealtimePipelineMixin:
         self._start_transient_task(
             self._retry_mutation_after_delay(retry_mutation, delay_seconds)
         )
+        if op_desc is not None:
+            log_if_not_mcp(
+                "info",
+                f"Retrying realtime {op_desc} for {mutation.path} "
+                f"— database temporarily unavailable "
+                f"(attempt {retry_mutation.retry_count}/{self._MAX_RETRY_BUDGET})",
+            )
         self._debug(
             "scheduled compaction-busy retry "
             f"operation={retry_mutation.operation} path={retry_mutation.path} "
@@ -481,18 +492,7 @@ class RealtimePipelineMixin:
         Returns False if the retry budget is exhausted — error is recorded,
         caller should handle the failure path.
         """
-        if self._schedule_compaction_retry(mutation):
-            log_if_not_mcp(
-                "info",
-                f"Retrying realtime {op_desc} for {mutation.path} "
-                f"— database temporarily unavailable "
-                f"(attempt {mutation.retry_count + 1}/"
-                f"{self._MAX_RETRY_BUDGET})",
-            )
-            self._debug(
-                f"retrying {op_desc} — database temporarily unavailable "
-                f"path={mutation.path} attempt={mutation.retry_count + 1}"
-            )
+        if self._schedule_compaction_retry(mutation, op_desc):
             return True
         error = DatabaseTemporarilyUnavailableError(
             "Database temporarily unavailable — retry budget exhausted"
@@ -1767,20 +1767,9 @@ class RealtimePipelineMixin:
                 logger.debug("Processing loop cancelled")
                 raise
             except DatabaseTemporarilyUnavailableError:
-                if mutation is not None and self._schedule_compaction_retry(mutation):
-                    log_if_not_mcp(
-                        "info",
-                        "Retrying realtime "
-                        f"{self._status_operation(mutation.operation)} for "
-                        f"{mutation.path} — database temporarily unavailable "
-                        f"(attempt {mutation.retry_count + 1}/"
-                        f"{self._MAX_RETRY_BUDGET})",
-                    )
-                    self._debug(
-                        "retrying mutation — database temporarily unavailable "
-                        f"operation={mutation.operation} path={mutation.path} "
-                        f"attempt={mutation.retry_count + 1}"
-                    )
+                if mutation is not None and self._schedule_compaction_retry(
+                    mutation, self._status_operation(mutation.operation)
+                ):
                     continue
                 mutation_path = (
                     mutation.path if mutation is not None else Path("<unknown>")
