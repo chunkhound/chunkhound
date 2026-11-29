@@ -1,0 +1,244 @@
+"""Render the CLI reference page from the argparse parser.
+
+WHY: flags, help text, and defaults already live in the parser code. Hand-copying
+them into the docs let the two drift. The hand-written prose stays in
+``site/src/content-src/cli-reference.template.md``; this script fills its
+``{{CLI_COMMAND:<name>}}`` slots from the parser and writes the gitignored
+``site/src/pages/docs/cli-reference.md``.
+
+Rules, all enforced here:
+- Every visible argument must have help text.
+- Flag examples and command examples are stored next to the code they document
+  (see ``chunkhound/api/cli/parsers/doc_metadata.py``).
+- Every example must parse through the real parser. A renamed flag fails the build.
+- Hidden commands are never documented.
+
+    uv run python scripts/generate_cli_reference_docs.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import re
+import shlex
+import sys
+
+from chunkhound.api.cli.main import create_parser
+from chunkhound.api.cli.parsers.doc_metadata import (
+    get_argument_examples,
+    get_command_examples,
+    get_command_notes,
+)
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+TEMPLATE_PATH = REPO_ROOT / "site" / "src" / "content-src" / "cli-reference.template.md"
+OUTPUT_PATH = REPO_ROOT / "site" / "src" / "pages" / "docs" / "cli-reference.md"
+
+SLOT = re.compile(r"\{\{CLI_COMMAND:(\w+)\}\}")
+GLOBAL_SLOT = "{{CLI_GLOBAL_OPTIONS}}"
+
+# Flags shared by every command. They are documented once in the global section
+# and left out of each command table. Each must be present on every documented
+# command, or the build fails.
+SHARED_FLAGS = (
+    "--config",
+    "--verbose",
+    "--debug",
+    "--remote-config-url",
+    "--remote-config-auth-header",
+)
+
+# Commands documented on the page. Every other visible command is an error,
+# so a new command cannot appear undocumented silently.
+DOCUMENTED_COMMANDS = ("search",)
+
+# Probe query used to check argument examples. Examples are argument fragments
+# such as "--page-size 5"; they are appended to this so the parse is complete.
+PROBE_QUERY = "probe"
+
+
+def _escape(text: str) -> str:
+    """Pipes split Markdown table cells, so they must be escaped."""
+    return text.replace("|", "\\|")
+
+
+def _subparsers_action(parser: argparse.ArgumentParser) -> argparse._SubParsersAction:
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return action
+    raise SystemExit("Main parser has no subcommands")
+
+
+def _command_parsers(
+    parser: argparse.ArgumentParser,
+) -> dict[str, argparse.ArgumentParser]:
+    return dict(_subparsers_action(parser).choices)
+
+
+def _visible_commands(parser: argparse.ArgumentParser) -> set[str]:
+    """Commands with a help entry. argparse drops hidden commands from help entries."""
+    action = _subparsers_action(parser)
+    return {choice.dest for choice in action._choices_actions}
+
+
+def _flag_label(action: argparse.Action) -> str:
+    if action.option_strings:
+        flag = action.option_strings[0]
+        if action.nargs == 0:
+            return f"`{flag}`"
+        metavar = action.metavar or action.dest.upper()
+        return f"`{flag} {metavar}`"
+    return f"`{action.dest}`"
+
+
+def _help_text(action: argparse.Action, where: str) -> str:
+    if action.help is None or action.help == argparse.SUPPRESS:
+        raise SystemExit(
+            f"{where}: '{action.dest}' has no help text. Add help=... to the argument."
+        )
+    # argparse treats help as a %-format string, so "%%" is written for "%".
+    return _escape(action.help.replace("%%", "%"))
+
+
+def _iter_visible_args(parser: argparse.ArgumentParser) -> list[argparse.Action]:
+    return [
+        a
+        for a in parser._actions
+        if not isinstance(a, (argparse._HelpAction, argparse._SubParsersAction))
+        and a.help != argparse.SUPPRESS
+    ]
+
+
+def _is_shared(action: argparse.Action) -> bool:
+    return any(flag in SHARED_FLAGS for flag in action.option_strings)
+
+
+def _render_global_options(root: argparse.ArgumentParser) -> str:
+    """Shared flags, rendered once from the first documented command that has them."""
+    sub = _command_parsers(root)[DOCUMENTED_COMMANDS[0]]
+    by_flag = {a.option_strings[0]: a for a in _iter_visible_args(sub) if _is_shared(a)}
+    missing = [f for f in SHARED_FLAGS if f not in by_flag]
+    if missing:
+        raise SystemExit(
+            f"Shared flag(s) missing from '{DOCUMENTED_COMMANDS[0]}': {missing}"
+        )
+    lines = [
+        "## Global options",
+        "",
+        "These flags are accepted by every documented command:",
+        "",
+        "| Flag | Description |",
+        "|---|---|",
+    ]
+    for flag in SHARED_FLAGS:
+        a = by_flag[flag]
+        lines.append(f"| {_flag_label(a)} | {_help_text(a, 'global')} |")
+    return "\n".join(lines)
+
+
+def _render_arguments(parser: argparse.ArgumentParser, name: str) -> str:
+    positionals = [a for a in _iter_visible_args(parser) if not a.option_strings]
+    options = [
+        a for a in _iter_visible_args(parser) if a.option_strings and not _is_shared(a)
+    ]
+
+    lines: list[str] = []
+    if positionals:
+        lines += ["| Argument | Description |", "|---|---|"]
+        for a in positionals:
+            lines.append(f"| {_flag_label(a)} | {_help_text(a, name)} |")
+        lines.append("")
+    lines += ["**Options:**", "", "| Flag | Description | Example |", "|---|---|---|"]
+    for a in options:
+        example = " ".join(f"`{f}`" for f in get_argument_examples(a))
+        lines.append(f"| {_flag_label(a)} | {_help_text(a, name)} | {example} |")
+    return "\n".join(lines)
+
+
+def _check_examples(root: argparse.ArgumentParser, command: str) -> None:
+    """Every example must parse through the real parser, or the build fails."""
+    sub = _command_parsers(root)[command]
+
+    for example in get_command_examples(sub):
+        tokens = shlex.split(example)
+        if tokens[:2] != ["chunkhound", command]:
+            raise SystemExit(
+                f"{command}: example must start with 'chunkhound {command}': {example}"
+            )
+        try:
+            root.parse_args(tokens[1:])
+        except SystemExit as exc:
+            raise SystemExit(f"{command}: example does not parse: {example}") from exc
+
+    for action in _iter_visible_args(sub):
+        for fragment in get_argument_examples(action):
+            tokens = [command, PROBE_QUERY, *shlex.split(fragment)]
+            try:
+                root.parse_args(tokens)
+            except SystemExit as exc:
+                raise SystemExit(
+                    f"{command}: example '{fragment}' for "
+                    f"'{action.dest}' does not parse"
+                ) from exc
+
+
+def _render_examples(sub: argparse.ArgumentParser) -> str:
+    lines = ["**Examples:**", "", "```bash"]
+    lines += list(get_command_examples(sub))
+    lines += ["```"]
+    return "\n".join(lines)
+
+
+def _render_command(root: argparse.ArgumentParser, command: str) -> str:
+    sub = _command_parsers(root)[command]
+    usage_line = f"chunkhound {command} <query> [path] [options]"
+    parts = [
+        f"## `chunkhound {command}`",
+        "",
+        sub.description or "",
+        "",
+        "```bash",
+        usage_line,
+        "```",
+        "",
+        _render_arguments(sub, command),
+    ]
+    for note in get_command_notes(sub):
+        parts += ["", f"> **Note:** {note}"]
+    parts += ["", _render_examples(sub)]
+    return "\n".join(parts) + "\n"
+
+
+def render_page(template: str, root: argparse.ArgumentParser) -> str:
+    """Replace every slot. Unknown or unused slots are errors."""
+    used = SLOT.findall(template)
+    unknown = sorted(set(used) - set(DOCUMENTED_COMMANDS))
+    if unknown:
+        raise SystemExit(f"Unknown CLI slot(s): {unknown}")
+    missing = sorted(set(DOCUMENTED_COMMANDS) - set(used))
+    if missing:
+        raise SystemExit(f"Template is missing slot(s): {missing}")
+
+    visible = _visible_commands(root)
+    for command in DOCUMENTED_COMMANDS:
+        if command not in visible:
+            raise SystemExit(f"Documented command '{command}' is not a visible command")
+        _check_examples(root, command)
+
+    if template.count(GLOBAL_SLOT) != 1:
+        raise SystemExit(f"Template must contain {GLOBAL_SLOT} exactly once")
+    page = template.replace(GLOBAL_SLOT, _render_global_options(root))
+    return SLOT.sub(lambda m: _render_command(root, m.group(1)), page)
+
+
+def main() -> int:
+    template = TEMPLATE_PATH.read_text(encoding="utf-8")
+    root = create_parser()
+    OUTPUT_PATH.write_text(render_page(template, root), encoding="utf-8", newline="\n")
+    sys.stdout.write(f"wrote {OUTPUT_PATH.relative_to(REPO_ROOT)}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

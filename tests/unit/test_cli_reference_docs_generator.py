@@ -1,0 +1,79 @@
+"""Contract tests for the CLI reference docs generator.
+
+These protect what a reader of the CLI reference sees: every documented example
+really parses, a new flag without help text fails the build, and the generated
+page keeps the command sections the rest of the site links to.
+"""
+
+import importlib.util
+import pathlib
+import sys
+
+import pytest
+
+from chunkhound.api.cli.main import create_parser
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location(
+    "generate_cli_reference_docs", ROOT / "scripts" / "generate_cli_reference_docs.py"
+)
+assert _spec and _spec.loader
+gen = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = gen
+_spec.loader.exec_module(gen)
+
+TEMPLATE = (
+    ROOT / "site" / "src" / "content-src" / "cli-reference.template.md"
+).read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def parser():
+    return create_parser()
+
+
+def test_generated_search_section_is_complete(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert "## `chunkhound search`" in page
+    assert "{{CLI_COMMAND:" not in page
+    assert "`--page-size 5`" in page
+    assert "**Examples:**" in page
+
+
+def test_documented_examples_parse_with_the_real_parser(parser):
+    # render_page runs the example check; a stale example raises SystemExit.
+    gen.render_page(TEMPLATE, parser)
+
+
+def test_stale_command_example_fails_the_build(parser, monkeypatch):
+    sub = gen._command_parsers(parser)["search"]
+    monkeypatch.setattr(
+        gen,
+        "get_command_examples",
+        lambda p: ('chunkhound search "x" --no-such-flag',) if p is sub else (),
+    )
+    with pytest.raises(SystemExit, match="does not parse"):
+        gen.render_page(TEMPLATE, parser)
+
+
+def test_argument_without_help_fails_the_build(parser):
+    sub = gen._command_parsers(parser)["search"]
+    action = sub.add_argument("--undocumented-for-test", action="store_true")
+    try:
+        with pytest.raises(SystemExit, match="has no help text"):
+            gen.render_page(TEMPLATE, parser)
+    finally:
+        sub._actions.remove(action)
+        sub._option_string_actions.pop("--undocumented-for-test", None)
+
+
+def test_hidden_commands_never_appear(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert "chunkhound daemon" not in page
+
+
+def test_shared_flags_are_not_repeated_in_generated_command_tables(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    search = page.split("## `chunkhound search`", 1)[1].split("\n## ", 1)[0]
+    for flag in gen.SHARED_FLAGS:
+        assert f"`{flag}" not in search, flag

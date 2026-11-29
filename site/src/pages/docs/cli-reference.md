@@ -9,15 +9,15 @@ All ChunkHound commands and their options.
 
 ## Global options
 
-These flags are accepted by every subcommand (`index`, `search`, `research`, `mcp`, `websearch`, `fetchurl`, `map`, `autodoc`, etc.):
+These flags are accepted by every documented command:
 
 | Flag | Description |
 |---|---|
-| `--config PATH` | Path to an explicit configuration file (equivalent to `CHUNKHOUND_CONFIG_FILE`). |
-| `--remote-config-url URL` | URL to fetch remote configuration on startup. HTTPS required; `http://` is accepted only for loopback hosts. See [Remote Configuration](/docs/configuration/#remote-configuration). |
-| `--remote-config-auth-header VALUE` | Authorization header for the remote-config fetch. Supports `${VAR}` interpolation against the environment at fetch time. See [Remote Configuration](/docs/configuration/#remote-configuration). |
-| `--verbose` / `-v` | Enable verbose logging. |
-| `--debug` | Enable debug mode. |
+| `--config CONFIG` | Configuration file path |
+| `--verbose` | Enable verbose logging |
+| `--debug` | Enable debug mode |
+| `--remote-config-url REMOTE_CONFIG_URL` | URL to fetch remote configuration on startup. HTTPS required; http:// is accepted only for loopback hosts (localhost, 127.0.0.0/8, ::1) as an escape hatch for local development. |
+| `--remote-config-auth-header REMOTE_CONFIG_AUTH_HEADER` | Value for the Authorization header when fetching remote configuration. Supports ${VAR} interpolation against the environment at fetch time. |
 
 ## `chunkhound index`
 
@@ -76,7 +76,7 @@ chunkhound index --check-ignores --vs git
 
 ## `chunkhound search`
 
-Search an indexed codebase or git history using semantic or regex search.
+Perform semantic or regex search on indexed code
 
 ```bash
 chunkhound search <query> [path] [options]
@@ -84,52 +84,56 @@ chunkhound search <query> [path] [options]
 
 | Argument | Description |
 |---|---|
-| `query` | Search query (required) |
-| `path` | Project directory (default: `.`) |
-
-> **Tip:** pass the project directory as the positional `path` so its
-> `.chunkhound.json` resolves. A wrong `--db` subpath silently returns 0
-> results — verify with a regex search first.
+| `query` | Search query (text for semantic search, pattern for regex search) |
+| `path` | Directory path to search (default: current directory) |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--semantic` | Semantic search (default) |
-| `--single-hop` | Force single-hop semantic search |
-| `--multi-hop` | Force multi-hop semantic search |
-| `--regex` | Regex pattern search (no embeddings required) |
-| `--page-size N` | Results per page (default: 10) |
-| `--offset N` | Pagination offset |
-| `--path-filter PATH` | Filter results by file path |
-| `--last-n N` | Search changes from the last N commits |
-| `--commit-range RANGE` | Search changes in a git revision range, such as `v2.4..HEAD` or `main..HEAD` |
-| `--commit-hash HASH` | Search changes introduced by one commit |
-| `--vector-source {diff,both,db}` | With git history options, choose changed code only (`diff`), diff plus indexed DB (`both`), or indexed DB only (`db`) |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
+| Flag | Description | Example |
+|---|---|---|
+| `--semantic` | Perform semantic search (default) |  |
+| `--single-hop` | Force single-hop semantic search |  |
+| `--multi-hop` | Force multi-hop semantic search |  |
+| `--regex` | Perform regex pattern search |  |
+| `--page-size PAGE_SIZE` | Number of results per page (default: 10) | `--page-size 5` |
+| `--offset OFFSET` | Starting offset for pagination (default: 0) | `--offset 10` |
+| `--path-filter PATH_FILTER` | Optional path filter (e.g., 'src/', 'tests/') | `--path-filter src/db/` |
+| `--commit-range COMMIT_RANGE` | Git revision range (e.g. 'HEAD~10..HEAD', 'v1.0..v2.0'). |  |
+| `--commit-hash COMMIT_HASH` | Single commit hash — searches only that commit's diff (<hash>^..<hash>). |  |
+| `--last-n LAST_N_COMMITS` | Last N commits reachable from HEAD (merge commits count). A value above the available history covers the full history. With merged branches the range can include substantially more than N commits (up to ~100 extra in a large repository). |  |
+| `--vector-source VECTOR_SOURCE` | Search scope when commit input given: 'diff' (default), 'both', or 'db'. |  |
+| `--db DB` | Database file path (default: from config file or .chunkhound.db) |  |
+| `--database-provider DATABASE_PROVIDER` | Database provider to use |  |
+| `--max-disk-usage-gb MAX_DISK_USAGE_GB` | Maximum database size in GB before indexing is stopped |  |
+| `--fragmentation-threshold-pct FRAGMENTATION_THRESHOLD_PCT` | Compaction trigger: % overhead above estimated live DB size (default: 30%) |  |
+| `--db-execute-timeout DB_EXECUTE_TIMEOUT` | Timeout for synchronous serial DB executor waits in seconds. When unset: 30s normal, 660s compaction. When set: applies to every sync operation including compaction (replaces both defaults). Does not apply to async executor dispatch. |  |
+| `--provider PROVIDER` | Embedding provider (openai, voyageai) |  |
+| `--model MODEL` | Embedding model (default: per provider) |  |
+| `--api-key API_KEY` | API key for embedding provider (uses env var if not specified) |  |
+| `--base-url BASE_URL` | Base URL for embedding API (uses env var if not specified) |  |
+| `--ssl-verify` | Verify TLS certificates for embedding requests sent to the configured base_url. Ignored when base_url is unset. |  |
+| `--rerank-ssl-verify` | Verify TLS certificates for rerank requests. Defaults to the embedding --ssl-verify value when unset. |  |
+| `--no-embeddings` | Skip embedding generation (index code only) |  |
+| `--azure-endpoint AZURE_ENDPOINT` | Azure OpenAI endpoint URL (e.g., 'https://myresource.openai.azure.com') |  |
+| `--api-version API_VERSION` | Azure OpenAI API version (e.g., '2024-02-01') |  |
+| `--azure-deployment AZURE_DEPLOYMENT` | Azure OpenAI deployment name |  |
+| `--output-dims OUTPUT_DIMS` | Output embedding dimension for Matryoshka models |  |
+| `--client-side-truncation` | Truncate embeddings client-side instead of using API dimensions parameter |  |
+
+> **Note:** Pass the project directory as the positional `path` so its `.chunkhound.json` resolves. A wrong `--db` subpath silently returns 0 results, so verify with a regex search first.
+
+> **Note:** `--regex` ignores git diff flags (`--last-n`, `--commit-range`, `--commit-hash`). For diff-scoped search, use semantic search (default).
 
 **Examples:**
 
 ```bash
-# Semantic search
 chunkhound search "authentication flow"
-
-# Regex search (no API key needed)
 chunkhound search --regex "def.*auth"
-
-# Filter by path
 chunkhound search "database connection" --path-filter src/db/
-
-# Paginate results
 chunkhound search "error handling" --page-size 5 --offset 10
-
-# Search a branch or release range by meaning
 chunkhound search "database migration" --commit-range main..HEAD
 ```
 
-> **Note:** `--regex` ignores git diff flags (`--last-n`, `--commit-range`, `--commit-hash`). For diff-scoped search, use semantic search (default).
 
 ## `chunkhound websearch`
 
@@ -417,15 +421,3 @@ chunkhound calibrate --embedding-batch-sizes 64 128 256 512
 # Output as JSON
 chunkhound calibrate --output-format json --output-file calibration.json
 ```
-
-## Common Flags
-
-These flags are available on all commands:
-
-| Flag | Description |
-|---|---|
-| `--config PATH` | Path to `.chunkhound.json` configuration file |
-| `--verbose` | Enable verbose output |
-| `--debug` | Enable debug output (implies verbose) |
-| `--version` | Show version and exit |
-| `--help` | Show help and exit |
