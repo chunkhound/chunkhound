@@ -669,12 +669,14 @@ class RealtimePipelineMixin:
             return
 
         self._event_queue_overflow_current_burst_dropped += 1
-    def _record_inotify_overflow(self) -> None:
-        """Resync after the kernel dropped inotify events.
 
-        Runs on the loop. watchdog has already rebuilt its watches, so changes
-        lost before the rebuild are found by the scan and later ones arrive as
-        events.
+    def _record_inotify_overflow(self) -> None:
+        """Resync after watchdog delivers EventsLostEvent.
+
+        Runs on the loop. watchdog 7.1.1 emits one event per scheduled watch
+        after it rebuilds that watch, so the count is deliveries, not kernel
+        overflow records. Startup schedules one recursive watch. Changes lost
+        before the rebuild are found by the scan.
         """
         # An inotify thread can outlive the observer join in _stop_observer.
         if self._stopping or self._service_state in {"stopping", "stopped"}:
