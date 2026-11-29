@@ -1050,9 +1050,7 @@ class MCPServerBase(ABC):
         worker pool is replaced at that point, so a later scan can succeed,
         but nothing else would scan again until a realtime resync. Retries
         wait _INITIAL_SCAN_RETRY_DELAYS_SECONDS first, and a retry is skipped
-        when a newer scan has succeeded meanwhile. A retry also runs the
-        missing-embedding pass: the failed run may have committed files
-        without embeddings, which the retry skips as unchanged.
+        when a newer scan has succeeded meanwhile.
 
         Raises:
             Exception: A non-transient failure at once, or the last transient

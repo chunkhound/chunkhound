@@ -147,7 +147,6 @@ class TestScanLockSerialization:
             target_path: Path,  # noqa: ARG001
             *,
             no_embeddings: bool = False,  # noqa: ARG001
-            check_missing_embeddings: bool = False,  # noqa: ARG001
         ) -> MagicMock:
             trigger = _current_trigger  # captured from outer scope
             process_calls.append(trigger)
@@ -213,7 +212,6 @@ class TestScanLockSerialization:
             target_path: Path,  # noqa: ARG001
             *,
             no_embeddings: bool = False,  # noqa: ARG001
-            check_missing_embeddings: bool = False,  # noqa: ARG001
         ) -> MagicMock:
             raise RuntimeError("Simulated scan failure")
 
