@@ -136,7 +136,7 @@ def _description(section: str, name: str, field: Any) -> str | None:
     if (section, name) in PRIVATE_FIELDS:
         return None
     if field.description:
-        return field.description
+        return str(field.description)
     if (section, name) in DOCUMENTED_WITHOUT_DESCRIPTION:
         return DOCUMENTED_WITHOUT_DESCRIPTION[(section, name)]
     raise SystemExit(
