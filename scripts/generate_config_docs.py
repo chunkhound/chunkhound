@@ -9,6 +9,9 @@ gitignored ``site/src/pages/docs/configuration.md``.
 Rules, all enforced here:
 - A field is documented if it has a ``description``, or it is listed in
   ``DOCUMENTED_WITHOUT_DESCRIPTION``.
+- A field may carry a longer doc-only note in ``json_schema_extra={"docs": ...}``.
+  The table uses that note when present, so the short ``description`` stays
+  the text the code shows, and the docs keep the full wording.
 - A field with no description that is not listed is an error. A new field
   cannot go undocumented silently.
 - Fields in ``PRIVATE_FIELDS`` are never documented.
@@ -135,6 +138,9 @@ def _description(section: str, name: str, field: Any) -> str | None:
     """Return the table description, or None when the field is not documented."""
     if (section, name) in PRIVATE_FIELDS:
         return None
+    docs_note = (field.json_schema_extra or {}).get("docs")
+    if docs_note:
+        return str(docs_note)
     if field.description:
         return str(field.description)
     if (section, name) in DOCUMENTED_WITHOUT_DESCRIPTION:
