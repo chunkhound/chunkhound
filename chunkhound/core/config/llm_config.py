@@ -576,11 +576,11 @@ class LLMConfig(BaseSettings):
         ),
     )
 
-    # Internal settings
+    # LLM request settings
     timeout: int = Field(
-        default=DEFAULT_LLM_TIMEOUT, description="Internal timeout for LLM calls"
+        default=DEFAULT_LLM_TIMEOUT, description="LLM request timeout in seconds"
     )
-    max_retries: int = Field(default=3, description="Internal max retries")
+    max_retries: int = Field(default=3, description="Max retry attempts on failure")
     supports_structured_outputs: bool | None = Field(
         default=None,
         description=(

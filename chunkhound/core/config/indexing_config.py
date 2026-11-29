@@ -42,21 +42,31 @@ class IndexingConfig(BaseModel):
         default=False, description="Force re-indexing of all files"
     )
 
-    # Internal settings - not exposed to users
-    batch_size: int = Field(default=50, description="Internal batch size")
-    db_batch_size: int = Field(default=100, description="Internal DB batch size")
-    max_concurrent: int = Field(default=5, description="Internal concurrency")
-    cleanup: bool = Field(default=True, description="Internal cleanup setting")
-    ignore_gitignore: bool = Field(
-        default=False, description="Internal gitignore setting"
+    # Advanced tuning settings (user-settable)
+    batch_size: int = Field(default=50, description="Files per parsing batch")
+    db_batch_size: int = Field(
+        default=100, description="Chunks per database write batch"
     )
-    max_file_size_mb: int = Field(default=10, description="Internal file size limit")
+    max_concurrent: int = Field(
+        default=5, description="Max concurrent parser workers"
+    )
+    cleanup: bool = Field(
+        default=True, description="Remove orphaned DB records after indexing"
+    )
+    ignore_gitignore: bool = Field(
+        default=False, description="Ignore .gitignore rules when selecting files"
+    )
+    max_file_size_mb: int = Field(
+        default=10, description="Skip files larger than this (MB)"
+    )
     config_file_size_threshold_kb: int = Field(
         default=20,
         description="Skip structured config files (JSON/YAML/TOML) larger than this (KB)",
     )
-    chunk_overlap: int = Field(default=50, description="Internal chunk overlap")
-    min_chunk_size: int = Field(default=50, description="Internal min chunk size")
+    chunk_overlap: int = Field(default=50, description="Lines of overlap between adjacent chunks")
+    min_chunk_size: int = Field(
+        default=50, description="Minimum chunk size, to avoid tiny fragments"
+    )
     detect_embedded_sql: bool = Field(
         default=True,
         description="Detect and index SQL embedded in string literals",

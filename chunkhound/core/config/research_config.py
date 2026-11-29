@@ -120,7 +120,7 @@ class ResearchConfig(BaseSettings):
         default=100,
         ge=50,
         le=200,
-        description="Internal pagination batch size for regex exclusion scanning",
+        description="Batch size when paging through regex results to exclude matches",
     )
 
     multi_hop_time_limit: float = Field(

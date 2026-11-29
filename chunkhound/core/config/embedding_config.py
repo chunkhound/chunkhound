@@ -219,8 +219,8 @@ class EmbeddingConfig(BaseSettings):
         ),
     )
 
-    # Internal settings - not exposed to users
-    batch_size: int = Field(default=100, description="Internal batch size")
+    # Advanced tuning settings (user-settable)
+    batch_size: int = Field(default=100, description="Texts per embedding batch")
     rerank_batch_size: int | None = Field(
         default=None,
         description=(
@@ -228,11 +228,14 @@ class EmbeddingConfig(BaseSettings):
             "(overrides model defaults, bounded by model caps)"
         ),
     )
-    timeout: int = Field(default=30, description="Internal timeout")
-    max_retries: int = Field(default=3, description="Internal max retries")
+    timeout: int = Field(default=30, description="Request timeout in seconds")
+    max_retries: int = Field(default=3, description="Max retry attempts on failure")
     max_concurrent_batches: int | None = Field(
         default=None,
-        description="Internal concurrency (auto-detected from provider if not set)",
+        description=(
+            "Max concurrent embedding batches "
+            "(auto-detected from provider if not set)"
+        ),
     )
 
     @field_validator("rerank_batch_size")
