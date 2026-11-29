@@ -53,19 +53,12 @@ class IndexingConfig(BaseModel):
     cleanup: bool = Field(
         default=True, description="Remove orphaned DB records after indexing"
     )
-    ignore_gitignore: bool = Field(
-        default=False, description="Ignore .gitignore rules when selecting files"
-    )
     max_file_size_mb: int = Field(
         default=10, description="Skip files larger than this (MB)"
     )
     config_file_size_threshold_kb: int = Field(
         default=20,
         description="Skip structured config files (JSON/YAML/TOML) larger than this (KB)",
-    )
-    chunk_overlap: int = Field(default=50, description="Lines of overlap between adjacent chunks")
-    min_chunk_size: int = Field(
-        default=50, description="Minimum chunk size, to avoid tiny fragments"
     )
     detect_embedded_sql: bool = Field(
         default=True,
