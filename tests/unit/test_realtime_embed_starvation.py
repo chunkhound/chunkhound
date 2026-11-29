@@ -70,9 +70,8 @@ async def test_overdue_embed_runs_ahead_of_queued_changes(
                 break
             await asyncio.sleep(0.01)
     finally:
-        process_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await process_task
+        await service.stop()
+        assert process_task.cancelled()
 
     # The overdue embed ran before the change, and its queue entry did not run again.
     assert calls == ["embed", "change:changed.py"]
@@ -115,9 +114,8 @@ async def test_idle_server_repairs_chunks_missing_vectors_and_reports_coverage(
     try:
         await asyncio.wait_for(repaired.wait(), timeout=2.0)
     finally:
-        process_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await process_task
+        await service.stop()
+        assert process_task.cancelled()
 
     coverage = service._build_health_snapshot()["embedding_coverage"]
     assert coverage["missing_chunks"] == 0
@@ -152,9 +150,8 @@ async def test_chunks_an_embed_pass_cannot_fix_are_reported_not_retried_in_a_loo
     try:
         await asyncio.sleep(0.3)
     finally:
-        process_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await process_task
+        await service.stop()
+        assert process_task.cancelled()
 
     assert len(passes) == 1
     coverage = service._build_health_snapshot()["embedding_coverage"]

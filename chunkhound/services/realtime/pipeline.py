@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from anyio import move_on_after
 from loguru import logger
 
 from chunkhound.core.utils.path_utils import normalize_realtime_path
@@ -1146,14 +1147,7 @@ class RealtimePipelineMixin:
         """Simple event consumer - pure asyncio queue."""
         while True:
             try:
-                # Get event from async queue with timeout
-                try:
-                    event_type, file_path = await asyncio.wait_for(
-                        self.event_queue.get(), timeout=1.0
-                    )
-                except asyncio.TimeoutError:
-                    # Normal timeout, continue to check if task should stop
-                    continue
+                event_type, file_path = await self.event_queue.get()
 
                 # Layer 3: Event deduplication to prevent redundant processing.
                 # A duplicate is redundant while the path's change is pending
@@ -1759,16 +1753,14 @@ class RealtimePipelineMixin:
                 if buffered_mutation is None:
                     if self._coverage_dirty and self.file_queue.empty():
                         await self._refresh_embedding_coverage()
-                    try:
-                        _, _, queued_mutation = await asyncio.wait_for(
-                            self.file_queue.get(),
-                            timeout=(
-                                self._COVERAGE_RETRY_SECONDS
-                                if self._coverage_dirty
-                                else None
-                            ),
-                        )
-                    except TimeoutError:
+                    # Keep queue.get in this task. On 3.10/3.11 wait_for can
+                    # consume external cancellation when its child just finished.
+                    retry = (
+                        self._COVERAGE_RETRY_SECONDS if self._coverage_dirty else None
+                    )
+                    with move_on_after(retry) as deadline:
+                        _, _, queued_mutation = await self.file_queue.get()
+                    if deadline.cancelled_caught:
                         continue
                     self._coverage_dirty = True
                     mutation, owned_when_dequeued = self._prepare_dequeued_mutation(
