@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 from collections import deque
 from collections.abc import Callable
@@ -13,6 +12,7 @@ from loguru import logger
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
+from chunkhound.utils.windows_constants import IS_WINDOWS
 
 # The watchdog event types that can mean a file's content changed, and the type
 # the consumer sees for each. This map is the only place a watchdog type is
@@ -52,7 +52,7 @@ def windows_notify_filter() -> int | None:
     every watch. Writes still arrive through LAST_WRITE, SIZE and ATTRIBUTES.
     ``None`` means this is not Windows, or this watchdog has no notify constants.
     """
-    if os.name != "nt":
+    if not IS_WINDOWS:
         return None
     try:
         from watchdog.observers import winapi
@@ -76,8 +76,6 @@ def ignore_windows_last_access() -> None:
     user here. When last-access updates are on, every read of a file not read
     for an hour would otherwise take a queue slot.
     """
-    if os.name != "nt":
-        return
     narrowed = windows_notify_filter()
     if narrowed is None:
         return
