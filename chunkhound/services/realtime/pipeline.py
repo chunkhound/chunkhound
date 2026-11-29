@@ -365,32 +365,45 @@ class RealtimePipelineMixin:
         )
         self._emit_status_update()
         return True
+
+    def _should_drop_retry(self, mutation: RealtimeMutation) -> bool:
+        if not self._owns_pending_mutation(mutation):
+            self._debug(
+                "dropped superseded realtime retry "
+                f"operation={mutation.operation} path={mutation.path} "
+                f"source_generation={mutation.source_generation}"
+            )
+            return True
+        if mutation.operation == "delete" and self._delete_mutation_is_stale(mutation):
+            self._debug(
+                "dropped stale realtime delete retry "
+                f"path={mutation.path} source_generation="
+                f"{mutation.source_generation}"
+            )
+            self._release_pending_mutation(mutation)
+            self._emit_status_update()
+            return True
+        return False
+
     async def _retry_mutation_after_delay(
-        self, mutation: RealtimeMutation, delay_seconds: float
+        self,
+        mutation: RealtimeMutation,
+        delay_seconds: float,
+        *,
+        wait_for_release: bool = False,
     ) -> None:
+        """Retry after the delay, optionally waiting for the database owner.
+
+        The owner clears its hold flag in finally, so the wait ends on release.
+        """
         try:
             await asyncio.sleep(delay_seconds)
-            if not self._owns_pending_mutation(mutation):
-                self._debug(
-                    "dropped superseded realtime retry "
-                    f"operation={mutation.operation} path={mutation.path} "
-                    f"source_generation={mutation.source_generation}"
-                )
-                return
-            if mutation.operation == "delete" and self._delete_mutation_is_stale(mutation):
-                self._debug(
-                    "dropped stale realtime delete retry "
-                    f"path={mutation.path} source_generation="
-                    f"{mutation.source_generation}"
-                )
-                self._release_pending_mutation(mutation)
-                self._emit_status_update()
-                return
-            await self._enqueue_mutation(mutation, register=False)
-        except asyncio.CancelledError:
-            self._release_pending_mutation(mutation)
-            raise
-        except Exception:
+            while not self._should_drop_retry(mutation):
+                if not wait_for_release or not self._database_held_by_owner():
+                    await self._enqueue_mutation(mutation, register=False)
+                    return
+                await asyncio.sleep(self._HELD_DB_RETRY_DELAY_SECONDS)
+        except (asyncio.CancelledError, Exception):
             self._release_pending_mutation(mutation)
             raise
 
@@ -401,39 +414,6 @@ class RealtimePipelineMixin:
             provider.is_rust_pipeline_in_progress()
             or provider.is_compaction_in_progress()
         )
-
-    async def _wait_for_db_release_then_retry(self, mutation: RealtimeMutation) -> None:
-        """Park a mutation until the database holder lets go.
-
-        The hold is bounded by its owner, which clears its flag in `finally`,
-        so the wait spends no retry budget.
-        """
-        try:
-            while self._database_held_by_owner():
-                await asyncio.sleep(self._HELD_DB_RETRY_DELAY_SECONDS)
-                if not self._owns_pending_mutation(mutation):
-                    self._debug(
-                        "dropped superseded held-database retry "
-                        f"operation={mutation.operation} path={mutation.path}"
-                    )
-                    return
-                if mutation.operation == "delete" and self._delete_mutation_is_stale(
-                    mutation
-                ):
-                    self._debug(
-                        "dropped stale held-database delete retry "
-                        f"path={mutation.path}"
-                    )
-                    self._release_pending_mutation(mutation)
-                    self._emit_status_update()
-                    return
-        except asyncio.CancelledError:
-            self._release_pending_mutation(mutation)
-            raise
-        except Exception:
-            self._release_pending_mutation(mutation)
-            raise
-        await self._retry_mutation_after_delay(mutation, 0)
 
     def _schedule_compaction_retry(self, mutation: RealtimeMutation) -> bool:
         """Retry realtime work later when compaction temporarily owns the DB."""
@@ -448,7 +428,9 @@ class RealtimePipelineMixin:
             if not self._register_pending_mutation(parked_mutation):
                 return True
             self._start_transient_task(
-                self._wait_for_db_release_then_retry(parked_mutation)
+                self._retry_mutation_after_delay(
+                    parked_mutation, 0, wait_for_release=True
+                )
             )
             self._debug(
                 "waiting for the database owner to release the database "
