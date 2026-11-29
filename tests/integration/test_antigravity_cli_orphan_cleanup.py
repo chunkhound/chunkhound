@@ -4,36 +4,15 @@ import asyncio
 import os
 import sys
 import textwrap
-import time
 from pathlib import Path
-from unittest.mock import patch
 
 import psutil
 import pytest
 
 from chunkhound.providers.llm.antigravity_cli_provider import AntigravityCLIProvider
+from tests.utils.process_wait import wait_for_pid_file, wait_until_pid_gone
 
 pytestmark = pytest.mark.integration
-
-
-async def _wait_for_pid_file(path: Path, timeout: float = 5.0) -> int:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.exists():
-            text = path.read_text(encoding="utf-8").strip()
-            if text:
-                return int(text)
-        await asyncio.sleep(0.05)
-    raise AssertionError(f"child pid file was not written: {path}")
-
-
-async def _wait_until_pid_gone(pid: int, timeout: float = 8.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not psutil.pid_exists(pid):
-            return
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"child process {pid} survived cancellation cleanup")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix process-group proof")
@@ -56,7 +35,8 @@ async def test_antigravity_orphan_child_terminated_after_cancellation(
             child = subprocess.Popen([
                 sys.executable,
                 "-c",
-                "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+                "import signal, time; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
             ])
             pid_file = "{child_pid_file.as_posix()}"
             with open(pid_file, "w", encoding="utf-8") as handle:
@@ -79,14 +59,14 @@ async def test_antigravity_orphan_child_terminated_after_cancellation(
     task = asyncio.create_task(
         provider.complete("prompt")
     )
-    child_pid = await _wait_for_pid_file(child_pid_file)
+    child_pid = await wait_for_pid_file(child_pid_file)
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
     try:
-        await _wait_until_pid_gone(child_pid)
+        await wait_until_pid_gone(child_pid)
     finally:
         if psutil.pid_exists(child_pid):
             try:
@@ -122,7 +102,8 @@ async def test_antigravity_orphan_child_terminated_after_clean_exit(
                 [
                     sys.executable,
                     "-c",
-                    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+                    "import signal, time; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -152,9 +133,9 @@ async def test_antigravity_orphan_child_terminated_after_clean_exit(
     response = await provider.complete("prompt")
     assert response.content
 
-    child_pid = await _wait_for_pid_file(child_pid_file)
+    child_pid = await wait_for_pid_file(child_pid_file)
     try:
-        await _wait_until_pid_gone(child_pid)
+        await wait_until_pid_gone(child_pid)
     finally:
         if psutil.pid_exists(child_pid):
             try:

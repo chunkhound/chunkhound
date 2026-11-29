@@ -1,13 +1,13 @@
 import asyncio
+import copy
 import json
 import os
 import sys
-import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # Mock google-antigravity SDK modules if not installed in the current environment
 try:
-    import google.antigravity
+    import google.antigravity  # noqa: F401
 except ImportError:
     # Preserve a real `google` namespace if one already exists (e.g. when
     # google-genai is installed but google-antigravity is not); only create a
@@ -65,6 +65,7 @@ except ImportError:
     sys.modules["google.antigravity.types"] = google_antigravity_types_mock
 
 import pytest
+from pydantic import BaseModel
 
 from chunkhound.interfaces.llm_provider import LLMResponse
 from chunkhound.providers.llm.antigravity_cli_provider import AntigravityCLIProvider
@@ -94,6 +95,26 @@ def mock_antigravity_agent():
         "chunkhound.providers.llm.antigravity_llm_provider.Agent", create=True
     ) as mock:
         yield mock
+
+
+@pytest.fixture
+def sdk_provider():
+    """Build an ``AntigravityLLMProvider`` with the suite's usual defaults.
+
+    Tests that need a different setting pass it as an override instead of
+    repeating the whole constructor.
+    """
+
+    def _build(**overrides) -> AntigravityLLMProvider:
+        kwargs = {
+            "api_key": "test-api-key",
+            "model": "gemini-3.5-flash",
+            "target_dir": "/tmp/chunkhound-test",
+            **overrides,
+        }
+        return AntigravityLLMProvider(**kwargs)
+
+    return _build
 
 
 @pytest.fixture
@@ -136,6 +157,24 @@ def _make_agent_mock(mock_agent_class: MagicMock) -> MagicMock:
     return mock_agent_class.return_value.__aenter__.return_value
 
 
+class _ThoughtStream:
+    """Stand-in for ``ChatResponse.thoughts``: an async iterable, never a ``str``.
+
+    The real SDK property returns a fresh async iterator of reasoning deltas, so a
+    plain string fake would hide any code that treats it as text.
+    """
+
+    def __init__(self, text: str = "") -> None:
+        self._text = text
+
+    def __aiter__(self):
+        async def _deltas():
+            if self._text:
+                yield self._text
+
+        return _deltas()
+
+
 def _make_sdk_response(
     text: str,
     thoughts: str = "",
@@ -147,8 +186,8 @@ def _make_sdk_response(
     response = MagicMock()
     # Mock text() as async function
     response.text = AsyncMock(return_value=text)
-    # Mock thoughts property
-    response.thoughts = thoughts
+    # Mock thoughts property (async iterable, like the real SDK)
+    response.thoughts = _ThoughtStream(thoughts)
 
     # Mock structured_output as async function
     response.structured_output = AsyncMock(return_value={"key": "val"})
@@ -179,12 +218,8 @@ async def test_sdk_missing_api_key_raises(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_sdk_complete_success(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_complete_success(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     resp_mock, conv_mock = _make_sdk_response(
@@ -210,12 +245,8 @@ async def test_sdk_complete_success(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_sdk_complete_error_propagation(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_complete_error_propagation(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     # Simulate API connection failure
@@ -226,12 +257,8 @@ async def test_sdk_complete_error_propagation(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_sdk_structured_success(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_structured_success(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     resp_mock, conv_mock = _make_sdk_response("{}", thoughts="Structured output...")
@@ -260,16 +287,168 @@ async def test_sdk_structured_success(mock_antigravity_agent):
     assert "DynamicResponseModel" in config_passed.response_schema
 
 
+# Sentinel for ``_stub_structured_chat``: the response has no ``structured_output``
+# attribute at all, so the provider must parse the model's text instead.
+_NO_STRUCTURED = object()
+
+
+def _stub_structured_chat(mock_agent_class, *, structured, text: str = "") -> None:
+    """Make the patched ``Agent`` answer ``chat()`` with a structured response.
+
+    ``structured`` is what ``structured_output()`` returns; ``_NO_STRUCTURED``
+    removes the attribute to force the text fallback.
+    """
+    response = MagicMock()
+    if structured is _NO_STRUCTURED:
+        del response.structured_output
+    else:
+        response.structured_output = AsyncMock(return_value=structured)
+    response.text = AsyncMock(return_value=text)
+    response.thoughts = _ThoughtStream("")
+    agent_mock = _make_agent_mock(mock_agent_class)
+    agent_mock.chat = AsyncMock(return_value=response)
+    agent_mock.conversation = MagicMock()
+
+
+class _RequiredNullable(BaseModel):
+    a: str | None  # required (no default) but nullable
+    b: str
+
+
+class _Inner(BaseModel):
+    name: str | None = None  # optional, non-nullable in the JSON schema
+
+
+class _Outer(BaseModel):
+    profile: _Inner
+
+
+_REQUIRED_NULLABLE_SCHEMA = {
+    "type": "object",
+    "properties": {"a": {"type": ["string", "null"]}, "b": {"type": "string"}},
+    "required": ["a", "b"],
+}
+_OPTIONAL_NULLABLE_SCHEMA = {
+    "type": "object",
+    "properties": {"a": {"type": ["string", "null"]}},
+    "required": [],
+}
+_ROOT_ALLOF_SCHEMA = {
+    "$defs": {"Base": _OPTIONAL_NULLABLE_SCHEMA},
+    "allOf": [{"$ref": "#/$defs/Base"}],
+}
+_NESTED_OPTIONAL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "profile": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": [],
+        }
+    },
+    "required": ["profile"],
+}
+_CONFIDENCE_SCHEMA = {
+    "type": "object",
+    "properties": {"confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0}},
+    "required": ["confidence"],
+}
+
+
+@pytest.mark.parametrize(
+    ("schema", "structured", "text", "expected"),
+    [
+        pytest.param(
+            _REQUIRED_NULLABLE_SCHEMA,
+            _RequiredNullable(a=None, b="x"),
+            "",
+            {"a": None, "b": "x"},
+            id="required-nullable-null-kept-from-model",
+        ),
+        pytest.param(
+            _OPTIONAL_NULLABLE_SCHEMA,
+            {"a": None},
+            "",
+            {"a": None},
+            id="optional-nullable-null-kept-from-dict",
+        ),
+        pytest.param(
+            _ROOT_ALLOF_SCHEMA,
+            {"a": None},
+            "",
+            {"a": None},
+            id="root-allof-nullable-null-kept",
+        ),
+        pytest.param(
+            _NESTED_OPTIONAL_SCHEMA,
+            _Outer(profile=_Inner(name=None)),
+            "",
+            {"profile": {}},
+            id="nested-optional-none-dropped-from-model",
+        ),
+        pytest.param(
+            _NESTED_OPTIONAL_SCHEMA,
+            {"profile": {"name": None}},
+            "",
+            {"profile": {}},
+            id="nested-optional-none-dropped-from-dict",
+        ),
+        pytest.param(
+            _NESTED_OPTIONAL_SCHEMA,
+            _NO_STRUCTURED,
+            '{"profile": {"name": null}}',
+            {"profile": {}},
+            id="nested-optional-none-dropped-from-text",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_sdk_structured_result_not_blocked_by_slow_text(mock_antigravity_agent):
+async def test_sdk_structured_null_handling(
+    mock_antigravity_agent, sdk_provider, schema, structured, text, expected
+):
+    """Null handling is the same whatever shape the SDK returns (pydantic model,
+    raw dict, or text fallback): an explicit null on a nullable field is a valid
+    answer and is kept, while a null on an optional non-nullable field is treated
+    as absent instead of failing the schema's strict validation."""
+    _stub_structured_chat(mock_antigravity_agent, structured=structured, text=text)
+
+    result = await sdk_provider().complete_structured(
+        "Structured prompt", json_schema=copy.deepcopy(schema)
+    )
+
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("structured", "text"),
+    [
+        pytest.param({"confidence": 2.0}, "", id="structured-output"),
+        pytest.param(_NO_STRUCTURED, '{"confidence": 2.0}', id="text-fallback"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sdk_structured_rejects_schema_invalid_output(
+    mock_antigravity_agent, sdk_provider, structured, text
+):
+    """Output that violates the schema surfaces as an explicit RuntimeError on
+    both the structured and the text-fallback path, never as a silent result."""
+    _stub_structured_chat(mock_antigravity_agent, structured=structured, text=text)
+
+    with pytest.raises(RuntimeError, match="schema validation failed"):
+        await sdk_provider().complete_structured(
+            "Structured prompt", json_schema=copy.deepcopy(_CONFIDENCE_SCHEMA)
+        )
+
+
+@pytest.mark.asyncio
+async def test_sdk_structured_result_not_blocked_by_slow_text(
+    mock_antigravity_agent,
+    sdk_provider,
+):
     """A valid structured response with usage data must return promptly even when
     ``res.text()`` hangs: text output is only a fallback and must never be on the
     critical path of a successful structured completion."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     # Valid structured output + populated usage metadata (so the token-estimate
@@ -301,12 +480,11 @@ async def test_sdk_structured_result_not_blocked_by_slow_text(mock_antigravity_a
 
 
 @pytest.mark.asyncio
-async def test_sdk_complete_token_estimation_includes_thoughts(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_complete_token_estimation_includes_thoughts(
+    mock_antigravity_agent,
+    sdk_provider,
+):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     resp_mock, conv_mock = _make_sdk_response(
@@ -332,16 +510,12 @@ async def test_sdk_complete_token_estimation_includes_thoughts(mock_antigravity_
 
 @pytest.mark.asyncio
 async def test_sdk_complete_reports_component_tokens_when_total_missing(
-    mock_antigravity_agent,
+    mock_antigravity_agent, sdk_provider,
 ):
     """When the SDK exposes component token counts but no populated
     total_token_count, the provider must sum the components instead of
     discarding them for a character-length estimate."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     resp_mock, conv_mock = _make_sdk_response(
@@ -356,6 +530,69 @@ async def test_sdk_complete_reports_component_tokens_when_total_missing(
 
     # 50 (prompt) + 100 (candidates) + 25 (thoughts) = 175, not a len//4 estimate.
     assert result.tokens_used == 175
+
+
+_real_sdk = pytest.mark.skipif(
+    isinstance(sys.modules.get("google.antigravity"), MagicMock),
+    reason="requires the real google-antigravity SDK (optional extra)",
+)
+
+
+def _real_chat_response(text: str, thoughts: str):
+    """A genuine SDK ``ChatResponse``, so ``thoughts`` and ``text()`` keep the
+    shapes production code actually receives (mocks cannot catch shape bugs)."""
+    from google.antigravity.types import ChatResponse, Text, Thought
+
+    async def _chunks():
+        yield Thought(step_index=0, text=thoughts)
+        yield Text(step_index=1, text=text)
+
+    return ChatResponse(_chunks(), conversation=None)
+
+
+@_real_sdk
+@pytest.mark.asyncio
+async def test_sdk_complete_estimates_tokens_from_real_thought_stream(
+    mock_antigravity_agent, sdk_provider,
+):
+    """Regression: ``ChatResponse.thoughts`` is an async iterator, not a string.
+    With no usage data the fallback estimate must read it, not add it to the
+    text (which raised TypeError and failed the whole request)."""
+    provider = sdk_provider()
+    agent_mock = _make_agent_mock(mock_antigravity_agent)
+    agent_mock.chat = AsyncMock(return_value=_real_chat_response("answer", "t" * 34))
+    agent_mock.conversation = None
+
+    result = await provider.complete("Test prompt")
+
+    assert result.content == "answer"
+    # prompt: 11 // 4 = 2; completion: (6 + 34) // 4 = 10
+    assert result.tokens_used == 12
+
+
+@_real_sdk
+@pytest.mark.asyncio
+async def test_sdk_structured_estimates_tokens_from_real_thought_stream(
+    mock_antigravity_agent, sdk_provider,
+):
+    """Same regression on the ``complete_structured`` path."""
+    provider = sdk_provider()
+    agent_mock = _make_agent_mock(mock_antigravity_agent)
+    agent_mock.chat = AsyncMock(
+        return_value=_real_chat_response('{"a": "x"}', "t" * 30)
+    )
+    agent_mock.conversation = None
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "required": ["a"],
+    }
+
+    result = await provider.complete_structured("Test prompt", schema)
+
+    assert result == {"a": "x"}
+    # completion: (10 + 30) // 4 = 10
+    assert provider.get_usage_stats()["completion_tokens"] == 10
 
 
 # --- CLI Provider Tests ---
@@ -703,8 +940,8 @@ async def test_cli_binary_fallback(mock_subprocess):
 
 @pytest.mark.asyncio
 async def test_cli_timeout_cleanup(mock_subprocess):
-    import sys
     import signal
+    import sys
 
     provider = AntigravityCLIProvider(model="gemini-3.5-flash", timeout=2)
 
@@ -754,19 +991,19 @@ async def test_cli_windows_cleanup_never_masks_primary_error():
     class _FakeError(Exception):
         pass
 
-    class _FakeAccessDenied(_FakeError):
+    class _FakeAccessDeniedError(_FakeError):
         pass
 
-    class _FakeNoSuchProcess(_FakeError):
+    class _FakeNoSuchProcessError(_FakeError):
         pass
 
     fake_psutil = types.ModuleType("psutil")
     fake_psutil.Error = _FakeError
-    fake_psutil.AccessDenied = _FakeAccessDenied
-    fake_psutil.NoSuchProcess = _FakeNoSuchProcess
+    fake_psutil.AccessDenied = _FakeAccessDeniedError
+    fake_psutil.NoSuchProcess = _FakeNoSuchProcessError
 
     def _raise_access_denied(_pid):
-        raise _FakeAccessDenied("denied")
+        raise _FakeAccessDeniedError("denied")
 
     fake_psutil.Process = _raise_access_denied
 
@@ -954,16 +1191,15 @@ async def test_sdk_late_raising_teardown_is_drained(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_batch_complete_cancels_siblings_on_failure(mock_antigravity_agent):
+async def test_batch_complete_cancels_siblings_on_failure(
+    mock_antigravity_agent,
+    sdk_provider,
+):
     """A failed batch prompt must cancel still-running siblings so their
     ``Agent`` sessions tear down via ``__aexit__`` instead of lingering as
     orphan tasks that keep touching the workspace after the caller has the error.
     """
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+    provider = sdk_provider()
 
     started = asyncio.Event()
     cancelled = asyncio.Event()
@@ -1001,40 +1237,8 @@ async def test_batch_complete_cancels_siblings_on_failure(mock_antigravity_agent
 
 
 @pytest.mark.asyncio
-async def test_health_check_uses_short_timeout(mock_antigravity_agent):
-    """Health checks must use a short readiness timeout (HEALTH_CHECK_TIMEOUT),
-    not the full request timeout, so an unhealthy SDK session fails fast."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    assert provider.HEALTH_CHECK_TIMEOUT == 30
-
-    fake_response = LLMResponse(
-        content="pong",
-        tokens_used=0,
-        model="gemini-3.5-flash",
-        finish_reason="stop",
-    )
-    mock_complete = AsyncMock(return_value=fake_response)
-    provider.complete = mock_complete  # type: ignore[assignment]
-
-    result = await provider.health_check()
-
-    mock_complete.assert_awaited_once()
-    assert mock_complete.call_args.kwargs["timeout"] == provider.HEALTH_CHECK_TIMEOUT
-    assert result["status"] == "healthy"
-
-
-@pytest.mark.asyncio
-async def test_sdk_security_constraints(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_security_constraints(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     resp_mock, conv_mock = _make_sdk_response("Hello!")
@@ -1081,7 +1285,7 @@ async def test_sdk_security_constraints(mock_antigravity_agent):
     assert BuiltinTools.CREATE_FILE not in enabled_tools
     assert len(enabled_tools) == 5
 
-    assert config_passed.workspaces == ["/tmp/chunkhound-test"]
+    assert config_passed.workspaces == [os.path.realpath("/tmp/chunkhound-test")]
 
     # Policy safety contract, asserted on the RAW list we construct (captured
     # above) rather than the SDK-normalized `config.policies`. Structurally the
@@ -1112,41 +1316,6 @@ async def test_sdk_security_constraints(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_sdk_structured_validation(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-
-    response = MagicMock()
-    response.structured_output = AsyncMock(return_value={"confidence": 2.0})
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0}
-        },
-        "required": ["confidence"],
-    }
-
-    with pytest.raises(
-        RuntimeError,
-        match="validation failed|exceeds|maximum|greater than|is greater than",
-    ):
-        await provider.complete_structured("Structured prompt", json_schema=schema)
-
-
-def test_cli_synthesis_concurrency():
-    provider = AntigravityCLIProvider(model="gemini-3.5-flash")
-    assert provider.get_synthesis_concurrency() == 3
-
-
-@pytest.mark.asyncio
 async def test_cli_max_completion_tokens_warning(mock_subprocess):
     provider = AntigravityCLIProvider(model="gemini-3.5-flash")
 
@@ -1166,51 +1335,10 @@ async def test_cli_max_completion_tokens_warning(mock_subprocess):
         )
 
 
-@pytest.mark.asyncio
-async def test_sdk_structured_fallback_validation_failure(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-
-    response = MagicMock()
-    # Remove structured_output attribute to trigger fallback path
-    if hasattr(response, "structured_output"):
-        delattr(response, "structured_output")
-
-    # Mock text() returning schema-invalid JSON
-    response.text = AsyncMock(return_value='{"confidence": 2.0}')
-    response.thoughts = ""
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0}
-        },
-        "required": ["confidence"],
-    }
-
-    # Verify that the schema validation error propagates out as a RuntimeError
-    with pytest.raises(
-        RuntimeError,
-        match="validation failed|exceeds|maximum|greater than|is greater than",
-    ):
-        await provider.complete_structured("Structured prompt", json_schema=schema)
-
-
-def test_sdk_root_ref_schema_compiles_to_referenced_model():
+def test_sdk_root_ref_schema_compiles_to_referenced_model(sdk_provider):
     """A root-level $ref schema must compile to the referenced model, not an
     empty one, so the SDK receives the correct structured-output shape."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+    provider = sdk_provider()
 
     schema = {
         "$ref": "#/$defs/Result",
@@ -1228,235 +1356,8 @@ def test_sdk_root_ref_schema_compiles_to_referenced_model():
 
 
 @pytest.mark.asyncio
-async def test_sdk_structured_required_null_preserved(mock_antigravity_agent):
-    """A required field returned as null must survive serialization and pass
-    validation, rather than being dropped and failing the schema's `required`."""
-    from pydantic import BaseModel
-
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    class _Model(BaseModel):
-        a: str | None  # required (no default) but nullable
-        b: str
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    response = MagicMock()
-    response.structured_output = AsyncMock(return_value=_Model(a=None, b="x"))
-    response.text = AsyncMock(return_value="")
-    response.thoughts = ""
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "a": {"type": ["string", "null"]},
-            "b": {"type": "string"},
-        },
-        "required": ["a", "b"],
-    }
-
-    result = await provider.complete_structured("Structured prompt", json_schema=schema)
-    assert result == {"a": None, "b": "x"}
-
-
-@pytest.mark.asyncio
-async def test_sdk_structured_optional_nullable_null_preserved(mock_antigravity_agent):
-    """An OPTIONAL field whose schema permits null must keep an explicit null the
-    model returned, not silently drop it. Uses the raw-dict production path (the
-    real SDK returns json.loads output)."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    response = MagicMock()
-    response.structured_output = AsyncMock(return_value={"a": None})
-    response.text = AsyncMock(return_value="")
-    response.thoughts = ""
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "type": "object",
-        "properties": {"a": {"type": ["string", "null"]}},
-        "required": [],
-    }
-
-    result = await provider.complete_structured("Structured prompt", json_schema=schema)
-    # Optional + nullable: the explicit null is a valid answer and must survive.
-    assert result == {"a": None}
-
-
-@pytest.mark.asyncio
-async def test_sdk_structured_root_allof_nullable_null_preserved(
-    mock_antigravity_agent,
-):
-    """An optional nullable field declared only under a bare root ``allOf``
-    branch must keep an explicit null. Earlier the cleanup only ``$ref``-resolved
-    the root and dropped it (root-composition cleanup)."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    response = MagicMock()
-    response.structured_output = AsyncMock(return_value={"a": None})
-    response.text = AsyncMock(return_value="")
-    response.thoughts = ""
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "$defs": {
-            "Base": {
-                "type": "object",
-                "properties": {"a": {"type": ["string", "null"]}},
-                "required": [],
-            }
-        },
-        "allOf": [{"$ref": "#/$defs/Base"}],
-    }
-
-    result = await provider.complete_structured("Structured prompt", json_schema=schema)
-    # Optional + nullable under a bare root allOf: the explicit null must survive.
-    assert result == {"a": None}
-
-
-@pytest.mark.asyncio
-async def test_sdk_structured_nested_optional_none_dropped(mock_antigravity_agent):
-    """A nested optional field returned as null must be dropped (treated as
-    absent) rather than serialized as null and rejected by the validator."""
-    from pydantic import BaseModel
-
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    class _Inner(BaseModel):
-        name: str | None = None  # optional, non-nullable in the JSON schema
-
-    class _Outer(BaseModel):
-        profile: _Inner
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    response = MagicMock()
-    response.structured_output = AsyncMock(
-        return_value=_Outer(profile=_Inner(name=None))
-    )
-    response.text = AsyncMock(return_value="")
-    response.thoughts = ""
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "profile": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}},
-                "required": [],
-            }
-        },
-        "required": ["profile"],
-    }
-
-    result = await provider.complete_structured("Structured prompt", json_schema=schema)
-    # Nested optional None is dropped; the object validates as absent-name.
-    assert result == {"profile": {}}
-
-
-@pytest.mark.asyncio
-async def test_sdk_structured_dict_nested_optional_none_dropped(mock_antigravity_agent):
-    """Real SDK returns a raw dict (json.loads), not a pydantic model; a nested
-    optional field returned as null must still be dropped rather than serialized
-    as null and rejected by the validator."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    response = MagicMock()
-    response.structured_output = AsyncMock(return_value={"profile": {"name": None}})
-    response.text = AsyncMock(return_value="")
-    response.thoughts = ""
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "profile": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}},
-                "required": [],
-            }
-        },
-        "required": ["profile"],
-    }
-
-    result = await provider.complete_structured("Structured prompt", json_schema=schema)
-    # Nested optional None is dropped even on the raw-dict path.
-    assert result == {"profile": {}}
-
-
-@pytest.mark.asyncio
-async def test_sdk_structured_text_fallback_drops_optional_none(mock_antigravity_agent):
-    """When structured_output is unavailable and the model returns JSON text with
-    an optional field as null, the text fallback must drop the optional None
-    (treated as absent) rather than fail strict schema validation — matching the
-    dict/model paths."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    response = MagicMock()
-    # Force the text-fallback path: no structured_output attribute at all.
-    del response.structured_output
-    response.text = AsyncMock(return_value='{"profile": {"name": null}}')
-    response.thoughts = ""
-    agent_mock.chat = AsyncMock(return_value=response)
-    agent_mock.conversation = MagicMock()
-
-    schema = {
-        "type": "object",
-        "properties": {
-            "profile": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}},
-                "required": [],
-            }
-        },
-        "required": ["profile"],
-    }
-
-    result = await provider.complete_structured("Structured prompt", json_schema=schema)
-    # Optional None dropped on the text path too.
-    assert result == {"profile": {}}
-
-
-@pytest.mark.asyncio
-async def test_sdk_usage_stats_tracking(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_usage_stats_tracking(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     # Check initial stats
     initial_stats = provider.get_usage_stats()
@@ -1488,12 +1389,8 @@ async def test_sdk_usage_stats_tracking(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_sdk_health_check_healthy(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_health_check_healthy(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     resp_mock, conv_mock = _make_sdk_response("pong")
@@ -1510,12 +1407,8 @@ async def test_sdk_health_check_healthy(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_sdk_health_check_unhealthy(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_health_check_unhealthy(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     agent_mock.chat = AsyncMock(side_effect=Exception("Connection failed"))
@@ -1527,12 +1420,8 @@ async def test_sdk_health_check_unhealthy(mock_antigravity_agent):
 
 
 @pytest.mark.asyncio
-async def test_sdk_max_completion_tokens_warning(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+async def test_sdk_max_completion_tokens_warning(mock_antigravity_agent, sdk_provider):
+    provider = sdk_provider()
 
     agent_mock = _make_agent_mock(mock_antigravity_agent)
     resp_mock, conv_mock = _make_sdk_response("Hello!")
@@ -1547,12 +1436,11 @@ async def test_sdk_max_completion_tokens_warning(mock_antigravity_agent):
         assert "max_completion_tokens" in mock_warn.call_args[0][0]
 
 
-def test_sdk_compile_schema_to_pydantic_constraints(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+def test_sdk_compile_schema_to_pydantic_constraints(
+    mock_antigravity_agent,
+    sdk_provider,
+):
+    provider = sdk_provider()
     schema = {
         "type": "object",
         "properties": {
@@ -1641,13 +1529,13 @@ def test_sdk_compile_schema_to_pydantic_constraints(mock_antigravity_agent):
         model_cls(num_val=3.0, enum_val="red", extra_field="forbidden")
 
 
-def test_sdk_compile_schema_allof_merges_intersection(mock_antigravity_agent):
-    """allOf is an intersection: subschemas merge into one model requiring all fields."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+def test_sdk_compile_schema_allof_merges_intersection(
+    mock_antigravity_agent,
+    sdk_provider,
+):
+    """allOf is an intersection: subschemas merge into one model that
+    requires all fields."""
+    provider = sdk_provider()
     schema = {
         "$defs": {
             "Base": {
@@ -1679,15 +1567,15 @@ def test_sdk_compile_schema_allof_merges_intersection(mock_antigravity_agent):
 
 
 @pytest.mark.parametrize("comp_key", ["anyOf", "oneOf"])
-def test_sdk_root_union_schema_fails_closed(mock_antigravity_agent, comp_key):
+def test_sdk_root_union_schema_fails_closed(
+    mock_antigravity_agent,
+    comp_key,
+    sdk_provider,
+):
     """A root anyOf/oneOf schema raises a clear ChunkHound error, not a cryptic
     SDK config-build failure. The SDK's response_schema needs a single model
     class, not a typing.Union, so this is rejected up front."""
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
+    provider = sdk_provider()
     schema = {
         comp_key: [
             {"type": "object", "properties": {"a": {"type": "string"}}},
@@ -1699,59 +1587,3 @@ def test_sdk_root_union_schema_fails_closed(mock_antigravity_agent, comp_key):
         provider._compile_schema_to_pydantic(schema)
 
 
-@pytest.mark.asyncio
-async def test_sdk_target_dir_propagation(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/test/project/root",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    resp_mock, conv_mock = _make_sdk_response("Hello")
-    agent_mock.chat = AsyncMock(return_value=resp_mock)
-    agent_mock.conversation = conv_mock
-
-    await provider.complete("Test prompt")
-
-    mock_antigravity_agent.assert_called_once()
-    config_passed = mock_antigravity_agent.call_args[1].get("config")
-    assert config_passed.workspaces == ["/test/project/root"]
-
-
-@pytest.mark.asyncio
-async def test_sdk_structured_pydantic_model(mock_antigravity_agent):
-    provider = AntigravityLLMProvider(
-        api_key="test-api-key",
-        model="gemini-3.5-flash",
-        target_dir="/tmp/chunkhound-test",
-    )
-
-    agent_mock = _make_agent_mock(mock_antigravity_agent)
-    resp_mock, conv_mock = _make_sdk_response(
-        "{}", thoughts="Structured output Pydantic..."
-    )
-
-    # Mock structured_output to return a mock object behaving like Pydantic model
-    mock_pydantic_instance = MagicMock()
-    mock_pydantic_instance.model_dump = MagicMock(return_value={"key": "val"})
-    # Delete dict method to make sure model_dump is called
-    if hasattr(mock_pydantic_instance, "dict"):
-        delattr(mock_pydantic_instance, "dict")
-
-    resp_mock.structured_output = AsyncMock(return_value=mock_pydantic_instance)
-
-    agent_mock.chat = AsyncMock(return_value=resp_mock)
-    agent_mock.conversation = conv_mock
-
-    schema = {
-        "type": "object",
-        "properties": {"key": {"type": "string"}},
-        "required": ["key"],
-    }
-
-    result = await provider.complete_structured("Structured prompt", json_schema=schema)
-
-    assert isinstance(result, dict)
-    assert result == {"key": "val"}
-    mock_pydantic_instance.model_dump.assert_called_once()

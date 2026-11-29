@@ -17,6 +17,22 @@ except ImportError:
     SDK_AVAILABLE = False
 
 
+async def _collect_thoughts(response: Any) -> str:
+    """Join the reasoning deltas of an SDK ``ChatResponse`` into one string.
+
+    ``ChatResponse.thoughts`` is a property returning an async iterator, not a
+    string. It replays the chunk buffer, so after ``text()`` has drained the
+    stream this never waits on the network. The result only feeds a token
+    estimate, so a failed stream yields an empty string instead of failing the
+    request (cancellation still propagates).
+    """
+    try:
+        return "".join([delta async for delta in response.thoughts])
+    except Exception as e:
+        logger.debug(f"Could not read SDK thoughts for token estimate: {e}")
+        return ""
+
+
 class AntigravityLLMProvider(LLMProvider):
     """LLM provider wrapping the official google-antigravity SDK."""
 
@@ -248,9 +264,6 @@ class AntigravityLLMProvider(LLMProvider):
                     if not content or not content.strip():
                         raise RuntimeError("Antigravity SDK returned an empty response")
 
-                    # Extract thoughts/reasoning tokens
-                    thoughts = getattr(res, "thoughts", "")
-
                     # Retrieve token usage from agent conversation
                     prompt_tokens = 0
                     completion_tokens = 0
@@ -304,6 +317,7 @@ class AntigravityLLMProvider(LLMProvider):
                             prompt_tokens = len(prompt) // 4
                             if system:
                                 prompt_tokens += len(system) // 4
+                            thoughts = await _collect_thoughts(res)
                             completion_tokens = len(content + thoughts) // 4
                             total_tokens = prompt_tokens + completion_tokens
 
@@ -726,8 +740,8 @@ class AntigravityLLMProvider(LLMProvider):
                             prompt_tokens = len(prompt) // 4
                             if system:
                                 prompt_tokens += len(system) // 4
-                            thoughts = getattr(res, "thoughts", "")
                             content = await _get_text_content()
+                            thoughts = await _collect_thoughts(res)
                             completion_tokens = len(content + thoughts) // 4
                             total_tokens = prompt_tokens + completion_tokens
 
