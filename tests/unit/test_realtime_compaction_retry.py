@@ -21,8 +21,7 @@ _NOT_HELD = {
 @pytest.fixture
 async def service():
     services = MagicMock()
-    services.provider.is_rust_pipeline_in_progress.return_value = False
-    services.provider.is_compaction_in_progress.return_value = False
+    services.provider = SimpleNamespace(**_NOT_HELD)
     svc = RealtimeIndexingService(
         services=services,
         config=MagicMock(),
@@ -143,9 +142,19 @@ async def test_change_processing_retries_when_rust_pipeline_owns_db(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hold_flag", "busy_error"),
+    [
+        ("is_rust_pipeline_in_progress", DatabaseRustPipelineInProgressError),
+        ("is_compaction_in_progress", DatabaseCompactionInProgressError),
+    ],
+    ids=["rust", "compaction"],
+)
 async def test_write_rejected_while_db_held_waits_for_release(
     service: RealtimeIndexingService,
     tmp_path: Path,
+    hold_flag: str,
+    busy_error: type[Exception],
 ) -> None:
     """A write rejected while a known owner holds the database
     waits for the hold to end instead of spending the retry budget."""
@@ -164,7 +173,7 @@ async def test_write_rejected_while_db_held_waits_for_release(
     ) -> dict[str, int]:
         assert file_path == target_file
         if held:
-            raise DatabaseRustPipelineInProgressError("rust busy")
+            raise busy_error("database held")
         processed.set()
         return {"chunks": 1, "embeddings": 0}
 
@@ -175,13 +184,18 @@ async def test_write_rejected_while_db_held_waits_for_release(
         indexing_coordinator=SimpleNamespace(process_file=process_while_held),
         provider=SimpleNamespace(
             flush=AsyncMock(),
-            is_rust_pipeline_in_progress=lambda: held,
-            is_compaction_in_progress=lambda: False,
+            **{**_NOT_HELD, hold_flag: lambda: held},
         ),
     )
     service.add_file = AsyncMock(return_value=True)
 
     await service._enqueue_mutation(service._build_mutation("scan", target_file))
+
+    # This backlog would be stalled without the known hold.
+    service._effective_backend = "polling"
+    service.monitoring_ready.set()
+    service._last_accepted_event_at = "2000-01-01T00:00:00+00:00"
+    assert (await service.get_health())["live_indexing_state"] == "busy"
 
     asyncio.get_running_loop().call_later(0.3, release_hold)
     process_task = asyncio.create_task(service._process_loop())
