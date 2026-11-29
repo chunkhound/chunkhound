@@ -13,112 +13,11 @@ All ChunkHound commands and their options.
 
 {{CLI_COMMAND:search}}
 
-## `chunkhound websearch`
+{{CLI_COMMAND:websearch}}
 
-Search the web via DuckDuckGo, fetch the top pages, and run deep research over the fetched content to produce a cited answer. Use it to pinpoint external technical facts before connecting them to local code research.
+{{CLI_COMMAND:fetchurl}}
 
-```bash
-chunkhound websearch <query> [options]
-```
-
-| Argument | Description |
-|---|---|
-| `query` | Natural-language or keyword search query (required) |
-
-**Options:**
-
-| Flag | Description |
-|---|---|
-| `--limit N` | Max results to fetch (1–100, default: 30) |
-
-> **Requires** embedding + LLM + reranker providers. See [Configuration](/docs/configuration#web-search) for setup details.
-
-**Examples:**
-
-```bash
-# Pinpoint a technical fact from external docs
-chunkhound websearch "OAuth refresh token rotation best practices"
-
-# Limit results
-chunkhound websearch "Rust 2025 edition new features" --limit 50
-```
-
-## `chunkhound fetchurl`
-
-Fetch a single URL (HTML or PDF), extract its content, and return a focused Markdown answer. Use it to pull a specific page into the loop without running a full web search.
-
-```bash
-chunkhound fetchurl <url> [options]
-```
-
-| Argument | Description |
-|---|---|
-| `url` | Absolute `http://` or `https://` URL (required) |
-
-**Options:**
-
-| Flag | Description |
-|---|---|
-| `--query TEXT`, `-q TEXT` | Optional question to focus the extraction. When set, enables rerank+elbow on long pages (default: `""`) |
-| `--fetchurl-rerank-threshold-tokens N` | Token count above which chunk-rerank is used instead of truncate (default: 15000) |
-| `--fetchurl-truncate-tokens N` | Token cap applied to the truncate-option input before the LLM call (default: 15000) |
-| `--fetchurl-max-retries N` | Fetch attempts including the first, with exponential backoff (default: 3; range 1–10) |
-
-> **Requires** LLM + reranker providers. See [Configuration](/docs/configuration#fetch-url) for setup details.
->
-> **Note:** hosts resolving to loopback / private / link-local / reserved / multicast / unspecified addresses are rejected.
-
-**Examples:**
-
-```bash
-# Extract a whole page into a Markdown summary
-chunkhound fetchurl https://example.com/spec.html
-
-# Focus the extraction on a specific question
-chunkhound fetchurl https://example.com/rfc.pdf -q "how are retries bounded?"
-```
-
-## `chunkhound research`
-
-Deep code research. Generates a synthesized answer with citations by searching the codebase, reading relevant files, and using an LLM to analyze the results.
-
-```bash
-chunkhound research <query> [path] [options]
-```
-
-| Argument | Description |
-|---|---|
-| `query` | Research question (required) |
-| `path` | Project directory (default: `.`) |
-
-**Options:**
-
-| Flag | Description |
-|---|---|
-| `--path-filter PATH` | Filter results by file path |
-| `--last-n N` | Research changes from the last N commits |
-| `--commit-range RANGE` | Research a git revision range, such as `v2.4..HEAD` or `main..HEAD` |
-| `--commit-hash HASH` | Research changes introduced by one commit |
-| `--vector-source {diff,both,db}` | With git history options, choose changed code only (`diff`), diff plus indexed DB (`both`), or indexed DB only (`db`) |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
-
-**Examples:**
-
-```bash
-# Research a topic
-chunkhound research "How does the auth system work?"
-
-# Scoped to a subdirectory
-chunkhound research "How are database migrations handled?" --path-filter src/db/
-
-# Summarize a large PR or release range for reviewers
-chunkhound research "Summarize behavior changes for reviewers" --commit-range main..HEAD
-
-# Draft changelog-ready bullets from implementation changes
-chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..HEAD
-```
+{{CLI_COMMAND:research}}
 
 {{CLI_COMMAND:mcp}}
 
@@ -126,37 +25,4 @@ chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..H
 
 {{CLI_COMMAND:autodoc}}
 
-## `chunkhound calibrate`
-
-Calibrate embedding and reranking batch sizes for optimal performance.
-
-```bash
-chunkhound calibrate [options]
-```
-
-**Options:**
-
-| Flag | Description |
-|---|---|
-| `--embedding-batch-sizes N [N ...]` | Embedding batch sizes to test |
-| `--reranking-batch-sizes N [N ...]` | Reranking batch sizes to test |
-| `--test-document-count N` | Number of test documents (default: 500) |
-| `--num-test-runs N` | Runs per size (default: 5) |
-| `--output-format {text,json}` | Output format |
-| `--output-file PATH` | Write results to file |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
-
-**Examples:**
-
-```bash
-# Run calibration with defaults
-chunkhound calibrate
-
-# Test specific batch sizes
-chunkhound calibrate --embedding-batch-sizes 64 128 256 512
-
-# Output as JSON
-chunkhound calibrate --output-format json --output-file calibration.json
-```
+{{CLI_COMMAND:calibrate}}

@@ -52,7 +52,17 @@ SHARED_FLAGS = (
 
 # Commands documented on the page. Every other visible command is an error,
 # so a new command cannot appear undocumented silently.
-DOCUMENTED_COMMANDS = ("index", "search", "mcp", "map", "autodoc")
+DOCUMENTED_COMMANDS = (
+    "index",
+    "search",
+    "websearch",
+    "fetchurl",
+    "research",
+    "mcp",
+    "map",
+    "autodoc",
+    "calibrate",
+)
 
 # Placeholder values used to build a minimal valid invocation for a command, so
 # an argument example can be parsed on its own. Required positionals get
@@ -218,6 +228,26 @@ def _render_examples(sub: argparse.ArgumentParser) -> str:
 CONFIG_PAGE = "/docs/configuration/#configuration-precedence"
 
 
+def _config_sections(sub: argparse.ArgumentParser) -> list[str]:
+    """Config sections the command takes, in the order they were added."""
+    names: list[str] = []
+    for a in _iter_visible_args(sub):
+        section = getattr(a, CONFIG_SECTION_FLAG, None)
+        if section and section not in names:
+            names.append(section)
+    return names
+
+
+def _join_names(sections: list[str]) -> str:
+    """'embedding' -> 'embedding settings'; 'a, b, c' -> 'a, b, and c settings'."""
+    if len(sections) == 1:
+        return f"{sections[0]} settings"
+    if len(sections) == 2:
+        return f"{sections[0]} and {sections[1]} settings"
+    head, last = ", ".join(sections[:-1]), sections[-1]
+    return f"{head}, and {last} settings"
+
+
 def _usage(sub: argparse.ArgumentParser, command: str) -> str:
     """Usage line built from the real positionals, so it cannot drift."""
     parts = [f"chunkhound {command}"]
@@ -247,12 +277,13 @@ def _render_command(root: argparse.ArgumentParser, command: str) -> str:
         "",
         _render_arguments(sub, command),
     ]
-    if any(_is_config_section(a) for a in _iter_visible_args(sub)):
+    sections = _config_sections(sub)
+    if sections:
+        names = _join_names(sections)
         parts += [
             "",
-            f"> **Config options:** settings for the database, embedding, indexing, "
-            f"and LLM providers can also be set with flags not listed here. "
-            f"See [Configuration precedence]({CONFIG_PAGE}).",
+            f"> **Config options:** {names} can also be set with flags not listed "
+            f"here. See [Configuration precedence]({CONFIG_PAGE}).",
         ]
     for note in get_command_notes(sub):
         parts += ["", f"> **Note:** {note}"]

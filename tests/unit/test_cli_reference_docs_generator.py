@@ -97,3 +97,13 @@ def test_config_model_flags_are_not_repeated_in_command_tables(parser):
 def test_choice_flags_list_their_values(parser):
     page = gen.render_page(TEMPLATE, parser)
     assert "`--sort {path,size,size_desc}`" in page
+
+
+def test_config_note_names_only_the_sections_a_command_takes(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    calibrate = page.split("## `chunkhound calibrate`", 1)[1]
+    assert "**Config options:** embedding settings" in calibrate
+    assert (
+        "database"
+        not in calibrate.split("\n## ", 1)[0].split("**Config options:**")[1][:40]
+    )

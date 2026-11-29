@@ -48,7 +48,7 @@ chunkhound index [path] [options]
 | `--perf-diagnostics` | Record timing for each embedding batch and write an analysis report |  |
 | `--perf-output PERF_OUTPUT` | Path for the performance report JSON (default: next to the database, with a timestamp) |  |
 
-> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+> **Config options:** database, embedding, and indexing settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
 
 > **Note:** `--simulate` is a dry run: it lists the files that would be indexed and does not change the database.
 
@@ -87,12 +87,12 @@ chunkhound search <query> [path] [options]
 | `--page-size PAGE_SIZE` | Number of results per page (default: 10) | `--page-size 5` |
 | `--offset OFFSET` | Starting offset for pagination (default: 0) | `--offset 10` |
 | `--path-filter PATH_FILTER` | Optional path filter (e.g., 'src/', 'tests/') | `--path-filter src/db/` |
-| `--commit-range COMMIT_RANGE` | Git revision range (e.g. 'HEAD~10..HEAD', 'v1.0..v2.0'). |  |
-| `--commit-hash COMMIT_HASH` | Single commit hash — searches only that commit's diff (<hash>^..<hash>). |  |
-| `--last-n LAST_N_COMMITS` | Last N commits reachable from HEAD (merge commits count). A value above the available history covers the full history. With merged branches the range can include substantially more than N commits (up to ~100 extra in a large repository). |  |
-| `--vector-source {diff,db,both}` | Search scope when commit input given: 'diff' (default), 'both', or 'db'. |  |
+| `--commit-range COMMIT_RANGE` | Limit to changes in a git revision range, such as HEAD~10..HEAD or v1.0..v2.0 |  |
+| `--commit-hash COMMIT_HASH` | Limit to the changes introduced by one commit |  |
+| `--last-n LAST_N_COMMITS` | Limit to the last N commits reachable from HEAD. A value above the available history covers all of it. Merged branches can add more commits than N |  |
+| `--vector-source {diff,db,both}` | With a commit option: search only the changed code (diff, the default), the changed code plus the indexed database (both), or only the indexed database (db) |  |
 
-> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+> **Config options:** database and embedding settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
 
 > **Note:** Pass the project directory as the positional `path` so its `.chunkhound.json` resolves. A wrong `--db` subpath silently returns 0 results, so verify with a regex search first.
 
@@ -111,7 +111,7 @@ chunkhound search "database migration" --commit-range main..HEAD
 
 ## `chunkhound websearch`
 
-Search the web via DuckDuckGo, fetch the top pages, and run deep research over the fetched content to produce a cited answer. Use it to pinpoint external technical facts before connecting them to local code research.
+Search DuckDuckGo and print results.
 
 ```bash
 chunkhound websearch <query> [options]
@@ -119,29 +119,30 @@ chunkhound websearch <query> [options]
 
 | Argument | Description |
 |---|---|
-| `query` | Natural-language or keyword search query (required) |
+| `query` | Search query: natural language or keywords |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--limit N` | Max results to fetch (1–100, default: 30) |
+| Flag | Description | Example |
+|---|---|---|
+| `--limit N` | Maximum number of results to fetch (1 to 100, default: 30) | `--limit 50` |
+| `--previous-query Q` | Earlier query in the same research topic. Steers the search toward new angles and frames the answer in that topic |  |
 
-> **Requires** embedding + LLM + reranker providers. See [Configuration](/docs/configuration#web-search) for setup details.
+> **Config options:** embedding, llm, and research settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
+> **Note:** `websearch` needs an embedding provider, an LLM provider, and a reranker. The configuration page explains how to set them up.
 
 **Examples:**
 
 ```bash
-# Pinpoint a technical fact from external docs
 chunkhound websearch "OAuth refresh token rotation best practices"
-
-# Limit results
 chunkhound websearch "Rust 2025 edition new features" --limit 50
 ```
 
+
 ## `chunkhound fetchurl`
 
-Fetch a single URL (HTML or PDF), extract its content, and return a focused Markdown answer. Use it to pull a specific page into the loop without running a full web search.
+Fetch a single URL (HTML or PDF), extract content, and produce a Markdown answer. Requires configured LLM and reranker.
 
 ```bash
 chunkhound fetchurl <url> [options]
@@ -149,34 +150,31 @@ chunkhound fetchurl <url> [options]
 
 | Argument | Description |
 |---|---|
-| `url` | Absolute `http://` or `https://` URL (required) |
+| `url` | Page to fetch: an http:// or https:// URL, HTML or PDF |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--query TEXT`, `-q TEXT` | Optional question to focus the extraction. When set, enables rerank+elbow on long pages (default: `""`) |
-| `--fetchurl-rerank-threshold-tokens N` | Token count above which chunk-rerank is used instead of truncate (default: 15000) |
-| `--fetchurl-truncate-tokens N` | Token cap applied to the truncate-option input before the LLM call (default: 15000) |
-| `--fetchurl-max-retries N` | Fetch attempts including the first, with exponential backoff (default: 3; range 1–10) |
+| Flag | Description | Example |
+|---|---|---|
+| `--query TEXT` | Question to focus the extraction on. On long pages, this also turns on reranking | `--query "how are retries bounded?"` |
 
-> **Requires** LLM + reranker providers. See [Configuration](/docs/configuration#fetch-url) for setup details.
->
-> **Note:** hosts resolving to loopback / private / link-local / reserved / multicast / unspecified addresses are rejected.
+> **Config options:** embedding, llm, and fetchurl settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
+> **Note:** `fetchurl` needs an LLM provider and a reranker. The configuration page explains how to set them up.
+
+> **Note:** Hosts that resolve to loopback, private, link-local, reserved, multicast, or unspecified addresses are rejected.
 
 **Examples:**
 
 ```bash
-# Extract a whole page into a Markdown summary
 chunkhound fetchurl https://example.com/spec.html
-
-# Focus the extraction on a specific question
 chunkhound fetchurl https://example.com/rfc.pdf -q "how are retries bounded?"
 ```
 
+
 ## `chunkhound research`
 
-Deep code research. Generates a synthesized answer with citations by searching the codebase, reading relevant files, and using an LLM to analyze the results.
+Answer complex questions about codebase architecture and patterns. Synthesis budgets scale automatically based on repository size.
 
 ```bash
 chunkhound research <query> [path] [options]
@@ -184,37 +182,33 @@ chunkhound research <query> [path] [options]
 
 | Argument | Description |
 |---|---|
-| `query` | Research question (required) |
-| `path` | Project directory (default: `.`) |
+| `query` | Question to research about the codebase |
+| `path` | Directory path to research (default: current directory) |
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--path-filter PATH` | Filter results by file path |
-| `--last-n N` | Research changes from the last N commits |
-| `--commit-range RANGE` | Research a git revision range, such as `v2.4..HEAD` or `main..HEAD` |
-| `--commit-hash HASH` | Research changes introduced by one commit |
-| `--vector-source {diff,both,db}` | With git history options, choose changed code only (`diff`), diff plus indexed DB (`both`), or indexed DB only (`db`) |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
+| Flag | Description | Example |
+|---|---|---|
+| `--path-filter PATH_FILTER` | Only research files whose path starts with this value (e.g. 'src/') | `--path-filter src/db/` |
+| `--previous-query PREVIOUS_QUERY` | Earlier question in the same topic. The answer is framed in that topic's context. It does not change which code is searched | `--previous-query "How does the auth system work?"` |
+| `--commit-range COMMIT_RANGE` | Limit to changes in a git revision range, such as HEAD~10..HEAD or v1.0..v2.0 |  |
+| `--commit-hash COMMIT_HASH` | Limit to the changes introduced by one commit |  |
+| `--last-n LAST_N_COMMITS` | Limit to the last N commits reachable from HEAD. A value above the available history covers all of it. Merged branches can add more commits than N |  |
+| `--vector-source {diff,db,both}` | With a commit option: search only the changed code (diff, the default), the changed code plus the indexed database (both), or only the indexed database (db) |  |
+
+> **Config options:** database, embedding, llm, and research settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
+> **Note:** `research` needs an embedding provider for reranking and an LLM provider for the answer. The configuration page explains how to set them up.
 
 **Examples:**
 
 ```bash
-# Research a topic
 chunkhound research "How does the auth system work?"
-
-# Scoped to a subdirectory
 chunkhound research "How are database migrations handled?" --path-filter src/db/
-
-# Summarize a large PR or release range for reviewers
 chunkhound research "Summarize behavior changes for reviewers" --commit-range main..HEAD
-
-# Draft changelog-ready bullets from implementation changes
 chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..HEAD
 ```
+
 
 ## `chunkhound mcp`
 
@@ -242,7 +236,7 @@ chunkhound mcp [path] [options]
 | `--auth-token AUTH_TOKEN` | Bearer token that HTTP clients must send. Required for a non-loopback --host and for --cors. Generate one with: python -c "import secrets; print(secrets.token_urlsafe(32))" |  |
 | `--cors` | Allow browser clients to call the HTTP transport. Requires --auth-token. |  |
 
-> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+> **Config options:** database, embedding, indexing, and llm settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
 
 > **Note:** Binding a non-loopback `--host` without `--auth-token` is refused at startup. `--cors` also requires `--auth-token`, because without a token any website open in the same browser could read from the HTTP transport, even on the default loopback host.
 
@@ -287,7 +281,7 @@ chunkhound map [path] [options]
 | `--ultra` | Same as --comprehensiveness ultra: 20 points of interest |  |
 | `--comprehensiveness {minimal,low,medium,high,ultra}` | How many points of interest to plan and how much code to sample: minimal, low, medium (default), high, or ultra |  |
 
-> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+> **Config options:** database, embedding, and llm settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
 
 > **Note:** `map` needs a database, an embedding provider for reranking, and an LLM provider. Set them in the configuration file, or with the flags on the configuration page.
 
@@ -338,7 +332,7 @@ chunkhound autodoc [map-in] [options]
 | `--map-audience MAP_AUDIENCE` | When AutoDoc offers to run Code Mapper automatically, controls the intended audience for generated map topics. If omitted, AutoDoc will prompt (TTY only). Accepted: 1\|2\|3 or technical\|balanced\|end-user. |  |
 | `--map-context MAP_CONTEXT` | When AutoDoc offers to run Code Mapper automatically, pass a context file through to Code Mapper planning as `chunkhound map --context ...`. If omitted, AutoDoc will prompt (TTY only). |  |
 
-> **Config options:** settings for the database, embedding, indexing, and LLM providers can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+> **Config options:** llm settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
 
 > **Note:** If the `map-in` folder has no index, AutoDoc offers to run `map` first. This works only in an interactive terminal. In scripts, pass a `map-in` folder that already has an index, or let AutoDoc run `map` with `--map-out-dir`.
 
@@ -355,7 +349,7 @@ chunkhound autodoc --out-dir docs-site/ --map-out-dir map-output/ --map-comprehe
 
 ## `chunkhound calibrate`
 
-Calibrate embedding and reranking batch sizes for optimal performance.
+Benchmark embedding and reranking operations to find optimal batch sizes for your hardware configuration. Tests different batch sizes and measures throughput and latency to provide performance-tuned recommendations.
 
 ```bash
 chunkhound calibrate [options]
@@ -363,27 +357,24 @@ chunkhound calibrate [options]
 
 **Options:**
 
-| Flag | Description |
-|---|---|
-| `--embedding-batch-sizes N [N ...]` | Embedding batch sizes to test |
-| `--reranking-batch-sizes N [N ...]` | Reranking batch sizes to test |
-| `--test-document-count N` | Number of test documents (default: 500) |
-| `--num-test-runs N` | Runs per size (default: 5) |
-| `--output-format {text,json}` | Output format |
-| `--output-file PATH` | Write results to file |
-| `--config PATH` | Path to configuration file |
-| `--verbose` | Verbose output |
-| `--debug` | Debug output |
+| Flag | Description | Example |
+|---|---|---|
+| `--embedding-batch-sizes EMBEDDING_BATCH_SIZES` | Embedding batch sizes to test, as a list of numbers | `--embedding-batch-sizes 64 128 256 512` |
+| `--reranking-batch-sizes RERANKING_BATCH_SIZES` | Reranking batch sizes to test, as a list of numbers |  |
+| `--test-document-count TEST_DOCUMENT_COUNT` | Number of test documents to process in each run |  |
+| `--num-test-runs NUM_TEST_RUNS` | Number of timed runs for each batch size |  |
+| `--output-format {text,json}` | Format for the results | `--output-format json` |
+| `--output-file OUTPUT_FILE` | Write the results to this file. Use JSON to generate a configuration from them | `--output-file calibration.json` |
+
+> **Config options:** embedding settings can also be set with flags not listed here. See [Configuration precedence](/docs/configuration/#configuration-precedence).
+
+> **Note:** `calibrate` runs real embedding and reranking requests, so it needs a configured provider. The configuration page explains how to set one up.
 
 **Examples:**
 
 ```bash
-# Run calibration with defaults
 chunkhound calibrate
-
-# Test specific batch sizes
 chunkhound calibrate --embedding-batch-sizes 64 128 256 512
-
-# Output as JSON
 chunkhound calibrate --output-format json --output-file calibration.json
 ```
+
