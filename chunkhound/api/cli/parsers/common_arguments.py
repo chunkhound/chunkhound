@@ -3,8 +3,12 @@
 import argparse
 from collections.abc import Set as AbstractSet
 from pathlib import Path
+from typing import Any
 
 from chunkhound.core.audience import parse_audience
+
+# Set on arguments that come from a config model rather than the command itself.
+CONFIG_SECTION_FLAG = "config_section_arg"
 
 
 def _parse_audience(value: str) -> str:
@@ -78,6 +82,10 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
 def add_config_arguments(parser: argparse.ArgumentParser, configs: list[str]) -> None:
     """Add CLI arguments for specified config sections.
 
+    Every argument added here is tagged as a config-section argument, so the
+    CLI reference docs can point to the configuration page instead of
+    repeating these options in each command table.
+
     Args:
         parser: Argument parser to add config arguments to
         configs: List of config section names to include
@@ -85,37 +93,72 @@ def add_config_arguments(parser: argparse.ArgumentParser, configs: list[str]) ->
     if "database" in configs:
         from chunkhound.core.config.database_config import DatabaseConfig
 
-        DatabaseConfig.add_cli_arguments(parser)
+        _add_section(parser, DatabaseConfig.add_cli_arguments)
 
     if "embedding" in configs:
         from chunkhound.core.config.embedding_config import EmbeddingConfig
 
-        EmbeddingConfig.add_cli_arguments(parser)
+        _add_section(parser, EmbeddingConfig.add_cli_arguments)
 
     if "indexing" in configs:
         from chunkhound.core.config.indexing_config import IndexingConfig
 
-        IndexingConfig.add_cli_arguments(parser)
+        _add_section(parser, IndexingConfig.add_cli_arguments)
 
     if "mcp" in configs:
         from chunkhound.core.config.mcp_config import MCPConfig
 
-        MCPConfig.add_cli_arguments(parser)
+        # The MCP transport flags are the mcp command's own interface, so they
+        # stay untagged and appear in its command table.
+        _add_section(parser, MCPConfig.add_cli_arguments, keep_own=MCP_TRANSPORT_FLAGS)
 
     if "llm" in configs:
         from chunkhound.core.config.llm_config import LLMConfig
 
-        LLMConfig.add_cli_arguments(parser)
+        _add_section(parser, LLMConfig.add_cli_arguments)
 
     if "fetchurl" in configs:
         from chunkhound.core.config.fetchurl_config import FetchUrlConfig
 
-        FetchUrlConfig.add_cli_arguments(parser)
+        _add_section(parser, FetchUrlConfig.add_cli_arguments)
 
     if "research" in configs:
         from chunkhound.core.config.research_config import ResearchConfig
 
-        ResearchConfig.add_cli_arguments(parser)
+        _add_section(parser, ResearchConfig.add_cli_arguments)
+
+
+# Flags defined by MCPConfig that belong to the `mcp` command itself.
+MCP_TRANSPORT_FLAGS = frozenset(
+    {
+        "--stdio",
+        "--show-setup",
+        "--transport",
+        "--host",
+        "--port",
+        "--auth-token",
+        "--cors",
+    }
+)
+
+
+def _add_section(
+    parser: argparse.ArgumentParser,
+    add_arguments: Any,
+    keep_own: frozenset[str] = frozenset(),
+) -> None:
+    """Run one config section's add_cli_arguments and tag the arguments it adds.
+
+    Arguments whose flags are in ``keep_own`` are left untagged.
+    """
+    before = set(map(id, parser._actions))
+    add_arguments(parser)
+    for action in parser._actions:
+        if id(action) in before:
+            continue
+        if keep_own and keep_own.intersection(action.option_strings):
+            continue
+        setattr(action, CONFIG_SECTION_FLAG, True)
 
 
 def build_forwarded_argv(

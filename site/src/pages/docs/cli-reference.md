@@ -102,23 +102,6 @@ chunkhound search <query> [path] [options]
 | `--commit-hash COMMIT_HASH` | Single commit hash — searches only that commit's diff (<hash>^..<hash>). |  |
 | `--last-n LAST_N_COMMITS` | Last N commits reachable from HEAD (merge commits count). A value above the available history covers the full history. With merged branches the range can include substantially more than N commits (up to ~100 extra in a large repository). |  |
 | `--vector-source VECTOR_SOURCE` | Search scope when commit input given: 'diff' (default), 'both', or 'db'. |  |
-| `--db DB` | Database file path (default: from config file or .chunkhound.db) |  |
-| `--database-provider DATABASE_PROVIDER` | Database provider to use |  |
-| `--max-disk-usage-gb MAX_DISK_USAGE_GB` | Maximum database size in GB before indexing is stopped |  |
-| `--fragmentation-threshold-pct FRAGMENTATION_THRESHOLD_PCT` | Compaction trigger: % overhead above estimated live DB size (default: 30%) |  |
-| `--db-execute-timeout DB_EXECUTE_TIMEOUT` | Timeout for synchronous serial DB executor waits in seconds. When unset: 30s normal, 660s compaction. When set: applies to every sync operation including compaction (replaces both defaults). Does not apply to async executor dispatch. |  |
-| `--provider PROVIDER` | Embedding provider (openai, voyageai) |  |
-| `--model MODEL` | Embedding model (default: per provider) |  |
-| `--api-key API_KEY` | API key for embedding provider (uses env var if not specified) |  |
-| `--base-url BASE_URL` | Base URL for embedding API (uses env var if not specified) |  |
-| `--ssl-verify` | Verify TLS certificates for embedding requests sent to the configured base_url. Ignored when base_url is unset. |  |
-| `--rerank-ssl-verify` | Verify TLS certificates for rerank requests. Defaults to the embedding --ssl-verify value when unset. |  |
-| `--no-embeddings` | Skip embedding generation (index code only) |  |
-| `--azure-endpoint AZURE_ENDPOINT` | Azure OpenAI endpoint URL (e.g., 'https://myresource.openai.azure.com') |  |
-| `--api-version API_VERSION` | Azure OpenAI API version (e.g., '2024-02-01') |  |
-| `--azure-deployment AZURE_DEPLOYMENT` | Azure OpenAI deployment name |  |
-| `--output-dims OUTPUT_DIMS` | Output embedding dimension for Matryoshka models |  |
-| `--client-side-truncation` | Truncate embeddings client-side instead of using API dimensions parameter |  |
 
 > **Note:** Pass the project directory as the positional `path` so its `.chunkhound.json` resolves. A wrong `--db` subpath silently returns 0 results, so verify with a regex search first.
 

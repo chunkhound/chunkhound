@@ -25,6 +25,7 @@ import shlex
 import sys
 
 from chunkhound.api.cli.main import create_parser
+from chunkhound.api.cli.parsers.common_arguments import CONFIG_SECTION_FLAG
 from chunkhound.api.cli.parsers.doc_metadata import (
     get_argument_examples,
     get_command_examples,
@@ -114,6 +115,11 @@ def _is_shared(action: argparse.Action) -> bool:
     return any(flag in SHARED_FLAGS for flag in action.option_strings)
 
 
+def _is_config_section(action: argparse.Action) -> bool:
+    """Config-model flags are documented on the configuration page, not here."""
+    return bool(getattr(action, CONFIG_SECTION_FLAG, False))
+
+
 def _render_global_options(root: argparse.ArgumentParser) -> str:
     """Shared flags, rendered once from the first documented command that has them."""
     sub = _command_parsers(root)[DOCUMENTED_COMMANDS[0]]
@@ -140,7 +146,9 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
 def _render_arguments(parser: argparse.ArgumentParser, name: str) -> str:
     positionals = [a for a in _iter_visible_args(parser) if not a.option_strings]
     options = [
-        a for a in _iter_visible_args(parser) if a.option_strings and not _is_shared(a)
+        a
+        for a in _iter_visible_args(parser)
+        if a.option_strings and not _is_shared(a) and not _is_config_section(a)
     ]
 
     lines: list[str] = []
