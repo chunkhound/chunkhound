@@ -40,7 +40,7 @@ classifiers = [
 ]
 [tool.hatch.metadata.hooks.custom]
 path = "hatch_build.py"
-# Stable builds keep this dependency range. Alpha release builds replace only
+# Ordinary builds keep this range. Official release-artifact builds replace only
 # chunkhound-native with the exact main version and persist it in the sdist.
 dependencies = [
     "duckdb==1.5.4",
