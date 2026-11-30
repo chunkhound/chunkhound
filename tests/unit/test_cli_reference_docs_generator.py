@@ -271,9 +271,11 @@ def test_simulate_note_does_not_claim_the_database_is_never_touched(parser):
     assert "in-memory database" in page
 
 
-def test_calibrate_output_file_does_not_promise_config_generation(parser):
+def test_calibrate_output_file_describes_json_only_behavior(parser):
     sub = gen._command_parsers(parser)["calibrate"]
     out = next(a for a in sub._actions if "--output-file" in a.option_strings)
+    assert "JSON results" in out.help
+    assert "Only used with --output-format json" in out.help
     assert "configuration" not in out.help.lower()
 
 
