@@ -55,6 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 - **`indexing.chunk_overlap`, `indexing.min_chunk_size`, and `indexing.ignore_gitignore` removed.** These settings were never read: the parsers build their own chunking config with built-in defaults, so setting them had no effect. Existing config files and environment variables that set them still load; the keys are ignored. `CASTConfig.min_chunk_size` used by the parsers is unchanged.
 - **`chunkhound.__description__` removed.** Its value duplicated the module docstring / `pyproject.toml` `project.description` (the single source), and the attribute had no runtime consumer. Read the module docstring or `importlib.metadata` if you need the description.
+- **`chunkhound index` no longer accepts the MCP server flags.** `--transport`, `--host`, `--port`, `--auth-token`, `--cors`, `--stdio`, and `--show-setup` were accepted by `index` but ignored, because only `chunkhound mcp` starts a server. They now fail with `unrecognized arguments`. If a script passed them to `index`, remove them there, or run `chunkhound mcp` with the same flags to start the server.
 
 
 ## [6.2.0] - 2026-11-23
