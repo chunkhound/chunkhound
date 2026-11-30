@@ -124,13 +124,17 @@ def test_generated_cli_reference_page_is_not_tracked():
 def test_every_config_flag_appears_once_in_the_configuration_flags_section(parser):
     page = gen.render_page(TEMPLATE, parser)
     section = page.split("## Configuration flags", 1)[1]
-    for flag in ("--db", "--provider", "--include", "--llm-synthesis-provider"):
-        rows = [
-            line
-            for line in section.splitlines()
-            if line.startswith(f"| `{flag} ") or line.startswith(f"| `{flag}`")
-        ]
-        assert len(rows) == 1, flag
+    rows = [line for line in section.splitlines() if line.startswith("| `--")]
+    flags = [row.split("`")[1].split(" ")[0] for row in rows]
+    tagged = {
+        a.option_strings[0]
+        for command in gen.DOCUMENTED_COMMANDS
+        for a in gen._iter_visible_args(gen._command_parsers(parser)[command])
+        if getattr(a, gen.CONFIG_SECTION_FLAG, None) and a.option_strings
+    }
+    assert tagged, "no config flags were found; the test would pass vacuously"
+    assert sorted(flags) == sorted(set(flags)), "a config flag is listed twice"
+    assert set(flags) == tagged
 
 
 def test_config_flag_with_different_help_per_command_fails_the_build():
@@ -139,10 +143,27 @@ def test_config_flag_with_different_help_per_command_fails_the_build():
     sub = gen._command_parsers(fresh)["search"]
     action = next(a for a in sub._actions if "--provider" in a.option_strings)
     action.help = "A different description"
-    with pytest.raises(SystemExit, match="help text differs"):
+    with pytest.raises(SystemExit, match="differs between commands"):
         gen.render_page(TEMPLATE, fresh)
 
 
-def test_config_note_links_to_the_configuration_flags_section(parser):
+def test_config_note_link_points_at_a_real_heading_id(parser):
+    # Mirrors how the site builds heading ids: lowercase, spaces become hyphens.
+    import re
+
     page = gen.render_page(TEMPLATE, parser)
+    headings = re.findall(r"^#+ (.+)$", page, flags=re.MULTILINE)
+    ids = {re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in headings}
+    assert "configuration-flags" in ids
     assert page.count("(#configuration-flags)") == page.count("**Config options:**")
+
+
+def test_config_flag_with_different_choices_per_command_fails_the_build():
+    # The table shows the first command's choices, so a narrower list on a later
+    # command would be hidden. The build must reject it.
+    fresh = create_parser()
+    sub = gen._command_parsers(fresh)["search"]
+    action = next(a for a in sub._actions if "--database-provider" in a.option_strings)
+    action.choices = ["duckdb"]
+    with pytest.raises(SystemExit, match="differs between commands"):
+        gen.render_page(TEMPLATE, fresh)

@@ -255,6 +255,16 @@ SHARED_FLAG_LINKS: dict[str, tuple[str, str]] = {
 }
 
 
+def _describe(action: argparse.Action) -> tuple[object, ...]:
+    """Everything a reader sees for a flag. Two commands must agree on all of it."""
+    return (
+        _help_text(action, action.dest),
+        tuple(action.choices) if action.choices else None,
+        action.metavar,
+        action.nargs,
+    )
+
+
 def _config_flags_by_section(
     root: argparse.ArgumentParser,
 ) -> dict[str, dict[str, tuple[argparse.Action, list[str]]]]:
@@ -274,9 +284,9 @@ def _config_flags_by_section(
             flags = sections.setdefault(section, {})
             if flag in flags:
                 first, users = flags[flag]
-                if _help_text(first, flag) != _help_text(a, flag):
+                if _describe(first) != _describe(a):
                     raise SystemExit(
-                        f"{flag}: help text differs between commands. "
+                        f"{flag}: help, choices, or metavar differs between commands. "
                         "Config flags must read the same everywhere."
                     )
                 users.append(command)
@@ -297,8 +307,8 @@ def _render_config_flags(root: argparse.ArgumentParser) -> str:
 
     lines = [
         "These flags set the configuration values described on the "
-        f"[Configuration page]({CONFIG_PAGE}). Each command lists the flags it takes "
-        "in its own table, and in the **Used by** column below.",
+        f"[Configuration page]({CONFIG_PAGE}). They are not repeated in the command "
+        "tables above. The **Used by** column shows which commands take each flag.",
         "",
     ]
     for section, title in CONFIG_SECTION_TITLES.items():
