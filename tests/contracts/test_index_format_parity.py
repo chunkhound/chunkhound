@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import duckdb
 import pytest
 
 from chunkhound.core import index_format
@@ -19,15 +18,22 @@ SCHEMA_RS = ROOT / "src" / "db" / "duckdb_backend" / "schema.rs"
 )
 def test_native_format_constants_match_python(name: str) -> None:
     match = re.search(
-        rf"^const {name}: i64 = (\d+);", SCHEMA_RS.read_text(), re.MULTILINE
+        rf"^(?:pub(?:\([a-z]+\))? )?const {name}: i64 = (\d+);",
+        SCHEMA_RS.read_text(),
+        re.MULTILINE,
     )
-    assert match is not None, f"{name} missing from schema.rs"
+    assert match is not None, (
+        f"{name} not found in schema.rs; keep it a plain "
+        f"`const {name}: i64 = N;` or update this parity test"
+    )
     assert int(match.group(1)) == getattr(index_format, name)
 
 
 def test_python_provider_stamps_the_current_format_on_a_fresh_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import duckdb
+
     from chunkhound.providers.database import duckdb_provider
     from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 
