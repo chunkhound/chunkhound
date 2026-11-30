@@ -90,9 +90,14 @@ def _command_parsers(
 
 
 def _visible_commands(parser: argparse.ArgumentParser) -> set[str]:
-    """Commands with a help entry. argparse drops hidden commands from help entries."""
+    """Commands shown in --help. A hidden command has help=SUPPRESS, and argparse
+    still lists it in _choices_actions, so those entries are skipped here."""
     action = _subparsers_action(parser)
-    return {choice.dest for choice in action._choices_actions}
+    return {
+        choice.dest
+        for choice in action._choices_actions
+        if choice.help != argparse.SUPPRESS
+    }
 
 
 def _flag_label(action: argparse.Action) -> str:
@@ -136,14 +141,24 @@ def _is_config_section(action: argparse.Action) -> bool:
 
 
 def _render_global_options(root: argparse.ArgumentParser) -> str:
-    """Shared flags, rendered once from the first documented command that has them."""
-    sub = _command_parsers(root)[DOCUMENTED_COMMANDS[0]]
-    by_flag = {a.option_strings[0]: a for a in _iter_visible_args(sub) if _is_shared(a)}
-    missing = [f for f in SHARED_FLAGS if f not in by_flag]
-    if missing:
-        raise SystemExit(
-            f"Shared flag(s) missing from '{DOCUMENTED_COMMANDS[0]}': {missing}"
-        )
+    """Shared flags, rendered once. Every documented command must carry all of them.
+
+    The table takes each flag's text from the first documented command that has it.
+    A flag missing from any documented command fails the build, so the global section
+    cannot look complete while one command has dropped the flag.
+    """
+    first: dict[str, argparse.Action] = {}
+    for command in DOCUMENTED_COMMANDS:
+        sub = _command_parsers(root)[command]
+        present = {
+            a.option_strings[0]: a for a in _iter_visible_args(sub) if _is_shared(a)
+        }
+        missing = [f for f in SHARED_FLAGS if f not in present]
+        if missing:
+            raise SystemExit(f"Shared flag(s) missing from '{command}': {missing}")
+        for flag in SHARED_FLAGS:
+            first.setdefault(flag, present[flag])
+
     lines = [
         "## Global options",
         "",
@@ -153,7 +168,7 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
         "|---|---|",
     ]
     for flag in SHARED_FLAGS:
-        a = by_flag[flag]
+        a = first[flag]
         text = _help_text(a, "global")
         if flag in SHARED_FLAG_LINKS:
             text += (
@@ -164,6 +179,10 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
 
 
 def _render_arguments(parser: argparse.ArgumentParser, name: str) -> str:
+    # Check help on every visible argument first, including config-section ones
+    # that are left out of this table. A config flag with no help must still fail.
+    for a in _iter_visible_args(parser):
+        _help_text(a, name)
     positionals = [a for a in _iter_visible_args(parser) if not a.option_strings]
     options = [
         a
@@ -408,6 +427,12 @@ def render_page(template: str, root: argparse.ArgumentParser) -> str:
         if command not in visible:
             raise SystemExit(f"Documented command '{command}' is not a visible command")
         _check_examples(root, command)
+    undocumented = sorted(visible - set(DOCUMENTED_COMMANDS))
+    if undocumented:
+        raise SystemExit(
+            f"Visible command(s) not documented on the CLI page: {undocumented}. "
+            "Add them to DOCUMENTED_COMMANDS and the template, or hide them."
+        )
 
     for slot in (GLOBAL_SLOT, CONFIG_FLAGS_SLOT):
         if template.count(slot) != 1:

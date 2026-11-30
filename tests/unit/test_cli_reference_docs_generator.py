@@ -67,9 +67,43 @@ def test_argument_without_help_fails_the_build(parser):
         sub._option_string_actions.pop("--undocumented-for-test", None)
 
 
-def test_hidden_commands_never_appear(parser):
+def test_hidden_command_is_never_documented_and_not_counted_as_visible(parser):
+    # The hidden internal command exists in the parser, so the check must
+    # recognise it and keep it out of the visible set.
+    assert "_daemon" in {
+        a.dest for a in gen._subparsers_action(parser)._choices_actions
+    }
+    assert "_daemon" not in gen._visible_commands(parser)
     page = gen.render_page(TEMPLATE, parser)
-    assert "chunkhound daemon" not in page
+    assert "_daemon" not in page
+
+
+def test_undocumented_visible_command_fails_the_build():
+    fresh = create_parser()
+    gen._subparsers_action(fresh).add_parser(
+        "newthing", help="A new command nobody documented"
+    )
+    with pytest.raises(SystemExit, match="not documented on the CLI page"):
+        gen.render_page(TEMPLATE, fresh)
+
+
+def test_shared_flag_missing_from_a_later_command_fails_the_build():
+    fresh = create_parser()
+    sub = gen._command_parsers(fresh)["websearch"]
+    sub._actions = [a for a in sub._actions if "--verbose" not in a.option_strings]
+    with pytest.raises(SystemExit, match="missing from 'websearch'"):
+        gen.render_page(TEMPLATE, fresh)
+
+
+def test_config_flag_without_help_fails_at_the_command_level():
+    # A config flag is left out of the command table, so its help must still be
+    # checked on the command itself, not only in the Configuration flags section.
+    fresh = create_parser()
+    sub = gen._command_parsers(fresh)["search"]
+    action = next(a for a in sub._actions if "--provider" in a.option_strings)
+    action.help = None
+    with pytest.raises(SystemExit, match="has no help text"):
+        gen._render_arguments(sub, "search")
 
 
 def test_shared_flags_are_not_repeated_in_generated_command_tables(parser):
@@ -111,8 +145,17 @@ def test_config_note_names_only_the_sections_a_command_takes(parser):
 
 def test_generated_cli_reference_page_is_not_tracked():
     # The page is built from the parser at build time, so it must not be committed.
+    # Outside a git checkout there is nothing to check, so skip rather than pass.
     import subprocess
 
+    probe = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        pytest.skip("not inside a git work tree")
     tracked = subprocess.run(
         ["git", "ls-files", "--error-unmatch", "site/src/pages/docs/cli-reference.md"],
         cwd=ROOT,
