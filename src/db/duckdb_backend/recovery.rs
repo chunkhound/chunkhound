@@ -198,26 +198,9 @@ impl DuckDbHnswBackend {
 mod crash_recovery_tests {
     use duckdb::Connection;
 
+    use super::super::test_support::snapshot_files;
     use super::*;
     use crate::db::DbBackend;
-
-    fn snapshot_files(
-        root: &Path,
-    ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
-        std::fs::read_dir(root)
-            .expect("snapshot directory")
-            .map(|entry| {
-                let path = entry.expect("directory entry").path();
-                let bytes = std::fs::read(&path).expect("snapshot bytes");
-                let modified = path
-                    .metadata()
-                    .expect("metadata")
-                    .modified()
-                    .expect("mtime");
-                (path, (bytes, modified))
-            })
-            .collect()
-    }
 
     #[test]
     fn pre_swap_intent_cleared_on_open() {

@@ -10,7 +10,7 @@ import pytest
 from chunkhound.core import index_format
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_RS = ROOT / "src" / "db" / "duckdb_backend" / "schema.rs"
+FORMAT_RS = ROOT / "src" / "db" / "duckdb_backend" / "format.rs"
 
 
 @pytest.mark.parametrize(
@@ -19,11 +19,11 @@ SCHEMA_RS = ROOT / "src" / "db" / "duckdb_backend" / "schema.rs"
 def test_native_format_constants_match_python(name: str) -> None:
     match = re.search(
         rf"^(?:pub(?:\([a-z]+\))? )?const {name}: i64 = (\d+);",
-        SCHEMA_RS.read_text(),
+        FORMAT_RS.read_text(),
         re.MULTILINE,
     )
     assert match is not None, (
-        f"{name} not found in schema.rs; keep it a plain "
+        f"{name} not found in format.rs; keep it a plain "
         f"`const {name}: i64 = N;` or update this parity test"
     )
     assert int(match.group(1)) == getattr(index_format, name)

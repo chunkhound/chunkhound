@@ -8,6 +8,7 @@ use crate::error::DbError;
 use crate::types::{BatchResult, DbFileEntry, DbWriterBatch};
 
 mod compaction;
+mod format;
 mod hnsw;
 mod read;
 mod recovery;
@@ -173,6 +174,24 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
 mod test_support {
     use super::*;
     use crate::types::{ChunkRecord, FileRecord};
+
+    pub(super) fn snapshot_files(
+        root: &std::path::Path,
+    ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        std::fs::read_dir(root)
+            .expect("snapshot directory")
+            .map(|entry| {
+                let path = entry.expect("directory entry").path();
+                let bytes = std::fs::read(&path).expect("snapshot bytes");
+                let modified = path
+                    .metadata()
+                    .expect("metadata")
+                    .modified()
+                    .expect("mtime");
+                (path, (bytes, modified))
+            })
+            .collect()
+    }
 
     pub(super) fn config(db_path: String) -> DbConfig {
         DbConfig {
