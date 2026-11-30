@@ -597,6 +597,7 @@ class ValidatingEmbeddingProvider(FakeEmbeddingProvider):
         kwargs.setdefault("batch_size", self.get_max_documents_per_batch())
         super().__init__(**kwargs)
         self.all_texts: list[str] = []
+        self.violations: list[dict[str, Any]] = []
 
     def get_max_documents_per_batch(self) -> int:
         return 8
@@ -605,13 +606,35 @@ class ValidatingEmbeddingProvider(FakeEmbeddingProvider):
         return 16000
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            self.violations.append({"type": "empty_request"})
         assert texts, "Empty embedding request"
+        if len(texts) > self.get_max_documents_per_batch():
+            self.violations.append(
+                {"type": "document_limit_exceeded", "documents": len(texts)}
+            )
         assert len(texts) <= self.get_max_documents_per_batch(), (
             "Document limit exceeded"
         )
+        if any(not text.strip() for text in texts):
+            self.violations.append({"type": "blank_input"})
         assert all(text.strip() for text in texts), "Blank embedding input"
         tokens = [self.estimate_tokens(text) for text in texts]
+        if max(tokens) > self.max_tokens:
+            self.violations.append(
+                {
+                    "type": "per_input_token_limit_exceeded",
+                    "max_tokens": max(tokens),
+                }
+            )
         assert max(tokens) <= self.max_tokens, "Per-input token limit exceeded"
+        if sum(tokens) > self.get_max_tokens_per_batch():
+            self.violations.append(
+                {
+                    "type": "batch_token_limit_exceeded",
+                    "total_tokens": sum(tokens),
+                }
+            )
         assert sum(tokens) <= self.get_max_tokens_per_batch(), (
             "Batch token limit exceeded"
         )

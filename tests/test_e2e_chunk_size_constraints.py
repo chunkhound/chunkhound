@@ -493,11 +493,13 @@ async def test_indexing_sends_valid_embedding_requests(validating_db, language):
 
 async def assert_embedding_requests(services, provider, source):
     provider.all_texts.clear()
+    provider.violations.clear()
     result = await services.indexing_coordinator.process_file(source)
     assert result["status"] == "success", result
     assert result["embedding_error"] is None, result
     assert result["embeddings_generated"] > 0, result
     assert provider.all_texts, f"No embedding request for {source.name}"
+    assert not provider.violations, provider.violations
 
 
 @pytest.mark.asyncio
