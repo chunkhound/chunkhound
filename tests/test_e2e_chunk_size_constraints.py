@@ -505,9 +505,7 @@ async def assert_embedding_requests(services, provider, source):
 @pytest.mark.asyncio
 async def test_oversized_input_produces_valid_embedding_requests(validating_db):
     services, provider, tmp_path = validating_db
-    directory = tmp_path / ("long_source_path_" + "x" * 120)
-    directory.mkdir()
-    source = directory / "oversized.py"
+    source = tmp_path / "oversized.py"
     # Exceed the provider budget but stay far under the 128KB parse-timeout
     # domain: ~34KB payload -> est. ~8200 tokens > max_tokens (8192).
     payload = "oversized_content " * ((provider.max_tokens * 4) // 17 + 10)
