@@ -25,6 +25,7 @@ import duckdb
 from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
+from chunkhound.core.index_format import INDEX_FORMAT_VERSION
 from chunkhound.core.models import Chunk, Embedding, File
 from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.core.utils import normalize_path_for_lookup
@@ -1685,11 +1686,12 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             current_version = self._get_schema_version(conn)
             if current_version == 0:
-                conn.execute("""
-                    INSERT INTO schema_version (version, description)
-                    VALUES (1, 'Initial schema')
-                """)
-                logger.info("Schema version initialized to 1")
+                conn.execute(
+                    "INSERT INTO schema_version (version, description) "
+                    "VALUES (?, 'ChunkHound index format')",
+                    [INDEX_FORMAT_VERSION],
+                )
+                logger.info(f"Index format initialized to {INDEX_FORMAT_VERSION}")
 
             logger.info(
                 "DuckDB schema created successfully with multi-dimension support"
