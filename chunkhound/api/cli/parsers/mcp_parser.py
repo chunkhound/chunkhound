@@ -32,8 +32,9 @@ def add_mcp_subparser(subparsers: Any) -> argparse.ArgumentParser:
             '--auth-token "$TOKEN" --cors',
         ),
         notes=(
-            "Binding a non-loopback `--host` without `--auth-token` is refused at "
-            "startup. `--cors` also requires `--auth-token`, because without a token "
+            "With `--transport http`, binding a non-loopback `--host` without "
+            "`--auth-token` is refused at startup. `--cors` also needs `--auth-token`, "
+            "and is ignored with stdio. Without a token "
             "any website open in the same browser could read from the HTTP transport, "
             "even on the default loopback host.",
             "For a project with its own `.chunkhound.json`, pass the project directory "

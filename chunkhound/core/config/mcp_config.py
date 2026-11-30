@@ -131,8 +131,8 @@ class MCPConfig(BaseModel):
             "--cors",
             action="store_true",
             help=(
-                "Allow browser clients to call the HTTP transport. "
-                "Requires --auth-token."
+                "Allow browser clients to call the HTTP transport. Only has an effect "
+                "with --transport http, and requires --auth-token."
             ),
         )
 

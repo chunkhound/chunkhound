@@ -247,3 +247,31 @@ def test_websearch_and_fetchurl_notes_link_to_their_setup_sections(parser):
     page = gen.render_page(TEMPLATE, parser)
     assert "(/docs/configuration/#web-search)" in page
     assert "(/docs/configuration/#fetch-url)" in page
+
+
+def test_autodoc_does_not_claim_scripts_can_run_map_automatically(parser):
+    # Non-interactive autodoc fails when there is no index. The page must not
+    # promise that --map-out-dir makes a script run map on its own.
+    page = gen.render_page(TEMPLATE, parser)
+    autodoc = page.split("## `chunkhound autodoc`", 1)[1].split("\n## ", 1)[0]
+    assert "In scripts, run `chunkhound map` first" in autodoc
+    assert "In scripts, pass a `map-in` folder" not in autodoc
+
+
+def test_cors_help_says_it_needs_http_transport_and_a_token(parser):
+    sub = gen._command_parsers(parser)["mcp"]
+    cors = next(a for a in sub._actions if "--cors" in a.option_strings)
+    assert "--transport http" in cors.help
+    assert "--auth-token" in cors.help
+
+
+def test_simulate_note_does_not_claim_the_database_is_never_touched(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert "does not change the database" not in page
+    assert "in-memory database" in page
+
+
+def test_calibrate_output_file_does_not_promise_config_generation(parser):
+    sub = gen._command_parsers(parser)["calibrate"]
+    out = next(a for a in sub._actions if "--output-file" in a.option_strings)
+    assert "configuration" not in out.help.lower()

@@ -96,8 +96,7 @@ def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
         calibrate_parser,
         "--output-file",
         help=(
-            "Write the results to this file. Use JSON to generate a configuration "
-            "from them"
+            "Write the results to this file. JSON is recommended; text output is not"
         ),
         examples=("--output-file calibration.json",),
     )

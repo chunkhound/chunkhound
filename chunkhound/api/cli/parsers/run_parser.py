@@ -135,8 +135,9 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "chunkhound index --check-ignores --vs git",
         ),
         notes=(
-            "`--simulate` is a dry run: it lists the files that would be indexed and "
-            "does not change the database.",
+            "`--simulate` lists the files that would be indexed without indexing them. "
+            "It uses an in-memory database when the configured database folder does "
+            "not exist, and otherwise may create that folder.",
         ),
     )
 
@@ -160,10 +161,7 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
         run_parser,
         "--simulate",
         action="store_true",
-        help=(
-            "Dry run: list the files that would be indexed, without changing "
-            "the database"
-        ),
+        help=("Dry run: list the files that would be indexed, without indexing them"),
         examples=("--simulate",),
     )
     add_documented_argument(

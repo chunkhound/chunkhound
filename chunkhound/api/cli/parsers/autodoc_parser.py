@@ -31,10 +31,10 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "--map-comprehensiveness high",
         ),
         notes=(
-            "If the `map-in` folder has no index, AutoDoc offers to run `map` first. "
-            "This works only in an interactive terminal. In scripts, pass a `map-in` "
-            "folder that already has an index, or let AutoDoc run `map` with "
-            "`--map-out-dir`.",
+            "If the `map-in` folder has no index, AutoDoc offers to run `map` first, "
+            "but only in an interactive terminal. `--map-out-dir` sets where that run "
+            "writes its maps. In scripts, run `chunkhound map` first, then pass its "
+            "output folder as `map-in`.",
             "`--assets-only` needs a site that was already generated into `--out-dir`.",
         ),
     )
