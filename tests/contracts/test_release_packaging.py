@@ -61,7 +61,7 @@ def _native_requirement(metadata_text: str) -> Requirement:
         ("6.2.0rc1", True, "==6.2.0rc1"),
     ],
 )
-def test_public_build_round_trip_preserves_native_dependency_policy(
+def test_build_round_trip_native_dependency_policy(
     tmp_path: Path, version: str, release_artifact: bool, expected_specifier: str
 ) -> None:
     source = tmp_path / "source"

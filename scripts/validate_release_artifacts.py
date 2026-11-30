@@ -1,4 +1,4 @@
-"""Gate publication on the requested release tag, exact pins, and a clean sdist rebuild.
+"""Gate publication on the release tag, exact native pins, and a clean sdist rebuild.
 
 Run with exactly one of RELEASE_TAG=vX.Y.Z[(a|b|rc)N] (tagged release) or
 RELEASE_VERSION=X.Y.ZaN (explicit canonical alpha, no tag). ALPHA_RELEASE=true
@@ -41,7 +41,7 @@ from scripts.validate_wheel_record import check_wheel as check_wheel_record
 # Inherited build controls that must not influence a clean sdist rebuild.
 RELEASE_BUILD_CONTROLS = {
     "CHUNKHOUND_BUILD_RELEASE_ARTIFACT",
-    "CHUNKHOUND_BUILD_ALPHA_RELEASE",
+    "CHUNKHOUND_BUILD_ALPHA_RELEASE",  # retired name; still stripped defensively
     "CHUNKHOUND_BUILD_PACKAGED_WATCHMAN_RUNTIME",
 }
 
@@ -74,7 +74,7 @@ def _is_exact_pin(requirement: Requirement, version: Version) -> bool:
     )
 
 
-def check_metadata(text: str, name: str, version: str, release_artifact: bool) -> None:
+def check_metadata(text: str, name: str, version: str) -> None:
     expected = _normalize(version, "Release version")
     metadata = Parser().parsestr(text)
     if canonicalize_name(metadata.get("Name", "")) != name:
@@ -84,7 +84,7 @@ def check_metadata(text: str, name: str, version: str, release_artifact: bool) -
         raise SystemExit(
             f"{name} metadata version {metadata.get('Version')!r}; expected {expected}"
         )
-    if release_artifact and name == "chunkhound":
+    if name == "chunkhound":
         native = _native_requirements(metadata.get_all("Requires-Dist", []))
         if len(native) != 1 or not _is_exact_pin(native[0], expected):
             raise SystemExit(
@@ -139,7 +139,7 @@ def _check_sdist_pyproject(text: str, version: str) -> None:
         )
 
 
-def check_wheel(path: Path, version: str, release_artifact: bool) -> str:
+def check_wheel(path: Path, version: str) -> str:
     name, filename_version, _, _ = parse_wheel_filename(path.name)
     if name not in {"chunkhound", "chunkhound-native"}:
         raise SystemExit(f"Unexpected release package: {path.name}")
@@ -152,9 +152,7 @@ def check_wheel(path: Path, version: str, release_artifact: bool) -> str:
         ]
         if len(metadata) != 1:
             raise SystemExit(f"{path.name} must have exactly one METADATA file")
-        check_metadata(
-            archive.read(metadata[0]).decode(), name, str(expected), release_artifact
-        )
+        check_metadata(archive.read(metadata[0]).decode(), name, str(expected))
         if name == "chunkhound":
             check_embedded_version(
                 archive.read("chunkhound/_version.py").decode(), str(expected)
@@ -168,7 +166,7 @@ def check_wheel(path: Path, version: str, release_artifact: bool) -> str:
     return name
 
 
-def check_sdist(path: Path, version: str, release_artifact: bool) -> str:
+def check_sdist(path: Path, version: str) -> str:
     """Return the archive's root directory; sdist members live beneath it."""
     expected = _normalize(version, "Release version")
     prefix, suffix = "chunkhound-", ".tar.gz"
@@ -178,34 +176,31 @@ def check_sdist(path: Path, version: str, release_artifact: bool) -> str:
     if _normalize(file_version, "Source distribution version") != expected:
         raise SystemExit(f"{path.name} filename version does not match {expected}")
     root = path.name[: -len(suffix)]
-    members = [
-        (f"{root}/PKG-INFO", "PKG-INFO"),
-        (f"{root}/chunkhound/_version.py", "_version.py"),
-        (f"{root}/pyproject.toml", "pyproject.toml"),
+    checks = [
+        ("PKG-INFO", lambda text: check_metadata(text, "chunkhound", str(expected))),
+        (
+            "chunkhound/_version.py",
+            lambda text: check_embedded_version(text, str(expected)),
+        ),
+        ("pyproject.toml", lambda text: _check_sdist_pyproject(text, str(expected))),
     ]
     with tarfile.open(path) as archive:
-        for member_path, label in members:
-            member = archive.extractfile(member_path)
+        for relative, check in checks:
+            member = archive.extractfile(f"{root}/{relative}")
             if member is None:
-                raise SystemExit(f"Missing {label} in source distribution")
-            text = member.read().decode()
-            if label == "PKG-INFO":
-                check_metadata(text, "chunkhound", str(expected), release_artifact)
-            elif label == "_version.py":
-                check_embedded_version(text, str(expected))
-            elif release_artifact:
-                _check_sdist_pyproject(text, str(expected))
+                raise SystemExit(f"Missing {relative} in source distribution")
+            check(member.read().decode())
     return root
 
 
-def rebuild_sdist(path: Path, version: str, release_artifact: bool) -> None:
+def rebuild_sdist(path: Path, version: str) -> None:
     with tempfile.TemporaryDirectory(
         prefix="chunkhound-release-roundtrip-"
     ) as directory:
         work = Path(directory)
         with tarfile.open(path) as archive:
             archive.extractall(work, filter="data")
-        source = work / check_sdist(path, version, release_artifact)
+        source = work / check_sdist(path, version)
         environment = os.environ.copy()
         # Neither Git discovery nor inherited release controls may rescue an
         # incorrectly generated published sdist. The persisted pyproject.toml
@@ -224,7 +219,7 @@ def rebuild_sdist(path: Path, version: str, release_artifact: bool) -> None:
         wheels = list((work / "rebuilt").glob("*.whl"))
         if len(wheels) != 1:
             raise SystemExit("Expected exactly one wheel rebuilt from the final sdist")
-        check_wheel(wheels[0], version, release_artifact)
+        check_wheel(wheels[0], version)
 
 
 def main() -> None:
@@ -240,20 +235,19 @@ def main() -> None:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     version = str(Version(release.version))
-    release_artifact = True
     alpha = os.environ.get("ALPHA_RELEASE", "false") == "true"
     if alpha and not release.alpha:
         raise SystemExit("Alpha publication requires an alpha tag or version")
     wheels = sorted(args.dist.glob("*.whl"))
-    names = {check_wheel(wheel, version, release_artifact) for wheel in wheels}
+    names = {check_wheel(wheel, version) for wheel in wheels}
     if names != {"chunkhound", "chunkhound-native"}:
         raise SystemExit("Both main and native wheel artifacts are required")
     sdists = list(args.dist.glob("*.tar.gz"))
     if len(sdists) != 1:
         raise SystemExit("Expected exactly one source distribution")
-    check_sdist(sdists[0], version, release_artifact)
+    check_sdist(sdists[0], version)
     if args.rebuild_sdist:
-        rebuild_sdist(sdists[0], version, release_artifact)
+        rebuild_sdist(sdists[0], version)
 
 
 if __name__ == "__main__":

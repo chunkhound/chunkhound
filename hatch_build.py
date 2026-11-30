@@ -51,11 +51,7 @@ _RELEASE_ARTIFACT_BUILD_ENV = "CHUNKHOUND_BUILD_RELEASE_ARTIFACT"
 
 def _release_native_requirement(version: str) -> str:
     parsed = Version(version)
-    if (
-        parsed.dev is not None
-        or parsed.local is not None
-        or (parsed.pre is not None and parsed.pre[0] not in {"a", "b", "rc"})
-    ):
+    if parsed.dev is not None or parsed.local is not None or parsed.post is not None:
         raise RuntimeError(
             "Official release artifacts require a stable or a/b/rc version"
         )
