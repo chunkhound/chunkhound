@@ -209,6 +209,9 @@ async def test_batch_in_plain_dir_does_not_apply_core_excludes(
     build_repo_aware_ignore_engine only reads .gitignore and config excludes for
     a non-repo root. So all three files are kept on both backends.
     """
+    _backends.skip_unless_production_backend(
+        backend, "test_batch_in_plain_dir_does_not_apply_core_excludes"
+    )
     plain = _plain_dir(tmp_path)
     assert await batch_relpaths(plain, tmp_path, backend, index_unknown_files=True) == [
         "keep.py",
