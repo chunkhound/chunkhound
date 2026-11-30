@@ -36,7 +36,7 @@ def add_websearch_subparser(subparsers: Any) -> argparse.ArgumentParser:
         ),
         notes=(
             "`websearch` needs an embedding provider, an LLM provider, and a reranker. "
-            "The configuration page explains how to set them up.",
+            "See [Web Search](/docs/configuration/#web-search) for setup.",
         ),
     )
 

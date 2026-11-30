@@ -100,17 +100,35 @@ def _visible_commands(parser: argparse.ArgumentParser) -> set[str]:
     }
 
 
+def _spellings(action: argparse.Action) -> list[str]:
+    """Every spelling the parser accepts, in the order argparse stores them.
+
+    Boolean on/off pairs (--combined, --no-combined) show as one "a / b" entry,
+    the way the reference always wrote them.
+    """
+    options = list(action.option_strings)
+    negated = [o for o in options if o.startswith("--no-")]
+    if isinstance(action, argparse.BooleanOptionalAction) and negated:
+        positive = [o for o in options if o not in negated]
+        return [
+            f"{positive[0]} / {negated[0]}",
+            *options[len(negated) + len(positive) :],
+        ]
+    return options
+
+
 def _flag_label(action: argparse.Action) -> str:
-    if action.option_strings:
-        flag = action.option_strings[0]
-        if action.nargs == 0:
-            return f"`{flag}`"
-        if action.choices:
-            metavar = "{" + ",".join(str(c) for c in action.choices) + "}"
-        else:
-            metavar = action.metavar or action.dest.upper()
-        return f"`{flag} {metavar}`"
-    return f"`{action.dest}`"
+    """All spellings of a flag, with its value shown once, e.g. `-v`, `--verbose`."""
+    if not action.option_strings:
+        return f"`{action.dest}`"
+    names = ", ".join(_spellings(action))
+    if action.nargs == 0 or isinstance(action, argparse.BooleanOptionalAction):
+        return f"`{names}`"
+    if action.choices:
+        metavar = "{" + ",".join(str(c) for c in action.choices) + "}"
+    else:
+        metavar = action.metavar or action.dest.upper()
+    return f"`{names} {metavar}`"
 
 
 def _help_text(action: argparse.Action, where: str) -> str:
@@ -175,7 +193,25 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
                 f" See [{SHARED_FLAG_LINKS[flag][0]}]({SHARED_FLAG_LINKS[flag][1]})."
             )
         lines.append(f"| {_flag_label(a)} | {text} |")
+    for a in _top_level_flags(root):
+        lines.append(f"| {_flag_label(a)} | {_help_text(a, 'top level')} |")
     return "\n".join(lines)
+
+
+def _top_level_flags(root: argparse.ArgumentParser) -> list[argparse.Action]:
+    """Flags on the top-level parser itself (--version, --help), not on a command.
+
+    They are listed in Global options, the same as the old reference did. Each
+    must exist on the parser, so the page cannot advertise a flag that is gone.
+    """
+    wanted = ("--version", "--help")
+    found = []
+    for name in wanted:
+        match = [a for a in root._actions if name in a.option_strings]
+        if not match:
+            raise SystemExit(f"Top-level flag {name} is missing from the parser")
+        found.append(match[0])
+    return found
 
 
 def _render_arguments(parser: argparse.ArgumentParser, name: str) -> str:

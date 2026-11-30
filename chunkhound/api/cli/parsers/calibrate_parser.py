@@ -46,7 +46,10 @@ def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
         nargs="+",
         type=int,
         default=[32, 64, 128, 256, 512],
-        help="Embedding batch sizes to test, as a list of numbers",
+        help=(
+            "Embedding batch sizes to test, as a list of numbers "
+            "(default: 32 64 128 256 512)"
+        ),
         examples=("--embedding-batch-sizes 64 128 256 512",),
     )
 
@@ -56,7 +59,10 @@ def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
         nargs="+",
         type=int,
         default=[32, 64, 96, 128],
-        help="Reranking batch sizes to test, as a list of numbers",
+        help=(
+            "Reranking batch sizes to test, as a list of numbers "
+            "(default: 32 64 96 128)"
+        ),
     )
 
     # Test parameters
@@ -65,7 +71,7 @@ def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
         "--test-document-count",
         type=int,
         default=500,
-        help="Number of test documents to process in each run",
+        help="Number of test documents to process in each run (default: 500)",
     )
 
     add_documented_argument(
@@ -73,7 +79,7 @@ def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
         "--num-test-runs",
         type=int,
         default=5,
-        help="Number of timed runs for each batch size",
+        help="Number of timed runs for each batch size (default: 5)",
     )
 
     # Output format
@@ -82,7 +88,7 @@ def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
         "--output-format",
         choices=["text", "json"],
         default="text",
-        help="Format for the results",
+        help="Format for the results (default: text)",
         examples=("--output-format json",),
     )
 

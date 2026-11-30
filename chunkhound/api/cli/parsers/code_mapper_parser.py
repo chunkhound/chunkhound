@@ -89,8 +89,8 @@ def add_map_subparser(subparsers: Any) -> argparse.ArgumentParser:
         type=_parse_audience,
         default="balanced",
         help=(
-            "Audience the generated topics are written for: technical, balanced, "
-            "or end-user (default: balanced)"
+            "Audience the generated topics are written for: technical, balanced "
+            "(default), or end-user. 1, 2, and 3 also work"
         ),
         examples=("--audience end-user",),
     )

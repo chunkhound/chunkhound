@@ -25,8 +25,8 @@ def add_fetchurl_subparser(subparsers: Any) -> argparse.ArgumentParser:
             '-q "how are retries bounded?"',
         ),
         notes=(
-            "`fetchurl` needs an LLM provider and a reranker. The configuration page "
-            "explains how to set them up.",
+            "`fetchurl` needs an LLM provider and a reranker. See "
+            "[Fetch URL](/docs/configuration/#fetch-url) for setup.",
             "Hosts that resolve to loopback, private, link-local, reserved, multicast, "
             "or unspecified addresses are rejected.",
         ),
@@ -45,7 +45,7 @@ def add_fetchurl_subparser(subparsers: Any) -> argparse.ArgumentParser:
         metavar="TEXT",
         help=(
             "Question to focus the extraction on. On long pages, this also turns "
-            "on reranking"
+            "on reranking (default: no question)"
         ),
         examples=('--query "how are retries bounded?"',),
     )

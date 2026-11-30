@@ -185,8 +185,8 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
         choices=["path", "size", "size_desc"],
         default="path",
         help=(
-            "With --simulate: sort by path, by size, or by size descending "
-            "(largest first)"
+            "With --simulate: sort by path (default), by size, or by size "
+            "descending (largest first)"
         ),
         examples=("--sort size_desc",),
     )

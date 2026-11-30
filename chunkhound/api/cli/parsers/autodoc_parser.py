@@ -105,14 +105,14 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
         "--cleanup-batch-size",
         type=int,
         default=4,
-        help="Number of topic sections to send per LLM cleanup batch.",
+        help="Topic sections sent per LLM cleanup batch (default: 4)",
     )
 
     site_parser.add_argument(
         "--cleanup-max-tokens",
         type=int,
         default=4096,
-        help="Maximum completion tokens per cleanup response.",
+        help="Maximum completion tokens per cleanup response (default: 4096)",
     )
 
     site_parser.add_argument(
@@ -120,8 +120,8 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
         type=_parse_audience,
         default="balanced",
         help=(
-            "Controls the intended audience for the generated docs (LLM cleanup only). "
-            "Accepted: 1|technical, 2|balanced, 3|end-user."
+            "Audience for the generated docs, used by the LLM cleanup only: "
+            "technical, balanced (default), or end-user. 1, 2, and 3 also work"
         ),
     )
 

@@ -168,7 +168,8 @@ def test_every_config_flag_appears_once_in_the_configuration_flags_section(parse
     page = gen.render_page(TEMPLATE, parser)
     section = page.split("## Configuration flags", 1)[1]
     rows = [line for line in section.splitlines() if line.startswith("| `--")]
-    flags = [row.split("`")[1].split(" ")[0] for row in rows]
+    # A row lists every spelling ("`--db, --database-path DB`"); compare on the first.
+    flags = [row.split("`")[1].split(",")[0].split(" ")[0] for row in rows]
     tagged = {
         a.option_strings[0]
         for command in gen.DOCUMENTED_COMMANDS
@@ -210,3 +211,39 @@ def test_config_flag_with_different_choices_per_command_fails_the_build():
     action.choices = ["duckdb"]
     with pytest.raises(SystemExit, match="differs between commands"):
         gen.render_page(TEMPLATE, fresh)
+
+
+def test_flag_aliases_are_all_listed(parser):
+    # Users type the short or long spelling they learned from the old reference.
+    page = gen.render_page(TEMPLATE, parser)
+    assert "`--verbose, -v`" in page
+    assert "`-j, --jobs JOBS`" in page
+    assert "`--db, --database-path DB`" in page
+    assert "`--combined / --no-combined`" in page
+
+
+def test_top_level_version_and_help_are_documented(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    global_section = page.split("## `chunkhound index`", 1)[0]
+    assert "`--version`" in global_section
+    assert "`-h, --help`" in global_section
+
+
+def test_default_values_are_stated_in_help_for_the_documented_flags(parser):
+    # argparse keeps the default on the action; the reference must show it too.
+    page = gen.render_page(TEMPLATE, parser)
+    assert "(default: 4096)" in page
+    assert "(default: 32 64 128 256 512)" in page
+    assert "(default: text)" in page
+
+
+def test_old_index_exclude_name_stays_absent(parser):
+    # --indexing-exclude was never a real flag; the reference must not invent it.
+    page = gen.render_page(TEMPLATE, parser)
+    assert "--indexing-exclude" not in page
+
+
+def test_websearch_and_fetchurl_notes_link_to_their_setup_sections(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert "(/docs/configuration/#web-search)" in page
+    assert "(/docs/configuration/#fetch-url)" in page
