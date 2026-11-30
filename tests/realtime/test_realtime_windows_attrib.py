@@ -12,20 +12,16 @@ taking an event-queue slot; the start-up scan reads every file.
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from chunkhound.core.config.config import Config
-from chunkhound.services.realtime.events import (
-    SimpleEventHandler,
-    watchdog_event_filter,
-)
+from chunkhound.services.realtime.events import SimpleEventHandler
 from chunkhound.services.realtime.service import RealtimeIndexingService
+from tests.realtime._watchdog_watch import _write_events_after_a_quiet_read
 
 
 def _handler(
@@ -62,79 +58,18 @@ async def test_attrib_event_is_queued_as_a_change(tmp_path: Path) -> None:
     ]
 
 
-def _age_access_time(path: Path, hours: float = 3.0) -> None:
-    st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns - int(hours * 3600 * 1e9), st.st_mtime_ns))
-
-
-async def _drain_until(
-    queue: asyncio.Queue, predicate, timeout: float
-) -> list[tuple[str, Path]]:
-    """Collect queue items until one matches `predicate` or `timeout` passes."""
-    items: list[tuple[str, Path]] = []
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            item = await asyncio.wait_for(queue.get(), 0.1)
-        except asyncio.TimeoutError:
-            continue
-        items.append(item)
-        if predicate(item):
-            break
-    return items
-
-
 @pytest.mark.skipif(sys.platform != "win32", reason="ReadDirectoryChangesW only")
 @pytest.mark.asyncio
 async def test_windows_read_raises_no_event_and_write_is_a_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    winapi = pytest.importorskip("watchdog.observers.winapi")
-    import chunkhound.services.realtime.startup as startup_module
-
-    # The helper narrows a process-wide watchdog global; restore it afterwards.
-    monkeypatch.setattr(
-        winapi, "WATCHDOG_FILE_NOTIFY_FLAGS", winapi.WATCHDOG_FILE_NOTIFY_FLAGS
+    source, after_write = await _write_events_after_a_quiet_read(
+        tmp_path,
+        monkeypatch,
+        source_text="x = 1\n" * 50,
+        age_access_hours=3.0,
+        arm_timeout=5.0,
+        write_timeout=3.0,
+        skip_if_access_time_stays=True,
     )
-    source = tmp_path / "module.py"
-    source.write_text("x = 1\n" * 50)
-    sentinel = tmp_path / "sentinel.py"
-    # Aged before the watch exists: os.utime itself is a change notification.
-    _age_access_time(source)
-    aged_atime = source.stat().st_atime_ns
-
-    queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
-    handler, _ = _handler(tmp_path, queue, asyncio.get_running_loop())
-    observer, _ = startup_module._create_watchdog_observer(lambda: None)
-    observer.schedule(
-        handler, str(tmp_path), recursive=True, event_filter=watchdog_event_filter()
-    )
-    observer.start()
-    try:
-        # A watch reports nothing until ReadDirectoryChangesW is armed: prove it
-        # is armed with a write of our own, then start from an empty queue.
-        sentinel.write_text("y = 1\n")
-        armed = await _drain_until(
-            queue, lambda item: item[1] == sentinel.resolve(), timeout=5.0
-        )
-        assert armed and armed[-1][1] == sentinel.resolve()
-        await asyncio.sleep(0.5)
-        while not queue.empty():
-            queue.get_nowait()
-
-        with open(source, encoding="utf-8") as f:
-            f.read()
-        if source.stat().st_atime_ns == aged_atime:
-            pytest.skip("last-access updates are off on this volume")
-        after_read = await _drain_until(queue, lambda item: False, timeout=1.5)
-        assert after_read == []
-
-        with open(source, "a", encoding="utf-8") as f:
-            f.write("z = 2\n")
-        after_write = await _drain_until(
-            queue, lambda item: item[1] == source.resolve(), timeout=3.0
-        )
-        assert ("modified", source.resolve()) in after_write
-    finally:
-        observer.stop()
-        observer.join(timeout=5)
+    assert ("modified", source.resolve()) in after_write
