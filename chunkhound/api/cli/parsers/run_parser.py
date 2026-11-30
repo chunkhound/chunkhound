@@ -175,15 +175,6 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
     )
     add_documented_argument(
         run_parser,
-        "--all-discovered",
-        action="store_true",
-        help=(
-            "With --simulate: list every discovered file, before files that "
-            "are unchanged since the last index are removed"
-        ),
-    )
-    add_documented_argument(
-        run_parser,
         "--show-sizes",
         action="store_true",
         help="With --simulate: include file sizes in the text output",
