@@ -127,8 +127,24 @@ def _flag_label(action: argparse.Action) -> str:
     if action.choices:
         metavar = "{" + ",".join(str(c) for c in action.choices) + "}"
     else:
-        metavar = action.metavar or action.dest.upper()
+        metavar = _placeholder(action)
     return f"`{names} {metavar}`"
+
+
+def _placeholder(action: argparse.Action) -> str:
+    """The value name a reader types, not the internal dest name.
+
+    An explicit metavar set on the parser wins. Otherwise the placeholder is the
+    flag's own name in upper case with the words kept (--out-dir -> OUT_DIR), and
+    numeric values use N, as the reference always did (--page-size N).
+    """
+    if action.metavar:
+        return str(action.metavar)
+    if action.type in (int, float):
+        return "N"
+    long_names = [o for o in action.option_strings if o.startswith("--")]
+    source = long_names[0] if long_names else action.option_strings[0]
+    return source.lstrip("-").upper().replace("-", "_")
 
 
 def _help_text(action: argparse.Action, where: str) -> str:

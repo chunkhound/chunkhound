@@ -275,3 +275,25 @@ def test_calibrate_output_file_does_not_promise_config_generation(parser):
     sub = gen._command_parsers(parser)["calibrate"]
     out = next(a for a in sub._actions if "--output-file" in a.option_strings)
     assert "configuration" not in out.help.lower()
+
+
+def test_every_command_help_renders_without_a_format_error():
+    # argparse treats help text as a format string. A bare "%" followed by a
+    # format code (for example "100% done") makes --help raise, so every
+    # command's real help output must render.
+    parser = create_parser()
+    subparsers = gen._subparsers_action(parser)
+    for name, sub in subparsers.choices.items():
+        if name.startswith("_"):
+            continue
+        sub.format_help()
+
+
+def test_placeholders_are_the_names_a_reader_types(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    # Numeric values read N; other values use the flag's own words.
+    assert "`--last-n N`" in page
+    assert "`--out-dir OUT_DIR`" in page
+    # The internal dest name must not leak into the placeholder.
+    assert "LAST_N_COMMITS" not in page
+    assert "INDEX_PATTERNS" not in page
