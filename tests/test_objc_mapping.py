@@ -214,8 +214,10 @@ class TestObjCProperties:
         property_chunks = [c for c in chunks
                           if c.chunk_type in (ChunkType.PROPERTY, ChunkType.FIELD)]
 
-        # At minimum, the interface should be captured
-        assert len(chunks) > 0, "Should capture interface with properties"
+        assert property_chunks, (
+            "@property declarations not captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
 
 
 class TestObjCComments:
@@ -702,8 +704,19 @@ class TestObjCMetadata:
         # Check for methods with metadata
         method_chunks = [c for c in chunks if "Method" in c.symbol or "method" in c.symbol.lower()]
 
-        # At least should have parsed the implementation
-        assert len(chunks) > 0, "Should extract chunks"
+        assert method_chunks, (
+            "No method chunk captured; symbols were: "
+            f"{sorted(c.symbol for c in chunks)}"
+        )
+        # The instance method must be captured with its '-' scope marker
+        assert any("-" in c.symbol for c in method_chunks), (
+            "instance method ('-') not captured; method symbols were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
+        assert any("+" in c.symbol for c in method_chunks), (
+            "class method ('+') not captured; method symbols were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
 
     def test_property_attributes_metadata(self):
         """Test that property attributes metadata is extracted."""
