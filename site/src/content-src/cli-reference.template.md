@@ -26,3 +26,7 @@ All ChunkHound commands and their options.
 {{CLI_COMMAND:autodoc}}
 
 {{CLI_COMMAND:calibrate}}
+
+## Configuration flags {#configuration-flags}
+
+{{CLI_CONFIG_FLAGS}}

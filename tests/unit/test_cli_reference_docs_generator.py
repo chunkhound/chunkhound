@@ -119,3 +119,30 @@ def test_generated_cli_reference_page_is_not_tracked():
         capture_output=True,
     )
     assert tracked.returncode != 0
+
+
+def test_every_config_flag_appears_once_in_the_configuration_flags_section(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    section = page.split("## Configuration flags", 1)[1]
+    for flag in ("--db", "--provider", "--include", "--llm-synthesis-provider"):
+        rows = [
+            line
+            for line in section.splitlines()
+            if line.startswith(f"| `{flag} ") or line.startswith(f"| `{flag}`")
+        ]
+        assert len(rows) == 1, flag
+
+
+def test_config_flag_with_different_help_per_command_fails_the_build():
+    # Uses its own parser: this test edits help text, which must not leak.
+    fresh = create_parser()
+    sub = gen._command_parsers(fresh)["search"]
+    action = next(a for a in sub._actions if "--provider" in a.option_strings)
+    action.help = "A different description"
+    with pytest.raises(SystemExit, match="help text differs"):
+        gen.render_page(TEMPLATE, fresh)
+
+
+def test_config_note_links_to_the_configuration_flags_section(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert page.count("(#configuration-flags)") == page.count("**Config options:**")

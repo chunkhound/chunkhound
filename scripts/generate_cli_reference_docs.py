@@ -38,6 +38,7 @@ OUTPUT_PATH = REPO_ROOT / "site" / "src" / "pages" / "docs" / "cli-reference.md"
 
 SLOT = re.compile(r"\{\{CLI_COMMAND:(\w+)\}\}")
 GLOBAL_SLOT = "{{CLI_GLOBAL_OPTIONS}}"
+CONFIG_FLAGS_SLOT = "{{CLI_CONFIG_FLAGS}}"
 
 # Flags shared by every command. They are documented once in the global section
 # and left out of each command table. Each must be present on every documented
@@ -231,6 +232,17 @@ def _render_examples(sub: argparse.ArgumentParser) -> str:
 
 
 CONFIG_PAGE = "/docs/configuration/#configuration-precedence"
+CONFIG_FLAGS_ANCHOR = "#configuration-flags"
+
+# Human titles for config sections, in the order the section table is shown.
+CONFIG_SECTION_TITLES: dict[str, str] = {
+    "database": "Database",
+    "embedding": "Embedding",
+    "indexing": "Indexing",
+    "llm": "LLM providers",
+    "fetchurl": "Fetch URL",
+    "research": "Research",
+}
 
 # Docs-only links added to a shared flag's row. The help text stays plain.
 REMOTE_CONFIG_LINK = (
@@ -241,6 +253,71 @@ SHARED_FLAG_LINKS: dict[str, tuple[str, str]] = {
     "--remote-config-url": REMOTE_CONFIG_LINK,
     "--remote-config-auth-header": REMOTE_CONFIG_LINK,
 }
+
+
+def _config_flags_by_section(
+    root: argparse.ArgumentParser,
+) -> dict[str, dict[str, tuple[argparse.Action, list[str]]]]:
+    """Map section -> flag -> (action, commands that take it), in first-seen order.
+
+    Every documented command is scanned. The same flag must have the same help
+    text everywhere, or the build fails; drift would otherwise go unnoticed.
+    """
+    sections: dict[str, dict[str, tuple[argparse.Action, list[str]]]] = {}
+    for command in DOCUMENTED_COMMANDS:
+        sub = _command_parsers(root)[command]
+        for a in _iter_visible_args(sub):
+            section = getattr(a, CONFIG_SECTION_FLAG, None)
+            if not section or not a.option_strings:
+                continue
+            flag = a.option_strings[0]
+            flags = sections.setdefault(section, {})
+            if flag in flags:
+                first, users = flags[flag]
+                if _help_text(first, flag) != _help_text(a, flag):
+                    raise SystemExit(
+                        f"{flag}: help text differs between commands. "
+                        "Config flags must read the same everywhere."
+                    )
+                users.append(command)
+            else:
+                flags[flag] = (a, [command])
+    return sections
+
+
+def _render_config_flags(root: argparse.ArgumentParser) -> str:
+    """One table per config section. Every config flag appears exactly once."""
+    by_section = _config_flags_by_section(root)
+    known = set(CONFIG_SECTION_TITLES)
+    unknown = sorted(set(by_section) - known)
+    if unknown:
+        raise SystemExit(
+            f"Config section(s) without a title in CONFIG_SECTION_TITLES: {unknown}"
+        )
+
+    lines = [
+        "These flags set the configuration values described on the "
+        f"[Configuration page]({CONFIG_PAGE}). Each command lists the flags it takes "
+        "in its own table, and in the **Used by** column below.",
+        "",
+    ]
+    for section, title in CONFIG_SECTION_TITLES.items():
+        flags = by_section.get(section)
+        if not flags:
+            continue
+        lines += [
+            f"### {title}",
+            "",
+            "| Flag | Description | Used by |",
+            "|---|---|---|",
+        ]
+        for flag, (action, users) in flags.items():
+            lines.append(
+                f"| {_flag_label(action)} | {_help_text(action, flag)} | "
+                f"{', '.join(f'`{c}`' for c in users)} |"
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def _config_sections(sub: argparse.ArgumentParser) -> list[str]:
@@ -297,8 +374,8 @@ def _render_command(root: argparse.ArgumentParser, command: str) -> str:
         names = _join_names(sections)
         parts += [
             "",
-            f"> **Config options:** {names} can also be set with flags not listed "
-            f"here. See [Configuration precedence]({CONFIG_PAGE}).",
+            f"> **Config options:** {names} can also be set with the flags in "
+            f"[Configuration flags]({CONFIG_FLAGS_ANCHOR}).",
         ]
     for note in get_command_notes(sub):
         parts += ["", f"> **Note:** {note}"]
@@ -322,9 +399,11 @@ def render_page(template: str, root: argparse.ArgumentParser) -> str:
             raise SystemExit(f"Documented command '{command}' is not a visible command")
         _check_examples(root, command)
 
-    if template.count(GLOBAL_SLOT) != 1:
-        raise SystemExit(f"Template must contain {GLOBAL_SLOT} exactly once")
+    for slot in (GLOBAL_SLOT, CONFIG_FLAGS_SLOT):
+        if template.count(slot) != 1:
+            raise SystemExit(f"Template must contain {slot} exactly once")
     page = template.replace(GLOBAL_SLOT, _render_global_options(root))
+    page = page.replace(CONFIG_FLAGS_SLOT, _render_config_flags(root))
     return SLOT.sub(lambda m: _render_command(root, m.group(1)), page)
 
 
