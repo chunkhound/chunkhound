@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from chunkhound.api.cli.main import create_parser
+from chunkhound.api.cli.parsers import create_parser
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(

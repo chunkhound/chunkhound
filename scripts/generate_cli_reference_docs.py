@@ -24,7 +24,7 @@ import re
 import shlex
 import sys
 
-from chunkhound.api.cli.main import create_parser
+from chunkhound.api.cli.parsers import create_parser
 from chunkhound.api.cli.parsers.common_arguments import CONFIG_SECTION_FLAG
 from chunkhound.api.cli.parsers.doc_metadata import (
     get_argument_examples,
