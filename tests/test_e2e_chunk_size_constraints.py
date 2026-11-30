@@ -518,7 +518,9 @@ async def test_oversized_input_produces_valid_embedding_requests(validating_db):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "language", list(UNSUPPORTED_FILE_LANGUAGES), ids=lambda lang: lang.value
+    "language",
+    sorted(UNSUPPORTED_FILE_LANGUAGES, key=lambda lang: lang.value),
+    ids=lambda lang: lang.value,
 )
 async def test_unsupported_files_do_not_request_embeddings(validating_db, language):
     services, provider, tmp_path = validating_db
