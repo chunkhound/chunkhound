@@ -444,6 +444,7 @@ LARGE_LANGUAGE_SAMPLES: dict[Language, tuple[str, str, str]] = {
 
 
 def embedding_test_config(tmp_path, db_path):
+    """Build the Config that routes embeddings to the validating provider."""
     return Config(
         target_dir=tmp_path,
         database={"path": str(db_path), "provider": "duckdb"},
@@ -492,6 +493,7 @@ async def test_indexing_sends_valid_embedding_requests(validating_db, language):
 
 
 async def assert_embedding_requests(services, provider, source):
+    """Fail unless the source indexes and sends valid embedding requests."""
     provider.all_texts.clear()
     provider.violations.clear()
     result = await services.indexing_coordinator.process_file(source)

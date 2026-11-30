@@ -219,7 +219,8 @@ class FakeEmbeddingProvider:
             model: Model name for identification
             dims: Embedding dimensions (native/full dimension)
             output_dims: Output dimension override for matryoshka testing
-            client_side_truncation: Truncate embeddings (requires output_dims)
+            client_side_truncation: Truncate embeddings client-side
+            (requires output_dims)
             batch_size: Maximum batch size
         """
         self._model = model
