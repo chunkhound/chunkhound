@@ -12,6 +12,7 @@ use super::report::PipelineReport;
 use crate::cancellation::{receive, send, PipelineCancellationToken, StopToken};
 use crate::db::{
     check_disk_usage_limit, create_backend, database_path_string, DbBackend, DbConfig,
+    DuckDbHnswBackend,
 };
 use crate::embed::{create_embed_fn, EmbedBatchFn};
 use crate::error::{DbError, PipelineError};
@@ -1053,7 +1054,7 @@ impl IndexingPipeline {
             // drop(store_rx) cannot discard them.
             // Chunked so a cancel stops between deletes. Each chunk commits on its
             // own and the paths are already gone from disk, so a partial set is safe.
-            for paths in delete_paths.chunks(100) {
+            for paths in delete_paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
                 if stop.is_cancelled() {
                     break;
                 }
