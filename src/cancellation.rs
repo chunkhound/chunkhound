@@ -1,7 +1,3 @@
-// PyO3 0.22's create_exception! emits cfg(feature = "gil-refs") in this crate,
-// although that feature belongs to PyO3. Keep the workaround local to its macros.
-#![allow(unexpected_cfgs)]
-
 use crate::error::PipelineError;
 use pyo3::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,11 +5,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-pyo3::create_exception!(
-    chunkhound_native,
-    PipelineCancelledError,
-    pyo3::exceptions::PyException
-);
+// PyO3 0.22's create_exception! emits cfg(feature = "gil-refs"), a feature that
+// belongs to PyO3, not this crate.
+#[allow(unexpected_cfgs)]
+mod exceptions {
+    pyo3::create_exception!(
+        chunkhound_native,
+        PipelineCancelledError,
+        pyo3::exceptions::PyException
+    );
+}
+pub(crate) use exceptions::PipelineCancelledError;
 const POLL: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Default)]

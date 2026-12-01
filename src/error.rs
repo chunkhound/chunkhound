@@ -81,6 +81,21 @@ pub enum DbError {
     Other(String),
 }
 
+impl From<PipelineError> for DbError {
+    fn from(error: PipelineError) -> Self {
+        match error {
+            PipelineError::Cancelled => DbError::Cancelled,
+            other => DbError::Other(other.to_string()),
+        }
+    }
+}
+
+impl From<PipelineError> for PyErr {
+    fn from(error: PipelineError) -> PyErr {
+        DbError::from(error).into()
+    }
+}
+
 impl From<DbError> for PyErr {
     fn from(error: DbError) -> PyErr {
         match error {

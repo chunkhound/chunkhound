@@ -173,11 +173,9 @@ pub(crate) fn run_embed_batch(
             .into_iter()
             .enumerate()
         {
-            stop.check()?;
             let index = batch.indices[offset];
             let vector = match outcome {
                 Ok(vector) => vector,
-                Err(PipelineError::Cancelled) => return Err(PipelineError::Cancelled),
                 Err(error) => {
                     result.errors.push(format!("input {index}: {error}"));
                     continue;

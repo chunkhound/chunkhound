@@ -51,13 +51,13 @@ where
 {
     let attempts = policy.max_attempts.max(1);
     let mut backoff = policy.base_delay;
-    for attempt in 0..attempts {
+    for _ in 1..attempts {
         stop.check()?;
         let result = request();
         stop.check()?;
         match result {
             Ok(value) => return Ok(value),
-            Err(error) if should_retry(&error) && attempt + 1 < attempts => {
+            Err(error) if should_retry(&error) => {
                 // If the server supplied a Retry-After value, honour it exactly
                 // (capped at MAX_RETRY_DELAY_SECS).  Otherwise use exponential
                 // back-off, also capped.  In both cases sleep_with_jitter adds a
@@ -73,7 +73,10 @@ where
             Err(error) => return Err(error),
         }
     }
-    unreachable!("at least one attempt returns its final result")
+    stop.check()?;
+    let result = request();
+    stop.check()?;
+    result
 }
 
 /// Apply a request to a batch, recursively halving only when the provider
@@ -121,5 +124,20 @@ mod tests {
             || panic!("request admitted after cancellation"),
         );
         assert!(matches!(result, Err(PipelineError::Cancelled)));
+    }
+
+    #[test]
+    fn cancel_wakes_a_backoff_sleep() {
+        let stop = crate::cancellation::StopToken::default();
+        let canceller = stop.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let result = sleep_with_jitter(Duration::from_secs(60), &stop);
+        handle.join().unwrap();
+        assert!(matches!(result, Err(PipelineError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

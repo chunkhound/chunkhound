@@ -45,7 +45,7 @@ def pipeline(root, **overrides):
     )
 
 
-def test_pre_cancel_is_independent_single_use_and_creates_no_database(tmp_path):
+def test_pre_cancelled_token_raises_without_database_and_is_single_use(tmp_path):
     token = native.PipelineCancellationToken()
     assert not token.is_cancelled() and not token.cleanup_complete
     worker = threading.Thread(target=lambda: (token.cancel(), token.cancel()))
@@ -247,7 +247,7 @@ def test_native_stop_prevents_retry_and_missing_vector_writes(tmp_path, vendor, 
             token.cancel()
     finally:
         # Server ownership starts before fixture/token setup and never depends
-        # on a token existing (including the missing-API RED case).
+        # on a token existing.
         try:
             if server_thread.ident is not None:
                 server.shutdown()

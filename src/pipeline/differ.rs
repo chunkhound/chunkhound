@@ -76,7 +76,7 @@ pub(crate) fn compute_diff_cancellable(
     mut on_tick: Option<&mut dyn FnMut(usize, usize)>,
     stop: &crate::cancellation::StopToken,
 ) -> Result<DiffResult, crate::error::DbError> {
-    stop.check().map_err(|_| crate::error::DbError::Cancelled)?;
+    stop.check()?;
     // Build a lookup: DB path → stored mtime (None if the column is NULL).
     let db_map: HashMap<&str, Option<f64>> = db_file_entries
         .iter()
@@ -118,13 +118,13 @@ pub(crate) fn compute_diff_cancellable(
     let mut disk_stats: HashMap<PathBuf, (u64, f64)> = HashMap::new();
 
     for abs_path in files_on_disk {
-        stop.check().map_err(|_| crate::error::DbError::Cancelled)?;
+        stop.check()?;
         files_scanned += 1;
 
         if let Some(tick) = on_tick.as_deref_mut() {
             if files_scanned % DIFF_TICK_INTERVAL == 0 {
                 tick(files_scanned, files_on_disk.len());
-                stop.check().map_err(|_| crate::error::DbError::Cancelled)?;
+                stop.check()?;
             }
         }
 
@@ -325,12 +325,12 @@ pub(crate) fn compute_diff_cancellable(
     }
 
     // Files in DB but NOT on disk → need removal
-    stop.check().map_err(|_| crate::error::DbError::Cancelled)?;
+    stop.check()?;
     let removed: Vec<String> = db_paths
         .difference(&disk_paths)
         .map(|s| (*s).to_string())
         .collect();
-    stop.check().map_err(|_| crate::error::DbError::Cancelled)?;
+    stop.check()?;
 
     Ok(DiffResult {
         changed,

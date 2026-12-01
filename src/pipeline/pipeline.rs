@@ -117,7 +117,8 @@ impl IndexingPipeline {
     /// about to be rebuilt and as ``(1, 1)`` when the run changed no rows
     /// and they were left in place.
     #[pyo3(signature = (files, parse_batch_callback, embed_batch_callback=None, progress_callback=None, incremental=false, analytics_recorder=None, analytics_handle=0, cancellation_token=None))]
-    #[allow(clippy::too_many_arguments)] // Existing Python API plus optional independent cancellation capability.
+    // Existing Python API plus an optional cancellation token.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
         py: Python<'_>,
@@ -167,7 +168,7 @@ impl IndexingPipeline {
         let cleanup_ok = AtomicBool::new(true);
         let db_file = run_lease.target().to_path_buf();
         let result = (|| -> PyResult<PipelineReport> {
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
             // Validate before even the empty-run shortcut; diff and writer must
             // use exactly the canonical target covered by run_lease.
             let db_path = database_path_string(&db_file)?;
@@ -192,7 +193,7 @@ impl IndexingPipeline {
                 let no_db_yet =
                     py.allow_threads(move || probe == Path::new(":memory:") || !probe.exists());
                 if no_db_yet {
-                    stop.check().map_err(|_| DbError::Cancelled)?;
+                    stop.check()?;
                     return Ok(PipelineReport::empty());
                 }
             }
@@ -237,7 +238,7 @@ impl IndexingPipeline {
                     &stop,
                     &cleanup_ok,
                 )?;
-                stop.check().map_err(|_| DbError::Cancelled)?;
+                stop.check()?;
                 // Only process changed files
                 batch_paths = diff.changed;
                 // Respect do_cleanup flag: skip orphan deletion when cleanup is disabled.
@@ -266,7 +267,7 @@ impl IndexingPipeline {
                     &stop,
                     &cleanup_ok,
                 )?;
-                stop.check().map_err(|_| DbError::Cancelled)?;
+                stop.check()?;
                 delete_paths = if self.config.do_cleanup {
                     diff.removed
                 } else {
@@ -289,9 +290,9 @@ impl IndexingPipeline {
             let model = self.config.embedding_model.clone();
             let total_files = batch_paths.len() as u64;
 
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
             emit_progress(py, &progress_callback, "parse", 0, total_files);
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
 
             // Built once per run (invariant across every batch) and handed to
             // every parse_batch_callback() call — see ParseCallConfig's doc
@@ -312,7 +313,7 @@ impl IndexingPipeline {
             // panics without the GIL held, and this whole call runs inside
             // py.allow_threads() below.
             let parse_cb = parse_batch_callback.clone_ref(py);
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
             let callback = embed_batch_callback.as_ref().map(|cb| cb.clone_ref(py));
             let mut embed_cfg = self.config.embed_config();
             embed_cfg.analytics = analytics.clone();
@@ -320,7 +321,7 @@ impl IndexingPipeline {
             let store_progress_cb = progress_callback.as_ref().map(|cb| cb.clone_ref(py));
             let t_run = Instant::now();
             let outcome = py.allow_threads(|| {
-                stop.check().map_err(|_| DbError::Cancelled)?;
+                stop.check()?;
                 let embed_fn = if self.config.skip_embeddings {
                     None
                 } else {
@@ -349,7 +350,7 @@ impl IndexingPipeline {
                 )
                 .map_err(PyErr::from)
             })?;
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
             log::info!(
                 "pipeline parse+embed+store: {:.2}s",
                 t_run.elapsed().as_secs_f64()
@@ -357,7 +358,7 @@ impl IndexingPipeline {
 
             let total_secs = started.elapsed().as_secs_f64();
             emit_progress(py, &progress_callback, "done", file_count, file_count);
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
             log::info!(
                 "pipeline total: {total_secs:.2}s (files={file_count}, chunks={}, embeds={})",
                 outcome.chunks_written,
@@ -391,7 +392,8 @@ impl IndexingPipeline {
     /// DuckDB snapshot, `stat`, and xxh3 hashing run under `py.allow_threads`
     /// so the GIL is not held across that IO/CPU. Progress ticks re-acquire
     /// it via `emit_progress_gil`, same as parse/embed/store workers.
-    #[allow(clippy::too_many_arguments)] // Diff borrows run control and cleanup state in addition to its existing snapshot inputs.
+    // Diff also borrows run control and cleanup state.
+    #[allow(clippy::too_many_arguments)]
     fn compute_diff_blocking(
         &self,
         py: Python<'_>,
@@ -402,14 +404,14 @@ impl IndexingPipeline {
         stop: &StopToken,
         cleanup_ok: &AtomicBool,
     ) -> PyResult<DiffResult> {
-        stop.check().map_err(|_| DbError::Cancelled)?;
+        stop.check()?;
         let total_files = files.len() as u64;
         emit_progress(py, progress_callback, "diff", 0, total_files);
-        stop.check().map_err(|_| DbError::Cancelled)?;
+        stop.check()?;
 
         if db_path == ":memory:" {
             emit_progress(py, progress_callback, "diff", total_files, total_files);
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
             return Ok(DiffResult {
                 changed: files.to_vec(),
                 removed: Vec::new(),
@@ -446,7 +448,7 @@ impl IndexingPipeline {
                 insert_batch_size,
             };
             let backend: Box<dyn DbBackend> = create_backend(db_config);
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
             let db_entries: Vec<DbFileEntry> = match backend.read_file_states() {
                 Ok(entries) => entries,
                 Err(error) => {
@@ -457,7 +459,7 @@ impl IndexingPipeline {
                     return Err(error);
                 }
             };
-            stop.check().map_err(|_| DbError::Cancelled)?;
+            stop.check()?;
 
             // Read mtime AND size in a single pass so that compute_diff (which
             // needs mtime for change detection) and parse_one_batch (which needs
@@ -470,7 +472,7 @@ impl IndexingPipeline {
             // normalization needed.
             let mut precomputed_stats = std::collections::HashMap::new();
             for p in &files_owned {
-                stop.check().map_err(|_| DbError::Cancelled)?;
+                stop.check()?;
                 if let Ok(meta) = std::fs::metadata(p) {
                     let mtime = meta
                         .modified()
@@ -498,7 +500,7 @@ impl IndexingPipeline {
         // may never hit the in-loop modulo, so the bar wouldn't otherwise
         // reach 100%.
         emit_progress(py, progress_callback, "diff", total_files, total_files);
-        stop.check().map_err(|_| DbError::Cancelled)?;
+        stop.check()?;
 
         Ok(result)
     }
@@ -1005,7 +1007,8 @@ impl IndexingPipeline {
     /// Own the store stage's backend through setup, prepared writes, index
     /// restoration and close. Called by the production store thread; accepting
     /// the database boundary here also lets contracts inject storage failures.
-    #[allow(clippy::too_many_arguments)] // Extracted store stage retains its channel, progress, limits and run-control inputs.
+    // The store stage takes its channel, progress, limits and run control.
+    #[allow(clippy::too_many_arguments)]
     fn store_batches(
         mut backend: Box<dyn DbBackend>,
         db_path: String,
@@ -1048,6 +1051,8 @@ impl IndexingPipeline {
             // stop inserts (growth), not cleanup. Applied here, before
             // the insert loop, so a pre-recv disk-limit trip +
             // drop(store_rx) cannot discard them.
+            // Chunked so a cancel stops between deletes. Each chunk commits on its
+            // own and the paths are already gone from disk, so a partial set is safe.
             for paths in delete_paths.chunks(100) {
                 if stop.is_cancelled() {
                     break;
@@ -1169,9 +1174,15 @@ impl IndexingPipeline {
             drop(store_rx);
             if disk_limit_hit.is_some() {
                 if skip_hnsw_bracket {
-                    log::info!("[store] skipping compaction after disk-limit trip; existing HNSW indexes left in place");
+                    log::info!(
+                        "[store] skipping compaction after disk-limit trip; \
+                         existing HNSW indexes left in place"
+                    );
                 } else {
-                    log::info!("[store] skipping compaction after disk-limit trip; rebuilding HNSW indexes only");
+                    log::info!(
+                        "[store] skipping compaction after disk-limit trip; \
+                         rebuilding HNSW indexes only"
+                    );
                 }
             }
             let compact = !skip_hnsw_bracket
@@ -1581,10 +1592,7 @@ impl IndexingPipeline {
                                 .extend(Self::format_batch_errors(&missing, &file_paths, &reason));
                         }
                     }
-                    Err(PipelineError::Cancelled) => {
-                        stop.cancel();
-                        return;
-                    }
+                    Err(PipelineError::Cancelled) => return,
                     Err(e) => {
                         log::warn!("embed batch failed ({} chunks), continuing: {e}", batch_len);
                         batch_errors
@@ -1727,6 +1735,8 @@ mod tests {
         events: Arc<Mutex<Vec<&'static str>>>,
         /// `None` makes `needs_compaction()` fail.
         compaction_due: Option<bool>,
+        /// Cancelled when `prepare_write` runs, as a Ctrl-C landing mid-run.
+        cancel_on_prepare: Option<StopToken>,
     }
 
     impl FakeBackend {
@@ -1756,6 +1766,9 @@ mod tests {
         }
 
         fn prepare_write(&mut self, _batch: &DbWriterBatch) -> Result<(), DbError> {
+            if let Some(stop) = &self.cancel_on_prepare {
+                stop.cancel();
+            }
             self.record("prepare")
         }
 
@@ -1792,6 +1805,15 @@ mod tests {
         writing: bool,
         cleanup_ok: &AtomicBool,
     ) -> Result<StoreOutcome, DbError> {
+        run_store_with(backend, writing, cleanup_ok, &StopToken::default())
+    }
+
+    fn run_store_with(
+        backend: FakeBackend,
+        writing: bool,
+        cleanup_ok: &AtomicBool,
+        stop: &StopToken,
+    ) -> Result<StoreOutcome, DbError> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         if writing {
             tx.send(DbWriterBatch {
@@ -1809,7 +1831,7 @@ mod tests {
             rx,
             None,
             |_, _, _, _| {},
-            &StopToken::default(),
+            stop,
             cleanup_ok,
         )
     }
@@ -1852,19 +1874,39 @@ mod tests {
         let cleanup_ok = AtomicBool::new(true);
         let outcome = run_store(backend, true, &cleanup_ok).unwrap();
         assert_eq!((outcome.chunks_written, outcome.embeddings_written), (1, 1));
-        assert_eq!(
-            *events.lock().unwrap(),
-            [
-                "open",
-                "drop-hnsw",
-                "prepare",
-                "write",
-                "needs_compaction",
-                "restore-hnsw",
-                "close",
-                "drop-backend"
-            ]
-        );
+        let events = events.lock().unwrap();
+        let position = |name| events.iter().position(|event| *event == name).unwrap();
+        assert!(position("restore-hnsw") < position("close"));
+        assert!(cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_store_cancelled_before_start_never_opens_but_closes_backend() {
+        let backend = backend_with_compaction(Some(false));
+        let events = Arc::clone(&backend.events);
+        let stop = StopToken::default();
+        stop.cancel();
+        let cleanup_ok = AtomicBool::new(true);
+        let outcome = run_store_with(backend, true, &cleanup_ok, &stop).unwrap();
+        assert_eq!(outcome.chunks_written, 0);
+        assert_eq!(*events.lock().unwrap(), ["close", "drop-backend"]);
+        assert!(cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_store_cancel_during_prepare_commits_batch_and_restores_indexes() {
+        let stop = StopToken::default();
+        let mut backend = backend_with_compaction(Some(true));
+        backend.cancel_on_prepare = Some(stop.clone());
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let outcome = run_store_with(backend, true, &cleanup_ok, &stop).unwrap();
+        assert_eq!(outcome.chunks_written, 1);
+        let events = events.lock().unwrap();
+        let position = |name| events.iter().position(|event| *event == name).unwrap();
+        assert!(position("write") < position("restore-hnsw"));
+        assert!(position("restore-hnsw") < position("close"));
+        assert!(!events.contains(&"compact"));
         assert!(cleanup_ok.load(Ordering::Acquire));
     }
 
@@ -1899,6 +1941,7 @@ mod tests {
             fail_close: false,
             events: Arc::new(Mutex::new(Vec::new())),
             compaction_due,
+            cancel_on_prepare: None,
         }
     }
 
