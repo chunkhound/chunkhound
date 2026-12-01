@@ -242,6 +242,8 @@ mod format_contract_tests {
     }
 
     fn assert_open_refused_unchanged(root: &Path, live: &Path, expected: &str) {
+        // The lease creates its stable coordination file; include it in the baseline.
+        drop(crate::database_coordination::lease::acquire_shared(live).expect("primary lease"));
         let before = snapshot_files(root);
         let mut backend = DuckDbHnswBackend::new(config(live.to_string_lossy().into_owned()));
         let message = backend
@@ -355,6 +357,8 @@ mod format_contract_tests {
         }
         database_with_version(&sidecar(&live, ".old"), INDEX_FORMAT_VERSION + 1);
         std::fs::write(sidecar(&live, ".swap_intent"), "phase2").expect("intent");
+        // The lease creates its stable coordination file; include it in the baseline.
+        drop(crate::database_coordination::lease::acquire_shared(&live).expect("primary lease"));
         let before = snapshot_files(tmp.path());
         let backend = DuckDbHnswBackend::new(config(live.to_string_lossy().into_owned()));
         assert!(backend.read_file_states().is_err());
