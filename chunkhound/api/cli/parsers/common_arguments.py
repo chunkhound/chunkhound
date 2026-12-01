@@ -10,6 +10,11 @@ from chunkhound.core.audience import parse_audience
 # Set on arguments that come from a config model rather than the command itself.
 CONFIG_SECTION_FLAG = "config_section_arg"
 
+PATH_FILTER_HELP = (
+    "Match whole path segments: a directory such as src/db/ can occur "
+    "anywhere in the path; a file such as db/query.py must match the end"
+)
+
 
 def _parse_audience(value: str) -> str:
     try:

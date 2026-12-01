@@ -234,11 +234,20 @@ def test_flag_aliases_are_all_listed(parser):
     assert "`--combined / --no-combined`" in page
 
 
-def test_top_level_version_and_help_are_documented(parser):
+def test_top_level_options_are_separate_from_shared_command_options(parser):
     page = gen.render_page(TEMPLATE, parser)
-    global_section = page.split("## `chunkhound index`", 1)[0]
-    assert "`--version`" in global_section
-    assert "`-h, --help`" in global_section
+    shared = page.split("## Shared command options", 1)[1].split("\n## ", 1)[0]
+    top_level = page.split("## Top-level options", 1)[1].split("\n## ", 1)[0]
+    for flag in gen.SHARED_FLAGS:
+        assert f"`{flag}" in shared, flag
+    assert "--version" not in shared
+    assert "`--version`" in top_level
+    assert "`-h, --help`" in top_level
+    assert "chunkhound --version" in top_level
+    assert "chunkhound --help" in top_level
+    assert "`chunkhound <command> --help`" in top_level
+    assert "`chunkhound index --help`" in top_level
+    assert "only accepted at the top level" in top_level
 
 
 def test_default_values_are_stated_in_help_for_the_documented_flags(parser):

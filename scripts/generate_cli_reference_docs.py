@@ -40,7 +40,7 @@ SLOT = re.compile(r"\{\{CLI_COMMAND:(\w+)\}\}")
 GLOBAL_SLOT = "{{CLI_GLOBAL_OPTIONS}}"
 CONFIG_FLAGS_SLOT = "{{CLI_CONFIG_FLAGS}}"
 
-# Flags shared by every command. They are documented once in the global section
+# Flags shared by every command. They are documented once in the shared section
 # and left out of each command table. Each must be present on every documented
 # command, or the build fails.
 SHARED_FLAGS = (
@@ -180,10 +180,10 @@ def _is_config_section(action: argparse.Action) -> bool:
 
 
 def _render_global_options(root: argparse.ArgumentParser) -> str:
-    """Shared flags, rendered once. Every documented command must carry all of them.
+    """Separate shared command flags from top-level flags.
 
-    The table takes each flag's text from the first documented command that has it.
-    A flag missing from any documented command fails the build, so the global section
+    The shared table takes each flag's text from the first documented command.
+    A flag missing from any documented command fails the build, so the shared section
     cannot look complete while one command has dropped the flag.
     """
     first: dict[str, argparse.Action] = {}
@@ -199,7 +199,7 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
             first.setdefault(flag, present[flag])
 
     lines = [
-        "## Global options",
+        "## Shared command options",
         "",
         "These flags are accepted by every documented command:",
         "",
@@ -214,6 +214,23 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
                 f" See [{SHARED_FLAG_LINKS[flag][0]}]({SHARED_FLAG_LINKS[flag][1]})."
             )
         lines.append(f"| {_flag_label(a)} | {text} |")
+    lines += [
+        "",
+        "## Top-level options",
+        "",
+        "Use these without a command. `--version` is only accepted at the top level:",
+        "",
+        "```bash",
+        "chunkhound --version",
+        "chunkhound --help",
+        "```",
+        "",
+        "For a command's options, use `chunkhound <command> --help` "
+        "(for example, `chunkhound index --help`).",
+        "",
+        "| Flag | Description |",
+        "|---|---|",
+    ]
     for a in _top_level_flags(root):
         lines.append(f"| {_flag_label(a)} | {_help_text(a, 'top level')} |")
     return "\n".join(lines)
@@ -222,8 +239,7 @@ def _render_global_options(root: argparse.ArgumentParser) -> str:
 def _top_level_flags(root: argparse.ArgumentParser) -> list[argparse.Action]:
     """Flags on the top-level parser itself (--version, --help), not on a command.
 
-    They are listed in Global options, the same as the old reference did. Each
-    must exist on the parser, so the page cannot advertise a flag that is gone.
+    Each must exist on the parser, so the page cannot advertise a flag that is gone.
     """
     wanted = ("--version", "--help")
     found = []

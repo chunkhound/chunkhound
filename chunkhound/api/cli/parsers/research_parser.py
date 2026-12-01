@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from .common_arguments import (
+    PATH_FILTER_HELP,
     add_common_arguments,
     add_config_arguments,
     add_git_diff_arguments,
@@ -66,10 +67,7 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
         research_parser,
         "--path-filter",
         type=nonempty_path_filter,
-        help=(
-            "Match whole path segments: a directory such as src/db/ can occur "
-            "anywhere in the path; a file such as db/query.py must match the end"
-        ),
+        help=PATH_FILTER_HELP,
         examples=("--path-filter src/db/",),
     )
 
