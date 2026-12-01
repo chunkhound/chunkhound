@@ -13,6 +13,11 @@ def parse_csharp(content: str):
     return parser.parse_content(content, "test.cs", FileId(1))
 
 
+def _chunk_types(chunks):
+    """Chunk types present, for failure diagnostics."""
+    return sorted({str(c.chunk_type) for c in chunks})
+
+
 class TestCSharpClassParsing:
     """Test parsing of C# class declarations."""
 
@@ -457,7 +462,7 @@ public class MyClass {
         method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
         assert method_chunks, (
             "No METHOD chunk captured; chunk types were: "
-            f"{sorted({str(c.chunk_type) for c in chunks})}"
+            f"{_chunk_types(chunks)}"
         )
         assert any(
             c.symbol == "OldMethod" and "Obsolete" in c.code for c in method_chunks
@@ -622,7 +627,7 @@ public class MyClass {
         comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
         assert comment_chunks, (
             "No COMMENT chunk captured for '///' XML doc comments; "
-            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+            f"chunk types were: {_chunk_types(chunks)}"
         )
         code = [c.code for c in comment_chunks]
         assert any("<summary>" in c.code for c in comment_chunks), (
@@ -643,10 +648,15 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # The XML <summary> doc text survives in the documented method chunk.
-        assert any("<summary>" in c.code for c in chunks), (
-            "XML '<summary>' tag not captured; chunk code was: "
-            f"{[c.code for c in chunks]}"
+        # QUIRK (#593): there is no COMMENT chunk for a '///' doc line; the
+        # text is absorbed into the documented method chunk's code.
+        method_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.METHOD and c.symbol == "Add"
+        ]
+        assert any("<summary>" in c.code for c in method_chunks), (
+            "XML '<summary>' tag not captured in METHOD 'Add'; chunk code was: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
         )
 
     def test_captures_param_returns_tags(self):
@@ -670,14 +680,29 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # The XML <param>/<returns> doc text survives in the method chunk.
-        assert any("<param" in c.code or "<returns>" in c.code for c in chunks), (
-            "XML '<param>'/'<returns>' tags not captured; chunk code was: "
-            f"{[c.code for c in chunks]}"
+        # QUIRK (#593): no COMMENT chunk is emitted for the '///' doc lines;
+        # the text is absorbed into the documented method chunk's code.
+        method_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.METHOD and c.symbol == "Divide"
+        ]
+        assert any("<param" in c.code for c in method_chunks), (
+            "XML '<param>' tag not captured in METHOD 'Divide'; chunk code was: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
+        assert any("<returns>" in c.code for c in method_chunks), (
+            "XML '<returns>' tag not captured in METHOD 'Divide'; chunk code was: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
         )
 
-    def test_filters_empty_comments(self):
-        """Test that very short or empty comments are filtered."""
+    def test_keeps_declarations_next_to_empty_comments(self):
+        """Empty comments merge into one COMMENT chunk and are not dropped.
+
+        QUIRK (#593): the parser does not filter empty or very short comments;
+        it merges them into a single COMMENT chunk (see its ``merged_from``
+        metadata). What this test proves is that the declarations around them
+        are still captured.
+        """
         content = """
 //
 /* */
@@ -688,11 +713,15 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Empty comments must not swallow the real declarations.
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert any(c.metadata.get("merged_from") for c in comment_chunks), (
+            "Expected the empty comments to merge into one COMMENT chunk; "
+            f"comment metadata was: {[c.metadata for c in comment_chunks]}"
+        )
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
         assert any(c.symbol == "MyClass" for c in class_chunks), (
             "CLASS 'MyClass' not captured; chunk types were: "
-            f"{sorted({str(c.chunk_type) for c in chunks})}"
+            f"{_chunk_types(chunks)}"
         )
         assert any(c.chunk_type == ChunkType.FIELD for c in chunks), (
             "FIELD 'field' not captured despite empty comments"
@@ -736,7 +765,7 @@ namespace MyApp {
         import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
         assert import_chunks, (
             "using directives not captured; chunk types were: "
-            f"{sorted({str(c.chunk_type) for c in chunks})}"
+            f"{_chunk_types(chunks)}"
         )
         assert any("System.Collections.Generic" in c.code for c in import_chunks), (
             "using System.Collections.Generic not captured; import code was: "
@@ -1004,7 +1033,7 @@ public class Container<T> where T : class {
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
         assert any(c.symbol == "Container" for c in class_chunks), (
             "CLASS 'Container' not captured; chunk types were: "
-            f"{sorted({str(c.chunk_type) for c in chunks})}"
+            f"{_chunk_types(chunks)}"
         )
         assert any(c.chunk_type == ChunkType.METHOD for c in chunks), (
             "No METHOD chunk captured for 'GetValue' / 'SetValue'"

@@ -827,11 +827,15 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # QUIRK: the parser absorbs the leading line comment into the
+        # QUIRK (#593): the parser absorbs the leading line comment into the
         # enclosing class chunk's code; there is no separate COMMENT chunk.
-        assert any("This is a comment" in c.code for c in chunks), (
-            "Line comment text not captured; chunk code was: "
-            f"{[c.code for c in chunks]}"
+        class_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "This is a comment" in c.code
+        ]
+        assert class_chunks, (
+            "Line comment text not captured in the CLASS chunk; "
+            f"chunks were: {[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
         )
 
     def test_captures_block_comments(self):

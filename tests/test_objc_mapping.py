@@ -179,10 +179,13 @@ class TestObjCCategories:
 
         # The category interface is captured as a CLASS chunk whose code
         # carries the category name 'Utilities' from the @interface line.
-        category_chunks = [c for c in chunks if "Utilities" in c.code]
+        category_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "Utilities" in c.code
+        ]
         assert category_chunks, (
-            "Category name 'Utilities' not captured; chunk code was: "
-            f"{[c.code for c in chunks]}"
+            "Category name 'Utilities' not captured in a CLASS chunk; "
+            f"chunks were: {[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
         )
 
     def test_captures_category_implementation(self):
@@ -458,10 +461,15 @@ class TestObjCInstanceVariables:
 """
         chunks = parse_objc(content)
 
-        # The interface body, including its private ivar, must survive.
-        assert any("_privateName" in c.code for c in chunks), (
-            "Private ivar '_privateName' not captured; chunk code was: "
-            f"{[c.code for c in chunks]}"
+        # The interface body, including its private ivar, must survive in the
+        # CLASS chunk for the interface.
+        interface_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "_privateName" in c.code
+        ]
+        assert interface_chunks, (
+            "Private ivar '_privateName' not captured in a CLASS chunk; "
+            f"chunks were: {[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
         )
 
     def test_captures_ivars_in_implementation(self):
