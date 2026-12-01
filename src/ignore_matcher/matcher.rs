@@ -26,6 +26,7 @@ use ignore::Match;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -46,6 +47,8 @@ impl Backend {
     }
 }
 
+const NONREPO_ENV: &str = "CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO";
+
 pub struct IgnoreMatcher {
     root: PathBuf,
     use_gitignore: bool,
@@ -55,9 +58,14 @@ pub struct IgnoreMatcher {
     /// Compiled config matchers by base directory (`None` = no patterns).
     config: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
     workspace_gitignore: bool,
+    /// Fallback global excludes file. Automatic mode lets each repository's
+    /// local config override it; explicit mode is used by deterministic tests.
     global_excludes: Option<PathBuf>,
-    /// Parsed ignore files keyed by path, revalidated by `(mtime, size)` on use.
-    cache: RwLock<HashMap<PathBuf, CacheEntry>>,
+    auto_repo_excludes: bool,
+    repo_excludes: RwLock<HashMap<PathBuf, Option<PathBuf>>>,
+    /// Parsed ignore files keyed by `(path, match base)`, revalidated by
+    /// `(mtime, size)` on use.
+    cache: RwLock<HashMap<(PathBuf, PathBuf), CacheEntry>>,
 }
 
 struct CacheEntry {
@@ -70,8 +78,8 @@ type FileStamp = (SystemTime, u64);
 
 impl IgnoreMatcher {
     /// Builds a matcher. `workspace_root_only` is only consulted in python mode:
-    /// `None` means "on when gitignore is a source and no repo exists under root",
-    /// matching the Python default for non-repo trees.
+    /// `None` enables the overlay when no repo exists under root, or when
+    /// `CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO` is truthy.
     pub fn new(
         root: &Path,
         sources: &[String],
@@ -85,25 +93,48 @@ impl IgnoreMatcher {
         } else {
             None
         };
-        Self::new_with_global_excludes(
+        Self::build(
             root,
             sources,
             config_exclude,
             backend,
             workspace_root_only,
             global,
+            true,
         )
     }
 
     /// Same as `new`, with the `core.excludesFile` path given explicitly
-    /// (libgit2 mode only; ignored in python mode).
-    pub fn new_with_global_excludes(
+    /// (libgit2 mode only; ignored in python mode). Test-only because normal
+    /// construction must resolve repository-local configuration.
+    #[cfg(test)]
+    fn new_with_global_excludes(
         root: &Path,
         sources: &[String],
         config_exclude: &[String],
         backend: Backend,
         workspace_root_only: Option<bool>,
         global_excludes: Option<PathBuf>,
+    ) -> Self {
+        Self::build(
+            root,
+            sources,
+            config_exclude,
+            backend,
+            workspace_root_only,
+            global_excludes,
+            false,
+        )
+    }
+
+    fn build(
+        root: &Path,
+        sources: &[String],
+        config_exclude: &[String],
+        backend: Backend,
+        workspace_root_only: Option<bool>,
+        global_excludes: Option<PathBuf>,
+        auto_repo_excludes: bool,
     ) -> Self {
         let root = canonical_or_self(root);
         let use_gitignore = uses_gitignore(sources);
@@ -112,7 +143,10 @@ impl IgnoreMatcher {
         let workspace_gitignore = if !use_gitignore || libgit2 {
             false
         } else {
-            workspace_root_only.unwrap_or_else(|| !has_repo_below(&root, &config_patterns))
+            workspace_root_only.unwrap_or_else(|| {
+                nonrepo_env_override(std::env::var(NONREPO_ENV).ok().as_deref()).unwrap_or(false)
+                    || !has_repo_below(&root, &config_patterns)
+            })
         };
         Self {
             root,
@@ -122,6 +156,8 @@ impl IgnoreMatcher {
             config: RwLock::new(HashMap::new()),
             workspace_gitignore,
             global_excludes: if libgit2 { global_excludes } else { None },
+            auto_repo_excludes: libgit2 && auto_repo_excludes,
+            repo_excludes: RwLock::new(HashMap::new()),
             cache: RwLock::new(HashMap::new()),
         }
     }
@@ -209,16 +245,36 @@ impl IgnoreMatcher {
     /// Repo-level rules that apply after nested `.gitignore` files (libgit2 only).
     fn repo_extras(&self, scope: &Path) -> Vec<Arc<Gitignore>> {
         let mut out = Vec::new();
-        let info = scope.join(".git").join("info").join("exclude");
-        if let Some(gi) = self.rules_for(&info, scope) {
-            out.push(gi);
+        if let Some(info) = info_exclude_file(scope) {
+            if let Some(gi) = self.rules_for(&info, scope) {
+                out.push(gi);
+            }
         }
-        if let Some(global) = &self.global_excludes {
-            if let Some(gi) = self.rules_for(global, &self.root) {
+        if let Some(excludes) = self.excludes_file_for(scope) {
+            if let Some(gi) = self.rules_for(&excludes, scope) {
                 out.push(gi);
             }
         }
         out
+    }
+
+    /// Effective `core.excludesFile` for this repository. Git resolves config
+    /// precedence and includes; failures fall back to the discovered global file.
+    fn excludes_file_for(&self, scope: &Path) -> Option<PathBuf> {
+        if !self.auto_repo_excludes {
+            return self.global_excludes.clone();
+        }
+        if let Ok(cache) = self.repo_excludes.read() {
+            if let Some(hit) = cache.get(scope) {
+                return hit.clone();
+            }
+        }
+        let found =
+            repo_config_excludes_file(scope).unwrap_or_else(|| self.global_excludes.clone());
+        if let Ok(mut cache) = self.repo_excludes.write() {
+            cache.insert(scope.to_path_buf(), found.clone());
+        }
+        found
     }
 
     /// Config excludes. Matched against the workspace-root-relative path first
@@ -270,8 +326,9 @@ impl IgnoreMatcher {
     /// Parsed rules for `file`, re-read when its `(mtime, size)` changes.
     fn rules_for(&self, file: &Path, base: &Path) -> Option<Arc<Gitignore>> {
         let stamp = file_stamp(file);
+        let key = (file.to_path_buf(), base.to_path_buf());
         if let Ok(cache) = self.cache.read() {
-            if let Some(entry) = cache.get(file) {
+            if let Some(entry) = cache.get(&key) {
                 if entry.stamp == stamp {
                     return entry.rules.clone();
                 }
@@ -280,7 +337,7 @@ impl IgnoreMatcher {
         let rules = stamp.and_then(|_| build_file(file, base)).map(Arc::new);
         if let Ok(mut cache) = self.cache.write() {
             cache.insert(
-                file.to_path_buf(),
+                key,
                 CacheEntry {
                     stamp,
                     rules: rules.clone(),
@@ -312,10 +369,106 @@ impl IgnoreMatcher {
     /// A missing tail is kept: the nearest existing ancestor is canonicalized and
     /// the missing components are re-appended, so deleted paths are still matched.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        let normalized = lexical_normalize(path);
-        let abs = canonicalize_lenient(&normalized)?;
+        let abs = resolve_physical(path)?;
         abs.starts_with(&self.root).then_some(abs)
     }
+}
+
+/// `info/exclude` of the repo at `repo`. For a `.git` file (linked worktree or
+/// submodule) the gitdir is read from the pointer; a `commondir` file moves the
+/// lookup to the shared git dir, where `info/exclude` lives. Fails open to `None`.
+fn info_exclude_file(repo: &Path) -> Option<PathBuf> {
+    let dot = repo.join(".git");
+    let git_dir = if dot.is_dir() {
+        dot
+    } else if dot.is_file() {
+        read_gitdir_pointer(&dot)?
+    } else {
+        return None;
+    };
+    let common_file = git_dir.join("commondir");
+    let common = if common_file.exists() {
+        let target = read_single_path_line(&common_file)?;
+        git_dir.join(target)
+    } else {
+        git_dir
+    };
+    Some(common.join("info").join("exclude"))
+}
+
+/// Reads `gitdir: <path>` from a `.git` file. A relative path is relative to
+/// the directory that holds the `.git` file.
+fn read_gitdir_pointer(dot_git: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dot_git).ok()?;
+    let line = text.strip_suffix("\n").unwrap_or(&text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let target = line.strip_prefix("gitdir: ")?;
+    if target.is_empty() || target.contains('\n') {
+        return None;
+    }
+    Some(dot_git.parent()?.join(target))
+}
+
+fn read_single_path_line(file: &Path) -> Option<OsString> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let line = text.strip_suffix("\n").unwrap_or(&text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    (!line.is_empty() && !line.contains('\n')).then(|| OsString::from(line))
+}
+
+/// Ask Git for the effective excludes path in one repository. The outer
+/// `Option` distinguishes a successful lookup (including an explicitly empty
+/// value) from an unavailable/failed lookup, which should use the fallback.
+fn repo_config_excludes_file(repo: &Path) -> Option<Option<PathBuf>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "config",
+            "--includes",
+            "--null",
+            "--path",
+            "--get",
+            "core.excludesFile",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let path = git_output_path(output.stdout)?;
+        return Some(path.map(|p| if p.is_absolute() { p } else { repo.join(p) }));
+    }
+    // Exit 1 means the key is unset. Other failures also fail open to the
+    // already-discovered global fallback rather than affecting admission.
+    None
+}
+
+fn git_output_path(mut bytes: Vec<u8>) -> Option<Option<PathBuf>> {
+    if bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    if bytes.is_empty() {
+        return Some(None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(Some(PathBuf::from(OsString::from_vec(bytes))))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes)
+            .ok()
+            .map(|path| Some(PathBuf::from(path)))
+    }
+}
+
+/// Python truth parsing for `CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO`:
+/// stripped value not in "", "0", "false", "no". `None` when unset.
+fn nonrepo_env_override(value: Option<&str>) -> Option<bool> {
+    value.map(|v| !matches!(v.trim(), "" | "0" | "false" | "no"))
 }
 
 fn uses_gitignore(sources: &[String]) -> bool {
@@ -402,8 +555,8 @@ fn file_stamp(file: &Path) -> Option<FileStamp> {
 /// Parses one ignore file. Unreadable files and bad lines are skipped and
 /// logged at debug level, as Python skips unreadable `.gitignore` files.
 fn build_file(file: &Path, base: &Path) -> Option<Gitignore> {
-    // Lossy UTF-8 decode, as Python reads .gitignore with errors="ignore": one
-    // bad byte must not drop the whole file.
+    // Python reads .gitignore with errors="ignore": invalid byte sequences
+    // are dropped, but one bad byte must not drop the whole file.
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(err) => {
@@ -411,7 +564,7 @@ fn build_file(file: &Path, base: &Path) -> Option<Gitignore> {
             return None;
         }
     };
-    let text = String::from_utf8_lossy(&bytes);
+    let text = decode_drop_invalid(&bytes);
     let mut b = GitignoreBuilder::new(base);
     for line in text.lines() {
         if let Err(err) = b.add_line(Some(file.to_path_buf()), line) {
@@ -485,37 +638,70 @@ fn has_repo_below(root: &Path, patterns: &[String]) -> bool {
     false
 }
 
-/// Removes `.` and resolves `..` textually, so a missing tail cannot escape a
-/// parent through `..`.
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
+/// UTF-8 decoding equivalent to Python's `errors="ignore"`.
+fn decode_drop_invalid(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
     }
     out
 }
 
-fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
-    let mut missing: Vec<OsString> = Vec::new();
-    let mut cur = path.to_path_buf();
-    loop {
-        if let Ok(found) = cur.canonicalize() {
-            let mut out = found;
-            for name in missing.iter().rev() {
-                out.push(name);
-            }
-            return Some(out);
+/// Resolve symlinks and parent components in filesystem order, like
+/// `Path.resolve(strict=False)`, while preserving a missing tail.
+fn resolve_physical(path: &Path) -> Option<PathBuf> {
+    const MAX_SYMLINKS: usize = 40;
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut resolved = PathBuf::new();
+    let mut pending = Vec::new();
+    queue_components(&absolute, &mut resolved, &mut pending);
+    let mut followed = 0;
+
+    while let Some(name) = pending.pop() {
+        if name == "." {
+            continue;
         }
-        let name = cur.file_name()?.to_os_string();
-        missing.push(name);
-        cur = cur.parent()?.to_path_buf();
+        if name == ".." {
+            resolved.pop();
+            continue;
+        }
+        let candidate = resolved.join(&name);
+        if let Ok(found) = candidate.canonicalize() {
+            resolved = found;
+            continue;
+        }
+        let is_symlink = std::fs::symlink_metadata(&candidate)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false);
+        if is_symlink {
+            followed += 1;
+            if followed > MAX_SYMLINKS {
+                return None;
+            }
+            let target = std::fs::read_link(&candidate).ok()?;
+            queue_components(&target, &mut resolved, &mut pending);
+        } else {
+            resolved = candidate;
+        }
     }
+    Some(resolved)
+}
+
+fn queue_components(path: &Path, resolved: &mut PathBuf, pending: &mut Vec<OsString>) {
+    let mut names = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => names.push(OsString::from("..")),
+            Component::Normal(name) => names.push(name.to_os_string()),
+        }
+    }
+    pending.extend(names.into_iter().rev());
 }
 
 fn canonical_or_self(p: &Path) -> PathBuf {
@@ -536,6 +722,27 @@ mod tests {
 
     fn git_init(root: &Path) {
         fs::create_dir_all(root.join(".git")).expect("git dir");
+    }
+
+    fn real_git_init(root: &Path) {
+        fs::create_dir_all(root).expect("repo dir");
+        let status = Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(root)
+            .status()
+            .expect("run git init");
+        assert!(status.success());
+    }
+
+    fn git_config(root: &Path, key: &str, value: &Path) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["config", "--local", key])
+            .arg(value)
+            .status()
+            .expect("run git config");
+        assert!(status.success());
     }
 
     fn strings(items: &[&str]) -> Vec<String> {
@@ -865,18 +1072,89 @@ mod tests {
     }
 
     #[test]
-    fn non_utf8_gitignore_keeps_valid_lines() {
-        // Python reads .gitignore with errors="ignore", so one bad byte must not
-        // drop the other rules in that file.
+    fn non_utf8_gitignore_drops_invalid_bytes() {
+        // Python reads .gitignore with errors="ignore", so invalid bytes are
+        // removed rather than replacing the whole rule or inserting U+FFFD.
         let t = tempfile::tempdir().expect("tmp");
         let r = t.path();
         git_init(r);
-        fs::write(r.join(".gitignore"), b"\xff\xfe[\n*.tmp\n").expect("write");
+        fs::write(r.join(".gitignore"), b"private\xff/\n*.tmp\n").expect("write");
+        write(r, "private/a.py", "x");
+        write(r, "private�/a.py", "x");
         write(r, "a.tmp", "x");
         for b in BOTH {
             let mx = m(r, b, &[], &["gitignore"]);
+            assert!(mx.matches(&r.join("private/a.py"), false));
+            assert!(!mx.matches(&r.join("private�/a.py"), false));
             assert!(mx.matches(&r.join("a.tmp"), false));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_then_parent_resolves_in_filesystem_order() {
+        use std::os::unix::fs::symlink;
+
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(r);
+        write(r, ".gitignore", "/target/secret.log\n");
+        write(r, "target/child/keep", "x");
+        write(r, "target/secret.log", "x");
+        symlink(r.join("target/child"), r.join("link")).expect("symlink");
+        let mx = m(r, Backend::Python, &[], &["gitignore"]);
+        assert!(mx.matches(&r.join("link/../secret.log"), false));
+    }
+
+    #[test]
+    fn repository_local_core_excludes_overrides_global_fallback() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path().join("repo");
+        real_git_init(&r);
+        let files = t.path().join("rules");
+        fs::create_dir_all(&files).expect("rules dir");
+        let global = files.join("global");
+        let local = files.join("local");
+        fs::write(&global, "*.global\n").expect("global rules");
+        fs::write(&local, "*.local\n").expect("local rules");
+        git_config(&r, "core.excludesFile", &local);
+        write(&r, "a.global", "x");
+        write(&r, "a.local", "x");
+
+        let mx = IgnoreMatcher::build(
+            &r,
+            &strings(&["gitignore"]),
+            &[],
+            Backend::Libgit2,
+            None,
+            Some(global),
+            true,
+        );
+        assert!(mx.matches(&r.join("a.local"), false));
+        assert!(!mx.matches(&r.join("a.global"), false));
+    }
+
+    #[test]
+    fn nested_repositories_use_their_own_core_excludes_files() {
+        let t = tempfile::tempdir().expect("tmp");
+        let outer = t.path().join("outer");
+        let inner = outer.join("inner");
+        real_git_init(&outer);
+        real_git_init(&inner);
+        let outer_rules = t.path().join("outer-ignore");
+        let inner_rules = t.path().join("inner-ignore");
+        fs::write(&outer_rules, "*.outer\n").expect("outer rules");
+        fs::write(&inner_rules, "*.inner\n").expect("inner rules");
+        git_config(&outer, "core.excludesFile", &outer_rules);
+        git_config(&inner, "core.excludesFile", &inner_rules);
+        write(&outer, "a.outer", "x");
+        write(&inner, "a.outer", "x");
+        write(&inner, "a.inner", "x");
+
+        let mx = m(&outer, Backend::Libgit2, &[], &["gitignore"]);
+        assert!(mx.matches(&outer.join("a.outer"), false));
+        assert!(!mx.matches(&inner.join("a.outer"), false));
+        assert!(mx.matches(&inner.join("a.inner"), false));
     }
 
     #[test]
@@ -888,6 +1166,51 @@ mod tests {
         write(r, "a.log", "x");
         let mx = m(r, Backend::Python, &[], &["config"]);
         assert!(!mx.matches(&r.join("a.log"), false));
+    }
+
+    #[test]
+    fn linked_worktree_uses_common_dir_info_exclude() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        let main = r.join("main");
+        git_init(&main);
+        write(&main, ".git/info/exclude", "secret/\n");
+        // Linked worktree: `.git` file with a relative gitdir, and a relative
+        // `commondir` pointing back at the shared git dir.
+        let wt_git = main.join(".git/worktrees/wt");
+        fs::create_dir_all(&wt_git).expect("wt gitdir");
+        fs::write(wt_git.join("commondir"), "../..\n").expect("commondir");
+        let wt = r.join("wt");
+        fs::create_dir_all(&wt).expect("wt");
+        fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").expect("gitfile");
+        write(&wt, "secret/a.key", "x");
+        write(&wt, "pub/a.key", "x");
+        let lg = m(&wt, Backend::Libgit2, &[], &["gitignore"]);
+        assert!(lg.matches(&wt.join("secret/a.key"), false));
+        assert!(!lg.matches(&wt.join("pub/a.key"), false));
+    }
+
+    #[test]
+    fn broken_worktree_pointer_fails_open() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        fs::write(r.join(".git"), "gitdir: /nonexistent/gitdir\n").expect("gitfile");
+        write(r, ".gitignore", "*.log\n");
+        write(r, "a.log", "x");
+        write(r, "b.txt", "x");
+        let lg = m(r, Backend::Libgit2, &[], &["gitignore"]);
+        assert!(lg.matches(&r.join("a.log"), false));
+        assert!(!lg.matches(&r.join("b.txt"), false));
+    }
+
+    #[test]
+    fn nonrepo_env_override_uses_python_truth_values() {
+        assert_eq!(nonrepo_env_override(None), None);
+        assert_eq!(nonrepo_env_override(Some("")), Some(false));
+        assert_eq!(nonrepo_env_override(Some(" 0 ")), Some(false));
+        assert_eq!(nonrepo_env_override(Some("no")), Some(false));
+        assert_eq!(nonrepo_env_override(Some("1")), Some(true));
+        assert_eq!(nonrepo_env_override(Some("yes")), Some(true));
     }
 
     #[test]

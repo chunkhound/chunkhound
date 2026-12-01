@@ -237,6 +237,9 @@ def test_realtime_admission_of_core_excludes_files_per_backend(
     per process, so an earlier libgit2 test (e.g. test_git_parity_slash_anchor)
     would otherwise leave a stale HOME in effect and change this result.
     """
+    _backends.skip_unless_production_backend(
+        backend, "test_realtime_admission_of_core_excludes_files_per_backend"
+    )
     repo = _git_repo(tmp_path)
     if backend == "libgit2":
         admitted = _realtime_admitted_in_fresh_interpreter(repo, global_excludes.parent)

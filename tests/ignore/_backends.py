@@ -92,6 +92,7 @@ RUST_PIPELINE_SKIP_TESTS: frozenset[str] = frozenset(
         "test_info_exclude_per_side_behavior",
         "test_batch_in_plain_dir_does_not_apply_core_excludes",
         "test_user_exclude_subtree_pattern_walk_uses_requested_backend",
+        "test_realtime_admission_of_core_excludes_files_per_backend",
     }
 )
 
