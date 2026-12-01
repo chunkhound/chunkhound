@@ -701,8 +701,16 @@ namespace MyApp {
 """
         chunks = parse_csharp(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with using statements"
+        # Should capture the using directives as an import chunk
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "using directives not captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("System.Collections.Generic" in c.code for c in import_chunks), (
+            "using System.Collections.Generic not captured; import code was: "
+            f"{[c.code for c in import_chunks]}"
+        )
 
 
 class TestCSharpModifiers:
