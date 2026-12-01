@@ -168,9 +168,26 @@ impl DuckDbHnswBackend {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return Err(DbError::Other(INSPECTION_FAILED.into())),
             }
-            Self::inspect_candidate(&path).map_err(unknown_format)?;
+            let inspected = Self::inspect_candidate(&path).map_err(unknown_format);
+            match inspected {
+                Err(DbError::Other(message))
+                    if message == INSPECTION_FAILED
+                        && suffix == ".compact"
+                        && Self::compact_is_discardable_partial_copy(live) => {}
+                other => other?,
+            }
         }
         Ok(())
+    }
+
+    /// A phase-1 crash leaves a partial `.compact` beside a healthy live file;
+    /// recovery discards it, so being unreadable is expected, not a format
+    /// unknown. The live file was already inspected earlier in the preflight.
+    fn compact_is_discardable_partial_copy(live: &Path) -> bool {
+        let mut intent = live.as_os_str().to_os_string();
+        intent.push(".swap_intent");
+        let phase = std::fs::read_to_string(PathBuf::from(intent)).unwrap_or_default();
+        matches!(phase.trim(), "pre-swap" | "phase1") && !Self::is_missing_or_empty(live)
     }
 
     fn inspect_candidate(path: &Path) -> Result<(), DbError> {
@@ -324,8 +341,7 @@ mod format_contract_tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let live = tmp.path().join("chunks.db");
         database_with_version(&live, INDEX_FORMAT_VERSION);
-        std::fs::write(sidecar(&live, ".compact"), b"incomplete compaction").expect("candidate");
-        std::fs::write(sidecar(&live, ".swap_intent"), "phase1").expect("intent");
+        std::fs::write(sidecar(&live, ".old"), b"unreadable bytes").expect("candidate");
         assert_open_refused_unchanged(tmp.path(), &live, "format compatibility is unknown");
     }
 
