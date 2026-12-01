@@ -2,11 +2,17 @@ use pyo3::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-pyo3::create_exception!(
-    chunkhound_native,
-    PipelineCancelledError,
-    pyo3::exceptions::PyException
-);
+// PyO3 0.22's create_exception! emits cfg(feature = "gil-refs"), a feature that
+// belongs to PyO3, not this crate.
+#[allow(unexpected_cfgs)]
+mod exceptions {
+    pyo3::create_exception!(
+        chunkhound_native,
+        PipelineCancelledError,
+        pyo3::exceptions::PyException
+    );
+}
+pub(crate) use exceptions::PipelineCancelledError;
 
 /// Cancellation flag shared between Python and native work. Cloning shares the flag.
 #[pyclass(frozen)]

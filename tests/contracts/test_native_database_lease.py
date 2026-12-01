@@ -33,3 +33,12 @@ def test_install_lease_replaces_database_and_excludes_openers(tmp_path):
     assert target.read_bytes() == b"new"
     assert lease.interrupted is False
     lease.close()
+
+
+def test_pipeline_cancellation_token_reports_cancel():
+    token = native.PipelineCancellationToken()
+    assert not token.is_cancelled()
+
+    token.cancel()
+
+    assert token.is_cancelled()

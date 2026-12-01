@@ -1,9 +1,19 @@
 use pyo3::{create_exception, exceptions::PyRuntimeError, PyErr};
 
-create_exception!(chunkhound_native, DatabaseBusyError, PyRuntimeError);
-create_exception!(chunkhound_native, DatabaseInterruptedError, PyRuntimeError);
-create_exception!(chunkhound_native, DatabaseLayoutError, PyRuntimeError);
-create_exception!(chunkhound_native, DatabaseFilesystemError, PyRuntimeError);
+// PyO3 0.22's create_exception! emits cfg(feature = "gil-refs"), a feature that
+// belongs to PyO3, not this crate.
+#[allow(unexpected_cfgs)]
+mod exceptions {
+    use super::{create_exception, PyRuntimeError};
+
+    create_exception!(chunkhound_native, DatabaseBusyError, PyRuntimeError);
+    create_exception!(chunkhound_native, DatabaseInterruptedError, PyRuntimeError);
+    create_exception!(chunkhound_native, DatabaseLayoutError, PyRuntimeError);
+    create_exception!(chunkhound_native, DatabaseFilesystemError, PyRuntimeError);
+}
+pub(crate) use exceptions::{
+    DatabaseBusyError, DatabaseFilesystemError, DatabaseInterruptedError, DatabaseLayoutError,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LeaseError {

@@ -38,6 +38,7 @@ pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbErr
     if !db_path.exists() {
         return Ok(Vec::new());
     }
+    // The caller's lease must outlive this connection.
     let conn = Connection::open(db_path)?;
     let mut stmt = conn.prepare(FILE_STATE_SELECT)?;
     let rows = stmt

@@ -20,6 +20,31 @@ mod write;
 
 pub(crate) use read::check_disk_usage_limit;
 
+/// Compaction leftovers that recovery inspects, next to the live file.
+pub(crate) const RECOVERY_CANDIDATE_SUFFIXES: [&str; 4] =
+    [".compact_backup", ".compact_new", ".old", ".compact"];
+pub(crate) const SWAP_INTENT_SUFFIX: &str = ".swap_intent";
+pub(crate) const EXPORT_TMP_SUFFIX: &str = ".export_tmp";
+/// Every DuckDB file owned by one index; a replacement install must move all of
+/// them aside, or a stale one (e.g. `.swap_intent`) would act on the new database.
+pub(crate) const INDEX_FILE_SUFFIXES: &[&str] = &[
+    "",
+    ".wal",
+    ".wal.corrupt",
+    ".compact_backup",
+    ".compact_backup.wal",
+    ".compact_new",
+    ".compact_new.wal",
+    ".old",
+    ".old.wal",
+    ".compact",
+    ".compact.wal",
+    SWAP_INTENT_SUFFIX,
+    EXPORT_TMP_SUFFIX,
+    ".root.json",
+    ".embedding.json",
+];
+
 #[cfg(test)]
 type CompactionClosedHook = Box<dyn Fn(&std::path::Path) + Send>;
 

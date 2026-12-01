@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::DuckDbHnswBackend;
+use super::{DuckDbHnswBackend, SWAP_INTENT_SUFFIX};
 use crate::error::DbError;
 
 /// Which `.swap_intent` phase `recover_swap_intent` applied.
@@ -92,7 +92,7 @@ impl DuckDbHnswBackend {
     /// cannot drift. Errors are propagated so a failed rename cannot be
     /// followed by deleting the last remaining copy.
     pub(super) fn recover_swap_intent(db_path: &Path) -> Result<RecoveredSwap, DbError> {
-        let intent_path = PathBuf::from(format!("{}.swap_intent", db_path.display()));
+        let intent_path = PathBuf::from(format!("{}{SWAP_INTENT_SUFFIX}", db_path.display()));
         if !intent_path.exists() {
             return Ok(RecoveredSwap::None);
         }

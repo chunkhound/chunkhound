@@ -13,24 +13,8 @@ use super::{
     error::LeaseError,
     lease::{canonical_target, metadata_optional, sibling, Backend, Lease},
 };
+use crate::db::duckdb_backend::INDEX_FILE_SUFFIXES;
 
-const DUCKDB_SUFFIXES: &[&str] = &[
-    "",
-    ".wal",
-    ".wal.corrupt",
-    ".compact_backup",
-    ".compact_backup.wal",
-    ".compact_new",
-    ".compact_new.wal",
-    ".old",
-    ".old.wal",
-    ".compact",
-    ".compact.wal",
-    ".swap_intent",
-    ".export_tmp",
-    ".root.json",
-    ".embedding.json",
-];
 const LANCEDB_SUFFIXES: &[&str] = &["", ".embedding.json"];
 const MARKER: &[u8] = b"{\"version\":1}\n";
 
@@ -132,7 +116,7 @@ pub(super) fn install_with(
         // Existing incomplete marker stays until commit; its contents are not paths.
         boundary(InstallPoint::MarkerPublished)?;
         let suffixes = match backend {
-            Backend::DuckDb => DUCKDB_SUFFIXES,
+            Backend::DuckDb => INDEX_FILE_SUFFIXES,
             Backend::LanceDb => LANCEDB_SUFFIXES,
         };
         for (index, suffix) in suffixes.iter().enumerate() {
@@ -168,7 +152,13 @@ pub(super) fn install_with(
                     Err(restore) => Err(restore.into()),
                 };
             }
-            Ok(Some(_)) | Err(_) => return Err(LeaseError::Interrupted),
+            Ok(Some(_)) | Err(_) => {
+                log::warn!(
+                    "install interrupted; quarantine kept at {}",
+                    quarantine.display()
+                );
+                return Err(LeaseError::Interrupted);
+            }
         }
     }
     // Post-commit cleanup is limited to this installer-owned quarantine and warns only.
@@ -176,6 +166,7 @@ pub(super) fn install_with(
         .and_then(|()| boundary(InstallPoint::QuarantineCleanup))
         .and_then(|()| fs::remove_dir_all(&quarantine));
     if cleanup.is_err() {
+        log::warn!("quarantine cleanup failed at {}", quarantine.display());
         return Ok(vec!["quarantine_cleanup_failed".into()]);
     }
     Ok(Vec::new())

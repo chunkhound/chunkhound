@@ -3,9 +3,6 @@
 // which clippy's useless_conversion lint flags. The allow must be crate-level because the lint
 // fires in the proc-macro expansion, not in the function's textual body. Fixed upstream in PyO3 0.23+.
 #![allow(clippy::useless_conversion)]
-// PyO3 0.22's create_exception! emits cfg(feature = "gil-refs"), a feature that belongs
-// to PyO3, not this crate.
-#![allow(unexpected_cfgs)]
 mod analytics;
 mod cancellation;
 mod database_coordination;

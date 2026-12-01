@@ -246,3 +246,16 @@ fn candidate_wal_refusal_preserves_candidate_and_live_files() {
         drop(acquire_shared(&target).expect("ordinary ownership remains available"));
     }
 }
+
+#[test]
+fn install_moves_aside_every_compaction_recovery_file() {
+    use crate::db::duckdb_backend::{
+        EXPORT_TMP_SUFFIX, INDEX_FILE_SUFFIXES, RECOVERY_CANDIDATE_SUFFIXES, SWAP_INTENT_SUFFIX,
+    };
+    for suffix in RECOVERY_CANDIDATE_SUFFIXES
+        .into_iter()
+        .chain([SWAP_INTENT_SUFFIX, EXPORT_TMP_SUFFIX])
+    {
+        assert!(INDEX_FILE_SUFFIXES.contains(&suffix), "{suffix}");
+    }
+}
