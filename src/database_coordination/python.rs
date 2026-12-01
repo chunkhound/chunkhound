@@ -5,6 +5,16 @@ use pyo3::prelude::*;
 use super::error::*;
 use super::lease::{self, Backend, Lease};
 
+fn covers(py: Python<'_>, held: &Option<Lease>, path: String) -> PyResult<()> {
+    let path = PathBuf::from(path);
+    py.allow_threads(move || {
+        held.as_ref()
+            .ok_or(LeaseError::Layout("lease is closed"))?
+            .assert_covers(&path)
+    })
+    .map_err(Into::into)
+}
+
 #[pyclass(module = "chunkhound_native")]
 pub(crate) struct DatabaseLease {
     held: Option<Lease>,
@@ -18,14 +28,7 @@ impl DatabaseLease {
     }
 
     fn assert_covers(&self, py: Python<'_>, path: String) -> PyResult<()> {
-        let path = PathBuf::from(path);
-        py.allow_threads(move || {
-            self.held
-                .as_ref()
-                .ok_or(LeaseError::Layout("lease is closed"))?
-                .assert_covers(&path)
-        })
-        .map_err(Into::into)
+        covers(py, &self.held, path)
     }
 }
 
@@ -43,17 +46,10 @@ impl InstallLease {
     }
 
     fn assert_covers(&self, py: Python<'_>, path: String) -> PyResult<()> {
-        let path = PathBuf::from(path);
-        py.allow_threads(move || {
-            self.held
-                .as_ref()
-                .ok_or(LeaseError::Layout("lease is closed"))?
-                .assert_covers(&path)
-        })
-        .map_err(Into::into)
+        covers(py, &self.held, path)
     }
 
-    fn install(&mut self, py: Python<'_>, candidate: String) -> PyResult<Vec<String>> {
+    fn install(&self, py: Python<'_>, candidate: String) -> PyResult<Vec<String>> {
         let candidate = PathBuf::from(candidate);
         py.allow_threads(move || {
             let lease = self

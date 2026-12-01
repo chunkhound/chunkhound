@@ -194,11 +194,9 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
         let lease = crate::database_coordination::lease::acquire_shared(std::path::Path::new(
             &self.config.db_path,
         ))?;
-        let mut config = self.config.clone();
-        config.db_path = database_path_string(lease.target())?;
-        let reader = Self::new(config);
-        Self::preflight_index_formats(lease.target())?;
-        read::read_file_states(&reader)
+        // Reject non-UTF-8 targets as `open()` does, before any recovery step.
+        database_path_string(lease.target())?;
+        read::read_file_states(lease.target())
     }
 }
 

@@ -158,12 +158,15 @@ pub(super) fn install_with(
         match metadata_optional(&marker) {
             Ok(None) => {
                 // Nothing was isolated without a marker; give the verified candidate
-                // back to the caller instead of deleting it with the quarantine.
-                if incoming.exists() {
-                    let _ = fs::rename(&incoming, &candidate);
-                }
-                let _ = fs::remove_dir_all(&quarantine);
-                return Err(error);
+                // back to the caller. If that fails, keep the quarantine so the
+                // candidate is not deleted with it.
+                return match fs::rename(&incoming, &candidate) {
+                    Ok(()) => {
+                        let _ = fs::remove_dir_all(&quarantine);
+                        Err(error)
+                    }
+                    Err(restore) => Err(restore.into()),
+                };
             }
             Ok(Some(_)) | Err(_) => return Err(LeaseError::Interrupted),
         }

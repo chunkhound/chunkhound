@@ -105,7 +105,7 @@ fn direct_reader_checks_marker_before_recovery() {
 }
 
 #[test]
-fn open_close_and_implicit_drop_release_only_after_owned_connection() {
+fn open_close_and_drop_release_the_database_lease() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("chunks.db");
     let mut backend =
