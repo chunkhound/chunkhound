@@ -10,6 +10,7 @@ from chunkhound.providers.database.serial_executor import (
     DatabaseRustPipelineInProgressError,
 )
 from chunkhound.services.realtime.service import RealtimeIndexingService
+from tests.contracts.mock_embed import MockEmbeddingProvider
 
 
 @pytest.fixture
@@ -211,43 +212,37 @@ async def test_delete_processing_retries_when_compaction_is_active(
 
 
 @pytest.mark.asyncio
-async def test_embed_processing_retries_when_compaction_is_active(
-    service: RealtimeIndexingService,
-    tmp_path: Path,
-) -> None:
-    target_file = tmp_path / "busy_embed.py"
-    target_file.write_text("def busy_embed():\n    return 1\n", encoding="utf-8")
+@pytest.mark.parametrize("realtime_setup", [MockEmbeddingProvider], indirect=True)
+async def test_embed_processing_retries_when_compaction_is_active(realtime_setup):
+    service, root, _, services = realtime_setup
+    path = root / "busy_embed.py"
+    path.write_text("def busy_embed():\n    return 1\n", encoding="utf-8")
+    await services.indexing_coordinator.process_file(path, skip_embeddings=True)
+    assert await services.embedding_service.count_chunks_missing_embeddings() > 0
 
-    attempts = 0
-    completed = asyncio.Event()
+    busy = asyncio.get_running_loop().create_future()
+    repaired = asyncio.Event()
 
-    async def flaky_generate_missing_embeddings() -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise DatabaseCompactionInProgressError("busy")
-        completed.set()
+    def observe(health):
+        coverage = health["embedding_coverage"]
+        if coverage["status"] == "unavailable" and not busy.done():
+            busy.set_result(health)
+        if coverage["missing_chunks"] == 0:
+            repaired.set()
 
-    service.services = SimpleNamespace(
-        indexing_coordinator=SimpleNamespace(
-            generate_missing_embeddings=flaky_generate_missing_embeddings,
-        ),
-    )
-
-    await service._enqueue_mutation(service._build_mutation("embed", target_file))
-
-    process_task = asyncio.create_task(service._process_loop())
-    service.process_task = process_task
+    service._status_callback = observe
+    await service.add_file(path, priority="embed")
+    services.provider._executor.set_compaction_in_progress(True)
     try:
-        await asyncio.wait_for(completed.wait(), timeout=2.0)
-        assert attempts >= 2  # retry must have fired after first compaction-busy
+        service.process_task = asyncio.create_task(service._process_loop())
+        health = await asyncio.wait_for(busy, timeout=5)
+        assert health["pending_mutations"]["retry_counts_by_operation"]["embed"] == 1
     finally:
-        process_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await process_task
+        services.provider._executor.set_compaction_in_progress(False)
 
-    assert service.failed_files == set()
-    assert service._last_error is None
+    await asyncio.wait_for(repaired.wait(), timeout=5)
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
+    assert (await service.get_health())["last_warning"] is None
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """Embedding service for ChunkHound - manages embedding generation and caching."""
 
 import asyncio
+from collections.abc import Awaitable
 from typing import Any
 
 from loguru import logger
@@ -14,8 +15,22 @@ from chunkhound.interfaces.embedding_provider import APIEmbeddingProvider
 from chunkhound.providers.database.duckdb.schema_constants import (
     EMBEDDING_TABLE_SIMILAR_PATTERN,
 )
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 
 from .base_service import BaseService
+
+
+async def best_effort_embedding_result(
+    generation: Awaitable[dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep the embedding phase of a directory scan on its result-dict contract."""
+    try:
+        return await generation
+    except DatabaseTemporarilyUnavailableError as error:
+        logger.warning(f"Database unavailable during embedding generation: {error}")
+        return {"status": "error", "error": str(error), "generated": 0}
 
 
 class EmbeddingService(BaseService):
@@ -185,6 +200,8 @@ class EmbeddingService(BaseService):
             logger.debug(f"Successfully generated {total_generated} embeddings")
             return total_generated
 
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             # Log chunk details for debugging oversized chunks
             chunk_sizes = [len(text) for text in chunk_texts]
@@ -210,6 +227,24 @@ class EmbeddingService(BaseService):
             )
             return 0
 
+    def _embedding_target(
+        self, provider_name: str | None = None, model_name: str | None = None
+    ) -> tuple[str, str] | None:
+        if self._embedding_provider is None:
+            return None
+        return (
+            provider_name or self._embedding_provider.name,
+            model_name or self._embedding_provider.model,
+        )
+
+    async def count_chunks_missing_embeddings(self) -> int | None:
+        """Count chunks without a vector for the configured provider and model."""
+        target = self._embedding_target()
+        if target is None:
+            return None
+        ids = await asyncio.to_thread(self._get_chunk_ids_without_embeddings, *target)
+        return len(ids)
+
     async def generate_missing_embeddings(
         self,
         provider_name: str | None = None,
@@ -225,18 +260,20 @@ class EmbeddingService(BaseService):
 
         Returns:
             Dictionary with generation statistics
+
+        Raises:
+            DatabaseTemporarilyUnavailableError: Retry when the database is available.
         """
         try:
-            if not self._embedding_provider:
+            target = self._embedding_target(provider_name, model_name)
+            if target is None:
                 return {
                     "status": "error",
                     "error": "No embedding provider configured",
                     "generated": 0,
                 }
 
-            # Use provided provider/model or fall back to configured defaults
-            target_provider = provider_name or self._embedding_provider.name
-            target_model = model_name or self._embedding_provider.model
+            target_provider, target_model = target
 
             chunk_ids_without_embeddings = await asyncio.to_thread(
                 self._get_chunk_ids_without_embeddings, target_provider, target_model, exclude_patterns,
@@ -267,6 +304,8 @@ class EmbeddingService(BaseService):
                 "model": target_model,
             }
 
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             logger.error(f"Failed to generate missing embeddings: {e}")
             return {"status": "error", "error": str(e), "generated": 0}
@@ -450,6 +489,8 @@ class EmbeddingService(BaseService):
                 provider=provider_name,
                 model=model_name,
             )
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             logger.error(f"Failed to get existing embeddings: {e}")
             existing_chunk_ids = set()
@@ -570,6 +611,8 @@ class EmbeddingService(BaseService):
 
                     return stored_count
 
+                except DatabaseTemporarilyUnavailableError:
+                    raise
                 except Exception as e:
                     # Check if this is a token limit error that can be retried
                     error_message = str(e).lower()
@@ -667,6 +710,8 @@ class EmbeddingService(BaseService):
         total_generated = 0
         successful_batches = 0
         for i, result in enumerate(results):
+            if isinstance(result, DatabaseTemporarilyUnavailableError):
+                raise result
             if isinstance(result, int):
                 total_generated += result
                 if result > 0:

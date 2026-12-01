@@ -2137,6 +2137,11 @@ class IndexingCoordinator(BaseService):
             logger.error(f"Failed to remove file {file_path}: {e}")
             return 0
 
+    @property
+    def has_embedding_provider(self) -> bool:
+        """Whether this coordinator can generate vectors for indexed files."""
+        return self._embedding_provider is not None
+
     async def generate_missing_embeddings(
         self,
         exclude_patterns: list[str] | None = None,
@@ -2149,6 +2154,9 @@ class IndexingCoordinator(BaseService):
 
         Returns:
             Dictionary with generation results
+
+        Raises:
+            DatabaseTemporarilyUnavailableError: Retry when the database is available.
         """
         if not self._embedding_provider:
             return {
@@ -2186,6 +2194,8 @@ class IndexingCoordinator(BaseService):
             )
             return result
 
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             logger.error(
                 f"[IndexCoord-Missing] Failed to generate missing embeddings: {e}"

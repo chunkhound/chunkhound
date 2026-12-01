@@ -44,6 +44,7 @@ from chunkhound.registry import (
     create_search_service,
     get_registry,
 )
+from chunkhound.services.embedding_service import best_effort_embedding_result
 from chunkhound.services.indexing_coordinator import run_batch_compaction_boundary
 
 # Legacy imports for backward compatibility
@@ -251,7 +252,9 @@ class Database:
                 "error": "No embedding generation service configured",
                 "generated": 0,
             }
-        return await generator(exclude_patterns=exclude_patterns)
+        return await best_effort_embedding_result(
+            generator(exclude_patterns=exclude_patterns)
+        )
 
     async def _run_batch_compaction_boundary(self) -> None:
         """Run one mandatory batch-compaction boundary."""
