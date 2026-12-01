@@ -152,11 +152,15 @@ class TestObjCProtocols:
 """
         chunks = parse_objc(content)
 
-        # Protocols might be captured as CLASS, INTERFACE, or BLOCK
-        relevant_chunks = [c for c in chunks
-                          if c.chunk_type in (ChunkType.CLASS, ChunkType.INTERFACE, ChunkType.BLOCK)]
-
-        assert len(relevant_chunks) > 0, "Should capture @protocol declaration"
+        # @protocol is captured as an INTERFACE chunk naming the protocol
+        protocol_chunks = [c for c in chunks if c.chunk_type == ChunkType.INTERFACE]
+        assert protocol_chunks, (
+            "No INTERFACE chunk captured for '@protocol MyProtocol'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert "MyProtocol" in protocol_chunks[0].symbol, (
+            f"Expected 'MyProtocol' in symbol, got: {protocol_chunks[0].symbol!r}"
+        )
 
 
 class TestObjCCategories:
@@ -296,8 +300,17 @@ class TestObjCBlocks:
 """
         chunks = parse_objc(content)
 
-        # Should capture the class and method with block parameter
-        assert len(chunks) > 0, "Should parse file with blocks"
+        # Should capture the block property and the method with a block parameter
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert any("completionBlock" in c.code for c in property_chunks), (
+            "completionBlock property not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert any("performWithBlock" in c.symbol for c in method_chunks), (
+            "performWithBlock method not captured; methods were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
 
 
 class TestObjCModernLiterals:
@@ -737,8 +750,16 @@ class TestObjCMetadata:
 """
         chunks = parse_objc(content)
 
-        # Should capture interface with properties
-        assert len(chunks) > 0, "Should parse interface with properties"
+        # Should capture the merged PROPERTY chunk carrying all four declarations
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for the four @property declarations; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert all(
+            name in property_chunks[0].code
+            for name in ("name", "delegate", "identifier", "count")
+        ), f"property declarations missing; code was: {property_chunks[0].code!r}"
 
     def test_protocol_conformance_metadata(self):
         """Test that protocol conformance metadata is extracted."""
