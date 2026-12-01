@@ -309,12 +309,18 @@ extension String: Identifiable {
 """
         chunks = parse_swift(content)
 
-        # Look for extension chunks
-        extension_chunks = [c for c in chunks if "extension" in c.symbol.lower() or
-                           ("String" in c.code and "Identifiable" in c.code)]
-
-        # Should have captured the extension
-        assert len(chunks) > 0, "Should capture extension and protocol"
+        # The extension is captured as a CLASS chunk with kind='extension'
+        extension_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and c.metadata.get("kind") == "extension"
+        ]
+        assert extension_chunks, (
+            "Expected a CLASS chunk for 'extension String: Identifiable', got: "
+            f"{sorted(c.symbol for c in chunks)}"
+        )
+        assert "Identifiable" in extension_chunks[0].code, (
+            f"protocol conformance not captured; code was: {extension_chunks[0].code!r}"
+        )
 
 
 class TestSwiftAccessModifiers:
@@ -600,11 +606,18 @@ class ReferenceType {
         chunks = parse_swift(content)
 
         # Find class chunks
-        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS and "ReferenceType" in c.symbol]
-        if class_chunks and class_chunks[0].metadata:
-            # Classes should not have value_type=True
-            assert class_chunks[0].metadata.get("value_type") is not True, \
-                "Class should not have value_type=True"
+        class_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "ReferenceType" in c.symbol
+        ]
+        assert class_chunks, (
+            "Expected a CLASS chunk named 'ReferenceType', got: "
+            f"{sorted(c.symbol for c in chunks)}"
+        )
+        # Classes should not have value_type=True
+        assert class_chunks[0].metadata.get("value_type") is not True, (
+            "Class should not have value_type=True"
+        )
 
     def test_concurrency_metadata(self):
         """Test that actors have concurrency metadata."""
@@ -691,8 +704,15 @@ struct SafeNumber {
 
         # Find init? method
         init_chunks = [c for c in chunks if "init?" in c.symbol]
-        if init_chunks and init_chunks[0].metadata:
-            assert init_chunks[0].metadata.get("failable") is True, "Failable init should have failable=True"
+        assert init_chunks, (
+            f"Expected a chunk for 'init?', got: {sorted(c.symbol for c in chunks)}"
+        )
+        assert init_chunks[0].chunk_type == ChunkType.CONSTRUCTOR, (
+            f"Expected a CONSTRUCTOR chunk, got: {init_chunks[0].chunk_type}"
+        )
+        assert init_chunks[0].metadata.get("failable") is True, (
+            "Failable init should have failable=True"
+        )
 
 
 class TestSwiftSymbolNames:
@@ -874,8 +894,17 @@ struct MyStruct {
 """
         chunks = parse_swift(content)
 
-        # Should parse successfully
-        assert len(chunks) > 0, "Should parse file with specific imports"
+        # Adjacent imports merge into one IMPORT chunk keeping the first module.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for 'import Foundation'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        module = import_chunks[0].metadata.get("module")
+        assert module == "Foundation", f"Expected module='Foundation', got: {module!r}"
+        assert "import class UIKit.UIView" in import_chunks[0].code, (
+            f"second import line not captured; code was: {import_chunks[0].code!r}"
+        )
 
 
 class TestSwiftProperties:

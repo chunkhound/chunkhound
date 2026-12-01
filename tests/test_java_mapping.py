@@ -328,8 +328,23 @@ public class MyClass extends BaseClass {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors and capture the method
-        assert len(chunks) > 0, "Should capture class and method"
+        # Should capture the method together with its @Override annotation
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert method_chunks, (
+            "No METHOD chunk captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        to_string = next(
+            (c for c in method_chunks if c.symbol == "toString"), None
+        )
+        assert to_string is not None, (
+            f"METHOD 'toString' not captured; methods were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
+        annotations = to_string.metadata.get("annotations") or []
+        assert "@Override" in annotations, (
+            f"@Override annotation not captured; annotations were: {annotations}"
+        )
 
     def test_captures_suppresswarnings_annotation(self):
         """Test that @SuppressWarnings annotation is captured."""
@@ -831,8 +846,16 @@ public class MathExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with static imports"
+        # Adjacent imports merge into one IMPORT chunk flagged as static.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for the static imports; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert import_chunks[0].metadata.get("is_static_import") is True, (
+            "Expected is_static_import=True, got: "
+            f"{import_chunks[0].metadata.get('is_static_import')!r}"
+        )
 
 
 class TestJavaSymbolNames:

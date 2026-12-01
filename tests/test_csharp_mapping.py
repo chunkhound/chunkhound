@@ -453,8 +453,18 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse without errors and capture the method
-        assert len(chunks) > 0, "Should capture class and method with attribute"
+        # Should capture the method carrying the [Obsolete] attribute
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert method_chunks, (
+            "No METHOD chunk captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any(
+            c.symbol == "OldMethod" and "Obsolete" in c.code for c in method_chunks
+        ), (
+            "METHOD 'OldMethod' with [Obsolete] attribute not captured; methods were: "
+            f"{[(c.symbol, c.code) for c in method_chunks]}"
+        )
 
     def test_captures_multiple_attributes(self):
         """Test that multiple attributes are captured."""
