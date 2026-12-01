@@ -191,7 +191,12 @@ class TestObjCCategories:
 """
         chunks = parse_objc(content)
 
-        assert len(chunks) > 0, "Should capture category implementation"
+        # Should capture the method defined in the category implementation
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-utilityMethod" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-utilityMethod', got: {symbols}"
+        )
 
 
 class TestObjCProperties:
@@ -777,8 +782,16 @@ class TestObjCMetadata:
 """
         chunks = parse_objc(content)
 
-        # Should parse file with comments
-        assert len(chunks) > 0, "Should parse file with various comment types"
+        # Should capture the comment and record its type
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '//' / '///' / '/* */'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        metadata = [c.metadata for c in comment_chunks]
+        assert any(c.metadata.get("comment_type") == "line" for c in comment_chunks), (
+            f"comment_type metadata missing; metadata was: {metadata}"
+        )
 
 
 class TestObjCComplexFile:
