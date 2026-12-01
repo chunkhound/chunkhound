@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import inspect
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -27,7 +26,6 @@ from .adapters import (
 from .events import (
     SimpleEventHandler,
     forward_to_loop,
-    ignore_windows_last_access,
     watchdog_event_filter,
     windows_notify_filter,
 )
@@ -76,22 +74,12 @@ def _create_watchdog_observer() -> RealtimeObserver:
 def _create_windows_watchdog_observer() -> RealtimeObserver:
     """Windows observer that does not subscribe to last-access updates.
 
-    watchdog 7.1.1 takes the mask as ``notify_filter``. Older releases read a
-    module global inside ``ReadDirectoryChangesW``; that path clears the bit
-    before the observer is constructed.
+    watchdog 7.1.1 takes the mask as ``notify_filter``. One observer uses
+    that mask for every watch.
     """
     from watchdog.observers.read_directory_changes import WindowsApiObserver
 
-    notify_filter = windows_notify_filter()
-    if (
-        notify_filter is not None
-        and "notify_filter" in inspect.signature(WindowsApiObserver).parameters
-    ):
-        created = WindowsApiObserver(notify_filter=notify_filter)
-    else:
-        # watchdog < 7.1.1 reads the module global at the ReadDirectoryChangesW call.
-        ignore_windows_last_access()
-        created = WindowsApiObserver()
+    created = WindowsApiObserver(notify_filter=windows_notify_filter())
     return cast(RealtimeObserver, created)
 
 
@@ -122,7 +110,7 @@ class RealtimeStartupStatusTracker:
 
     @staticmethod
     def _utc_now() -> str:
-        return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        return datetime.now(UTC).replace(microsecond=0).isoformat()
 
     @staticmethod
     def _default_phase_snapshot() -> dict[str, Any]:
@@ -514,7 +502,7 @@ class RealtimeStartupMixin:
         if not future.done():
             try:
                 await asyncio.wait_for(future, timeout=1.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except (TimeoutError, asyncio.CancelledError):
                 pass
             except Exception as error:
                 logger.debug(
@@ -728,7 +716,7 @@ class RealtimeStartupMixin:
                 bootstrap_result.event_handler,
                 watch_path,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._watchdog_bootstrap_abort.set()
             self._fail_startup_phase(
                 "watchdog_setup",

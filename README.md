@@ -54,7 +54,7 @@
 
 ## Requirements
 
-- **Python 3.10+**
+- **Python 3.14+**
 - **uv** — install via `curl -LsSf https://astral.sh/uv/install.sh | sh`
 - **API keys** (optional — regex search works without any):
   - Embeddings: [VoyageAI](https://dash.voyageai.com/) (recommended) | [OpenAI](https://platform.openai.com/api-keys) | [Ollama](https://ollama.ai/) (local)

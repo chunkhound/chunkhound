@@ -2,7 +2,7 @@
 
 watchdog 7.1.1 emits EventsLostEvent after it rebuilds the watches a kernel
 IN_Q_OVERFLOW dropped. ChunkHound accepts that event and asks for a resync.
-A later content write is still a content change. watchdog 6 has no such event.
+A later content write is still a content change.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from watchdog.events import EventsLostEvent, FileModifiedEvent
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime.events import (
@@ -26,27 +27,17 @@ from chunkhound.services.realtime.service import RealtimeIndexingService
 
 def test_events_lost_is_in_the_linux_filter_only() -> None:
     """Linux admits EventsLostEvent. Other platforms keep it out of the filter."""
-    watchdog_events = pytest.importorskip("watchdog.events")
-    events_lost = getattr(watchdog_events, "EventsLostEvent", None)
-    if events_lost is None:
-        pytest.skip("watchdog 6 has no EventsLostEvent")
-
     classes = watchdog_event_filter()
     if sys.platform.startswith("linux"):
-        assert events_lost in classes
+        assert EventsLostEvent in classes
     else:
-        assert events_lost not in classes
+        assert EventsLostEvent not in classes
 
 
 def test_events_lost_requests_a_resync_and_a_write_stays_a_change(
     tmp_path: Path,
 ) -> None:
     """EventsLostEvent calls the overflow callback. A content write still queues."""
-    watchdog_events = pytest.importorskip("watchdog.events")
-    events_lost_cls = getattr(watchdog_events, "EventsLostEvent", None)
-    if events_lost_cls is None:
-        pytest.skip("watchdog 6 has no EventsLostEvent")
-
     calls: list[None] = []
     seen: list[str] = []
     handler = SimpleEventHandler(
@@ -60,8 +51,8 @@ def test_events_lost_requests_a_resync_and_a_write_stays_a_change(
     source = tmp_path / "module.py"
     source.write_text("x = 1\n", encoding="utf-8")
 
-    handler.dispatch(watchdog_events.FileModifiedEvent(str(source)))
-    handler.dispatch(events_lost_cls(str(tmp_path), is_directory=True))
+    handler.dispatch(FileModifiedEvent(str(source)))
+    handler.dispatch(EventsLostEvent(str(tmp_path), is_directory=True))
 
     assert seen == ["modified"]
     assert calls == [None]
@@ -117,12 +108,8 @@ async def test_overflow_requests_a_loss_of_sync_resync(
             tmp_path,
         )
 
-        watchdog_events = pytest.importorskip("watchdog.events")
-        events_lost_cls = getattr(watchdog_events, "EventsLostEvent", None)
-        if events_lost_cls is None:
-            pytest.skip("watchdog 6 has no EventsLostEvent")
         bootstrap.event_handler.dispatch(
-            events_lost_cls(str(tmp_path), is_directory=True)
+            EventsLostEvent(str(tmp_path), is_directory=True)
         )
         await asyncio.wait_for(resync_requested.wait(), timeout=5.0)
 

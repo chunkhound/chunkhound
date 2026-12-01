@@ -116,7 +116,7 @@ class ClientProxy:
 
         try:
             ack = await asyncio.wait_for(ipc.read_frame(reader), timeout=10.0)
-        except asyncio.TimeoutError as error:
+        except TimeoutError as error:
             daemon_alive = await self._probe_daemon_liveness()
             if daemon_alive is True:
                 prefix = (

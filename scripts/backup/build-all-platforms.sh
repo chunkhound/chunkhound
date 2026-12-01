@@ -127,7 +127,7 @@ ${BOLD}OUTPUT STRUCTURE:${NC}
     └── build-reports/        Build logs and performance reports
 
 ${BOLD}PREREQUISITES:${NC}
-    All Platforms:    Python 3.11+, uv, Git
+    All Platforms:    Python 3.14+, uv, Git
     Docker Builds:    Docker with BuildKit support
     macOS Builds:     Xcode Command Line Tools, macOS 10.15+
     Code Signing:     Apple Developer account and certificates
@@ -294,7 +294,7 @@ check_prerequisites() {
         for dep in "${missing_deps[@]}"; do
             case $dep in
                 python3)
-                    log_error "  • Python 3.11+ - Install via Homebrew: brew install python@3.11"
+                    log_error "  • Python 3.14+ - Install via Homebrew: brew install python@3.14"
                     ;;
                 uv)
                     log_error "  • uv package manager - Install: curl -LsSf https://astral.sh/uv/install.sh | sh"
