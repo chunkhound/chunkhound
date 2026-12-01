@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use duckdb::{Config, Connection};
 
-use super::DuckDbHnswBackend;
+use super::{DuckDbHnswBackend, RECOVERY_CANDIDATE_SUFFIXES, SWAP_INTENT_SUFFIX};
 use crate::error::DbError;
 
 // Kept equal to chunkhound/core/index_format.py by native/Python contract tests.
@@ -158,7 +158,7 @@ impl DuckDbHnswBackend {
         if live == Path::new(":memory:") {
             return Ok(());
         }
-        for suffix in ["", ".compact_backup", ".compact_new", ".old", ".compact"] {
+        for suffix in std::iter::once("").chain(RECOVERY_CANDIDATE_SUFFIXES) {
             let mut name = live.as_os_str().to_os_string();
             name.push(suffix);
             let path = PathBuf::from(name);
@@ -185,7 +185,7 @@ impl DuckDbHnswBackend {
     /// unknown. The live file was already inspected earlier in the preflight.
     fn compact_is_discardable_partial_copy(live: &Path) -> bool {
         let mut intent = live.as_os_str().to_os_string();
-        intent.push(".swap_intent");
+        intent.push(SWAP_INTENT_SUFFIX);
         let phase = std::fs::read_to_string(PathBuf::from(intent)).unwrap_or_default();
         matches!(phase.trim(), "pre-swap" | "phase1") && !Self::is_missing_or_empty(live)
     }
@@ -225,8 +225,6 @@ mod format_contract_tests {
     use crate::db::duckdb_backend::test_support::{config, snapshot_files};
     use crate::db::DbBackend;
 
-    const CANDIDATES: [&str; 5] = ["", ".compact_backup", ".compact_new", ".old", ".compact"];
-
     fn sidecar(path: &Path, suffix: &str) -> PathBuf {
         let mut name = path.as_os_str().to_os_string();
         name.push(suffix);
@@ -242,6 +240,8 @@ mod format_contract_tests {
     }
 
     fn assert_open_refused_unchanged(root: &Path, live: &Path, expected: &str) {
+        // The lease creates its stable coordination file; include it in the baseline.
+        drop(crate::database_coordination::lease::acquire_shared(live).expect("primary lease"));
         let before = snapshot_files(root);
         let mut backend = DuckDbHnswBackend::new(config(live.to_string_lossy().into_owned()));
         let message = backend
@@ -278,7 +278,7 @@ mod format_contract_tests {
 
     #[test]
     fn future_format_is_refused_in_the_live_file_and_every_recovery_candidate() {
-        for suffix in CANDIDATES {
+        for suffix in std::iter::once("").chain(RECOVERY_CANDIDATE_SUFFIXES) {
             let tmp = tempfile::tempdir().expect("tempdir");
             let live = tmp.path().join("quoted' chunks.db");
             if !suffix.is_empty() {
@@ -355,6 +355,8 @@ mod format_contract_tests {
         }
         database_with_version(&sidecar(&live, ".old"), INDEX_FORMAT_VERSION + 1);
         std::fs::write(sidecar(&live, ".swap_intent"), "phase2").expect("intent");
+        // The lease creates its stable coordination file; include it in the baseline.
+        drop(crate::database_coordination::lease::acquire_shared(&live).expect("primary lease"));
         let before = snapshot_files(tmp.path());
         let backend = DuckDbHnswBackend::new(config(live.to_string_lossy().into_owned()));
         assert!(backend.read_file_states().is_err());
