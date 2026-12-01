@@ -121,14 +121,19 @@ def _flag_label(action: argparse.Action) -> str:
     """All spellings of a flag, with its value shown once, e.g. `-v`, `--verbose`."""
     if not action.option_strings:
         return f"`{action.dest}`"
-    names = ", ".join(_spellings(action))
-    if action.nargs == 0 or isinstance(action, argparse.BooleanOptionalAction):
-        return f"`{names}`"
+    return f"`{_option_syntax(action, ', '.join(_spellings(action)))}`"
+
+
+def _option_syntax(action: argparse.Action, names: str) -> str:
+    if action.nargs == 0:
+        return names
     if action.choices:
         metavar = "{" + ",".join(str(c) for c in action.choices) + "}"
     else:
         metavar = _placeholder(action)
-    return f"`{names} {metavar}`"
+    if action.nargs == "+":
+        metavar = f"{metavar} [{metavar} ...]"
+    return f"{names} {metavar}"
 
 
 def _placeholder(action: argparse.Action) -> str:
@@ -422,10 +427,12 @@ def _join_names(sections: list[str]) -> str:
 
 
 def _usage(sub: argparse.ArgumentParser, command: str) -> str:
-    """Usage line built from the real positionals, so it cannot drift."""
+    """Show positionals and required options explicitly in the synopsis."""
     parts = [f"chunkhound {command}"]
     for a in _iter_visible_args(sub):
         if a.option_strings:
+            if a.required:
+                parts.append(_option_syntax(a, a.option_strings[0]))
             continue
         name = a.metavar or a.dest
         if a.nargs == "?":

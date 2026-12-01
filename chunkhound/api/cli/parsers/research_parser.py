@@ -66,7 +66,10 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
         research_parser,
         "--path-filter",
         type=nonempty_path_filter,
-        help="Only research files whose path starts with this value (e.g. 'src/')",
+        help=(
+            "Match whole path segments: a directory such as src/db/ can occur "
+            "anywhere in the path; a file such as db/query.py must match the end"
+        ),
         examples=("--path-filter src/db/",),
     )
 

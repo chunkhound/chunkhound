@@ -128,6 +128,18 @@ def test_config_model_flags_are_not_repeated_in_command_tables(parser):
     assert not any(row.startswith("| `--db") for row in rows)
 
 
+def test_usage_shows_required_output_options(parser):
+    lines = gen.render_page(TEMPLATE, parser).splitlines()
+    assert "chunkhound map [path] --out OUT [options]" in lines
+    assert "chunkhound autodoc [map-in] --out-dir OUT_DIR [options]" in lines
+
+
+def test_calibrate_batch_size_flags_show_one_or_more_values(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert "| `--embedding-batch-sizes N [N ...]` |" in page
+    assert "| `--reranking-batch-sizes N [N ...]` |" in page
+
+
 def test_choice_flags_list_their_values(parser):
     page = gen.render_page(TEMPLATE, parser)
     assert "`--sort {path,size,size_desc}`" in page

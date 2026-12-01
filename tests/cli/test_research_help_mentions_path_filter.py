@@ -9,8 +9,11 @@ def _run(cmd: list[str], timeout: int = 20) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_research_help_mentions_path_filter() -> None:
+def test_research_help_explains_path_filter_scope() -> None:
     proc = _run(["chunkhound", "research", "--help"])
     assert proc.returncode == 0, proc.stderr
-    assert "--path-filter" in proc.stdout
+    help_text = " ".join(proc.stdout.split())
+    assert "--path-filter" in help_text
+    assert "anywhere in the path" in help_text
+    assert "must match the end" in help_text
 
