@@ -526,8 +526,20 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Just ensure parsing doesn't fail
-        assert len(chunks) > 0, "Should parse file with block comments"
+        # Block comments are captured as COMMENT chunks tagged 'block'.
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '/* */' block comments; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any(c.metadata.get("comment_type") == "block" for c in comment_chunks), (
+            "comment_type metadata missing; metadata was: "
+            f"{[c.metadata for c in comment_chunks]}"
+        )
+        assert any("block comment" in c.code for c in comment_chunks), (
+            "Block comment text not captured; code was: "
+            f"{[c.code for c in comment_chunks]}"
+        )
 
     def test_captures_javadoc_comments(self):
         """Test that Javadoc comments /** */ are captured."""
@@ -573,8 +585,15 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse but filter very short comments
-        assert len(chunks) > 0, "Should parse file with minimal comments"
+        # Empty comments must not swallow the real declarations.
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert any(c.symbol == "MyClass" for c in class_chunks), (
+            "CLASS 'MyClass' not captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any(c.chunk_type == ChunkType.FIELD for c in chunks), (
+            "FIELD 'field' not captured despite empty comments"
+        )
 
 
 class TestJavaInheritance:
@@ -1522,9 +1541,18 @@ public class MyClass {
 }
 """
         chunks = parse_java(content)
-        method_chunks = [c for c in chunks if c.symbol == "myMethod"]
-        if method_chunks:
-            assert method_chunks[0].chunk_type == ChunkType.METHOD
+        method_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.METHOD and c.symbol == "myMethod"
+        ]
+        assert method_chunks, (
+            "No METHOD chunk named 'myMethod'; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert method_chunks[0].metadata.get("return_type") == "void", (
+            "Expected return_type='void', got: "
+            f"{method_chunks[0].metadata.get('return_type')!r}"
+        )
 
 
 class TestJavaExtractionMethods:

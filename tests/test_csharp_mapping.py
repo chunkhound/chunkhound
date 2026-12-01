@@ -643,8 +643,11 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # Should parse XML doc comments without errors
-        assert len(chunks) > 0, "Should parse file with summary tags"
+        # The XML <summary> doc text survives in the documented method chunk.
+        assert any("<summary>" in c.code for c in chunks), (
+            "XML '<summary>' tag not captured; chunk code was: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_captures_param_returns_tags(self):
         """Test that <param> and <returns> tags are captured."""
@@ -667,8 +670,11 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # Should parse comprehensive XML doc comments
-        assert len(chunks) > 0, "Should parse file with param/returns tags"
+        # The XML <param>/<returns> doc text survives in the method chunk.
+        assert any("<param" in c.code or "<returns>" in c.code for c in chunks), (
+            "XML '<param>'/'<returns>' tags not captured; chunk code was: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_filters_empty_comments(self):
         """Test that very short or empty comments are filtered."""
@@ -682,8 +688,15 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse but filter very short comments
-        assert len(chunks) > 0, "Should parse file with minimal comments"
+        # Empty comments must not swallow the real declarations.
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert any(c.symbol == "MyClass" for c in class_chunks), (
+            "CLASS 'MyClass' not captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any(c.chunk_type == ChunkType.FIELD for c in chunks), (
+            "FIELD 'field' not captured despite empty comments"
+        )
 
 
 class TestCSharpNamespacesAndUsings:
@@ -987,11 +1000,15 @@ public class Container<T> where T : class {
 """
         chunks = parse_csharp(content)
 
-        # Generic type parameters should be visible in code chunks
-        has_generic = any("<T>" in c.code or "where T" in c.code for c in chunks)
-
-        assert has_generic or len(chunks) > 0, \
-            "Expected generic type parameters to be visible in code"
+        # The generic class and its methods are captured as typed chunks.
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert any(c.symbol == "Container" for c in class_chunks), (
+            "CLASS 'Container' not captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any(c.chunk_type == ChunkType.METHOD for c in chunks), (
+            "No METHOD chunk captured for 'GetValue' / 'SetValue'"
+        )
 
 
 class TestCSharpComplexModule:

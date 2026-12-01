@@ -177,10 +177,13 @@ class TestObjCCategories:
 """
         chunks = parse_objc(content)
 
-        # Categories might be captured as CLASS or BLOCK
-        relevant_chunks = [c for c in chunks if c.chunk_type in (ChunkType.CLASS, ChunkType.BLOCK)]
-
-        assert len(relevant_chunks) > 0, "Should capture category interface"
+        # The category interface is captured as a CLASS chunk whose code
+        # carries the category name 'Utilities' from the @interface line.
+        category_chunks = [c for c in chunks if "Utilities" in c.code]
+        assert category_chunks, (
+            "Category name 'Utilities' not captured; chunk code was: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_captures_category_implementation(self):
         """Test that category implementations are captured."""
@@ -455,8 +458,11 @@ class TestObjCInstanceVariables:
 """
         chunks = parse_objc(content)
 
-        # Should capture interface with ivars
-        assert len(chunks) > 0, "Should parse interface with ivars"
+        # The interface body, including its private ivar, must survive.
+        assert any("_privateName" in c.code for c in chunks), (
+            "Private ivar '_privateName' not captured; chunk code was: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_captures_ivars_in_implementation(self):
         """Test that instance variables in implementation extension are parsed."""
