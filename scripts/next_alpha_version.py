@@ -37,7 +37,7 @@ Fetch = Callable[[str], dict[str, Any] | None]
 
 
 def pypi_json(package: str) -> dict[str, Any] | None:
-    """Return fresh PyPI JSON for a package, or None when the project is missing."""
+    """Return fresh PyPI JSON for a package, or None only for HTTP 404."""
     url = f"https://pypi.org/pypi/{package}/json?cache_bust={time.time_ns()}"
     request = urllib.request.Request(
         url,
@@ -45,11 +45,14 @@ def pypi_json(package: str) -> dict[str, Any] | None:
     )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
+            data = json.load(response)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
         raise
+    if not isinstance(data, dict):
+        raise ValueError(f"PyPI JSON for {package} is not a JSON object")
+    return data
 
 
 def published_versions(package: str, fetch: Fetch = pypi_json) -> list[Version]:
@@ -62,7 +65,11 @@ def published_versions(package: str, fetch: Fetch = pypi_json) -> list[Version]:
         raise ValueError(f"PyPI JSON for {package} has no releases mapping")
     versions: list[Version] = []
     for text, files in releases.items():
-        if not isinstance(files, list) or not files:
+        if not isinstance(files, list):
+            raise ValueError(
+                f"PyPI JSON for {package} has malformed release entry {text!r}"
+            )
+        if not files:
             continue  # empty release entry: not published
         try:
             versions.append(Version(text))
