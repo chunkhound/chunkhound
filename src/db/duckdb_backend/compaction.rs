@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use duckdb::Connection;
 
-use super::DuckDbHnswBackend;
+use super::{DuckDbHnswBackend, EXPORT_TMP_SUFFIX, SWAP_INTENT_SUFFIX};
 use crate::db::DbBackend;
 use crate::error::DbError;
 
@@ -37,8 +37,9 @@ impl DuckDbHnswBackend {
     fn run_attach_copy_compaction(&mut self) -> Result<(), DbError> {
         let db_path = PathBuf::from(&self.config.db_path);
         let compact_path = PathBuf::from(format!("{}.compact", self.config.db_path));
-        let old_path = PathBuf::from(format!("{}.old", self.config.db_path));
-        let intent_path = PathBuf::from(format!("{}.swap_intent", self.config.db_path));
+        let old_path_string = format!("{}.old", self.config.db_path);
+        let old_path = PathBuf::from(&old_path_string);
+        let intent_path = PathBuf::from(format!("{}{SWAP_INTENT_SUFFIX}", self.config.db_path));
 
         // --- Phase 1: CHECKPOINT + close live connection --------------------
         let conn = self.conn_or_err()?;
@@ -57,6 +58,10 @@ impl DuckDbHnswBackend {
 
         conn.execute_batch("CHECKPOINT")?;
         self.conn = None;
+        #[cfg(test)]
+        if let Some(hook) = &self.compaction_closed_hook {
+            hook(&db_path);
+        }
 
         // A previous crashed compact can leave .old / .compact that would
         // make Windows rename(live→.old) fail. Live is the good copy here.
@@ -72,10 +77,7 @@ impl DuckDbHnswBackend {
 
         // Create fresh DB and attach the old DB as 'src'.
         let import_conn = Connection::open(&compact_path)?;
-        let attach_sql = format!(
-            "ATTACH '{}' AS src",
-            old_path.to_string_lossy().replace('\'', "''")
-        );
+        let attach_sql = format!("ATTACH '{}' AS src", old_path_string.replace('\'', "''"));
         log::info!("compaction: {}", attach_sql);
         import_conn.execute_batch(&attach_sql)?;
 
@@ -225,7 +227,7 @@ impl DuckDbHnswBackend {
         let db_path = PathBuf::from(&self.config.db_path);
         let recovered = Self::recover_swap_intent(&db_path)?;
         Self::discard_incomplete_compact_if_phase1(recovered, &db_path);
-        let export_dir = PathBuf::from(format!("{}.export_tmp", self.config.db_path));
+        let export_dir = PathBuf::from(format!("{}{EXPORT_TMP_SUFFIX}", self.config.db_path));
         let _ = std::fs::remove_dir_all(&export_dir);
 
         self.reopen()

@@ -4,6 +4,7 @@ import {
   AIGROW_SVG,
   TEAMOROUTER_SVG,
   LLMTR_SVG,
+  MORSE_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -281,5 +282,11 @@ export const requirements = {
     label: "LLMTR API key",
     provider: "llmtr",
     svg: LLMTR_SVG,
+  }),
+  morseApiKey: apiKeyRequirement({
+    id: "morse-api-key",
+    label: "Morse API key",
+    provider: "morse",
+    svg: MORSE_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

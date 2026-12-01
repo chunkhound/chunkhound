@@ -1,5 +1,6 @@
 use duckdb::Connection;
 
+use super::format::INDEX_FORMAT_VERSION;
 use super::DuckDbHnswBackend;
 use crate::error::DbError;
 
@@ -65,6 +66,7 @@ impl DuckDbHnswBackend {
     // tests/contracts/test_schema_parity.py::TestSchemaParity catches column-level drift at CI time.
     // When adding or renaming columns, update schema_constants.py FIRST, then mirror here.
     pub(super) fn setup_schema(conn: &Connection) -> Result<(), DbError> {
+        Self::check_index_format(conn)?;
         conn.execute_batch(&format!(
             "
             CREATE SEQUENCE IF NOT EXISTS files_id_seq START 1;
@@ -80,12 +82,13 @@ impl DuckDbHnswBackend {
             CREATE INDEX IF NOT EXISTS idx_chunks_symbol ON chunks(symbol);
             CREATE TABLE IF NOT EXISTS schema_version ({schema_version});
             INSERT INTO schema_version (version, description)
-                SELECT 1, 'Initial schema'
-                WHERE NOT EXISTS (SELECT 1 FROM schema_version WHERE version = 1);
+                SELECT {format_version}, 'ChunkHound index format'
+                WHERE NOT EXISTS (SELECT 1 FROM schema_version);
         ",
             files = Self::FILES_COLUMNS_DDL,
             chunks = Self::CHUNKS_COLUMNS_DDL,
             schema_version = Self::SCHEMA_VERSION_COLUMNS_DDL,
+            format_version = INDEX_FORMAT_VERSION,
         ))?;
         Ok(())
     }
