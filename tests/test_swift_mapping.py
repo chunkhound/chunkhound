@@ -388,10 +388,13 @@ fileprivate class FilePrivateClass {
 
         # Check for fileprivate access modifier
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "fileprivate", f"Expected access='fileprivate', got: {access}"
+        assert class_chunks, (
+            "No CLASS chunk captured for 'fileprivate class FilePrivateClass'"
+        )
+        access = class_chunks[0].metadata.get("access")
+        assert access == "fileprivate", (
+            f"Expected access='fileprivate', got: {access!r}"
+        )
 
     def test_private_modifier(self):
         """Test that private access is captured with metadata."""
@@ -406,10 +409,9 @@ private class PrivateClass {
 
         # Check for private access modifier
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "private", f"Expected access='private', got: {access}"
+        assert class_chunks, "No CLASS chunk captured for 'private class PrivateClass'"
+        access = class_chunks[0].metadata.get("access")
+        assert access == "private", f"Expected access='private', got: {access!r}"
 
 
 class TestSwiftAsyncAwait:
@@ -848,12 +850,17 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse file with imports
-        assert len(chunks) > 0, "Should parse file with imports"
-
-        # Check if imports are captured
-        import_chunks = [c for c in chunks if "import" in c.code.lower()]
-        # Imports may or may not be captured as separate chunks depending on configuration
+        # Adjacent imports are merged into a single IMPORT chunk that keeps the
+        # first module in metadata; every import line must survive in its code.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for 'import Foundation' / 'import UIKit'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        module = import_chunks[0].metadata.get("module")
+        assert module == "Foundation", f"Expected module='Foundation', got: {module!r}"
+        assert "import Foundation" in import_chunks[0].code
+        assert "import UIKit" in import_chunks[0].code
 
     def test_import_metadata(self):
         """Test that import metadata is extracted."""
@@ -890,8 +897,22 @@ class Person {
 """
         chunks = parse_swift(content)
 
-        # Should capture class with properties
-        assert len(chunks) > 0, "Should parse class with properties"
+        # Should capture the class and its stored properties
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "Person" for c in class_chunks), (
+            f"Expected a CLASS chunk named 'Person', got: {symbols}"
+        )
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for 'var name' / 'let age' / "
+            "'private var email'; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("email" in c.code for c in property_chunks), (
+            "private var email not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
 
     def test_computed_properties(self):
         """Test that computed properties are handled."""
@@ -974,8 +995,12 @@ struct CustomContainer {
 """
         chunks = parse_swift(content)
 
-        # Should parse result builder
-        assert len(chunks) > 0, "Should parse result builder"
+        # Should capture the @ViewBuilder-annotated function
+        func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "buildContent" for c in func_chunks), (
+            f"Expected a FUNCTION chunk named 'buildContent', got: {symbols}"
+        )
 
 
 class TestSwiftComplexFile:

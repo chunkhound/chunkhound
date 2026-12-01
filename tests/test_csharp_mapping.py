@@ -608,8 +608,16 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse XML doc comments without errors
-        assert len(chunks) > 0, "Should parse file with XML doc comments"
+        # Should capture the XML documentation comment
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '///' XML doc comments; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        code = [c.code for c in comment_chunks]
+        assert any("<summary>" in c.code for c in comment_chunks), (
+            f"XML doc text not captured; comment code was: {code}"
+        )
 
     def test_captures_summary_tag(self):
         """Test that <summary> tags in XML comments are captured."""

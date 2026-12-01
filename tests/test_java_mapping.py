@@ -472,9 +472,16 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Comments may or may not be captured depending on configuration
-        # Just ensure parsing doesn't fail
-        assert len(chunks) > 0, "Should parse file with comments"
+        # Should capture the comments and record their type
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '//' line comments; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        metadata = [c.metadata for c in comment_chunks]
+        assert any(c.metadata.get("comment_type") == "line" for c in comment_chunks), (
+            f"comment_type metadata missing; metadata was: {metadata}"
+        )
 
     def test_captures_block_comments(self):
         """Test that block comments /* */ are captured."""
@@ -795,8 +802,19 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with imports"
+        # Adjacent imports are merged into a single IMPORT chunk that keeps the
+        # first import path in metadata; every import line must survive in its code.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for 'import java.util.List'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        import_path = import_chunks[0].metadata.get("import_path")
+        assert import_path == "java.util.List", (
+            f"Expected import_path='java.util.List', got: {import_path!r}"
+        )
+        assert "import java.util.ArrayList;" in import_chunks[0].code
+        assert "import java.io.IOException;" in import_chunks[0].code
 
     def test_captures_static_imports(self):
         """Test that static import statements are parsed."""
