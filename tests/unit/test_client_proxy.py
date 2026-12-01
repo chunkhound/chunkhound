@@ -276,7 +276,7 @@ async def test_run_raises_runtime_error_when_lock_disappears_before_read(
     "handshake_error",
     [
         asyncio.IncompleteReadError(partial=b"", expected=1),
-        asyncio.TimeoutError(),
+        TimeoutError(),
         ConnectionResetError("ack lost"),
     ],
 )
@@ -313,7 +313,7 @@ async def test_registration_ack_timeout_reports_alive_daemon_not_died(
     monkeypatch.setattr(
         client_proxy_module.ipc,
         "read_frame",
-        AsyncMock(side_effect=asyncio.TimeoutError()),
+        AsyncMock(side_effect=TimeoutError()),
     )
 
     with pytest.raises(RuntimeError) as exc_info:

@@ -188,7 +188,7 @@ def _is_browser_fatal(e: BaseException) -> bool:
     retry loop — the caller should rebind ``browser`` to ``None`` so
     subsequent attempts take the urllib branch in ``fetch_url_to_content``.
 
-    Deliberately narrow: ``asyncio.TimeoutError`` is NOT included. A timeout
+    Deliberately narrow: ``TimeoutError`` is NOT included. A timeout
     on a live browser during a slow page load is legitimate and should
     retry against the browser. Only positive signals of transport death
     (websocket close) trigger the downgrade.

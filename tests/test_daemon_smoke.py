@@ -590,7 +590,7 @@ async def test_watchman_start_failure_cleans_up_after_eager_publication(
     try:
         try:
             returncode = await asyncio.wait_for(proc.wait(), timeout=15.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             elapsed = time.monotonic() - start_time
             await _close_process_stdin(proc)
             await _force_stop_process(proc)
