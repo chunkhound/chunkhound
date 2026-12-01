@@ -8,6 +8,7 @@ use crate::error::DbError;
 use crate::types::{BatchResult, DbFileEntry, DbWriterBatch};
 
 mod compaction;
+mod format;
 mod hnsw;
 mod read;
 mod recovery;
@@ -62,11 +63,13 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
         }
         // Crash recovery: check for swap_intent file (Invariant 17)
         let db_path = PathBuf::from(&self.config.db_path);
+        Self::preflight_index_formats(&db_path)?;
         let recovered = Self::recover_swap_intent(&db_path)?;
         Self::discard_incomplete_compact_if_phase1(recovered, &db_path);
 
         self.known_dims.clear();
         let conn = Connection::open(&self.config.db_path)?;
+        Self::check_index_format(&conn)?;
         // Defer WAL auto-checkpoints. DuckDB checkpoints synchronously on
         // COMMIT once the WAL exceeds checkpoint_threshold, and each checkpoint
         // does work proportional to the whole DB file (measured ~30ms/MiB) —
@@ -171,6 +174,24 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
 mod test_support {
     use super::*;
     use crate::types::{ChunkRecord, FileRecord};
+
+    pub(super) fn snapshot_files(
+        root: &std::path::Path,
+    ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        std::fs::read_dir(root)
+            .expect("snapshot directory")
+            .map(|entry| {
+                let path = entry.expect("directory entry").path();
+                let bytes = std::fs::read(&path).expect("snapshot bytes");
+                let modified = path
+                    .metadata()
+                    .expect("metadata")
+                    .modified()
+                    .expect("mtime");
+                (path, (bytes, modified))
+            })
+            .collect()
+    }
 
     pub(super) fn config(db_path: String) -> DbConfig {
         DbConfig {

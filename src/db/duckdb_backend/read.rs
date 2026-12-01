@@ -33,6 +33,7 @@ pub(super) fn read_file_states(backend: &DuckDbHnswBackend) -> Result<Vec<DbFile
     // previously indexed file was deleted. Idempotent: by the time the store
     // thread's own `open()` runs later in this same run, the intent file is
     // already gone and this is a no-op there.
+    DuckDbHnswBackend::preflight_index_formats(db_path)?;
     let recovered = DuckDbHnswBackend::recover_swap_intent(db_path)?;
     DuckDbHnswBackend::discard_incomplete_compact_if_phase1(recovered, db_path);
     if !db_path.exists() {
