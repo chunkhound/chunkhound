@@ -803,10 +803,15 @@ extension Int: Printable {
 """
         chunks = parse_swift(content)
 
-        # Should capture extension
-        extension_chunks = [c for c in chunks if "extension" in c.symbol.lower() or
-                           ("Int" in c.code and "Printable" in c.code)]
-        assert len(chunks) > 0, "Should capture protocol and extension"
+        # Should capture the extension as a CLASS chunk that records its kind
+        extension_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.metadata.get("kind") == "extension" for c in extension_chunks), (
+            f"Expected a CLASS chunk with kind='extension', got: {symbols}"
+        )
+        assert any(c.symbol == "extension Int" for c in extension_chunks), (
+            f"Expected a CLASS chunk named 'extension Int', got: {symbols}"
+        )
 
 
 class TestSwiftComments:
@@ -963,8 +968,22 @@ struct Rectangle {
 """
         chunks = parse_swift(content)
 
-        # Should capture struct with computed properties
-        assert len(chunks) > 0, "Should parse struct with computed properties"
+        # Should capture the struct and its computed properties
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "Rectangle" for c in class_chunks), (
+            f"Expected a CLASS chunk named 'Rectangle', got: {symbols}"
+        )
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for 'var area' / 'var perimeter'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("var area" in c.code and "var perimeter" in c.code
+                   for c in property_chunks), (
+            "computed properties not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
 
 
 class TestSwiftModernFeatures:
@@ -1008,8 +1027,17 @@ struct MyView {
 """
         chunks = parse_swift(content)
 
-        # Should parse properties with wrappers
-        assert len(chunks) > 0, "Should parse properties with wrappers"
+        # Should capture the wrapped properties with their attributes intact
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for '@State' / '@Published'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("@State" in c.code and "@Published" in c.code
+                   for c in property_chunks), (
+            "property wrapper attributes not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
 
     def test_result_builder(self):
         """Test that result builders like @ViewBuilder are handled."""
