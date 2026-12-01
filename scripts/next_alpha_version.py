@@ -1,6 +1,8 @@
 """Allocate the next automatic alpha version from PyPI state.
 
-Usage: uv run scripts/next_alpha_version.py
+Usage:
+  uv run scripts/next_alpha_version.py
+  uv run scripts/next_alpha_version.py --check-unused VERSION
 
 Queries PyPI JSON for chunkhound and chunkhound-native. Only releases with at
 least one published file count. The latest published chunkhound version picks
@@ -69,6 +71,30 @@ def published_versions(package: str, fetch: Fetch = pypi_json) -> list[Version]:
                 f"PyPI JSON for {package} has malformed version {text!r}"
             ) from exc
     return versions
+
+
+def projects_with_published_version(
+    version: str, fetch: Fetch = pypi_json
+) -> list[str]:
+    """Return PyPI projects that already contain files for version."""
+    expected = Version(version)
+    return [
+        package
+        for package in PACKAGES
+        if expected in published_versions(package, fetch)
+    ]
+
+
+def ensure_version_unused(version: str, fetch: Fetch = pypi_json) -> None:
+    """Reject an automatic-alpha version already occupied on either project."""
+    canonical = str(Version(version))
+    occupied = projects_with_published_version(canonical, fetch)
+    if occupied:
+        raise ValueError(
+            f"Automatic alpha {canonical} is already published on "
+            f"{', '.join(occupied)}. This workflow attempt has a stale allocation. "
+            "Use Re-run all jobs to allocate a fresh version."
+        )
 
 
 def _is_plain_alpha(version: Version) -> bool:
@@ -144,7 +170,17 @@ def allocate(fetch: Fetch = pypi_json) -> str:
 
 
 def main() -> None:
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check-unused",
+        metavar="VERSION",
+        help="fail if VERSION already has files on either PyPI project",
+    )
+    args = parser.parse_args()
+    if args.check_unused is not None:
+        ensure_version_unused(args.check_unused)
+        return
+
     version = allocate()
     if output_path := os.environ.get("GITHUB_OUTPUT"):
         with open(output_path, "a") as output:

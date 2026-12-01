@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 from packaging.version import Version
 
-from scripts.next_alpha_version import allocate, next_version, pypi_json
+from scripts.next_alpha_version import (
+    allocate,
+    ensure_version_unused,
+    next_version,
+    projects_with_published_version,
+    pypi_json,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/next_alpha_version.py"
@@ -75,6 +81,74 @@ def test_different_epoch_does_not_share_alpha_core():
         run({"chunkhound": ["6.2.0a1"], "chunkhound-native": ["1!6.2a9", "1!6.2b1"]})
         == "6.2.0a2"
     )
+
+
+@pytest.mark.parametrize(
+    ("projects", "expected"),
+    [
+        ({"chunkhound": [], "chunkhound-native": []}, []),
+        ({"chunkhound": ["6.3.0a15"], "chunkhound-native": []}, ["chunkhound"]),
+        (
+            {"chunkhound": [], "chunkhound-native": ["6.3.0a15"]},
+            ["chunkhound-native"],
+        ),
+        (
+            {
+                "chunkhound": ["6.3.0a15"],
+                "chunkhound-native": ["6.3.0a15"],
+            },
+            ["chunkhound", "chunkhound-native"],
+        ),
+    ],
+)
+def test_published_version_guard_checks_both_projects(projects, expected):
+    assert projects_with_published_version("6.3.0a15", fake_pypi(projects)) == expected
+
+
+def test_published_version_guard_uses_pep440_equivalence():
+    occupied = projects_with_published_version(
+        "6.3.0a15",
+        fake_pypi({"chunkhound": ["6.3.0.0a15"], "chunkhound-native": []}),
+    )
+    assert occupied == ["chunkhound"]
+
+
+def test_unused_version_guard_accepts_version_absent_from_both_projects():
+    ensure_version_unused(
+        "6.3.0a16",
+        fake_pypi(
+            {
+                "chunkhound": ["6.3.0a15"],
+                "chunkhound-native": ["6.3.0a15"],
+            }
+        ),
+    )
+
+
+def test_unused_version_guard_names_occupied_projects_and_recovery():
+    with pytest.raises(ValueError) as failure:
+        ensure_version_unused(
+            "6.3.0a15",
+            fake_pypi(
+                {
+                    "chunkhound": ["6.3.0a15"],
+                    "chunkhound-native": ["6.3.0a15"],
+                }
+            ),
+        )
+
+    message = str(failure.value)
+    assert "Automatic alpha 6.3.0a15 is already published" in message
+    assert "chunkhound, chunkhound-native" in message
+    assert "stale allocation" in message
+    assert "Re-run all jobs" in message
+
+
+def test_unused_version_guard_ignores_empty_release_entries():
+    def fetch(package):
+        return {"releases": {"6.3.0a15": []}}
+
+    ensure_version_unused("6.3.0a15", fetch)
 
 
 def test_stable_latest_starts_next_minor_alpha_one():
@@ -186,6 +260,28 @@ def test_cli_rejects_retired_core_flag(tmp_path):
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--core", "6.2.0"],
         env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert not output.exists()
+
+
+def test_cli_check_unused_requires_a_version():
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--check-unused"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "expected one argument" in result.stderr
+
+
+def test_cli_rejects_unknown_flags_without_allocating(tmp_path):
+    output = tmp_path / "outputs"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--unknown"],
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
         capture_output=True,
         text=True,
     )
