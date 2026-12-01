@@ -333,10 +333,9 @@ open class BaseClass {
 
         # Check for open access modifier in metadata
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "open", f"Expected access='open', got: {access}"
+        assert class_chunks, "No CLASS chunk captured for 'open class BaseClass'"
+        access = class_chunks[0].metadata.get("access")
+        assert access == "open", f"Expected access='open', got: {access!r}"
 
     def test_public_modifier(self):
         """Test that public declarations are captured with access metadata."""
@@ -353,10 +352,9 @@ public class PublicClass {
 
         # Check for public access modifier
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "public", f"Expected access='public', got: {access}"
+        assert class_chunks, "No CLASS chunk captured for 'public class PublicClass'"
+        access = class_chunks[0].metadata.get("access")
+        assert access == "public", f"Expected access='public', got: {access!r}"
 
     def test_internal_modifier(self):
         """Test that internal (default) access is handled correctly."""
@@ -369,8 +367,13 @@ internal class InternalClass {
 """
         chunks = parse_swift(content)
 
-        # Should capture the class
-        assert len(chunks) > 0, "Should capture internal class"
+        # Should capture the class with its internal access modifier
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert class_chunks, (
+            "No CLASS chunk captured for 'internal class InternalClass'"
+        )
+        access = class_chunks[0].metadata.get("access")
+        assert access == "internal", f"Expected access='internal', got: {access!r}"
 
     def test_fileprivate_modifier(self):
         """Test that fileprivate access is captured with metadata."""
@@ -445,10 +448,13 @@ func processFile() throws {
 
         # Find throwing function
         func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
+        assert func_chunks, "No FUNCTION chunk captured for 'func processFile() throws'"
         throwing_funcs = [c for c in func_chunks if c.metadata and c.metadata.get("throws") is True]
 
-        # Should find function (metadata depends on tree-sitter implementation)
-        assert len(func_chunks) > 0, "Should find throwing function"
+        assert throwing_funcs, (
+            "throws metadata not captured; metadata was: "
+            f"{[c.metadata for c in func_chunks]}"
+        )
 
     def test_async_throws_combination(self):
         """Test that async throws functions are captured correctly."""
@@ -576,8 +582,11 @@ struct ValueType {
 
         # Find struct chunks
         struct_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS and "ValueType" in c.symbol]
-        if struct_chunks and struct_chunks[0].metadata:
-            assert struct_chunks[0].metadata.get("value_type") is True, "Struct should have value_type=True"
+        assert struct_chunks, "No CLASS chunk captured for 'struct ValueType'"
+        value_type = struct_chunks[0].metadata.get("value_type")
+        assert value_type is True, (
+            f"Struct should have value_type=True, got: {value_type!r}"
+        )
 
     def test_reference_type_metadata(self):
         """Test that classes are reference types (no value_type flag)."""
@@ -610,11 +619,13 @@ actor Counter {
 
         # Find actor chunks
         actor_chunks = [c for c in chunks if "Counter" in c.symbol]
-        if actor_chunks and actor_chunks[0].metadata:
-            metadata = actor_chunks[0].metadata
-            # Should have concurrency marker or kind=actor
-            has_concurrency = metadata.get("concurrency") is True or metadata.get("kind") == "actor"
-            assert has_concurrency, "Actor should have concurrency metadata"
+        assert actor_chunks, "No chunk captured for 'actor Counter'"
+        metadata = actor_chunks[0].metadata
+        # Should have concurrency marker or kind=actor
+        has_concurrency = metadata.get("concurrency") is True or metadata.get("kind") == "actor"
+        assert has_concurrency, (
+            f"Actor should have concurrency metadata, got: {metadata}"
+        )
 
     def test_protocol_conformance_metadata(self):
         """Test that protocol conformance is extracted in metadata."""

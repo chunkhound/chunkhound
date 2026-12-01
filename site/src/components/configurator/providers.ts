@@ -25,6 +25,7 @@ import {
   AIGROW_SVG,
   TEAMOROUTER_SVG,
   LLMTR_SVG,
+  MORSE_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -433,6 +434,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.llmtrApiKey],
     recommendation:
       "<strong>Qwen3.8 Flash</strong> — the OpenAI-compatible route through LLMTR.",
+  },
+  {
+    id: "morse",
+    name: "Morse",
+    svg: MORSE_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "morse", model: "deepseek/deepseek-v4.1-flash" },
+    apiKeyPlaceholder: "<YOUR_MORSE_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.morseApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Morse, with zero data retention.",
   },
   {
     id: "anthropic",

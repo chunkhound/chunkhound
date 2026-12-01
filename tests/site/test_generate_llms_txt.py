@@ -98,8 +98,20 @@ def _inline_code_spans(markdown: str) -> set[str]:
     return {match.group(0) for match in INLINE_CODE.finditer(prose)}
 
 
+def _build_generated_config_docs() -> None:
+    """configuration.md is generated (gitignored); build it the way prepare:site
+    does, so no test depends on another test (or a prior build) having made it."""
+    subprocess.run(
+        ["uv", "run", "python", "scripts/generate_config_docs.py"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+
+
 def _generate_over_real_docs() -> tuple[dict[pathlib.Path, str], str]:
     """Run the real generator over the real docs; return bodies and output."""
+    _build_generated_config_docs()
     docs_dir = ROOT / "site" / "src" / "pages" / "docs"
     bodies = {
         path.relative_to(docs_dir): path.read_text(encoding="utf-8")

@@ -512,8 +512,16 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse Javadoc without errors
-        assert len(chunks) > 0, "Should parse file with Javadoc comments"
+        # Should capture the Javadoc comment as a comment chunk
+        javadoc_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.COMMENT
+            and c.metadata.get("comment_type") == "javadoc"
+        ]
+        assert javadoc_chunks, (
+            "Javadoc comment not captured; comment chunks were: "
+            f"{[c.metadata for c in chunks if c.chunk_type == ChunkType.COMMENT]}"
+        )
 
     def test_filters_empty_comments(self):
         """Test that very short or empty comments are filtered."""
