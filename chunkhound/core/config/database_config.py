@@ -195,7 +195,10 @@ class DatabaseConfig(BaseModel):
             "--db",
             "--database-path",
             type=Path,
-            help="Database file path (default: from config file or .chunkhound.db)",
+            help=(
+                "Database directory path (default: from config or the project-local "
+                "`.chunkhound/db`; DuckDB stores `chunks.db` inside it)"
+            ),
             required=required_path,
         )
 

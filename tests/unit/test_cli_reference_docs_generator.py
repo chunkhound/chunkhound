@@ -265,10 +265,25 @@ def test_cors_help_says_it_needs_http_transport_and_a_token(parser):
     assert "--auth-token" in cors.help
 
 
-def test_simulate_note_does_not_claim_the_database_is_never_touched(parser):
+def test_simulate_note_describes_parent_directory_database_behavior(parser):
     page = gen.render_page(TEMPLATE, parser)
-    assert "does not change the database" not in page
     assert "in-memory database" in page
+    assert "parent of the configured database path does not exist" in page
+    assert "initialize the database on disk" in page
+
+
+def test_autodoc_force_only_required_for_noninteractive_replacement(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    autodoc = page.split("## `chunkhound autodoc`", 1)[1].split("\n## ", 1)[0]
+    assert "If src/pages/topics exists" in autodoc
+    assert "not needed for initial generation" in autodoc
+
+
+def test_database_flag_describes_directory_default(parser):
+    page = gen.render_page(TEMPLATE, parser)
+    assert "Database directory path" in page
+    assert "project-local `.chunkhound/db`" in page
+    assert "DuckDB stores `chunks.db` inside it" in page
 
 
 def test_calibrate_output_file_describes_json_only_behavior(parser):

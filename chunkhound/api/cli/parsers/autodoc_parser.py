@@ -64,8 +64,9 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
         "-f",
         action="store_true",
         help=(
-            "Replace the existing generated topic pages in --out-dir. Required "
-            "for non-interactive runs"
+            "Replace existing generated topic pages in --out-dir. If "
+            "src/pages/topics exists, required for non-interactive runs; "
+            "not needed for initial generation."
         ),
     )
 

@@ -136,8 +136,9 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
         ),
         notes=(
             "`--simulate` lists the files that would be indexed without indexing them. "
-            "It uses an in-memory database when the configured database folder does "
-            "not exist, and otherwise may create that folder.",
+            "It uses an in-memory database when the parent of the configured database "
+            "path does not exist. Otherwise, it may create that parent directory and "
+            "initialize the database on disk.",
         ),
     )
 
