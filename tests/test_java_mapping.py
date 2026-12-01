@@ -346,8 +346,24 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should capture class with annotations"
+        # Should capture the annotated field and method with their annotations
+        field_chunks = [c for c in chunks if c.chunk_type == ChunkType.FIELD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "unusedField" for c in field_chunks), (
+            f"Expected a FIELD chunk named 'unusedField', got: {symbols}"
+        )
+        assert any("@SuppressWarnings" in a
+                   for c in field_chunks for a in c.metadata.get("annotations", [])), (
+            f"@SuppressWarnings not recorded on the field; chunks were: {symbols}"
+        )
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert any(c.symbol == "method" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'method', got: {symbols}"
+        )
+        assert any("@SuppressWarnings" in a
+                   for c in method_chunks for a in c.metadata.get("annotations", [])), (
+            f"@SuppressWarnings not recorded on the method; chunks were: {symbols}"
+        )
 
     def test_captures_custom_annotation(self):
         """Test that custom annotations are captured."""
@@ -729,8 +745,16 @@ public class LambdaExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse class with lambda"
+        # Should capture the enclosing method and preserve the lambda body
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "example" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'example', got: {symbols}"
+        )
+        assert any("() -> System.out.println" in c.code for c in chunks), (
+            "lambda expression not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_parses_lambda_with_block(self):
         """Test that lambda expressions with blocks are parsed."""
@@ -747,8 +771,16 @@ public class LambdaExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse class with lambda block"
+        # Should capture the enclosing method and preserve the block lambda body
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "example" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'example', got: {symbols}"
+        )
+        assert any("item -> {" in c.code for c in chunks), (
+            "block lambda body not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_parses_method_reference(self):
         """Test that method references are parsed."""
@@ -763,8 +795,16 @@ public class MethodRefExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse class with method references"
+        # Should capture the enclosing method and preserve the method reference
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "example" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'example', got: {symbols}"
+        )
+        assert any("System.out::println" in c.code for c in chunks), (
+            "method reference not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
 
 class TestJavaPackages:

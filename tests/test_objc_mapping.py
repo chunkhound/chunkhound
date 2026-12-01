@@ -328,8 +328,16 @@ class TestObjCModernLiterals:
 """
         chunks = parse_objc(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with modern literals"
+        # Should capture the method and preserve its modern literal syntax
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-useLiterals" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-useLiterals', got: {symbols}"
+        )
+        assert any('@[@"one"' in c.code for c in chunks), (
+            "array literal not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
 
 class TestObjCPropertySynthesis:
@@ -500,8 +508,16 @@ class TestObjCClassExtensions:
 """
         chunks = parse_objc(content)
 
-        # Should parse class extension
-        assert len(chunks) > 0, "Should parse class extension"
+        # Should capture the class extension's method and property
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-privateMethod" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-privateMethod', got: {symbols}"
+        )
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert any("privateProperty" in c.code for c in property_chunks), (
+            f"Expected a PROPERTY chunk for 'privateProperty', got: {symbols}"
+        )
 
 
 class TestObjCForwardDeclarations:
@@ -551,8 +567,12 @@ class TestObjCForwardDeclarations:
 """
         chunks = parse_objc(content)
 
-        # Should parse file with forward declarations
-        assert len(chunks) > 0, "Should parse file with @class declarations"
+        # Should capture the method declared after the @class forward declarations
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-workWith:" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-workWith:', got: {symbols}"
+        )
 
 
 class TestObjCSymbolNames:
