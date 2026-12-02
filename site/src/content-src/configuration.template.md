@@ -975,6 +975,27 @@ MongoDB Atlas exposes a native Voyage-compatible rerank endpoint. Use `rerank_fo
 
 In the configurator, select **Retrieval → VoyageAI** and open **Customize reranker** to set the Atlas URL, `voyage` format, and rerank model.
 
+### AssetFeed (embeddings and reranking)
+
+[AssetFeed](https://assetfeed.com/models) serves an OpenAI-compatible embeddings endpoint and a Cohere-style rerank endpoint, so ChunkHound uses the `openai` provider with a `base_url` and a separate `rerank_url`. Create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) ([pricing](https://assetfeed.com/pricing)).
+
+```json
+{
+  "embedding": {
+    "provider": "openai",
+    "model": "assetfeed/assetfeed-embed-v1",
+    "api_key": "<YOUR_ASSETFEED_API_KEY>",
+    "base_url": "https://api.assetfeed.com/api/v1/models",
+    "rerank_model": "assetfeed/assetfeed-rerank-v1",
+    "rerank_url": "https://api.assetfeed.com/api/v1/models/rerank",
+    "rerank_format": "cohere"
+  }
+}
+```
+
+- `assetfeed/assetfeed-embed-v1` returns 1024 dimensions by default; 512 and 256 are available through `output_dims`. Queries are truncated at 512 tokens and documents at 1024. See [AssetFeed embeddings](https://assetfeed.com/models/embeddings).
+- `assetfeed/assetfeed-rerank-v1` takes up to 100 documents per request, each truncated at 4096 tokens. Set `rerank_batch_size` to 100 or less. See [AssetFeed reranker](https://assetfeed.com/models/reranker).
+
 ### LLM via proxy (Anthropic, OpenAI, and OpenAI-compatible providers)
 
 The Anthropic, OpenAI, Grok, DeepSeek, OpenRouter, OrcaRouter, Vercel, Requesty, API Route, Opper, Obscurify.ai, Atlas Cloud, Runcrate, cheapaimodel, and UberLLM LLM providers all forward `base_url` to their SDK. Point them at a gateway like [LiteLLM](https://github.com/BerriAI/litellm) or [OrcaRouter](https://www.orcarouter.ai) to centralize auth, logging, and rate limiting:
