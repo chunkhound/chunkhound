@@ -25,6 +25,7 @@ import duckdb
 from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
+from chunkhound.core.index_format import INDEX_FORMAT_VERSION
 from chunkhound.core.models import Chunk, Embedding, File
 from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.core.utils import normalize_path_for_lookup
@@ -1133,9 +1134,15 @@ class DuckDBProvider(SerialDatabaseProvider):
         data_blocks = 0
         for (t,) in tables:
             escaped = t.replace("'", "''")
+            # Segments that overflow (e.g. long strings) list their extra
+            # blocks in additional_block_ids, so count those too.
             count = conn.execute(
-                f"SELECT COUNT(DISTINCT block_id) FROM pragma_storage_info('{escaped}') "
-                f"WHERE block_id >= 0"
+                f"SELECT COUNT(DISTINCT b) FROM ("
+                f"SELECT block_id AS b FROM pragma_storage_info('{escaped}') "
+                f"UNION ALL "
+                f"SELECT unnest(additional_block_ids) "
+                f"FROM pragma_storage_info('{escaped}')"
+                f") WHERE b >= 0"
             ).fetchone()[0]
             data_blocks += count
 
@@ -1679,11 +1686,12 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             current_version = self._get_schema_version(conn)
             if current_version == 0:
-                conn.execute("""
-                    INSERT INTO schema_version (version, description)
-                    VALUES (1, 'Initial schema')
-                """)
-                logger.info("Schema version initialized to 1")
+                conn.execute(
+                    "INSERT INTO schema_version (version, description) "
+                    "VALUES (?, 'ChunkHound index format')",
+                    [INDEX_FORMAT_VERSION],
+                )
+                logger.info(f"Index format initialized to {INDEX_FORMAT_VERSION}")
 
             logger.info(
                 "DuckDB schema created successfully with multi-dimension support"

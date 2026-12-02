@@ -42,7 +42,6 @@ from .events import (
     SimpleEventHandler,
     normalize_file_path,
 )
-from .inotify_overflow import InotifyOverflowDetection
 from .pipeline import RealtimePipelineMixin
 from .startup import (
     RealtimeObserver,
@@ -108,6 +107,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     # Retry budget shared by delete-conflict and compaction-busy retries.
     _MAX_RETRY_BUDGET = 5
     _RETRY_BASE_DELAY_SECONDS = 0.1
+    # Poll interval while a Rust run or a compaction holds the database; such
+    # a wait spends no retry budget.
+    _HELD_DB_RETRY_DELAY_SECONDS = 0.5
     _DELETE_BATCH_SIZE = 64
     _MUTATION_PRIORITIES = {
         "delete": 0,
@@ -196,7 +198,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._event_queue_overflow_last_cleared_at: str | None = None
         self._event_queue_overflow_sample_event_type: str | None = None
         self._event_queue_overflow_sample_file_path: str | None = None
-        self._inotify_overflow_detection: InotifyOverflowDetection | None = None
         self._inotify_overflow_count = 0
         self._inotify_overflow_last_at: str | None = None
         self._last_source_event_at: str | None = None
@@ -451,14 +452,12 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                     "sample_file_path": None,
                 },
             },
-            # Kernel inotify queue overflows. detection: "active",
-            # "unavailable" (Linux, but no hook: not detected),
-            # "not_applicable", or None before a watchdog observer is adopted.
+            # EventsLostEvent deliveries. One kernel overflow emits one event
+            # per scheduled watch. Startup schedules one recursive watch.
+            # watchdog 6 has no EventsLostEvent, so this stays 0 there.
             "inotify_overflow": {
-                "detection": None,
                 "count": 0,
                 "last_at": None,
-                "hint": None,
             },
             "resync": {
                 "needs_resync": False,
@@ -604,18 +603,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         status["inotify_overflow"].update(
             {
-                "detection": self._inotify_overflow_detection,
                 "count": self._inotify_overflow_count,
                 "last_at": self._inotify_overflow_last_at,
-                "hint": (
-                    "Kernel inotify queue overflows are not detected here "
-                    "(this needs watchdog 7.1's inotify observer; older "
-                    "versions, untested newer internals, or an unusable "
-                    "inotify all report unavailable), so events an overflow "
-                    "drops are not resynced."
-                    if self._inotify_overflow_detection == "unavailable"
-                    else None
-                ),
             }
         )
         status["resync"].update(
@@ -921,6 +910,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         if backlog_size <= 0:
             return "idle", None
+        # A known owner is writing; the backlog waits for it, not on a stall.
+        if self._database_held_by_owner():
+            return "busy", None
 
         accepted_at = self._parse_status_timestamp(pipeline["last_accepted_event_at"])
         latest_progress_at = self._latest_timestamp(

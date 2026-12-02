@@ -309,12 +309,18 @@ extension String: Identifiable {
 """
         chunks = parse_swift(content)
 
-        # Look for extension chunks
-        extension_chunks = [c for c in chunks if "extension" in c.symbol.lower() or
-                           ("String" in c.code and "Identifiable" in c.code)]
-
-        # Should have captured the extension
-        assert len(chunks) > 0, "Should capture extension and protocol"
+        # The extension is captured as a CLASS chunk with kind='extension'
+        extension_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and c.metadata.get("kind") == "extension"
+        ]
+        assert extension_chunks, (
+            "Expected a CLASS chunk for 'extension String: Identifiable', got: "
+            f"{sorted(c.symbol for c in chunks)}"
+        )
+        assert "Identifiable" in extension_chunks[0].code, (
+            f"protocol conformance not captured; code was: {extension_chunks[0].code!r}"
+        )
 
 
 class TestSwiftAccessModifiers:
@@ -333,10 +339,9 @@ open class BaseClass {
 
         # Check for open access modifier in metadata
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "open", f"Expected access='open', got: {access}"
+        assert class_chunks, "No CLASS chunk captured for 'open class BaseClass'"
+        access = class_chunks[0].metadata.get("access")
+        assert access == "open", f"Expected access='open', got: {access!r}"
 
     def test_public_modifier(self):
         """Test that public declarations are captured with access metadata."""
@@ -353,10 +358,9 @@ public class PublicClass {
 
         # Check for public access modifier
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "public", f"Expected access='public', got: {access}"
+        assert class_chunks, "No CLASS chunk captured for 'public class PublicClass'"
+        access = class_chunks[0].metadata.get("access")
+        assert access == "public", f"Expected access='public', got: {access!r}"
 
     def test_internal_modifier(self):
         """Test that internal (default) access is handled correctly."""
@@ -369,8 +373,13 @@ internal class InternalClass {
 """
         chunks = parse_swift(content)
 
-        # Should capture the class
-        assert len(chunks) > 0, "Should capture internal class"
+        # Should capture the class with its internal access modifier
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert class_chunks, (
+            "No CLASS chunk captured for 'internal class InternalClass'"
+        )
+        access = class_chunks[0].metadata.get("access")
+        assert access == "internal", f"Expected access='internal', got: {access!r}"
 
     def test_fileprivate_modifier(self):
         """Test that fileprivate access is captured with metadata."""
@@ -385,10 +394,13 @@ fileprivate class FilePrivateClass {
 
         # Check for fileprivate access modifier
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "fileprivate", f"Expected access='fileprivate', got: {access}"
+        assert class_chunks, (
+            "No CLASS chunk captured for 'fileprivate class FilePrivateClass'"
+        )
+        access = class_chunks[0].metadata.get("access")
+        assert access == "fileprivate", (
+            f"Expected access='fileprivate', got: {access!r}"
+        )
 
     def test_private_modifier(self):
         """Test that private access is captured with metadata."""
@@ -403,10 +415,9 @@ private class PrivateClass {
 
         # Check for private access modifier
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        if class_chunks and class_chunks[0].metadata:
-            access = class_chunks[0].metadata.get("access")
-            if access:
-                assert access == "private", f"Expected access='private', got: {access}"
+        assert class_chunks, "No CLASS chunk captured for 'private class PrivateClass'"
+        access = class_chunks[0].metadata.get("access")
+        assert access == "private", f"Expected access='private', got: {access!r}"
 
 
 class TestSwiftAsyncAwait:
@@ -445,10 +456,13 @@ func processFile() throws {
 
         # Find throwing function
         func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
+        assert func_chunks, "No FUNCTION chunk captured for 'func processFile() throws'"
         throwing_funcs = [c for c in func_chunks if c.metadata and c.metadata.get("throws") is True]
 
-        # Should find function (metadata depends on tree-sitter implementation)
-        assert len(func_chunks) > 0, "Should find throwing function"
+        assert throwing_funcs, (
+            "throws metadata not captured; metadata was: "
+            f"{[c.metadata for c in func_chunks]}"
+        )
 
     def test_async_throws_combination(self):
         """Test that async throws functions are captured correctly."""
@@ -576,8 +590,11 @@ struct ValueType {
 
         # Find struct chunks
         struct_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS and "ValueType" in c.symbol]
-        if struct_chunks and struct_chunks[0].metadata:
-            assert struct_chunks[0].metadata.get("value_type") is True, "Struct should have value_type=True"
+        assert struct_chunks, "No CLASS chunk captured for 'struct ValueType'"
+        value_type = struct_chunks[0].metadata.get("value_type")
+        assert value_type is True, (
+            f"Struct should have value_type=True, got: {value_type!r}"
+        )
 
     def test_reference_type_metadata(self):
         """Test that classes are reference types (no value_type flag)."""
@@ -589,11 +606,18 @@ class ReferenceType {
         chunks = parse_swift(content)
 
         # Find class chunks
-        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS and "ReferenceType" in c.symbol]
-        if class_chunks and class_chunks[0].metadata:
-            # Classes should not have value_type=True
-            assert class_chunks[0].metadata.get("value_type") is not True, \
-                "Class should not have value_type=True"
+        class_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "ReferenceType" in c.symbol
+        ]
+        assert class_chunks, (
+            "Expected a CLASS chunk named 'ReferenceType', got: "
+            f"{sorted(c.symbol for c in chunks)}"
+        )
+        # Classes should not have value_type=True
+        assert class_chunks[0].metadata.get("value_type") is not True, (
+            "Class should not have value_type=True"
+        )
 
     def test_concurrency_metadata(self):
         """Test that actors have concurrency metadata."""
@@ -610,11 +634,13 @@ actor Counter {
 
         # Find actor chunks
         actor_chunks = [c for c in chunks if "Counter" in c.symbol]
-        if actor_chunks and actor_chunks[0].metadata:
-            metadata = actor_chunks[0].metadata
-            # Should have concurrency marker or kind=actor
-            has_concurrency = metadata.get("concurrency") is True or metadata.get("kind") == "actor"
-            assert has_concurrency, "Actor should have concurrency metadata"
+        assert actor_chunks, "No chunk captured for 'actor Counter'"
+        metadata = actor_chunks[0].metadata
+        # Should have concurrency marker or kind=actor
+        has_concurrency = metadata.get("concurrency") is True or metadata.get("kind") == "actor"
+        assert has_concurrency, (
+            f"Actor should have concurrency metadata, got: {metadata}"
+        )
 
     def test_protocol_conformance_metadata(self):
         """Test that protocol conformance is extracted in metadata."""
@@ -678,8 +704,15 @@ struct SafeNumber {
 
         # Find init? method
         init_chunks = [c for c in chunks if "init?" in c.symbol]
-        if init_chunks and init_chunks[0].metadata:
-            assert init_chunks[0].metadata.get("failable") is True, "Failable init should have failable=True"
+        assert init_chunks, (
+            f"Expected a chunk for 'init?', got: {sorted(c.symbol for c in chunks)}"
+        )
+        assert init_chunks[0].chunk_type == ChunkType.CONSTRUCTOR, (
+            f"Expected a CONSTRUCTOR chunk, got: {init_chunks[0].chunk_type}"
+        )
+        assert init_chunks[0].metadata.get("failable") is True, (
+            "Failable init should have failable=True"
+        )
 
 
 class TestSwiftSymbolNames:
@@ -770,10 +803,15 @@ extension Int: Printable {
 """
         chunks = parse_swift(content)
 
-        # Should capture extension
-        extension_chunks = [c for c in chunks if "extension" in c.symbol.lower() or
-                           ("Int" in c.code and "Printable" in c.code)]
-        assert len(chunks) > 0, "Should capture protocol and extension"
+        # Should capture the extension as a CLASS chunk that records its kind
+        extension_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.metadata.get("kind") == "extension" for c in extension_chunks), (
+            f"Expected a CLASS chunk with kind='extension', got: {symbols}"
+        )
+        assert any(c.symbol == "extension Int" for c in extension_chunks), (
+            f"Expected a CLASS chunk named 'extension Int', got: {symbols}"
+        )
 
 
 class TestSwiftComments:
@@ -837,12 +875,17 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse file with imports
-        assert len(chunks) > 0, "Should parse file with imports"
-
-        # Check if imports are captured
-        import_chunks = [c for c in chunks if "import" in c.code.lower()]
-        # Imports may or may not be captured as separate chunks depending on configuration
+        # Adjacent imports are merged into a single IMPORT chunk that keeps the
+        # first module in metadata; every import line must survive in its code.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for 'import Foundation' / 'import UIKit'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        module = import_chunks[0].metadata.get("module")
+        assert module == "Foundation", f"Expected module='Foundation', got: {module!r}"
+        assert "import Foundation" in import_chunks[0].code
+        assert "import UIKit" in import_chunks[0].code
 
     def test_import_metadata(self):
         """Test that import metadata is extracted."""
@@ -856,8 +899,17 @@ struct MyStruct {
 """
         chunks = parse_swift(content)
 
-        # Should parse successfully
-        assert len(chunks) > 0, "Should parse file with specific imports"
+        # Adjacent imports merge into one IMPORT chunk keeping the first module.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for 'import Foundation'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        module = import_chunks[0].metadata.get("module")
+        assert module == "Foundation", f"Expected module='Foundation', got: {module!r}"
+        assert "import class UIKit.UIView" in import_chunks[0].code, (
+            f"second import line not captured; code was: {import_chunks[0].code!r}"
+        )
 
 
 class TestSwiftProperties:
@@ -879,8 +931,22 @@ class Person {
 """
         chunks = parse_swift(content)
 
-        # Should capture class with properties
-        assert len(chunks) > 0, "Should parse class with properties"
+        # Should capture the class and its stored properties
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "Person" for c in class_chunks), (
+            f"Expected a CLASS chunk named 'Person', got: {symbols}"
+        )
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for 'var name' / 'let age' / "
+            "'private var email'; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("email" in c.code for c in property_chunks), (
+            "private var email not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
 
     def test_computed_properties(self):
         """Test that computed properties are handled."""
@@ -902,8 +968,22 @@ struct Rectangle {
 """
         chunks = parse_swift(content)
 
-        # Should capture struct with computed properties
-        assert len(chunks) > 0, "Should parse struct with computed properties"
+        # Should capture the struct and its computed properties
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "Rectangle" for c in class_chunks), (
+            f"Expected a CLASS chunk named 'Rectangle', got: {symbols}"
+        )
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for 'var area' / 'var perimeter'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("var area" in c.code and "var perimeter" in c.code
+                   for c in property_chunks), (
+            "computed properties not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
 
 
 class TestSwiftModernFeatures:
@@ -947,8 +1027,17 @@ struct MyView {
 """
         chunks = parse_swift(content)
 
-        # Should parse properties with wrappers
-        assert len(chunks) > 0, "Should parse properties with wrappers"
+        # Should capture the wrapped properties with their attributes intact
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for '@State' / '@Published'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("@State" in c.code and "@Published" in c.code
+                   for c in property_chunks), (
+            "property wrapper attributes not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
 
     def test_result_builder(self):
         """Test that result builders like @ViewBuilder are handled."""
@@ -963,8 +1052,12 @@ struct CustomContainer {
 """
         chunks = parse_swift(content)
 
-        # Should parse result builder
-        assert len(chunks) > 0, "Should parse result builder"
+        # Should capture the @ViewBuilder-annotated function
+        func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "buildContent" for c in func_chunks), (
+            f"Expected a FUNCTION chunk named 'buildContent', got: {symbols}"
+        )
 
 
 class TestSwiftComplexFile:

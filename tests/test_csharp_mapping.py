@@ -453,8 +453,18 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse without errors and capture the method
-        assert len(chunks) > 0, "Should capture class and method with attribute"
+        # Should capture the method carrying the [Obsolete] attribute
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert method_chunks, (
+            "No METHOD chunk captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any(
+            c.symbol == "OldMethod" and "Obsolete" in c.code for c in method_chunks
+        ), (
+            "METHOD 'OldMethod' with [Obsolete] attribute not captured; methods were: "
+            f"{[(c.symbol, c.code) for c in method_chunks]}"
+        )
 
     def test_captures_multiple_attributes(self):
         """Test that multiple attributes are captured."""
@@ -608,8 +618,16 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse XML doc comments without errors
-        assert len(chunks) > 0, "Should parse file with XML doc comments"
+        # Should capture the XML documentation comment
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '///' XML doc comments; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        code = [c.code for c in comment_chunks]
+        assert any("<summary>" in c.code for c in comment_chunks), (
+            f"XML doc text not captured; comment code was: {code}"
+        )
 
     def test_captures_summary_tag(self):
         """Test that <summary> tags in XML comments are captured."""
@@ -701,8 +719,16 @@ namespace MyApp {
 """
         chunks = parse_csharp(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with using statements"
+        # Should capture the using directives as an import chunk
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "using directives not captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert any("System.Collections.Generic" in c.code for c in import_chunks), (
+            "using System.Collections.Generic not captured; import code was: "
+            f"{[c.code for c in import_chunks]}"
+        )
 
 
 class TestCSharpModifiers:
