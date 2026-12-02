@@ -343,7 +343,18 @@ def test_real_repo_inputs_generate_cleanly() -> None:
     real_positioning = ROOT / "site" / "src" / "lib" / "positioning.json"
     real_docs = ROOT / "site" / "src" / "pages" / "docs"
     canonical = json.loads(real_positioning.read_text(encoding="utf-8"))
-    _build_generated_config_docs()
+    # These docs pages are generated (gitignored); build them the same way
+    # prepare:site does, so the test never reads stale or missing copies.
+    for script in (
+        "scripts/generate_config_docs.py",
+        "scripts/generate_cli_reference_docs.py",
+    ):
+        subprocess.run(
+            ["uv", "run", "python", script],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+        )
 
     with tempfile.TemporaryDirectory() as tmp:
         repo_root = pathlib.Path(tmp)
