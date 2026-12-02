@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **HaryAI LLM provider** — OpenAI-compatible provider at `https://api.haryai.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=haryai` and choose a model ID.
 
 ### Changed
+- **Database providers are bound to the registry that composes them.** `ProviderRegistry.configure()` builds the service graph and hands it to the provider through the new `DatabaseProvider.bind_services()` before connecting, instead of the provider reaching back into the global registry on connect. `configure()` takes an optional `embedding_manager`, and `create_services()` accepts a caller-owned `registry=` (default: the global registry, as before). `ProviderRegistry.register_embedding_provider()` is removed; pass the manager to `configure()`. Services are now created once per `configure()`, so `create_indexing_coordinator()` returns the coordinator the provider already uses rather than a second one. A provider constructed directly composes its own services in a private registry with default indexing settings and no longer registers itself in the global one; a failure while composing now raises from `connect()` instead of being logged. The `search` command no longer configures the registry before `create_services()`, so an embedding configuration that cannot be built no longer aborts it with "Failed to configure registry".
 
 ### Deprecated
 
