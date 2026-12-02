@@ -986,6 +986,7 @@ In the configurator, select **Retrieval → VoyageAI** and open **Customize rera
     "model": "assetfeed/assetfeed-embed-v1",
     "api_key": "<YOUR_ASSETFEED_API_KEY>",
     "base_url": "https://api.assetfeed.com/api/v1/models",
+    "batch_size": 64,
     "rerank_model": "assetfeed/assetfeed-rerank-v1",
     "rerank_url": "https://api.assetfeed.com/api/v1/models/rerank",
     "rerank_format": "cohere"
@@ -993,7 +994,7 @@ In the configurator, select **Retrieval → VoyageAI** and open **Customize rera
 }
 ```
 
-- `assetfeed/assetfeed-embed-v1` returns 1024 dimensions by default; 512 and 256 are available through `output_dims`. Queries are truncated at 512 tokens and documents at 1024. See [AssetFeed embeddings](https://assetfeed.com/models/embeddings).
+- `assetfeed/assetfeed-embed-v1` accepts up to 64 inputs per request, so set `batch_size` to 64 or less (the ChunkHound default is 100). It returns 1024 dimensions by default; 512 and 256 are available through `output_dims`. Queries are truncated at 512 tokens and documents at 1024. See [AssetFeed embeddings](https://assetfeed.com/models/embeddings).
 - `assetfeed/assetfeed-rerank-v1` takes up to 100 documents per request, each truncated at 4096 tokens. Set `rerank_batch_size` to 100 or less. See [AssetFeed reranker](https://assetfeed.com/models/reranker).
 
 ### LLM via proxy (Anthropic, OpenAI, and OpenAI-compatible providers)
