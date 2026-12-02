@@ -2,9 +2,14 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from chunkhound.core.models import Chunk, Embedding, File
+
+if TYPE_CHECKING:  # services import this module, so a runtime import would cycle
+    from chunkhound.services.embedding_service import EmbeddingService
+    from chunkhound.services.indexing_coordinator import IndexingCoordinator
+    from chunkhound.services.search_service import SearchService
 
 
 class ScopeAggregationProvider(Protocol):
@@ -67,6 +72,19 @@ class DatabaseProvider(Protocol):
                 caller must not hand write ownership to the Rust pipeline
                 while Python's own connection to the same file may still be
                 open, or the database can be corrupted.
+        """
+        ...
+
+    def bind_services(
+        self,
+        indexing_coordinator: "IndexingCoordinator",
+        search_service: "SearchService",
+        embedding_service: "EmbeddingService",
+    ) -> None:
+        """Bind the one service graph this provider's owner composed.
+
+        Called by the composition root (``ProviderRegistry``) before the provider
+        connects. Rebinding the same graph is a no-op; a different graph raises.
         """
         ...
 

@@ -26,8 +26,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loguru import logger
 
+from chunkhound.core.config.config import Config
 from chunkhound.embeddings import EmbeddingManager
-from chunkhound.registry import configure_registry, get_registry
+from chunkhound.registry import ProviderRegistry, get_registry
 
 if TYPE_CHECKING:
     from chunkhound.database import Database
@@ -83,6 +84,8 @@ def create_services(
     db_path: Path | str,
     config: dict[str, Any] | Any,
     embedding_manager: EmbeddingManager | None = None,
+    *,
+    registry: ProviderRegistry | None = None,
 ) -> DatabaseServices:
     """Create clean service bundle for modern internal architecture.
 
@@ -90,11 +93,14 @@ def create_services(
         db_path: Path to database file
         config: Registry configuration (dict or Config object)
         embedding_manager: Optional embedding manager
+        registry: Optional caller-owned composition root. Defaults to the global
+            registry, which this call reconfigures.
 
     Returns:
         DatabaseServices bundle with all components
     """
-    registry = get_registry()
+    if registry is None:
+        registry = get_registry()
 
     # Always (re)configure the registry with an effective per-call config so that
     # tests using distinct temporary directories get an IndexingCoordinator whose
@@ -123,17 +129,12 @@ def create_services(
         logger.debug(f"Config path normalization failed, using raw config: {exc}")
         effective_config = config
 
-    configure_registry(effective_config)
-
-    # If embedding_manager is provided, register its provider with the global registry
-    # so services use the same instance, held to the index like the registry's own
-    if embedding_manager:
-        try:
-            provider = embedding_manager.get_default_provider()
-            if provider:
-                registry.register_embedding_provider(provider)
-        except Exception as exc:
-            logger.opt(exception=True).warning("Provider registration failed: {}", exc)
+    registry.configure(
+        Config(**effective_config)
+        if isinstance(effective_config, dict)
+        else effective_config,
+        embedding_manager=embedding_manager,
+    )
 
     return DatabaseServices(
         provider=registry.get_provider("database"),

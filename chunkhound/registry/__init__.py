@@ -11,7 +11,7 @@ import os
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, TypedDict
 
 from loguru import logger
 
@@ -132,12 +132,19 @@ from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.search_service import SearchService
 
 
+class RetainedServices(TypedDict, total=False):
+    indexing: IndexingCoordinator
+    search: SearchService
+    embedding: EmbeddingService
+
+
 class ProviderRegistry:
     """Registry for managing provider implementations and dependency injection."""
 
     def __init__(self):
         """Initialize the provider registry."""
         self._providers: dict[str, Any] = {}
+        self._services: RetainedServices = {}
         self._language_parsers: LazyLanguageParsers = LazyLanguageParsers()
         self._config: Config | None = None
         self._embedding_manager: EmbeddingManager | None = None
@@ -146,6 +153,7 @@ class ProviderRegistry:
         self,
         config: Config,
         on_model_drift: ModelDriftDecision | None = None,
+        embedding_manager: EmbeddingManager | None = None,
     ) -> None:
         """Configure the registry with application settings.
 
@@ -153,31 +161,57 @@ class ProviderRegistry:
         dimensions disagree with what the index was built with. Omitting it
         keeps the index's settings, which is what MCP and other non-interactive
         entry points want; the CLI passes a callback that asks the operator.
+
+        ``embedding_manager`` supplies a caller-built embedding provider. It is
+        registered before the services are built, so they share that instance.
         """
         self._config = config
+        self._embedding_manager = embedding_manager
 
-        # Create and register providers based on configuration
-        self._setup_embedding_provider()
+        if embedding_manager is None:
+            self._setup_embedding_provider()
+        else:
+            try:
+                embedding = embedding_manager.get_default_provider()
+                if embedding is not None:
+                    self.register_provider("embedding", embedding, singleton=True)
+            except Exception as exc:
+                logger.opt(exception=True).warning(
+                    "Provider registration failed: {}", exc
+                )
         self._setup_database_provider()
         self._setup_language_parsers()
+        self._bind_service_graph()
+        self.get_provider("database").connect()
         self._resolve_embedding_model_drift(on_model_drift)
 
-    def register_embedding_provider(self, provider: EmbeddingProvider) -> None:
-        """Register a caller-built embedding provider, held to the index.
+    def configure_existing(
+        self,
+        provider: Any,
+        config: Config,
+        embedding_manager: EmbeddingManager | None = None,
+    ) -> None:
+        """Compose services around a directly constructed provider, unopened."""
+        self._config = config
+        self._embedding_manager = embedding_manager
+        self.register_provider("database", provider)
+        if embedding_manager is not None:
+            embedding = embedding_manager.get_default_provider()
+            if embedding is not None:
+                self.register_provider("embedding", embedding)
+        self._setup_language_parsers()
+        self._bind_service_graph()
 
-        The MCP server and ``research`` build their provider from the config
-        before ``create_services`` configures the registry, so that instance
-        predates any pin. Checking it again here pins it in place; configure()
-        already announced the pin when it resolved its own provider.
-        """
-        self.register_provider("embedding", provider, singleton=True)
-        self._resolve_embedding_model_drift(None, announce=False)
+    def _bind_service_graph(self) -> None:
+        self.get_provider("database").bind_services(
+            self.create_indexing_coordinator(),
+            self.create_search_service(),
+            self.create_embedding_service(),
+        )
 
     def _resolve_embedding_model_drift(
         self,
         on_model_drift: ModelDriftDecision | None,
-        *,
-        announce: bool = True,
     ) -> None:
         """Keep the model and dimensions the index uses, unless told otherwise.
 
@@ -257,11 +291,8 @@ class ProviderRegistry:
             )
             return
 
-        # A decision hook has already told the operator on its own stream, and
-        # a re-check of an announced configuration has nothing new to say.
-        report = (
-            logger.warning if on_model_drift is None and announce else logger.debug
-        )
+        # A decision hook has already told the operator on its own stream.
+        report = logger.warning if on_model_drift is None else logger.debug
         self._pin_embedding_to_index(embedding_provider, drift, report)
 
     def _pin_embedding_to_index(
@@ -367,6 +398,9 @@ class ProviderRegistry:
         Simplified: Takes actual instances instead of classes.
         """
         self._providers[name] = provider
+        if name in ("database", "embedding"):
+            # Retained services hold the provider they were built around.
+            self._services = {}
 
         if not os.environ.get("CHUNKHOUND_MCP_MODE"):
             logger.debug(f"Registered {type(provider).__name__} as {name}")
@@ -411,6 +445,8 @@ class ProviderRegistry:
 
     def create_indexing_coordinator(self) -> IndexingCoordinator:
         """Create an IndexingCoordinator with all dependencies."""
+        if "indexing" in self._services:
+            return self._services["indexing"]
         logger.debug("[REGISTRY] Creating IndexingCoordinator")
         database_provider = self.get_provider("database")
         embedding_provider = None
@@ -440,16 +476,20 @@ class ProviderRegistry:
         logger.debug(
             f"[REGISTRY] Creating IndexingCoordinator with embedding_provider={embedding_provider}"
         )
-        return IndexingCoordinator(
+        service = IndexingCoordinator(
             database_provider=database_provider,
             base_directory=base_directory,
             embedding_provider=embedding_provider,
             language_parsers=self._language_parsers,
             config=self._config,
         )
+        self._services["indexing"] = service
+        return service
 
     def create_search_service(self) -> SearchService:
         """Create a SearchService with all dependencies."""
+        if "search" in self._services:
+            return self._services["search"]
         database_provider = self.get_provider("database")
         embedding_provider = None
 
@@ -464,14 +504,18 @@ class ProviderRegistry:
             except ValueError:
                 logger.warning("No embedding provider configured for search service")
 
-        return SearchService(
+        service = SearchService(
             database_provider=database_provider,
             embedding_provider=embedding_provider,
             config=self._config.research if self._config else None,
         )
+        self._services["search"] = service
+        return service
 
     def create_embedding_service(self) -> EmbeddingService:
         """Create an EmbeddingService with all dependencies."""
+        if "embedding" in self._services:
+            return self._services["embedding"]
         database_provider = self.get_provider("database")
         embedding_provider = None
 
@@ -498,13 +542,15 @@ class ProviderRegistry:
         if self._config and self._config.indexing:
             db_batch_size = self._config.indexing.db_batch_size
 
-        return EmbeddingService(
+        service = EmbeddingService(
             database_provider=database_provider,
             embedding_provider=embedding_provider,
             embedding_batch_size=embedding_batch_size,
             db_batch_size=db_batch_size,
             max_concurrent_batches=max_concurrent,
         )
+        self._services["embedding"] = service
+        return service
 
     # Private setup methods - explicit provider creation
 
@@ -519,7 +565,6 @@ class ProviderRegistry:
             provider = DuckDBProvider(
                 db_path=".chunkhound/db", base_directory=Path.cwd()
             )
-            provider.connect()
             self.register_provider("database", provider, singleton=True)
             return
 
@@ -557,8 +602,6 @@ class ProviderRegistry:
                 db_path, base_directory, config=self._config.database
             )
 
-        # Connect and register
-        provider.connect()
         self.register_provider("database", provider, singleton=True)
 
     def _setup_embedding_provider(self) -> None:
