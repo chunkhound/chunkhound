@@ -19,6 +19,11 @@ RESOLVER = ROOT / "scripts" / "resolve_docs_version.sh"
 RESOLVER_RUN = "bash scripts/resolve_docs_version.sh"
 CI_PYTHON_SETUP_USES = "./.github/actions/ci-python-setup"
 CI_PYTHON_SETUP_ACTION = ".github/actions/ci-python-setup/action.yml"
+CI_WORKFLOW = ".github/workflows/ci.yml"
+PUBLISH_SITE_WORKFLOW = ".github/workflows/publish-site.yml"
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+BUILD_SITE_USES = "./.github/actions/build-site"
+BUILD_SITE_ACTION = ".github/actions/build-site/action.yml"
 MUSL_UV_INSTALLER = ROOT / "scripts" / "install_pinned_musl_uv.sh"
 INLINE_RESOLVE_SNIPPET = (
     "CHUNKHOUND_DOCS_VERSION=$(git describe --tags --abbrev=0 | sed 's/^v//')"
@@ -150,6 +155,21 @@ def _job(path: str, job_name: str) -> dict[str, Any]:
 
 def _job_steps(path: str, job_name: str) -> list[dict[str, Any]]:
     return cast(list[dict[str, Any]], _job(path, job_name)["steps"])
+
+
+def _build_site_steps() -> list[dict[str, Any]]:
+    """Steps of the shared build-site composite action."""
+    action = _load_workflow(BUILD_SITE_ACTION)
+    return cast(list[dict[str, Any]], action["runs"]["steps"])
+
+
+def _build_site_step(job: dict[str, Any]) -> dict[str, Any]:
+    """The shared build-site step within a job."""
+    return next(
+        step
+        for step in cast(list[dict[str, Any]], job["steps"])
+        if step.get("uses") == BUILD_SITE_USES
+    )
 
 
 def _find_step_index(
@@ -405,6 +425,7 @@ class TestDocsVersionWorkflowContract:
             (".github/workflows/ci.yml", "site-build-validation"),
             (".github/workflows/ci.yml", "tests"),
             (".github/workflows/ci.yml", "site-tests"),
+            (PUBLISH_SITE_WORKFLOW, "build"),
         ],
     )
     def test_docs_build_jobs_checkout_with_full_history(
@@ -413,20 +434,20 @@ class TestDocsVersionWorkflowContract:
         _assert_checkout_uses_full_history(_job_steps(path, job_name))
 
     def test_site_build_resolves_docs_version_once_and_exports_it(self) -> None:
+        # The shared build-site action resolves the version once (into
+        # GITHUB_ENV); site-build republishes it as a job output and must not
+        # re-run the resolver itself.
+        assert any(step.get("run") == RESOLVER_RUN for step in _build_site_steps())
         job = _job(".github/workflows/ci.yml", "site-build")
         steps = cast(list[dict[str, Any]], job["steps"])
-        resolve_index = _find_step_index(
-            steps,
-            "shared docs version resolver step",
-            lambda step: step.get("run") == "bash scripts/resolve_docs_version.sh",
-        )
         export_index = _find_step_index(
             steps,
             "docs version job-output export step",
             lambda step: step.get("id") == "docs-version",
         )
 
-        assert resolve_index < export_index
+        assert export_index >= 0
+        assert all(step.get("run") != RESOLVER_RUN for step in steps)
         assert job["outputs"]["docs_version"] == (
             "${{ steps.docs-version.outputs.docs_version }}"
         )
@@ -442,19 +463,25 @@ class TestDocsVersionWorkflowContract:
             step.get("run") != "bash scripts/resolve_docs_version.sh"
             for step in cast(list[dict[str, Any]], job["steps"])
         )
+        # Reuses the shared build with checks on and version resolution off.
+        build = _build_site_step(job)
+        assert build["with"]["resolve-version"] == "false"
+        assert build["with"]["check"] == "true"
 
     def test_workflows_do_not_inline_docs_version_resolution(self) -> None:
-        contents = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        for path in (CI_WORKFLOW, PUBLISH_SITE_WORKFLOW, BUILD_SITE_ACTION):
+            contents = (ROOT / path).read_text(encoding="utf-8")
 
-        assert INLINE_RESOLVE_SNIPPET not in contents
+            assert INLINE_RESOLVE_SNIPPET not in contents, path
 
-    def test_site_build_uploads_site_dist_artifact_after_nojekyll(self) -> None:
-        steps = _job_steps(".github/workflows/ci.yml", "site-build")
-        nojekyll_index = _find_step_index(
-            steps,
-            ".nojekyll creation step",
-            lambda step: step.get("run") == "touch site/dist/.nojekyll",
+    def test_site_build_uploads_site_dist_artifact(self) -> None:
+        # The shared build writes the .nojekyll sentinel; site-build uploads the
+        # resulting dist.
+        assert any(
+            step.get("run") == "touch site/dist/.nojekyll"
+            for step in _build_site_steps()
         )
+        steps = _job_steps(".github/workflows/ci.yml", "site-build")
         upload_index = _find_step_index(
             steps,
             "site artifact upload step",
@@ -464,7 +491,6 @@ class TestDocsVersionWorkflowContract:
         )
         upload_step = steps[upload_index]
 
-        assert nojekyll_index < upload_index
         assert upload_step["with"]["name"] == "site-dist"
         assert upload_step["with"]["path"] == "site/dist/"
 
@@ -517,17 +543,18 @@ class TestDocsVersionWorkflowContract:
             "record artifact version",
             lambda step: step.get("name") == "Record built docs version",
         )
-        build_index = _find_step_index(
-            build_steps,
-            "site build",
-            lambda step: step.get("run") == "npm run build --prefix site",
-        )
         upload_index = _find_step_index(
             build_steps,
             "upload artifact",
             lambda step: step.get("with", {}).get("name") == "site-dist",
         )
-        assert build_index < record_index < upload_index
+        # The build itself lives in the shared composite; record and upload stay
+        # in the job and must run after it.
+        assert any(
+            step.get("run") == "npm run build --prefix site"
+            for step in _build_site_steps()
+        )
+        assert record_index < upload_index
         record_step = build_steps[record_index]
         test_steps = _job_steps(".github/workflows/ci.yml", "site-tests")
         load_step = test_steps[
@@ -613,15 +640,13 @@ class TestDocsVersionWorkflowContract:
             "ubuntu-latest"
         }
 
-    def test_pages_artifact_job_contract(self) -> None:
-        job = _job(".github/workflows/ci.yml", "pages-artifact")
-        steps = cast(list[dict[str, Any]], job["steps"])
-        download_index = _find_step_index(
+    def test_publish_site_build_job_uses_shared_action_and_uploads_pages(self) -> None:
+        steps = _job_steps(PUBLISH_SITE_WORKFLOW, "build")
+        _assert_checkout_uses_full_history(steps)
+        composite_index = _find_step_index(
             steps,
-            "tested site artifact download step",
-            lambda step: str(step.get("uses", "")).startswith(
-                "actions/download-artifact@"
-            ),
+            "build-site composite action step",
+            lambda step: step.get("uses") == BUILD_SITE_USES,
         )
         upload_index = _find_step_index(
             steps,
@@ -630,26 +655,14 @@ class TestDocsVersionWorkflowContract:
                 "actions/upload-pages-artifact@"
             ),
         )
-        download_step = steps[download_index]
-        upload_step = steps[upload_index]
-        permissions = cast(dict[str, Any], job.get("permissions", {}))
 
-        assert job["needs"] == [
-            "site-build",
-            "tests",
-            "site-tests",
-            "rust-checks",
-            "site-build-validation",
-            "watchman-rollout-gate",
-            "native-wheel-smoke-arm64",
-            "old-linux-wheel-smoke",
-            "native-dev-macos",
-        ]
-        assert job["if"] == "github.ref == 'refs/heads/main'"
-        assert download_step["with"]["name"] == "site-dist"
-        assert download_step["with"]["path"] == "site/dist"
-        assert upload_step["with"]["path"] == "site/dist/"
-        assert permissions["contents"] == "read"
+        assert composite_index < upload_index
+        assert steps[upload_index]["with"]["path"] == "site/dist/"
+        # No site-dist round-trip to the deploy job.
+        assert not any(
+            str(step.get("uses", "")).startswith("actions/download-artifact@")
+            for step in steps
+        )
 
     def test_pinned_musl_uv_installer_verifies_archives_before_extracting(self) -> None:
         installer = MUSL_UV_INSTALLER.read_text(encoding="utf-8")
@@ -665,21 +678,38 @@ class TestDocsVersionWorkflowContract:
         assert concurrency["group"] == "ci-${{ github.run_id }}"
         assert concurrency["cancel-in-progress"] is False
 
-    def test_deploy_job_contract(self) -> None:
-        job = _job(".github/workflows/ci.yml", "deploy")
+    def test_publish_site_deploy_job_contract(self) -> None:
+        job = _job(PUBLISH_SITE_WORKFLOW, "deploy")
+        steps = _job_steps(PUBLISH_SITE_WORKFLOW, "deploy")
         permissions = cast(dict[str, Any], job.get("permissions", {}))
 
-        assert job["needs"] == "pages-artifact"
-        assert job["if"] == "github.ref == 'refs/heads/main'"
+        assert job["needs"] == "build"
+        assert job["environment"]["name"] == "github-pages"
         # Serialize only Pages deployments, not the validation/release builds.
         concurrency = cast(dict[str, Any], job["concurrency"])
         assert concurrency["group"] == "chunkhound-pages-deploy"
         assert concurrency["cancel-in-progress"] is False
-        steps = cast(list[dict[str, Any]], job["steps"])
-        current = next(step for step in steps if step.get("id") == "current")
-        assert '"$current_sha" == "$TESTED_SHA"' in current["run"]
-        deployment = next(step for step in steps if step.get("id") == "deployment")
-        assert deployment["if"] == "steps.current.outputs.deploy == 'true'"
         assert permissions["contents"] == "read"
+        assert permissions["pages"] == "write"
+        assert permissions["id-token"] == "write"
+        # A superseded stable release must not roll the docs back; manual
+        # dispatch (empty release_tag) is exempt and always deploys.
+        guard = next(step for step in steps if step.get("id") == "guard")
+        assert guard["if"] == "inputs.release_tag != ''"
+        assert "releases/latest" in guard["run"]
+        # A stale skip must be visible, not a silently green run.
+        assert "::warning::" in guard["run"]
+        deployment = next(step for step in steps if step.get("id") == "deployment")
+        assert deployment["if"] == "steps.guard.outputs.deploy != 'false'"
+
+    def test_release_docs_job_is_stable_only_and_follows_release(self) -> None:
+        job = _job(RELEASE_WORKFLOW, "docs")
+        needs = [job["needs"]] if isinstance(job["needs"], str) else job["needs"]
+
+        assert needs == ["release"]
+        assert job["if"] == "github.event.release.prerelease == false"
+        assert job["uses"] == "./.github/workflows/publish-site.yml"
+        assert job["with"]["release_tag"] == "${{ github.event.release.tag_name }}"
+        permissions = cast(dict[str, Any], job.get("permissions", {}))
         assert permissions["pages"] == "write"
         assert permissions["id-token"] == "write"
