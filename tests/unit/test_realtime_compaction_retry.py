@@ -184,6 +184,10 @@ async def test_write_rejected_while_db_held_waits_for_release(
         indexing_coordinator=SimpleNamespace(process_file=process_while_held),
         provider=SimpleNamespace(
             flush=AsyncMock(),
+            rust_pipeline_store_phase=lambda: None,
+            rust_pipeline_progress=lambda: (0.0, None)
+            if held and hold_flag == "is_rust_pipeline_in_progress"
+            else None,
             **{**_NOT_HELD, hold_flag: lambda: held},
         ),
     )
