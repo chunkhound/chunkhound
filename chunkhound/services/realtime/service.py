@@ -90,6 +90,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     _RUST_HOLD_STALL_SECONDS = 600.0
     # These steps report nothing until write-done; allow twice what the
     # executor allows the same work.
+    # test_rust_progress_phases checks these names against the Rust emit sites.
     _RUST_SINGLE_STEP_PHASES = ("write-compact", "write-index")
     _RUST_SINGLE_STEP_STALL_SECONDS = 2 * COMPACTION_OPERATION_TIMEOUT_SECONDS
     _EVENT_PRESSURE_WINDOW_SECONDS = 30.0

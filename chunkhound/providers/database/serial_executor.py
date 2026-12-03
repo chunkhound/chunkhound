@@ -216,7 +216,7 @@ class SerialDatabaseExecutor:
     def note_rust_pipeline_progress(self, phase: str) -> None:
         """Record that the Rust run holding the file reported progress in phase."""
         # Rust's store thread reports only the write-* phases, and no other
-        # thread does.
+        # thread does. See test_rust_progress_phases.
         if phase.startswith("write-"):
             self._rust_store_progress = (time.monotonic(), phase)
         else:
