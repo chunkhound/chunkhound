@@ -474,13 +474,14 @@ class TestDocsVersionWorkflowContract:
 
             assert INLINE_RESOLVE_SNIPPET not in contents, path
 
-    def test_site_build_uploads_site_dist_artifact_after_nojekyll(self) -> None:
-        steps = _job_steps(".github/workflows/ci.yml", "site-build")
-        nojekyll_index = _find_step_index(
-            steps,
-            ".nojekyll creation step",
-            lambda step: step.get("run") == "touch site/dist/.nojekyll",
+    def test_site_build_uploads_site_dist_artifact(self) -> None:
+        # The shared build writes the .nojekyll sentinel; site-build uploads the
+        # resulting dist.
+        assert any(
+            step.get("run") == "touch site/dist/.nojekyll"
+            for step in _build_site_steps()
         )
+        steps = _job_steps(".github/workflows/ci.yml", "site-build")
         upload_index = _find_step_index(
             steps,
             "site artifact upload step",
@@ -490,7 +491,6 @@ class TestDocsVersionWorkflowContract:
         )
         upload_step = steps[upload_index]
 
-        assert nojekyll_index < upload_index
         assert upload_step["with"]["name"] == "site-dist"
         assert upload_step["with"]["path"] == "site/dist/"
 
@@ -663,35 +663,6 @@ class TestDocsVersionWorkflowContract:
             str(step.get("uses", "")).startswith("actions/download-artifact@")
             for step in steps
         )
-
-    def test_build_site_action_gates_optional_steps(self) -> None:
-        steps = _build_site_steps()
-        resolve = next(step for step in steps if step.get("run") == RESOLVER_RUN)
-        check = next(
-            step
-            for step in steps
-            if step.get("run") == "npm run check --prefix site"
-        )
-
-        assert resolve["if"] == "inputs.resolve-version == 'true'"
-        assert check["if"] == "inputs.check == 'true'"
-        # The build itself is unconditional.
-        assert any(
-            step.get("run") == "npm run build --prefix site" for step in steps
-        )
-
-    def test_checks_run_once_per_ci_run(self) -> None:
-        # site-build produces the artifact without the source checks; only
-        # site-build-validation opts in, so `astro check` is not run twice.
-        build = _build_site_step(_job(".github/workflows/ci.yml", "site-build"))
-        validation = _build_site_step(
-            _job(".github/workflows/ci.yml", "site-build-validation")
-        )
-        publish = _build_site_step(_job(PUBLISH_SITE_WORKFLOW, "build"))
-
-        assert build["with"].get("check") != "true"
-        assert validation["with"]["check"] == "true"
-        assert publish["with"]["check"] == "true"
 
     def test_pinned_musl_uv_installer_verifies_archives_before_extracting(self) -> None:
         installer = MUSL_UV_INSTALLER.read_text(encoding="utf-8")

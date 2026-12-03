@@ -58,8 +58,6 @@ jobs:
         with:
           github-token: ${{ github.token }}
           check: "true"
-      - name: Create .nojekyll sentinel
-        run: touch site/dist/.nojekyll
       # Upload the Pages artifact straight from the build job: deploy-pages reads
       # it from this run, so there is no site-dist round-trip to the deploy job.
       - name: Upload GitHub Pages artifact
@@ -87,6 +85,12 @@ jobs:
       # can finish building last and roll the docs back. Re-publish only when
       # this run is still the latest stable release. Manual dispatch carries no
       # release_tag, so it always deploys (an intentional republish).
+      #
+      # `releases/latest` is ordered by creation date, not by version. An
+      # older-line backport published after a newer stable release therefore
+      # counts as "latest": it deploys the older line's docs and the newer tag is
+      # skipped. That is the intended "newest publication wins" policy; republish
+      # an older line deliberately via workflow_dispatch.
       - name: Check this is still the latest stable release
         id: guard
         if: inputs.release_tag != ''

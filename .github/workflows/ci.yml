@@ -37,8 +37,6 @@ jobs:
       - name: Record built docs version
         shell: bash
         run: printf '%s\n' "$CHUNKHOUND_DOCS_VERSION" > site/dist/docs-version.txt
-      - name: Create .nojekyll sentinel
-        run: touch site/dist/.nojekyll
       - uses: actions/upload-artifact@v4
         with:
           name: site-dist

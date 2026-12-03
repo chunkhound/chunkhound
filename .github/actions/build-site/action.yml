@@ -67,3 +67,8 @@ runs:
       run: npm run build --prefix site
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
+    # Pages must not run Jekyll over the built output. Created here so every
+    # caller's dist carries it instead of each workflow repeating the step.
+    - name: Create .nojekyll sentinel
+      shell: bash
+      run: touch site/dist/.nojekyll
