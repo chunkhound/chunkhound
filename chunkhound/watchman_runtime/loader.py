@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import http.client
-import importlib.abc
 import importlib.resources
 import io
 import json
@@ -22,6 +21,7 @@ import zipfile
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib.resources.abc import Traversable
 from pathlib import Path, PurePosixPath
 from platform import machine as current_machine
 from platform import system as current_system
@@ -201,7 +201,7 @@ def _normalize_platform_key(
     return normalized_system, normalized_machine
 
 
-def _resource(relative_path: PurePosixPath) -> importlib.abc.Traversable:
+def _resource(relative_path: PurePosixPath) -> Traversable:
     return importlib.resources.files(_RUNTIME_PACKAGE).joinpath(*relative_path.parts)
 
 

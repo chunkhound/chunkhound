@@ -21,7 +21,7 @@ class NoPagesFetchedError(Exception):
 
 
 class WebSearchTimeoutError(TimeoutError):
-    """Phase timeout, distinct from a generic TimeoutError raised by wait_for."""
+    """Phase-deadline timeout, distinct from a provider or socket TimeoutError."""
 
 
 def websearch_discovery_timeout(total: float) -> float:
@@ -92,8 +92,9 @@ async def run_websearch(
 
     Discovery (expansion + DuckDuckGo) is capped at a quarter of the total,
     at most 60s. Fetch overlaps research under whatever time remains. Research
-    stays on the same task as the page async generator: wrapping only
-    research in wait_for moves iteration onto a child task.
+    and the page stream run in one child task awaited with asyncio.wait:
+    wait_for and asyncio.timeout wait for the cancelled work's cleanup, which
+    would push the timeout response past the deadline.
 
     When the total deadline expires, this function responds immediately and
     lets cooperative task/generator cleanup finish in the background. Callers

@@ -10,7 +10,6 @@ import asyncio
 import inspect
 import re
 import ssl
-import types
 import urllib.error
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -133,9 +132,9 @@ def _python_type_to_json_schema_type(type_hint: Any) -> dict[str, Any]:
     origin = get_origin(type_hint)
     args = get_args(type_hint)
 
-    # Handle Union types (including Optional which is Union[T, None])
-    # X | Y is types.UnionType. typing.Union still covers Optional[T].
-    if origin is Union or isinstance(type_hint, types.UnionType):
+    # Handle Union types (including Optional which is Union[T, None]).
+    # On 3.14, X | Y and Optional[X] both have origin typing.Union.
+    if origin is Union:
         # Filter out NoneType to find the actual type
         non_none_types = [arg for arg in args if arg is not type(None)]
         if len(non_none_types) == 1:
