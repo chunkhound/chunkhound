@@ -13,6 +13,9 @@ name: Publish site
 # honest but no longer deploy: this workflow is the only path that publishes.
 #
 # workflow_dispatch republishes the docs on demand without cutting a release.
+#
+# NOTE: the github-pages environment must allow deployments from tag refs, not
+# just `main`, or release-triggered runs are rejected before they deploy.
 on:
   workflow_call:
     inputs:
@@ -20,10 +23,19 @@ on:
         description: Commit whose docs to publish
         required: true
         type: string
+      release_tag:
+        description: >-
+          Tag of the release this run publishes, used to skip a superseded
+          release. Empty (manual dispatch) disables the staleness check.
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       ref:
-        description: Tag or ref to publish docs from
+        description: >-
+          Tag or ref to publish docs from (default main). The build action and
+          generators load from this ref, so a ref predating them will fail.
         required: false
         type: string
         default: main
@@ -35,8 +47,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    outputs:
-      docs_version: ${{ steps.docs-version.outputs.docs_version }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
@@ -44,49 +54,22 @@ jobs:
           # workflow_call passes source_sha; workflow_dispatch passes ref.
           ref: ${{ inputs.source_sha || inputs.ref || 'main' }}
           fetch-depth: 0  # docs/site version resolution requires tags
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/build-site
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-      - name: Resolve docs version
-        run: bash scripts/resolve_docs_version.sh
-      - name: Export docs version as job output
-        id: docs-version
-        run: echo "docs_version=$CHUNKHOUND_DOCS_VERSION" >> "$GITHUB_OUTPUT"
-      # Language-catalog extraction during the build shells out to Python (uv);
-      # this workflow must provision the same toolchain ci.yml's site jobs use.
-      - uses: ./.github/actions/ci-python-setup
-        with:
-          python-version: "3.14"
-          build-rust-extension: "false"
-      - run: npm ci --prefix site
-      # `npm run check` runs `precheck` (sync contributors, generate the language
-      # catalog) then `astro check`, so it validates generated + hand-written
-      # sources before the build.
-      - name: Validate site sources
-        run: npm run check --prefix site
-        env:
-          # Build-time contributor receipt; authenticated avoids the 60/h limit.
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Build site
-        run: npm run build --prefix site
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Record built docs version
-        shell: bash
-        run: printf '%s\n' "$CHUNKHOUND_DOCS_VERSION" > site/dist/docs-version.txt
+          github-token: ${{ github.token }}
       - name: Create .nojekyll sentinel
         run: touch site/dist/.nojekyll
-      - uses: actions/upload-artifact@v4
+      # Upload the Pages artifact straight from the build job: deploy-pages reads
+      # it from this run, so there is no site-dist round-trip to the deploy job.
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v5
         with:
-          name: site-dist
           path: site/dist/
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
-    # Two docs publishes must not race. Pages may discard a superseded pending
+    # Serialize only Pages deployments. Pages may discard a superseded pending
     # deployment; never cancel a running one.
     concurrency:
       group: chunkhound-pages-deploy
@@ -99,14 +82,25 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Download built site
-        uses: actions/download-artifact@v4
-        with:
-          name: site-dist
-          path: site/dist
-      - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: site/dist/
+      # Inside the deployment lock: if two stable releases overlap, the older one
+      # can finish building last and roll the docs back. Re-publish only when
+      # this run is still the latest stable release. Manual dispatch carries no
+      # release_tag, so it always deploys (an intentional republish).
+      - name: Check this is still the latest stable release
+        id: guard
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          latest="$(gh api "repos/$REPOSITORY/releases/latest" --jq '.tag_name')"
+          if [[ "$RELEASE_TAG" == "$latest" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping superseded docs publish: $RELEASE_TAG is not the latest stable release ($latest)" >> "$GITHUB_STEP_SUMMARY"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
       - id: deployment
+        if: steps.guard.outputs.deploy != 'false'
         uses: actions/deploy-pages@v5

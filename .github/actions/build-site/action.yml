@@ -1,0 +1,51 @@
+name: Build documentation site
+description: >-
+  Provision the Node and Python toolchains, resolve the docs version, then
+  generate and build the Astro site. Shared by ci.yml's validation build and
+  publish-site.yml's deploy build so both produce site/dist from one definition.
+inputs:
+  github-token:
+    description: Token for the build-time contributor receipt (raises the API rate limit)
+    required: true
+  node-version:
+    description: Node.js version
+    required: false
+    default: "22"
+  python-version:
+    description: Python version for the language-catalog and config generators
+    required: false
+    default: "3.14"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: npm
+        cache-dependency-path: site/package-lock.json
+    # Writes CHUNKHOUND_DOCS_VERSION into GITHUB_ENV for the rest of the job.
+    # The caller must check out with fetch-depth: 0 (tags) first.
+    - name: Resolve docs version
+      shell: bash
+      run: bash scripts/resolve_docs_version.sh
+    # Language-catalog extraction at build time shells out to Python (uv), so
+    # the build needs the same toolchain the site test jobs use.
+    - uses: ./.github/actions/ci-python-setup
+      with:
+        python-version: ${{ inputs.python-version }}
+        build-rust-extension: "false"
+    - name: Install site dependencies
+      shell: bash
+      run: npm ci --prefix site
+    # `npm run check` runs `precheck` (sync contributors, generate the language
+    # catalog) then `astro check`, validating generated and hand-written sources.
+    - name: Validate site sources
+      shell: bash
+      run: npm run check --prefix site
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+    - name: Build site
+      shell: bash
+      run: npm run build --prefix site
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}

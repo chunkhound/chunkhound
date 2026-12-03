@@ -26,27 +26,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0  # docs/site version resolution requires tags
-      - uses: actions/setup-node@v6
+      # Toolchain, version resolution, generate and build, shared with
+      # publish-site.yml so both workflows produce site/dist from one definition.
+      - uses: ./.github/actions/build-site
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-      - name: Resolve docs version
-        run: bash scripts/resolve_docs_version.sh
+          github-token: ${{ github.token }}
       - name: Export docs version as job output
         id: docs-version
         run: echo "docs_version=$CHUNKHOUND_DOCS_VERSION" >> "$GITHUB_OUTPUT"
-      # Language-catalog extraction at build time shells out to Python (uv);
-      # the non-test build job must provision the same toolchain.
-      - uses: ./.github/actions/ci-python-setup
-        with:
-          python-version: "3.14"
-          build-rust-extension: "false"
-      - run: npm ci --prefix site
-      - run: npm run build --prefix site
-        env:
-          # Build-time contributor receipt; authenticated avoids the 60/h limit.
-          GITHUB_TOKEN: ${{ github.token }}
       - name: Record built docs version
         shell: bash
         run: printf '%s\n' "$CHUNKHOUND_DOCS_VERSION" > site/dist/docs-version.txt

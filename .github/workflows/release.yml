@@ -33,3 +33,4 @@ jobs:
     uses: ./.github/workflows/publish-site.yml
     with:
       source_sha: ${{ github.sha }}
+      release_tag: ${{ github.event.release.tag_name }}
