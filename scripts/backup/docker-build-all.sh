@@ -233,7 +233,7 @@ build_docker_image() {
     # Enable BuildKit for better performance
     export DOCKER_BUILDKIT=1
 
-    local build_args="--build-arg CHUNKHOUND_VERSION=$CHUNKHOUND_VERSION --build-arg PYTHON_VERSION=3.11 --build-arg DEBIAN_VERSION=slim"
+    local build_args="--build-arg CHUNKHOUND_VERSION=$CHUNKHOUND_VERSION --build-arg PYTHON_VERSION=3.14 --build-arg DEBIAN_VERSION=slim"
     local build_opts="--progress=plain"
 
     if [ "$PARALLEL_BUILD" = true ] && command -v docker buildx &> /dev/null; then

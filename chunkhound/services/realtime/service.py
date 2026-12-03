@@ -12,7 +12,7 @@ import copy
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -314,7 +314,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     @staticmethod
     def _utc_now() -> str:
         """Return an ISO8601 UTC timestamp."""
-        return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        return datetime.now(UTC).replace(microsecond=0).isoformat()
 
     @classmethod
     def _default_pipeline_snapshot(cls) -> dict[str, Any]:
@@ -379,8 +379,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         except ValueError:
             return None
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     @classmethod
     def _latest_timestamp(cls, *values: Any) -> datetime | None:
@@ -443,7 +443,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             },
             # EventsLostEvent deliveries. One kernel overflow emits one event
             # per scheduled watch. Startup schedules one recursive watch.
-            # watchdog 6 has no EventsLostEvent, so this stays 0 there.
             "inotify_overflow": {
                 "count": 0,
                 "last_at": None,
@@ -687,7 +686,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
 
         snapshot["oldest_pending_at"] = oldest_mutation.first_queued_at
         snapshot["oldest_pending_age_seconds"] = max(
-            int((datetime.now(timezone.utc) - oldest_pending_at).total_seconds()),
+            int((datetime.now(UTC) - oldest_pending_at).total_seconds()),
             0,
         )
         snapshot["oldest_pending_operation"] = self._status_operation(
@@ -894,7 +893,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             pipeline["last_processing_completed_at"],
         )
         if accepted_at is not None:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             accepted_age_seconds = (now - accepted_at).total_seconds()
             progress_is_stale = (
                 latest_progress_at is None
@@ -956,7 +955,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             await asyncio.wait_for(self.monitoring_ready.wait(), timeout=timeout)
             logger.debug("Monitoring became ready after setup")
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(f"Monitoring not ready after {timeout}s")
             self._set_warning(f"Monitoring not ready after {timeout}s")
             return False
@@ -982,7 +981,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         try:
             await asyncio.wait_for(_wait(), timeout=timeout)
             return normalized in self._indexed_files
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     async def wait_for_file_removed(
@@ -1005,7 +1004,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         try:
             await asyncio.wait_for(_wait(), timeout=timeout)
             return normalized in self._removed_files
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     def reset_file_tracking(self, path: Path | str) -> None:

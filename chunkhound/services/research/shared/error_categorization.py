@@ -3,9 +3,6 @@
 Categorizes exceptions into standard types for structured failure tracking.
 """
 
-import asyncio
-
-
 def categorize_error(exception: Exception) -> str:
     """Categorize exception into standard error type.
 
@@ -16,8 +13,6 @@ def categorize_error(exception: Exception) -> str:
         Error category: timeout, api_error, validation, network, or unknown
     """
     # Timeout errors
-    if isinstance(exception, asyncio.TimeoutError):
-        return "timeout"
     if isinstance(exception, TimeoutError):
         return "timeout"
 

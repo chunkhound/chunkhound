@@ -61,11 +61,10 @@ async def test_attrib_event_is_queued_as_a_change(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="ReadDirectoryChangesW only")
 @pytest.mark.asyncio
 async def test_windows_read_raises_no_event_and_write_is_a_change(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     source, after_write = await _write_events_after_a_quiet_read(
         tmp_path,
-        monkeypatch,
         source_text="x = 1\n" * 50,
         age_access_hours=3.0,
         arm_timeout=5.0,

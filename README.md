@@ -54,7 +54,7 @@
 
 ## Requirements
 
-- **Python 3.10+**
+- **Python 3.14**
 - **uv** — install via `curl -LsSf https://astral.sh/uv/install.sh | sh`
 - **API keys** (optional — regex search works without any):
   - Embeddings: [VoyageAI](https://dash.voyageai.com/) (recommended) | [OpenAI](https://platform.openai.com/api-keys) | [Ollama](https://ollama.ai/) (local)
@@ -148,7 +148,7 @@ chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..H
 ## Install
 
 ```bash
-uv tool install chunkhound
+uv tool install --python 3.14 chunkhound
 ```
 
 ## Try it

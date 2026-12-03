@@ -82,18 +82,13 @@ def _set_access_time_only(path: Path) -> None:
 
 
 def _assert_windows_notify_filter_omits_last_access(observer: object) -> None:
-    """When this watchdog accepts notify_filter, the emitter uses it.
-
-    watchdog 6 has no emitter attribute and clears the module global instead.
-    That path is covered by the read and SetFileTime checks below.
-    """
+    """The emitter mask omits last-access. The module global still has it."""
     import watchdog.observers.winapi as winapi
 
     emitters = list(getattr(observer, "emitters", ()))
     assert len(emitters) == 1
     notify_filter = getattr(emitters[0], "notify_filter", None)
-    if not isinstance(notify_filter, int):
-        return
+    assert isinstance(notify_filter, int)
     last_access = winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS
     assert winapi.WATCHDOG_FILE_NOTIFY_FLAGS & last_access
     assert notify_filter & last_access == 0
@@ -108,14 +103,11 @@ async def _windows_access_time_stays_quiet(
 
 
 @pytest.mark.asyncio
-async def test_access_is_not_a_content_change_and_a_write_is(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_access_is_not_a_content_change_and_a_write_is(tmp_path: Path) -> None:
     """A read and a Windows access-time update stay quiet. A write does not."""
     on_windows = sys.platform == "win32"
     source, after_write = await _write_events_after_a_quiet_read(
         tmp_path,
-        monkeypatch,
         source_text="x = 1\n",
         age_access_hours=1.0 if on_windows else None,
         arm_timeout=get_fs_event_timeout(),
