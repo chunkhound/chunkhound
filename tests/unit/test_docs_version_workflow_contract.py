@@ -163,6 +163,15 @@ def _build_site_steps() -> list[dict[str, Any]]:
     return cast(list[dict[str, Any]], action["runs"]["steps"])
 
 
+def _build_site_step(job: dict[str, Any]) -> dict[str, Any]:
+    """The shared build-site step within a job."""
+    return next(
+        step
+        for step in cast(list[dict[str, Any]], job["steps"])
+        if step.get("uses") == BUILD_SITE_USES
+    )
+
+
 def _find_step_index(
     steps: list[dict], description: str, predicate: Callable[[dict], bool]
 ) -> int:
@@ -454,6 +463,10 @@ class TestDocsVersionWorkflowContract:
             step.get("run") != "bash scripts/resolve_docs_version.sh"
             for step in cast(list[dict[str, Any]], job["steps"])
         )
+        # Reuses the shared build with checks on and version resolution off.
+        build = _build_site_step(job)
+        assert build["with"]["resolve-version"] == "false"
+        assert build["with"]["check"] == "true"
 
     def test_workflows_do_not_inline_docs_version_resolution(self) -> None:
         for path in (CI_WORKFLOW, PUBLISH_SITE_WORKFLOW, BUILD_SITE_ACTION):
@@ -651,6 +664,35 @@ class TestDocsVersionWorkflowContract:
             for step in steps
         )
 
+    def test_build_site_action_gates_optional_steps(self) -> None:
+        steps = _build_site_steps()
+        resolve = next(step for step in steps if step.get("run") == RESOLVER_RUN)
+        check = next(
+            step
+            for step in steps
+            if step.get("run") == "npm run check --prefix site"
+        )
+
+        assert resolve["if"] == "inputs.resolve-version == 'true'"
+        assert check["if"] == "inputs.check == 'true'"
+        # The build itself is unconditional.
+        assert any(
+            step.get("run") == "npm run build --prefix site" for step in steps
+        )
+
+    def test_checks_run_once_per_ci_run(self) -> None:
+        # site-build produces the artifact without the source checks; only
+        # site-build-validation opts in, so `astro check` is not run twice.
+        build = _build_site_step(_job(".github/workflows/ci.yml", "site-build"))
+        validation = _build_site_step(
+            _job(".github/workflows/ci.yml", "site-build-validation")
+        )
+        publish = _build_site_step(_job(PUBLISH_SITE_WORKFLOW, "build"))
+
+        assert build["with"].get("check") != "true"
+        assert validation["with"]["check"] == "true"
+        assert publish["with"]["check"] == "true"
+
     def test_pinned_musl_uv_installer_verifies_archives_before_extracting(self) -> None:
         installer = MUSL_UV_INSTALLER.read_text(encoding="utf-8")
 
@@ -684,7 +726,8 @@ class TestDocsVersionWorkflowContract:
         guard = next(step for step in steps if step.get("id") == "guard")
         assert guard["if"] == "inputs.release_tag != ''"
         assert "releases/latest" in guard["run"]
-        assert '"$RELEASE_TAG" == "$latest"' in guard["run"]
+        # A stale skip must be visible, not a silently green run.
+        assert "::warning::" in guard["run"]
         deployment = next(step for step in steps if step.get("id") == "deployment")
         assert deployment["if"] == "steps.guard.outputs.deploy != 'false'"
 

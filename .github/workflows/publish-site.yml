@@ -57,6 +57,7 @@ jobs:
       - uses: ./.github/actions/build-site
         with:
           github-token: ${{ github.token }}
+          check: "true"
       - name: Create .nojekyll sentinel
         run: touch site/dist/.nojekyll
       # Upload the Pages artifact straight from the build job: deploy-pages reads
@@ -98,7 +99,10 @@ jobs:
           if [[ "$RELEASE_TAG" == "$latest" ]]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping superseded docs publish: $RELEASE_TAG is not the latest stable release ($latest)" >> "$GITHUB_STEP_SUMMARY"
+            # A warning (not just a step-summary line) so a release run that
+            # deploys nothing is not silently green.
+            echo "::warning::Skipping superseded docs publish: $RELEASE_TAG is not the latest stable release ($latest)"
+            echo "Superseded docs publish skipped: $RELEASE_TAG is not the latest stable release ($latest)" >> "$GITHUB_STEP_SUMMARY"
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           fi
       - id: deployment
