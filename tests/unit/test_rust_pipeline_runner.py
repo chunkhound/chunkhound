@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.progress import Progress
 
 import chunkhound.services.rust_pipeline_runner as runner_module
 from chunkhound.providers.database.serial_executor import SerialDatabaseExecutor
@@ -289,3 +290,32 @@ async def test_rust_run_progress_is_noted_without_progress_display(
     idle_seconds, phase = after
     assert idle_seconds < 5
     assert phase == "write-data"
+
+
+@pytest.mark.asyncio
+async def test_progress_bridge_receives_phases_when_heartbeat_fails(monkeypatch):
+    db = FakeDatabaseProvider()
+    phases = ["parse", "write-data", "done"]
+    displayed = []
+
+    def fail_heartbeat(phase):
+        raise RuntimeError("heartbeat failed")
+
+    async def fake_pipeline(*args, progress_callback, **kwargs):
+        for phase in phases:
+            # Rust discards callback errors and continues emitting progress.
+            with pytest.raises(RuntimeError, match="heartbeat failed"):
+                progress_callback(phase, 1, 1, 0)
+        return {}
+
+    monkeypatch.setattr(db, "note_rust_pipeline_progress", fail_heartbeat)
+    monkeypatch.setattr(runner_module, "run_rust_pipeline", fake_pipeline)
+    monkeypatch.setattr(
+        runner_module.RustProgressBridge, "__call__",
+        lambda self, phase, current, total, chunks: displayed.append(phase),
+    )
+    progress = Progress()
+    kwargs = _phase_kwargs(db)
+    kwargs.update(progress=progress, parse_task=progress.add_task("Parsing"))
+    await run_rust_indexing_phase(**kwargs)
+    assert displayed == phases
