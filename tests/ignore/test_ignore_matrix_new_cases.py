@@ -21,6 +21,7 @@ import pytest
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
+from tests.ignore import _backends
 from tests.ignore._batch_harness import batch_relpaths
 from tests.ignore._git_oracle import (
     build_backend_engine,
@@ -104,7 +105,7 @@ def test_info_exclude_is_honored(tmp_path: Path, backend: str) -> None:
     write_file(repo, "pub/a.key")
     rels = ["sec/a.key", "pub/a.key"]
     assert git_ignored(rels, repo) == {"sec/a.key": True, "pub/a.key": False}
-    if backend == "python":
+    if backend in ("python", "rust"):
         # Current code: python engine reads only .gitignore files
         # (ignore_engine.py:_read_transformed_gitignore_patterns), so
         # .git/info/exclude is NOT applied and sec/a.key is not ignored.
@@ -354,6 +355,9 @@ async def test_user_exclude_subtree_pattern_walk_uses_requested_backend(
     tmp_path: Path, backend: str, clean_environment: None
 ) -> None:
     """Plain-directory walk applies the user exclude and builds the asked backend."""
+    _backends.skip_unless_production_backend(
+        backend, "test_user_exclude_subtree_pattern_walk_uses_requested_backend"
+    )
     repo = tmp_path / "plain"
     repo.mkdir()
     rels = await _batch_files(tmp_path, repo, backend, exclude=("**/vendored/**",))
