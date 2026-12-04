@@ -154,6 +154,7 @@ LLMProviderLiteral = Literal[
     "teamorouter",
     "llmtr",
     "morse",
+    "worldrouter",
     "opencode-cli",
 ]
 
@@ -206,6 +207,7 @@ CLI_PROVIDER_CHOICES = (
     "teamorouter",
     "llmtr",
     "morse",
+    "worldrouter",
     "opencode-cli",
 )
 
