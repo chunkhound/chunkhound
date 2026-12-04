@@ -15,6 +15,11 @@ def parse_java(content: str):
     return parser.parse_content(content, "test.java", FileId(1))
 
 
+def _chunk_types(chunks):
+    """Chunk types present, for failure diagnostics."""
+    return sorted({str(c.chunk_type) for c in chunks})
+
+
 @pytest.fixture
 def parse_java_concepts():
     """Parse Java content at concept level for detailed verification.
@@ -332,7 +337,7 @@ public class MyClass extends BaseClass {
         method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
         assert method_chunks, (
             "No METHOD chunk captured; chunk types were: "
-            f"{sorted({str(c.chunk_type) for c in chunks})}"
+            f"{_chunk_types(chunks)}"
         )
         to_string = next(
             (c for c in method_chunks if c.symbol == "toString"), None
@@ -507,7 +512,7 @@ public class MyClass {
         comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
         assert comment_chunks, (
             "No COMMENT chunk captured for '//' line comments; "
-            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+            f"chunk types were: {_chunk_types(chunks)}"
         )
         metadata = [c.metadata for c in comment_chunks]
         assert any(c.metadata.get("comment_type") == "line" for c in comment_chunks), (
@@ -526,8 +531,20 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Just ensure parsing doesn't fail
-        assert len(chunks) > 0, "Should parse file with block comments"
+        # Block comments are captured as COMMENT chunks tagged 'block'.
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '/* */' block comments; "
+            f"chunk types were: {_chunk_types(chunks)}"
+        )
+        assert any(c.metadata.get("comment_type") == "block" for c in comment_chunks), (
+            "comment_type metadata missing; metadata was: "
+            f"{[c.metadata for c in comment_chunks]}"
+        )
+        assert any("block comment" in c.code for c in comment_chunks), (
+            "Block comment text not captured; code was: "
+            f"{[c.code for c in comment_chunks]}"
+        )
 
     def test_captures_javadoc_comments(self):
         """Test that Javadoc comments /** */ are captured."""
@@ -561,8 +578,14 @@ public class MyClass {
             f"{[c.metadata for c in chunks if c.chunk_type == ChunkType.COMMENT]}"
         )
 
-    def test_filters_empty_comments(self):
-        """Test that very short or empty comments are filtered."""
+    def test_keeps_declarations_next_to_empty_comments(self):
+        """Empty comments merge into one COMMENT chunk and are not dropped.
+
+        QUIRK (#593): the parser does not filter empty or very short comments;
+        it merges them into a single COMMENT chunk (see its ``merged_from``
+        metadata). What this test proves is that the declarations around them
+        are still captured.
+        """
         content = """
 //
 /* */
@@ -573,8 +596,19 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse but filter very short comments
-        assert len(chunks) > 0, "Should parse file with minimal comments"
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert any(c.metadata.get("merged_from") for c in comment_chunks), (
+            "Expected the empty comments to merge into one COMMENT chunk; "
+            f"comment metadata was: {[c.metadata for c in comment_chunks]}"
+        )
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert any(c.symbol == "MyClass" for c in class_chunks), (
+            "CLASS 'MyClass' not captured; chunk types were: "
+            f"{_chunk_types(chunks)}"
+        )
+        assert any(c.chunk_type == ChunkType.FIELD for c in chunks), (
+            "FIELD 'field' not captured despite empty comments"
+        )
 
 
 class TestJavaInheritance:
@@ -862,7 +896,7 @@ public class MyClass {
         import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
         assert import_chunks, (
             "No IMPORT chunk captured for 'import java.util.List'; "
-            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+            f"chunk types were: {_chunk_types(chunks)}"
         )
         import_path = import_chunks[0].metadata.get("import_path")
         assert import_path == "java.util.List", (
@@ -890,7 +924,7 @@ public class MathExample {
         import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
         assert import_chunks, (
             "No IMPORT chunk captured for the static imports; "
-            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+            f"chunk types were: {_chunk_types(chunks)}"
         )
         assert import_chunks[0].metadata.get("is_static_import") is True, (
             "Expected is_static_import=True, got: "
@@ -1522,9 +1556,14 @@ public class MyClass {
 }
 """
         chunks = parse_java(content)
-        method_chunks = [c for c in chunks if c.symbol == "myMethod"]
-        if method_chunks:
-            assert method_chunks[0].chunk_type == ChunkType.METHOD
+        method_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.METHOD and c.symbol == "myMethod"
+        ]
+        assert method_chunks, (
+            "No METHOD chunk named 'myMethod'; chunk types were: "
+            f"{_chunk_types(chunks)}"
+        )
 
 
 class TestJavaExtractionMethods:
