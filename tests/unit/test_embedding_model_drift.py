@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loguru import logger
 
 from chunkhound.core.config.config import Config
 from chunkhound.core.config.database_config import DatabaseConfig
@@ -512,6 +513,38 @@ class TestConfigureKeepsTheIndexUsable:
         )
         try:
             assert (early.model, early.dims) == ("voyage-code-3", 1024)
+        finally:
+            services.provider.disconnect(skip_checkpoint=True)
+
+    def test_provider_built_before_configure_announces_the_pin(
+        self, tmp_path: Path, clean_environment: None
+    ):
+        """A non-interactive caller is told which model the index keeps."""
+        config = Config(target_dir=tmp_path)
+        config.database = _seed_index(tmp_path, _CODE_3_INDEX)
+        config.embedding = EmbeddingConfig(
+            provider="voyageai", model="voyage-code-4", api_key="test-key"
+        )
+        embedding_manager = EmbeddingManager()
+        embedding_manager.register_provider(
+            EmbeddingProviderFactory.create_provider(config.embedding),
+            set_default=True,
+        )
+        warnings: list[str] = []
+        sink = logger.add(
+            lambda m: warnings.append(m.record["message"]), level="WARNING"
+        )
+
+        try:
+            services = create_services(
+                db_path=Path(config.database.path),
+                config=config,
+                embedding_manager=embedding_manager,
+            )
+        finally:
+            logger.remove(sink)
+        try:
+            assert any("voyage-code-3" in w for w in warnings)
         finally:
             services.provider.disconnect(skip_checkpoint=True)
 

@@ -133,7 +133,7 @@ class SerialDatabaseProvider(ABC):
             # Execute connection in DB thread to ensure proper initialization
             self._execute_in_db_thread_sync("connect")
 
-            # Initialize shared service instances for performance
+            # A directly built provider composes its own services
             self._initialize_shared_instances()
 
             logger.info(f"{self.__class__.__name__} initialization complete")
@@ -212,51 +212,41 @@ class SerialDatabaseProvider(ABC):
         """Get the current base directory for path normalization."""
         return self._base_directory
 
-    def _initialize_shared_instances(self):
-        """Initialize service layer components and legacy compatibility objects."""
-        logger.debug("Initializing service layer components")
-
-        try:
-            # Lazy import from registry to avoid circular dependency
-            import importlib
-
-            registry_module = importlib.import_module("chunkhound.registry")
-            get_registry = getattr(registry_module, "get_registry")
-            create_indexing_coordinator = getattr(
-                registry_module, "create_indexing_coordinator"
-            )
-            create_search_service = getattr(registry_module, "create_search_service")
-            create_embedding_service = getattr(
-                registry_module, "create_embedding_service"
-            )
-
-            # Get registry and register self as database provider
-            # NOTE: ProviderRegistry.register_provider expects an instance, not a factory.
-            # Using a lambda here caused the registry to hold a function object, leading
-            # to AttributeError when services attempted to call provider.connect().
-            # Register the instance directly to maintain correct type semantics.
-            registry = get_registry()
-            registry.register_provider("database", self, singleton=True)
-
-            # Initialize service layer components from registry
+    def bind_services(
+        self,
+        indexing_coordinator: "IndexingCoordinator",
+        search_service: "SearchService",
+        embedding_service: "EmbeddingService",
+    ) -> None:
+        """Bind this provider to exactly one owner-retained service graph."""
+        if self._services_initialized:
             if (
-                not hasattr(self, "_indexing_coordinator")
-                or self._indexing_coordinator is None
+                self._indexing_coordinator is not indexing_coordinator
+                or self._search_service is not search_service
+                or self._embedding_service is not embedding_service
             ):
-                self._indexing_coordinator = create_indexing_coordinator()
-            if not hasattr(self, "_search_service") or self._search_service is None:
-                self._search_service = create_search_service()
-            if (
-                not hasattr(self, "_embedding_service")
-                or self._embedding_service is None
-            ):
-                self._embedding_service = create_embedding_service()
+                raise RuntimeError("Provider already belongs to a service graph")
+            return
+        self._indexing_coordinator = indexing_coordinator
+        self._search_service = search_service
+        self._embedding_service = embedding_service
+        self._services_initialized = True
 
-            logger.debug("Service layer components initialized successfully")
+    def _initialize_shared_instances(self) -> None:
+        """Compose directly constructed providers locally, without reopening them."""
+        if self._services_initialized:
+            return
+        from chunkhound.core.config.config import Config
+        from chunkhound.core.config.database_config import DatabaseConfig
+        from chunkhound.registry import ProviderRegistry
 
-        except Exception as e:
-            logger.error(f"Failed to initialize service layer components: {e}")
-            # Don't raise the exception, just log it - allows test initialization to continue
+        config = Config(
+            target_dir=self._base_directory,
+            database=self.config or DatabaseConfig(),
+            embeddings_disabled=self.embedding_manager is None,
+            skip_layers={"env", "global", "local_config", "config_file", "cli"},
+        )
+        ProviderRegistry().configure_existing(self, config, self.embedding_manager)
 
     # Default _executor_* methods that subclasses can override
 
@@ -728,13 +718,7 @@ class SerialDatabaseProvider(ABC):
             # Process each file
             for file_path in unique_files:
                 try:
-                    # Ensure service layer is initialized
-                    if not self._indexing_coordinator:
-                        self._initialize_shared_instances()
-
-                    if not self._indexing_coordinator:
-                        errors.append(f"{file_path}: IndexingCoordinator not available")
-                        continue
+                    self._initialize_shared_instances()
 
                     # Delegate to IndexingCoordinator for file processing
                     result = await self._indexing_coordinator.process_file(
