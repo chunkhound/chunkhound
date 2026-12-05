@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
@@ -36,6 +37,71 @@ from loguru import logger
 from chunkhound.core.exceptions import DatabaseError
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.utils.windows_constants import _unlink_compacted
+
+
+def _sidecar_path(path: Path, suffix: str) -> Path:
+    """Append ``suffix`` verbatim to ``path`` (matches Rust sidecar naming)."""
+    return Path(f"{path}{suffix}")
+
+
+def _is_missing_or_empty_db(path: Path) -> bool:
+    """True when ``path`` is absent or a 0-byte regular file (False for dirs)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return True
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0
+
+
+def _surface_recovery_warning(message: str) -> None:
+    """Emit recovery warnings to stderr in MCP mode (loguru sinks are muted)."""
+    if os.environ.get("CHUNKHOUND_MCP_MODE") == "1":
+        print(message, file=sys.stderr)
+    else:
+        logger.warning(message)
+
+
+def _remove_db_and_wal(path: Path) -> None:
+    """Remove a DB file and its WAL sidecar; fails closed if ``path`` is a dir."""
+    path.unlink()
+    _sidecar_path(path, ".wal").unlink(missing_ok=True)
+
+
+def _remove_db_best_effort(path: Path) -> None:
+    """Best-effort removal of a DB file and its WAL sidecar."""
+    for target in (path, _sidecar_path(path, ".wal")):
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _rename_db_with_wal(src: Path, dst: Path) -> None:
+    """Rename ``src`` to ``dst`` while keeping its WAL sidecar paired.
+
+    Drops any stale destination WAL before the main rename so DuckDB can never
+    replay an old WAL onto the newly promoted database file.
+    """
+    src_wal = _sidecar_path(src, ".wal")
+    dst_wal = _sidecar_path(dst, ".wal")
+    if dst_wal.exists():
+        dst_wal.unlink()
+    os.replace(src, dst)
+    if src_wal.exists():
+        os.replace(src_wal, dst_wal)
+
+
+def _promote_recovery_candidate(src: Path, dst: Path, warning: str) -> None:
+    """Warn and atomically promote ``src`` (and its WAL) onto ``dst``."""
+    _surface_recovery_warning(warning)
+    try:
+        if dst.exists():
+            _remove_db_and_wal(dst)
+        _rename_db_with_wal(src, dst)
+    except OSError as error:
+        raise RuntimeError(
+            f"Failed to recover interrupted Rust compaction from {src}: {error}"
+        ) from error
 
 
 class DuckDBConnectionManager:
@@ -204,35 +270,100 @@ class DuckDBConnectionManager:
         ]
         return any(indicator in error_msg for indicator in held_indicators)
 
+    def _recover_rust_swap_intent(self, db_path: Path) -> None:
+        """Recover Rust ``.swap_intent`` / ``.old`` / ``.compact`` crash artifacts.
+
+        Mirrors ``DuckDbHnswBackend::recover_swap_intent`` in
+        ``src/db/duckdb_backend/recovery.rs`` so a crash during Rust compaction
+        is repaired cleanly even when the next startup opens the DB via Python.
+        """
+        intent_path = _sidecar_path(db_path, ".swap_intent")
+        try:
+            intent = intent_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except (OSError, UnicodeDecodeError) as error:
+            raise RuntimeError(
+                f"swap_intent present but unreadable: {error}"
+            ) from error
+
+        phase = intent.strip()
+        old_path = _sidecar_path(db_path, ".old")
+        compact_path = _sidecar_path(db_path, ".compact")
+
+        if phase in ("pre-swap", "phase1"):
+            if old_path.exists() and _is_missing_or_empty_db(db_path):
+                _promote_recovery_candidate(
+                    old_path,
+                    db_path,
+                    "WARNING: Recovering DuckDB database from interrupted "
+                    f"Rust compaction ({phase}): {old_path}",
+                )
+            elif not old_path.exists() and _is_missing_or_empty_db(db_path):
+                raise RuntimeError(
+                    f"{phase} crash recovery: live db and .old backup both missing"
+                )
+            intent_path.unlink(missing_ok=True)
+            if not _is_missing_or_empty_db(db_path) and compact_path.exists():
+                _remove_db_best_effort(compact_path)
+            return
+
+        if phase == "phase2":
+            if compact_path.exists():
+                _promote_recovery_candidate(
+                    compact_path,
+                    db_path,
+                    "WARNING: Finishing DuckDB database swap from interrupted "
+                    f"Rust compaction (phase2): {compact_path}",
+                )
+            elif _is_missing_or_empty_db(db_path):
+                if old_path.exists():
+                    _promote_recovery_candidate(
+                        old_path,
+                        db_path,
+                        "WARNING: Recovering DuckDB database from interrupted "
+                        f"Rust compaction (phase2): {old_path}",
+                    )
+                else:
+                    raise RuntimeError(
+                        "phase2 crash recovery: no compact, live db, or .old backup"
+                    )
+
+            if not _is_missing_or_empty_db(db_path) and not compact_path.exists():
+                _remove_db_best_effort(old_path)
+                intent_path.unlink(missing_ok=True)
+            return
+
+        raise RuntimeError(f"unrecognized swap_intent {phase!r}")
+
     def _recover_interrupted_compaction(self) -> None:
-        """Restore a live DB if a prior compaction crashed mid-swap."""
+        """Restore a live DB if a prior Rust or Python compaction crashed mid-swap.
+
+        Cross-engine recovery contract:
+        1. Rust swap artifacts (``.swap_intent``, ``.old``, ``.compact``, and
+           ``.wal`` sidecars) are resolved first using the same pre-open rules as
+           ``src/db/duckdb_backend/recovery.rs``.
+        2. Legacy Python compaction artifacts (``.compact_backup``,
+           ``.compact_new``, and ``.wal`` sidecars) are resolved next.
+        """
         if self.is_memory_db:
             return
 
         db_path = Path(self.db_path)
+        self._recover_rust_swap_intent(db_path)
+
         backup_path = db_path.with_suffix(db_path.suffix + ".compact_backup")
         staged_path = db_path.with_suffix(db_path.suffix + ".compact_new")
         wal_backup = backup_path.with_suffix(".compact_backup.wal")
         wal_path = db_path.with_suffix(db_path.suffix + ".wal")
 
-        live_missing_or_empty = True
-        if db_path.exists():
-            try:
-                live_missing_or_empty = db_path.stat().st_size == 0
-            except OSError:
-                live_missing_or_empty = True
+        live_missing_or_empty = _is_missing_or_empty_db(db_path)
 
         if backup_path.exists() and live_missing_or_empty:
-            msg = (
+            _surface_recovery_warning(
                 "WARNING: Recovering DuckDB database from interrupted "
                 f"compaction backup: {backup_path}"
             )
-            if os.environ.get("CHUNKHOUND_MCP_MODE") == "1":
-                # Crash recovery is significant — surface to stderr even in
-                # MCP mode (loguru sinks are disabled by stdio.py).
-                print(msg, file=sys.stderr)
-            else:
-                logger.warning(msg)
             try:
                 db_path.unlink(missing_ok=True)
                 os.replace(backup_path, db_path)
