@@ -307,9 +307,10 @@ jobs:
   # scripts/smoke_linux_wheel_install.sh:
   # - ubuntu:20.04 (glibc 2.31) proves the manylinux_2_31 floor at runtime
   #   (auditwheel repair enforces it statically during the build).
-  # - ubuntu:22.04 + its system Python 3.10 covers a common LTS user setup.
-  # Both are below the packaged Watchman payload's min_glibc, so both must
-  # default to the watchdog realtime backend.
+  # - ubuntu:22.04 (glibc 2.35) covers a common LTS host.
+  # Both install the supported Python through uv. Both are below the packaged
+  # Watchman payload's min_glibc, so both must default to the watchdog realtime
+  # backend.
   old-linux-wheel-smoke:
     needs: watchman-runtime-validation
     runs-on: ubuntu-latest
@@ -321,11 +322,11 @@ jobs:
           - name: Ubuntu 20.04 (glibc 2.31)
             image_var: UBUNTU_20_04_IMAGE
             apt_packages: ca-certificates curl
-            python: '3.12'
-          - name: Ubuntu 22.04 + Python 3.10
+            python: '3.14'
+          - name: Ubuntu 22.04 (glibc 2.35)
             image_var: UBUNTU_22_04_IMAGE
-            apt_packages: ca-certificates curl python3.10 python3.10-venv
-            python: /usr/bin/python3.10
+            apt_packages: ca-certificates curl
+            python: '3.14'
 
     steps:
       - name: Checkout code
@@ -575,13 +576,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      # The watchman gate uses a stable 3.11 environment only for its wheel verification scripts.
-      # Real 3.14 coverage lives in the preceding "tests" and "watchman-runtime-validation" job matrices.
-      # This gate just needs one reliable Python after the wheels have been built.
-      - name: Set up Python 3.11
+      # Same interpreter as the tests and watchman-runtime-validation matrices.
+      # This gate checks uv sync --locked and the Watchman wheel scripts.
+      - name: Set up Python 3.14
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.14"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3

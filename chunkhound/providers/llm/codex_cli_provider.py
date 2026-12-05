@@ -690,7 +690,7 @@ class CodexCLIProvider(BaseCLIProvider):
                         # Fall back to raw output if we couldn't parse an agent message.
                     return stdout_text
 
-                except asyncio.TimeoutError as e:
+                except TimeoutError as e:
                     last_error = RuntimeError(
                         f"codex exec timed out after {request_timeout}s"
                     )

@@ -1197,7 +1197,7 @@ class RealtimePipelineMixin:
                     event_type, file_path = await asyncio.wait_for(
                         self.event_queue.get(), timeout=1.0
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Normal timeout, continue to check if task should stop
                     continue
 

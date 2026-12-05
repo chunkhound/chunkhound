@@ -14,6 +14,7 @@
 """
 
 import asyncio
+import inspect
 import math
 import multiprocessing
 import os
@@ -774,7 +775,7 @@ class IndexingCoordinator(BaseService):
             # parallel path where batches are stored as they complete.
             if on_batch is not None and results:
                 try:
-                    if asyncio.iscoroutinefunction(on_batch):
+                    if inspect.iscoroutinefunction(on_batch):
                         await on_batch(results)
                     else:
                         on_batch(results)
@@ -843,7 +844,7 @@ class IndexingCoordinator(BaseService):
                 # Stream results to storage if callback provided
                 if on_batch is not None:
                     try:
-                        if asyncio.iscoroutinefunction(on_batch):
+                        if inspect.iscoroutinefunction(on_batch):
                             await on_batch(batch_result)
                         else:
                             on_batch(batch_result)

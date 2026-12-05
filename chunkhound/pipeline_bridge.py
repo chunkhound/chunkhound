@@ -97,7 +97,7 @@ def _shutdown_embed_thread_resources(cache: "_EmbedThreadCache") -> None:
                     timeout=_EMBED_PROVIDER_SHUTDOWN_TIMEOUT_SECS,
                 )
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.debug(
                 "Embedding provider shutdown timed out after {}s for "
                 "thread {}, abandoning it",
