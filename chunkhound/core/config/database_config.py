@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 _EXPLICIT_DB_SUFFIXES = {".db", ".duckdb"}
+_LEGACY_DB_FILENAME = "db"
 
 
 class DatabaseConfig(BaseModel):
@@ -161,6 +162,13 @@ class DatabaseConfig(BaseModel):
         if self.provider == "duckdb" and not is_memory:
             if self.path.exists() and self.path.is_file():
                 return self.path
+            # `path` may be the parent of a legacy flat-file database (for
+            # example `--db .chunkhound` when the index is `.chunkhound/db`).
+            # Prefer the new-style `chunks.db`; fall back to the legacy file.
+            if self.path.is_dir() and not (self.path / "chunks.db").exists():
+                legacy_file = self.path / _LEGACY_DB_FILENAME
+                if legacy_file.is_file():
+                    return legacy_file
             # Path ends with a known DB extension (.db / .duckdb) — treat as an explicit
             # database file rather than a directory layout. Create the parent and return as-is.
             if self.path.suffix.lower() in _EXPLICIT_DB_SUFFIXES:
