@@ -1,6 +1,9 @@
 """Automatic alpha allocation follows the latest chunkhound line and never guesses."""
 
+import io
+import json
 import os
+import runpy
 import subprocess
 import sys
 import urllib.error
@@ -9,7 +12,13 @@ from pathlib import Path
 import pytest
 from packaging.version import Version
 
-from scripts.next_alpha_version import allocate, next_version, pypi_json
+from scripts.next_alpha_version import (
+    allocate,
+    ensure_version_unused,
+    next_version,
+    projects_with_published_version,
+    pypi_json,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/next_alpha_version.py"
@@ -75,6 +84,74 @@ def test_different_epoch_does_not_share_alpha_core():
         run({"chunkhound": ["6.2.0a1"], "chunkhound-native": ["1!6.2a9", "1!6.2b1"]})
         == "6.2.0a2"
     )
+
+
+@pytest.mark.parametrize(
+    ("projects", "expected"),
+    [
+        ({"chunkhound": [], "chunkhound-native": []}, []),
+        ({"chunkhound": ["6.3.0a15"], "chunkhound-native": []}, ["chunkhound"]),
+        (
+            {"chunkhound": [], "chunkhound-native": ["6.3.0a15"]},
+            ["chunkhound-native"],
+        ),
+        (
+            {
+                "chunkhound": ["6.3.0a15"],
+                "chunkhound-native": ["6.3.0a15"],
+            },
+            ["chunkhound", "chunkhound-native"],
+        ),
+    ],
+)
+def test_published_version_guard_checks_both_projects(projects, expected):
+    assert projects_with_published_version("6.3.0a15", fake_pypi(projects)) == expected
+
+
+def test_published_version_guard_uses_pep440_equivalence():
+    occupied = projects_with_published_version(
+        "6.3.0a15",
+        fake_pypi({"chunkhound": ["6.3.0.0a15"], "chunkhound-native": []}),
+    )
+    assert occupied == ["chunkhound"]
+
+
+def test_unused_version_guard_accepts_version_absent_from_both_projects():
+    ensure_version_unused(
+        "6.3.0a16",
+        fake_pypi(
+            {
+                "chunkhound": ["6.3.0a15"],
+                "chunkhound-native": ["6.3.0a15"],
+            }
+        ),
+    )
+
+
+def test_unused_version_guard_names_occupied_projects_and_recovery():
+    with pytest.raises(ValueError) as failure:
+        ensure_version_unused(
+            "6.3.0a15",
+            fake_pypi(
+                {
+                    "chunkhound": ["6.3.0a15"],
+                    "chunkhound-native": ["6.3.0a15"],
+                }
+            ),
+        )
+
+    message = str(failure.value)
+    assert "Automatic alpha 6.3.0a15 is already published" in message
+    assert "chunkhound, chunkhound-native" in message
+    assert "stale allocation" in message
+    assert "Re-run all jobs" in message
+
+
+def test_unused_version_guard_ignores_empty_release_entries():
+    def fetch(package):
+        return {"releases": {"6.3.0a15": []}}
+
+    ensure_version_unused("6.3.0a15", fetch)
 
 
 def test_stable_latest_starts_next_minor_alpha_one():
@@ -191,3 +268,158 @@ def test_cli_rejects_retired_core_flag(tmp_path):
     )
     assert result.returncode != 0
     assert not output.exists()
+
+
+def test_cli_check_unused_requires_a_version():
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--check-unused"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "expected one argument" in result.stderr
+
+
+def test_cli_rejects_unknown_flags_without_allocating(tmp_path):
+    output = tmp_path / "outputs"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--unknown"],
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert not output.exists()
+
+
+def fake_urlopen(payloads: dict[str, object]):
+    """Serve canned PyPI JSON bodies by project name; the HTTP boundary only."""
+
+    def urlopen(request, timeout):
+        for package, payload in payloads.items():
+            if f"/pypi/{package}/json" in request.full_url:
+                if isinstance(payload, urllib.error.HTTPError):
+                    raise payload
+                return io.BytesIO(json.dumps(payload).encode())
+        raise AssertionError(f"unexpected PyPI request: {request.full_url}")
+
+    return urlopen
+
+
+@pytest.mark.parametrize("body", [None, [], ["6.3.0a15"], "6.3.0a15", 15])
+def test_successful_non_object_pypi_response_fails_closed(monkeypatch, body):
+    monkeypatch.setattr(
+        "scripts.next_alpha_version.urllib.request.urlopen",
+        fake_urlopen({"chunkhound": body, "chunkhound-native": {"releases": {}}}),
+    )
+    with pytest.raises(ValueError, match="not a JSON object"):
+        ensure_version_unused("6.3.0a16")
+
+
+@pytest.mark.parametrize("entry", [None, {}, {"filename": "x"}, "x", 1, True])
+@pytest.mark.parametrize("package", ["chunkhound", "chunkhound-native"])
+def test_malformed_release_entry_fails_closed_on_either_project(package, entry):
+    projects = {
+        "chunkhound": {"releases": {"6.2.0a1": [{"filename": "x"}]}},
+        "chunkhound-native": {"releases": {}},
+    }
+    projects[package] = {"releases": {"6.3.0a15": entry}}
+
+    def fetch(name):
+        return projects[name]
+
+    with pytest.raises(ValueError, match="malformed release entry"):
+        ensure_version_unused("6.3.0a16", fetch)
+    with pytest.raises(ValueError, match="malformed release entry"):
+        allocate(fetch)
+
+
+def test_malformed_native_release_entry_blocks_allocation_through_pypi_boundary(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "scripts.next_alpha_version.urllib.request.urlopen",
+        fake_urlopen(
+            {
+                "chunkhound": {"releases": {"6.2.0a1": [{"filename": "x"}]}},
+                "chunkhound-native": {"releases": {"6.2.0a2": None}},
+            }
+        ),
+    )
+    with pytest.raises(ValueError, match="malformed release entry"):
+        allocate()
+
+
+def run_cli(monkeypatch, capsys, argv, payloads):
+    monkeypatch.setattr(
+        "scripts.next_alpha_version.urllib.request.urlopen", fake_urlopen(payloads)
+    )
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), *argv])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    try:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    except SystemExit as exit_request:
+        code = exit_request.code
+    else:
+        code = 0
+    captured = capsys.readouterr()
+    err = captured.err
+    if isinstance(code, str):  # __main__ turns ValueError into a message exit
+        err += code
+        code = 1
+    return code, captured.out, err
+
+
+def test_cli_check_unused_exits_zero_silently_when_version_is_free(monkeypatch, capsys):
+    code, out, err = run_cli(
+        monkeypatch,
+        capsys,
+        ["--check-unused", "6.3.0a16"],
+        {
+            "chunkhound": {"releases": {"6.3.0a15": [{"filename": "x"}]}},
+            "chunkhound-native": {"releases": {}},
+        },
+    )
+    assert (code, out, err) == (0, "", "")
+
+
+def test_cli_check_unused_exits_nonzero_with_recovery_when_occupied(
+    monkeypatch, capsys
+):
+    code, out, err = run_cli(
+        monkeypatch,
+        capsys,
+        ["--check-unused", "6.3.0a15"],
+        {
+            "chunkhound": {"releases": {}},
+            "chunkhound-native": {"releases": {"6.3.0a15": [{"filename": "x"}]}},
+        },
+    )
+    assert code not in (0, None)
+    assert "Re-run all jobs" in err
+    assert "chunkhound-native" in err
+    assert "version=" not in out
+
+
+@pytest.mark.parametrize(
+    "payloads",
+    [
+        {
+            "chunkhound": [],
+            "chunkhound-native": {"releases": {}},
+        },
+        {
+            "chunkhound": {"releases": {}},
+            "chunkhound-native": {"releases": {"6.3.0a15": None}},
+        },
+    ],
+)
+def test_cli_check_unused_exits_nonzero_on_malformed_state(
+    monkeypatch, capsys, payloads
+):
+    code, out, err = run_cli(
+        monkeypatch, capsys, ["--check-unused", "6.3.0a15"], payloads
+    )
+    assert code not in (0, None)
+    assert "Re-run all jobs" not in err
+    assert "version=" not in out
