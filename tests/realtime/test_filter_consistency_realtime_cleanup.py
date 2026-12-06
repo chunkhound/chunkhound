@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -24,6 +26,7 @@ from chunkhound.providers.database.duckdb_provider import (
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.services.realtime.events import SimpleEventHandler
+from chunkhound.services.realtime.pipeline import _walk_files
 from chunkhound.services.realtime.adapters import WatchmanRealtimeAdapter
 from chunkhound.services.realtime_path_filter import (
     RealtimePathFilter,
@@ -380,6 +383,130 @@ def _link_directory(link: Path, target: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
+@pytest.mark.parametrize("spelling", ["link", "case"])
+@pytest.mark.asyncio
+async def test_excluded_indexed_file_is_cleaned_when_the_root_is_spelled_differently(
+    tmp_path: Path,
+    spelling: str,
+) -> None:
+    """Watchman reports paths under the root as it was requested, not resolved.
+    When that spelling goes through a link, or differs in case on Windows, a
+    delete of an excluded file the index still holds is admitted and its row
+    removed: the lookup resolves both the path and the base before comparing."""
+    if spelling == "case" and sys.platform != "win32":
+        pytest.skip("a case-variant spelling names the same path only on Windows")
+    real_root = tmp_path / "real" / "repo"
+    stale = real_root / "vendor" / "stale.py"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("S = 1\n", encoding="utf-8")
+    if spelling == "link":
+        root = tmp_path / "repo-link"
+        _link_directory(root, real_root)
+    else:
+        root = Path(str(real_root).upper())
+    db_path = tmp_path / "spelled-delete.duckdb"
+    config = Config(
+        target_dir=root,
+        database={"path": str(db_path), "provider": "duckdb"},
+        indexing={
+            "include": ["**/*.py"],
+            "exclude": ["vendor/**"],
+            "realtime_backend": "watchman",
+        },
+    )
+    services = create_services(db_path, config)
+    services.provider.connect()
+
+    try:
+        _seed_indexed_file(services.provider, real_root, stale)
+        stale.unlink()
+        service = RealtimeIndexingService(services, config)
+        adapter = WatchmanRealtimeAdapter(service)
+        adapter._path_filter = RealtimePathFilter(config=config, root_path=root)
+        assert not adapter._path_filter.should_index(root / "vendor" / "stale.py")
+
+        adapter._translate_subscription_pdu(
+            {
+                "subscription": "chunkhound-live-indexing",
+                "clock": "c:0:31",
+                "files": [{"name": "vendor/stale.py", "exists": False, "type": "f"}],
+            },
+            WatchmanSubscriptionScope(
+                requested_path=root,
+                watch_root=real_root.resolve(),
+                relative_root=None,
+                scope_kind="primary",
+            ),
+        )
+
+        event_type, queued_path = service.event_queue.get_nowait()
+        assert event_type == "deleted"
+        await service.remove_file(queued_path)
+        assert services.provider.get_file_by_path(str(stale)) is None
+    finally:
+        services.provider.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_delete_through_a_linked_directory_is_admitted_alike_by_both_backends(
+    tmp_path: Path,
+) -> None:
+    """A delete is judged where the path sits on both backends, so a linked
+    directory whose target is excluded does not decide it. The path was never
+    indexed, so only the policy, not the index lookup, can admit it."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "node_modules" / "pkg").mkdir(parents=True)
+    _link_directory(root / "src" / "lib", root / "node_modules" / "pkg")
+    deleted = root / "src" / "lib" / "gone.py"
+    db_path = tmp_path / "linked-delete.duckdb"
+    config = Config(
+        target_dir=root,
+        database={"path": str(db_path), "provider": "duckdb"},
+        indexing={"include": ["**/*.py"], "realtime_backend": "watchman"},
+    )
+    services = create_services(db_path, config)
+    services.provider.connect()
+
+    try:
+        service = RealtimeIndexingService(services, config)
+        watchdog_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+        handler = SimpleEventHandler(
+            watchdog_queue,
+            config=config,
+            loop=asyncio.get_running_loop(),
+            root_path=root,
+            admission_callback=service._should_admit_realtime_event,
+        )
+        handler.on_any_event(
+            SimpleNamespace(
+                event_type="deleted", is_directory=False, src_path=str(deleted)
+            )
+        )
+        await asyncio.sleep(0)
+
+        adapter = WatchmanRealtimeAdapter(service)
+        adapter._path_filter = RealtimePathFilter(config=config, root_path=root)
+        adapter._translate_subscription_pdu(
+            {
+                "subscription": "chunkhound-live-indexing",
+                "clock": "c:0:41",
+                "files": [{"name": "src/lib/gone.py", "exists": False, "type": "f"}],
+            },
+            WatchmanSubscriptionScope(
+                requested_path=root,
+                watch_root=root.resolve(),
+                relative_root=None,
+                scope_kind="primary",
+            ),
+        )
+
+        assert watchdog_queue.get_nowait()[0] == "deleted"
+        assert service.event_queue.get_nowait()[0] == "deleted"
+    finally:
+        services.provider.disconnect()
+
+
 @pytest.mark.asyncio
 async def test_linked_package_under_node_modules_is_never_indexed(
     tmp_path: Path,
@@ -429,8 +556,6 @@ async def test_linked_package_under_node_modules_is_never_indexed(
             return True
 
         monkeypatch.setattr(service, "add_file", fake_add_file)
-        # The walk still descends the link with rglob, which is wasted work;
-        # this passes because should_index rejects each file found behind it.
         await service._index_directory(scope)
 
         assert queued == []
@@ -536,6 +661,182 @@ def test_ignore_engine_error_on_a_new_directory_marks_the_filter_degraded(
 
     assert not path_filter.excludes_directory(root / "src")
     assert path_filter.is_degraded
+
+
+def _linked_package_layout(tmp_path: Path) -> tuple[Path, Path, Config]:
+    """A root whose node_modules/@scope/pkg (excluded) and vendor/pkg (included)
+    link to packages outside it."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "app.py").write_text("def app():\n    return 1\n", encoding="utf-8")
+    package = tmp_path / "outside" / "pkg"
+    package.mkdir(parents=True)
+    (package / "build.py").write_text("def build():\n    return 1\n", encoding="utf-8")
+    scope = root / "node_modules" / "@scope"
+    scope.mkdir(parents=True)
+    _link_directory(scope / "pkg", package)
+    vendored = tmp_path / "outside" / "vendored"
+    vendored.mkdir()
+    (vendored / "lib.py").write_text("def lib():\n    return 1\n", encoding="utf-8")
+    (root / "vendor").mkdir()
+    _link_directory(root / "vendor" / "pkg", vendored)
+    config = Config(
+        target_dir=root,
+        database={"path": str(tmp_path / "linked.duckdb"), "provider": "duckdb"},
+        indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
+    )
+    return root, scope / "pkg", config
+
+
+@pytest.mark.asyncio
+async def test_file_event_behind_linked_package_is_not_queued(tmp_path: Path) -> None:
+    """A file event is judged where the file sits in the tree, not at the link's
+    target outside the root, so node_modules/ still excludes it."""
+    root, linked_pkg, config = _linked_package_layout(tmp_path)
+    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    handler = SimpleEventHandler(
+        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+    )
+
+    handler.on_any_event(
+        SimpleNamespace(
+            event_type="created",
+            is_directory=False,
+            src_path=str(linked_pkg / "build.py"),
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert event_queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_file_event_behind_included_link_leaving_root_is_not_queued(
+    tmp_path: Path,
+) -> None:
+    """A file reached through an included link whose target is outside the root
+    cannot be stored under the root, and the startup scan, which does not follow
+    directory links, never indexes it, so realtime does not queue it either."""
+    root, _linked_pkg, config = _linked_package_layout(tmp_path)
+    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    handler = SimpleEventHandler(
+        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+    )
+
+    handler.on_any_event(
+        SimpleNamespace(
+            event_type="created",
+            is_directory=False,
+            src_path=str(root / "vendor" / "pkg" / "lib.py"),
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert event_queue.empty()
+
+
+def test_polling_snapshot_skips_files_behind_linked_package(tmp_path: Path) -> None:
+    """The polling walk prunes an excluded link by its place in the tree instead
+    of walking into its target, and, like the startup scan, does not follow an
+    included directory link either."""
+    root, _linked_pkg, config = _linked_package_layout(tmp_path)
+    services = create_services(tmp_path / "linked.duckdb", config)
+    services.provider.connect()
+    try:
+        service = RealtimeIndexingService(services, config)
+
+        current_files, files_checked, truncated = service._polling_snapshot(root)
+
+        assert list(current_files) == [root / "src" / "app.py"]
+        assert files_checked == 1
+        assert truncated is False
+    finally:
+        services.provider.disconnect()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_polling_snapshot_reaches_admitted_file_in_repository_below_excluded_dir(
+    tmp_path: Path,
+) -> None:
+    """A repository found below a directory the outer repository excludes
+    keeps its own rules: polling reaches the file admission accepts there, as
+    the startup scan does, and still skips the excluded sibling. Watched from
+    the outer repository, the inner one is not found, so neither admits it."""
+    workspace = tmp_path / "W"
+    outer = workspace / "A"
+    inner = outer / "cache" / "B"
+    _git_init(outer)
+    _git_init(inner)
+    app = inner / "src" / "app.py"
+    app.parent.mkdir(parents=True)
+    app.write_text("def app():\n    return 1\n", encoding="utf-8")
+    sibling = outer / "cache" / "junk" / "skip.py"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("X = 1\n", encoding="utf-8")
+
+    def config_for(root: Path) -> Config:
+        return Config(
+            target_dir=root,
+            database={"path": str(tmp_path / f"{root.name}.duckdb")},
+            indexing={
+                "include": ["**/*.py"],
+                "exclude": ["/cache/**"],
+                "realtime_backend": "watchdog",
+            },
+        )
+
+    for root, admitted in ((workspace, [app]), (outer, [])):
+        config = config_for(root)
+        path_filter = RealtimePathFilter(config=config, root_path=root)
+        assert path_filter.should_index(app) is bool(admitted)
+        assert not path_filter.should_index(sibling)
+        services = create_services(tmp_path / f"{root.name}.duckdb", config)
+        services.provider.connect()
+        try:
+            service = RealtimeIndexingService(services, config)
+
+            current_files, files_checked, truncated = service._polling_snapshot(root)
+
+            assert list(current_files) == admitted
+            assert files_checked == len(admitted)
+            assert truncated is False
+        finally:
+            services.provider.disconnect()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_polling_snapshot_keeps_directory_reincluded_by_gitignore_whitelist(
+    tmp_path: Path,
+) -> None:
+    """Git's whitelist idiom ("/*" then "!/src/") ignores everything but src/.
+    Pruning the walk by directory must honour the re-include, as git does, or
+    polling would never see a file under src/."""
+    root = tmp_path / "repo"
+    (root / "src" / "pkg").mkdir(parents=True)
+    (root / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+    (root / "src" / "pkg" / "b.py").write_text("B = 1\n", encoding="utf-8")
+    (root / "other").mkdir()
+    (root / "other" / "c.py").write_text("C = 1\n", encoding="utf-8")
+    (root / ".gitignore").write_text("/*\n!/src/\n!.gitignore\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    config = Config(
+        target_dir=root,
+        database={"path": str(tmp_path / "whitelist.duckdb"), "provider": "duckdb"},
+        indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
+    )
+    services = create_services(tmp_path / "whitelist.duckdb", config)
+    services.provider.connect()
+    try:
+        service = RealtimeIndexingService(services, config)
+
+        current_files, _files_checked, _truncated = service._polling_snapshot(root)
+
+        assert sorted(current_files) == [
+            root / "src" / "a.py",
+            root / "src" / "pkg" / "b.py",
+        ]
+    finally:
+        services.provider.disconnect()
 
 
 def _git_ignores(root: Path, rel: str) -> bool:
@@ -681,6 +982,97 @@ async def test_scan_walk_and_admission_agree_with_git_on_reincluded_files(
         assert expanded == expected_dirs
     finally:
         services.provider.disconnect()
+
+
+def test_polling_walk_does_not_enter_excluded_node_modules(tmp_path: Path) -> None:
+    """The default node_modules exclude prunes the walk, even when a .gitignore
+    re-includes files by name elsewhere: a large dependency tree is never
+    walked."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "app.py").write_text("A = 1\n", encoding="utf-8")
+    (root / ".gitignore").write_text("*.py\n!app.py\n", encoding="utf-8")
+    deep = root / "node_modules" / "pkg" / "lib"
+    deep.mkdir(parents=True)
+    (deep / "app.py").write_text("B = 1\n", encoding="utf-8")
+    config = Config(
+        target_dir=root,
+        database={"path": str(tmp_path / "nm.duckdb"), "provider": "duckdb"},
+        indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
+    )
+    path_filter = RealtimePathFilter(config=config, root_path=root.resolve())
+    visited: list[Path] = []
+    real_scandir = os.scandir
+
+    def recording_scandir(path: Any = ".") -> Any:
+        visited.append(Path(path))
+        return real_scandir(path)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(os, "scandir", recording_scandir)
+        walked = list(_walk_files(root, path_filter))
+
+    assert root / "src" / "app.py" in walked
+    assert root in visited
+    assert not any("node_modules" in p.parts for p in visited)
+
+
+def _file_symlink(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"symlink creation unavailable: {error}")
+
+
+@pytest.mark.asyncio
+async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> None:
+    """An included link is indexed as its target, so the target must pass the
+    policy too: a link to a file under node_modules/ is not queued for
+    indexing, while a link to an included file is. A delete is still queued,
+    so a previously indexed path can be cleaned up."""
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "real.py").write_text("R = 1\n", encoding="utf-8")
+    secret = root / "node_modules" / "pkg" / "secret.py"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("S = 1\n", encoding="utf-8")
+    _file_symlink(root / "alias.py", secret)
+    _file_symlink(root / "good.py", root / "src" / "real.py")
+    config = Config(
+        target_dir=root,
+        database={"path": str(tmp_path / "alias.duckdb"), "provider": "duckdb"},
+        indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
+    )
+    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    handler = SimpleEventHandler(
+        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+    )
+
+    for event_type in ("created", "modified"):
+        handler.on_any_event(
+            SimpleNamespace(
+                event_type=event_type,
+                is_directory=False,
+                src_path=str(root / "alias.py"),
+            )
+        )
+    handler.on_any_event(
+        SimpleNamespace(
+            event_type="modified", is_directory=False, src_path=str(root / "good.py")
+        )
+    )
+    handler.on_any_event(
+        SimpleNamespace(
+            event_type="deleted", is_directory=False, src_path=str(root / "alias.py")
+        )
+    )
+    await asyncio.sleep(0)
+
+    queued = []
+    while not event_queue.empty():
+        queued.append(event_queue.get_nowait())
+    assert [event_type for event_type, _path in queued] == ["modified", "deleted"]
+    assert queued[0][1] == (root / "src" / "real.py").resolve()
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")
