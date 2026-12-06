@@ -10,6 +10,7 @@ from chunkhound.providers.database.serial_executor import (
     DatabaseRustPipelineInProgressError,
 )
 from chunkhound.services.realtime.service import RealtimeIndexingService
+from tests.contracts.mock_embed import MockEmbeddingProvider
 
 # A provider whose database no Rust run or compaction currently holds.
 _NOT_HELD = {
@@ -296,44 +297,110 @@ async def test_delete_processing_retries_when_compaction_is_active(
 
 
 @pytest.mark.asyncio
-async def test_embed_processing_retries_when_compaction_is_active(
-    service: RealtimeIndexingService,
-    tmp_path: Path,
-) -> None:
-    target_file = tmp_path / "busy_embed.py"
-    target_file.write_text("def busy_embed():\n    return 1\n", encoding="utf-8")
+@pytest.mark.parametrize("realtime_setup", [MockEmbeddingProvider], indirect=True)
+async def test_embed_processing_retries_when_compaction_is_active(realtime_setup):
+    service, root, _, services = realtime_setup
+    path = root / "busy_embed.py"
+    path.write_text("def busy_embed():\n    return 1\n", encoding="utf-8")
+    await services.indexing_coordinator.process_file(path, skip_embeddings=True)
+    assert await services.embedding_service.count_chunks_missing_embeddings() > 0
 
-    attempts = 0
-    completed = asyncio.Event()
+    busy = asyncio.get_running_loop().create_future()
+    repaired = asyncio.Event()
 
-    async def flaky_generate_missing_embeddings() -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise DatabaseCompactionInProgressError("busy")
-        completed.set()
+    def observe(health):
+        coverage = health["embedding_coverage"]
+        if coverage["status"] == "unavailable" and not busy.done():
+            busy.set_result(health)
+        if coverage["missing_chunks"] == 0:
+            repaired.set()
 
-    service.services = SimpleNamespace(
-        indexing_coordinator=SimpleNamespace(
-            generate_missing_embeddings=flaky_generate_missing_embeddings,
-        ),
-        provider=SimpleNamespace(**_NOT_HELD),
-    )
-
-    await service._enqueue_mutation(service._build_mutation("embed", target_file))
-
-    process_task = asyncio.create_task(service._process_loop())
-    service.process_task = process_task
+    service._status_callback = observe
+    await service.add_file(path, priority="embed")
+    services.provider._executor.set_compaction_in_progress(True)
     try:
-        await asyncio.wait_for(completed.wait(), timeout=2.0)
-        assert attempts >= 2  # retry must have fired after first compaction-busy
+        service.process_task = asyncio.create_task(service._process_loop())
+        health = await asyncio.wait_for(busy, timeout=5)
+        # The embed waits for the known compaction hold without spending budget.
+        pending = health["pending_mutations"]
+        assert pending["counts_by_operation"]["embed"] == 1
+        assert pending["retry_counts_by_operation"]["embed"] == 0
     finally:
-        process_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await process_task
+        services.provider._executor.set_compaction_in_progress(False)
 
-    assert service.failed_files == set()
-    assert service._last_error is None
+    await asyncio.wait_for(repaired.wait(), timeout=5)
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
+    assert (await service.get_health())["last_warning"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("realtime_setup", [MockEmbeddingProvider], indirect=True)
+async def test_idle_repair_rearms_after_embed_exhausts_retries_on_busy_database(
+    realtime_setup, monkeypatch
+):
+    """A hold that ends before each retry check spends the budget. Once the
+    database is free, idle coverage repairs the gap without a file event."""
+    service, root, _, services = realtime_setup
+    path = root / "contended.py"
+    path.write_text("def contended():\n    return 1\n", encoding="utf-8")
+    await services.indexing_coordinator.process_file(path, skip_embeddings=True)
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 1
+
+    executor = services.provider._executor
+    coordinator = services.indexing_coordinator
+    generate = coordinator.generate_missing_embeddings
+    provider = coordinator._embedding_provider
+    embed = provider.embed
+    provider_calls = 0
+    contended = True
+
+    async def counted_embed(texts):
+        nonlocal provider_calls
+        provider_calls += 1
+        return await embed(texts)
+
+    async def generate_under_brief_hold():
+        if not contended:
+            return await generate()
+        executor.set_compaction_in_progress(True)
+        try:
+            return await generate()
+        finally:
+            executor.set_compaction_in_progress(False)
+
+    monkeypatch.setattr(provider, "embed", counted_embed)
+    monkeypatch.setattr(
+        coordinator, "generate_missing_embeddings", generate_under_brief_hold
+    )
+    monkeypatch.setattr(service, "_MAX_RETRY_BUDGET", 2)
+    monkeypatch.setattr(service, "_RETRY_BASE_DELAY_SECONDS", 0.0)
+    exhausted = _watch_retry_budget_exhaustion(service)
+    original_set_error = service._set_error
+    calls_at_exhaustion = None
+
+    def release_on_exhaustion(message):
+        nonlocal contended, calls_at_exhaustion
+        original_set_error(message)
+        if exhausted.is_set() and contended:
+            calls_at_exhaustion = provider_calls
+            contended = False
+
+    service._set_error = release_on_exhaustion
+    await service.add_file(path, priority="embed")
+    service.process_task = asyncio.create_task(service._process_loop())
+
+    async def wait_for_measured_zero():
+        while True:
+            coverage = (await service.get_health())["embedding_coverage"]
+            if coverage["status"] == "measured" and coverage["missing_chunks"] == 0:
+                return
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(exhausted.wait(), timeout=5)
+    await asyncio.wait_for(wait_for_measured_zero(), timeout=5)
+    assert calls_at_exhaustion == 0
+    assert provider_calls == 1
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
 
 
 @pytest.mark.asyncio
