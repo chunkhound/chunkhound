@@ -609,6 +609,31 @@ class RepoAwareIgnoreEvaluator:
             return self._per_repo[rr].matches(in_repo, is_dir)
         return self._workspace_engine.matches(path, is_dir)
 
+    def decides_subtree(self, directory: Path) -> bool:
+        """Whether ``matches(directory, is_dir=True)`` holds for its whole subtree.
+
+        True means a match excludes every path below ``directory``, spelled
+        lexically under it, for as long as this evaluator lives, so a caller
+        may keep the answer and skip matching anything beneath. That needs:
+
+        - fixed rules: they are read once, when the evaluator is built;
+        - a policy chosen by where the directory sits: it lies in an in-tree
+          repository location, or the workspace has no repository. Elsewhere
+          ``_nearest_repo`` resolves links, so the answer follows the live
+          filesystem;
+        - no repository below the directory, whose own rules govern the paths
+          there.
+        """
+        in_tree = Path(os.path.abspath(directory))
+        if not in_tree.is_relative_to(self.root):
+            return False
+        locations = [location for location, _resolved in self._repo_locations]
+        if locations and not any(in_tree.is_relative_to(loc) for loc in locations):
+            return False
+        return not any(
+            loc != in_tree and loc.is_relative_to(in_tree) for loc in locations
+        )
+
 
 def build_repo_aware_ignore_engine(
     root: Path,
@@ -890,6 +915,13 @@ class RepoAwareLibgit2Evaluator:
         except Exception:
             return None
         return None
+
+    def decides_subtree(self, directory: Path) -> bool:
+        """Never: libgit2 rereads .gitignore files, so no answer can be kept.
+
+        It also applies an excluded parent directory itself.
+        """
+        return False
 
 
 def _try_build_libgit2_repo_aware(

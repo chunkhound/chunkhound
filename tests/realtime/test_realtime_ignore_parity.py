@@ -264,6 +264,10 @@ def test_realtime_path_filter_logs_ignore_match_failure_once(
             del file_path, is_dir
             raise RuntimeError("match boom")
 
+        def decides_subtree(self, directory: Path) -> bool:
+            del directory
+            return False
+
     warning_messages: list[str] = []
     monkeypatch.setattr(
         "chunkhound.services.realtime_path_filter.logger.warning",

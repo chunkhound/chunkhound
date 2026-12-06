@@ -79,15 +79,12 @@ class RealtimePathFilter:
         self._include_degraded = False
         self._include_degraded_warned = False
         self._pattern_cache: dict[str, Any] = {}
-        # Directory -> "it, or a directory above it, is excluded". Only valid
-        # for the engine it was computed with (see _directory_excluded).
-        self._dir_decisions: dict[Path, bool] = {}
-        self._dir_decisions_engine: Any | None = None
-        # Kept only when the engine's rules cannot change while it lives. The
-        # libgit2 evaluator rereads .gitignore files, so a kept decision would
-        # outlive an edited rule; it is asked each time instead, and already
-        # applies an excluded parent directory itself.
-        self._keep_dir_decisions = False
+        # Directory, spelled exactly as given -> "it, or a directory above it,
+        # is excluded for its whole subtree" (see _subtree_excluded). The
+        # engine is built once and never replaced, so the answers stay valid.
+        # Keys are strings: a Windows Path compares case-insensitively, and
+        # the ignore engine matches the spelling.
+        self._dir_decisions: dict[str, bool] = {}
         self._settings = settings or RealtimePathFilterSettings.from_config(config)
         self._root = self._resolve_root(config=config, root_path=root_path)
         # The root as given (normalized, links not resolved) and as the ignore
@@ -150,13 +147,16 @@ class RealtimePathFilter:
         if engine is None:  # No engine and no failure: no ignore rule applies.
             return False
         try:
-            if self._keep_dir_decisions:
-                in_tree = self._in_tree_under_root(path)
-                if in_tree is not None:
-                    if is_dir:
-                        return self._directory_excluded(in_tree)
-                    if self._directory_excluded(in_tree.parent):
+            in_tree = self._in_tree_under_root(path)
+            if in_tree is not None:
+                if not is_dir:
+                    if self._subtree_excluded(engine, in_tree.parent):
                         return True
+                elif self._subtree_excluded(engine, in_tree):
+                    return True
+                elif engine.decides_subtree(self._engine_path(in_tree)):
+                    # _subtree_excluded already matched it, and no rule did.
+                    return False
             return engine.matches(self._engine_path(path), is_dir=is_dir) is not None
         except Exception as error:
             self._ignore_engine_degraded = True
@@ -167,34 +167,31 @@ class RealtimePathFilter:
     def _in_tree_under_root(self, path: Path) -> Path | None:
         """``path`` normalized without resolving links, if strictly below the root."""
         in_tree = Path(os.path.abspath(path))
-        if in_tree != self._in_tree_root and in_tree.is_relative_to(
-            self._in_tree_root
-        ):
+        if in_tree != self._in_tree_root and in_tree.is_relative_to(self._in_tree_root):
             return in_tree
         return None
 
-    def _directory_excluded(self, dir_path: Path) -> bool:
-        """Whether ``dir_path``, or a directory above it below the root, is excluded.
+    def _subtree_excluded(self, engine: Any, dir_path: Path) -> bool:
+        """Whether ``dir_path``, or a directory above it, excludes its whole subtree.
 
         Each directory is matched once, where it sits in the tree, and the
         answer is kept, so every later file under an excluded directory is
         rejected without matching the file itself. That is the rule the
         startup scan applies (it never descends into an excluded directory)
         and the rule Git applies (a file cannot be re-included below an
-        excluded directory). The kept answers belong to the engine that
-        produced them: a different engine starts from none. Used only for an
-        engine whose rules are fixed (see ``_keep_dir_decisions``).
+        excluded directory).
 
-        ``dir_path`` must come from ``_in_tree_under_root``. Each directory is
-        matched as ``_engine_path`` spells it, as any other path is. Raises
-        whatever the engine raises; ``_ignore_rule_matches`` handles it.
+        Only a directory the engine says it ``decides_subtree`` for is matched
+        here. Elsewhere (no fixed rules, a policy chosen by resolving a link,
+        or a repository below it with its own rules) it counts as not
+        excluding its subtree, and the caller asks the engine about each path.
+
+        ``dir_path`` is the root or comes from ``_in_tree_under_root``. Each
+        directory is matched as ``_engine_path`` spells it, as any other path
+        is. Raises whatever the engine raises; ``_ignore_rule_matches``
+        handles it.
         """
-        engine = self._engine
-        if self._dir_decisions_engine is not engine:
-            self._dir_decisions = {}
-            self._dir_decisions_engine = engine
         decisions = self._dir_decisions
-
         # Climb to the nearest directory already decided (or the root), then
         # decide the ones below it top-down: once one is excluded, everything
         # under it is, with no further matching.
@@ -202,7 +199,7 @@ class RealtimePathFilter:
         current = dir_path
         excluded = False
         while current != self._in_tree_root:
-            known = decisions.get(current)
+            known = decisions.get(str(current))
             if known is not None:
                 excluded = known
                 break
@@ -213,11 +210,12 @@ class RealtimePathFilter:
             decisions.clear()
         for directory in reversed(pending):
             if not excluded:
+                spelled = self._engine_path(directory)
                 excluded = (
-                    engine.matches(self._engine_path(directory), is_dir=True)
-                    is not None
+                    engine.decides_subtree(spelled)
+                    and engine.matches(spelled, is_dir=True) is not None
                 )
-            decisions[directory] = excluded
+            decisions[str(directory)] = excluded
         return excluded
 
     def _engine_path(self, path: Path) -> Path:
@@ -243,7 +241,6 @@ class RealtimePathFilter:
         if not self._engine_initialized and not self._engine_initialization_failed:
             try:
                 from chunkhound.utils.ignore_engine import (
-                    RepoAwareLibgit2Evaluator,
                     build_repo_aware_ignore_engine,
                 )
 
@@ -256,9 +253,6 @@ class RealtimePathFilter:
                     workspace_root_only_gitignore=(
                         settings.workspace_root_only_gitignore
                     ),
-                )
-                self._keep_dir_decisions = not isinstance(
-                    self._engine, RepoAwareLibgit2Evaluator
                 )
                 self._engine_initialized = True
             except Exception as error:
