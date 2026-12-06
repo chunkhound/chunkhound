@@ -142,6 +142,51 @@ async def test_failed_promoted_pass_leaves_embed_queued_for_retry(
     assert "embedding query unavailable" in health["last_warning"]
 
 
+async def test_provider_batch_failure_is_reported_and_keeps_promoted_embed(
+    realtime_setup,
+    monkeypatch,
+):
+    service, root, _, services = realtime_setup
+    first, second = root / "first.py", root / "second.py"
+    await _seed_unembedded(services, first)
+    await _seed_unembedded(services, second)
+    total = await services.embedding_service.count_chunks_missing_embeddings()
+    assert total >= 2
+
+    provider = services.indexing_coordinator._embedding_provider
+    embed = provider.embed
+    calls = 0
+    fail_next = True
+
+    async def fail_once(texts):
+        nonlocal calls, fail_next
+        calls += 1
+        if fail_next:
+            fail_next = False
+            raise RuntimeError("provider overloaded")
+        return await embed(texts)
+
+    monkeypatch.setattr(provider, "embed", fail_once)
+    monkeypatch.setattr(provider, "get_max_documents_per_batch", lambda: 1)
+
+    # The repair entry point used by `chunkhound index` and realtime.
+    result = await services.indexing_coordinator.generate_missing_embeddings()
+    assert result["status"] == "partial"
+    assert (result["generated"], result["failed"]) == (total - 1, 1)
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 1
+
+    # Realtime: the promoted pass fails once and must keep the embed queued.
+    fail_next, calls = True, 0
+    monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
+    await service.add_file(first, priority="embed")
+    await service.add_file(root / "removed.py", priority="scan")
+    service.process_task = asyncio.create_task(service._process_loop())
+    health = await _wait_for_coverage(service, "measured", 0)
+    assert calls == 2
+    assert "1 of 1 chunks failed to embed" in health["last_warning"]
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
+
+
 async def test_failed_coverage_check_publishes_warning(realtime_setup, monkeypatch):
     service, _, _, services = realtime_setup
 

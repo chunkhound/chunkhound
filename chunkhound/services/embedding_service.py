@@ -158,9 +158,19 @@ class EmbeddingService(BaseService):
         Returns:
             Number of embeddings successfully generated
         """
+        generated, _ = await self._embed_chunks(chunk_ids, chunk_texts, show_progress)
+        return generated
+
+    async def _embed_chunks(
+        self,
+        chunk_ids: list[ChunkId],
+        chunk_texts: list[str],
+        show_progress: bool,
+    ) -> tuple[int, int]:
+        """Return (stored embeddings, chunks whose embedding failed)."""
         if not self._embedding_provider:
             logger.warning("No embedding provider configured")
-            return 0
+            return 0, 0
 
         if len(chunk_ids) != len(chunk_texts):
             raise ValueError("chunk_ids and chunk_texts must have the same length")
@@ -190,15 +200,15 @@ class EmbeddingService(BaseService):
 
             if not filtered_chunks:
                 logger.debug("All chunks already have embeddings")
-                return 0
+                return 0, 0
 
             # Generate embeddings in batches
-            total_generated = await self._generate_embeddings_in_batches(
+            total_generated, failed = await self._generate_embeddings_in_batches(
                 filtered_chunks, show_progress
             )
 
             logger.debug(f"Successfully generated {total_generated} embeddings")
-            return total_generated
+            return total_generated, failed
 
         except DatabaseTemporarilyUnavailableError:
             raise
@@ -225,7 +235,7 @@ class EmbeddingService(BaseService):
             logger.error(
                 f"[EmbSvc-L101] Failed to generate embeddings (chunks: {len(chunk_sizes)}, total_chars: {total_chars}, max_chars: {max_size}): {e}"
             )
-            return 0
+            return 0, len(chunk_ids)
 
     def _embedding_target(
         self, provider_name: str | None = None, model_name: str | None = None
@@ -291,9 +301,23 @@ class EmbeddingService(BaseService):
             chunk_id_list = [chunk["id"] for chunk in chunks_data]
             chunk_texts = [chunk["code"] for chunk in chunks_data]
 
-            generated_count = await self.generate_embeddings_for_chunks(
+            generated_count, failed_count = await self._embed_chunks(
                 chunk_id_list, chunk_texts, show_progress=True
             )
+            if failed_count:
+                message = (
+                    f"{failed_count} of {len(chunk_id_list)} chunks failed to embed"
+                )
+                logger.warning(f"Missing-embedding repair incomplete: {message}")
+                return {
+                    "status": "partial",
+                    "error": message,
+                    "generated": generated_count,
+                    "failed": failed_count,
+                    "total_chunks": len(chunk_ids_without_embeddings),
+                    "provider": target_provider,
+                    "model": target_model,
+                }
 
             return {
                 "status": "success",
@@ -518,17 +542,18 @@ class EmbeddingService(BaseService):
 
     async def _generate_embeddings_in_batches(
         self, chunk_data: list[tuple[ChunkId, str]], show_progress: bool = True
-    ) -> int:
+    ) -> tuple[int, int]:
         """Generate embeddings for chunks in optimized batches.
 
         Args:
             chunk_data: List of (chunk_id, text) tuples
 
         Returns:
-            Number of embeddings successfully generated
+            (embeddings stored, chunks in batches that failed)
         """
         if not chunk_data:
-            return 0
+            return 0, 0
+        failed_chunks = 0
 
         # Create token-aware batches immediately (fast operation)
         batches = self._create_token_aware_batches(chunk_data)
@@ -549,6 +574,7 @@ class EmbeddingService(BaseService):
             retry_depth: int = 0,
         ) -> int:
             """Process a single batch of embeddings."""
+            nonlocal failed_chunks
             async with semaphore:
                 # Timing is only created for top-level calls (retry_depth == 0);
                 # retries have timing=None and skip all instrumentation.
@@ -577,6 +603,7 @@ class EmbeddingService(BaseService):
                         logger.warning(
                             f"Batch {batch_num}: Expected {len(chunk_ids)} embeddings, got {len(embedding_results)}"
                         )
+                        failed_chunks += len(batch)
                         return 0
 
                     # Prepare embedding data for database
@@ -663,6 +690,7 @@ class EmbeddingService(BaseService):
                     logger.error(
                         f"[EmbSvc-BatchProcess] Batch {batch_num + 1} failed (chunks: {len(batch)}, max_chars: {max_size}): {e}"
                     )
+                    failed_chunks += len(batch)
                     return 0
                 finally:
                     if timing and self._metrics_collector:
@@ -718,6 +746,7 @@ class EmbeddingService(BaseService):
             else:
                 # Find the failed batch and extract chunk details
                 failed_batch = batches[i] if i < len(batches) else []
+                failed_chunks += len(failed_batch)
                 batch_sizes = [len(text) for _, text in failed_batch]
                 max_chars = max(batch_sizes) if batch_sizes else 0
                 total_chars = sum(batch_sizes)
@@ -751,7 +780,7 @@ class EmbeddingService(BaseService):
                     f"(chunks: {len(batch_sizes)}, total_chars: {total_chars:,}, max_chars: {max_chars:,}): {result}"
                 )
 
-        return total_generated
+        return total_generated, failed_chunks
 
     def _create_token_aware_batches(
         self, chunk_data: list[tuple[ChunkId, str]]
