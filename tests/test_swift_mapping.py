@@ -427,22 +427,27 @@ class TestSwiftAsyncAwait:
         """Test that async functions are captured with async metadata."""
         content = """
 class DataManager {
-    async func fetchData() -> Data {
+    func fetchData() async -> Data {
         // Simulated async operation
         return Data()
+    }
+}
+
+class Scheduler {
+    func schedule() {
+        DispatchQueue.main.async { print("tick") }
     }
 }
 """
         chunks = parse_swift(content)
 
-        # Find async function
         func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
-        async_funcs = [c for c in func_chunks if c.metadata and c.metadata.get("async") is True]
+        async_flags = {c.symbol: c.metadata.get("async") for c in func_chunks}
 
-        # Should find at least one async function
-        if func_chunks:
-            # At minimum, should capture the function
-            assert len(func_chunks) > 0, "Should find async function"
+        # Only a function declared `async` is flagged, not one that calls `.async`
+        assert async_flags == {"fetchData": True, "schedule": None}, (
+            f"Expected async=True on fetchData only, got: {async_flags}"
+        )
 
     def test_throwing_function_metadata(self):
         """Test that throwing functions are captured with throws metadata."""
@@ -468,7 +473,7 @@ func processFile() throws {
         """Test that async throws functions are captured correctly."""
         content = """
 class NetworkClient {
-    async func request() async throws -> Response {
+    func request() async throws -> Response {
         // Async operation that can throw
         return Response()
     }
@@ -476,9 +481,15 @@ class NetworkClient {
 """
         chunks = parse_swift(content)
 
-        # Should capture the function
+        # Should capture the function with both effects
         func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
-        assert len(func_chunks) > 0, "Should find async throws function"
+        assert [c.symbol for c in func_chunks] == ["request"], (
+            f"Expected one FUNCTION chunk named 'request', got: {func_chunks}"
+        )
+        metadata = func_chunks[0].metadata
+        assert metadata.get("async") is True and metadata.get("throws") is True, (
+            f"Expected async=True and throws=True, got: {metadata}"
+        )
 
 
 class TestSwiftGenerics:
@@ -659,11 +670,13 @@ class Shape: Drawable {
 
         # Find Shape class
         shape_chunks = [c for c in chunks if "Shape" in c.symbol and c.chunk_type == ChunkType.CLASS]
-        if shape_chunks and shape_chunks[0].metadata:
-            # Check for protocol conformance
-            conforms_to = shape_chunks[0].metadata.get("conforms_to", [])
-            if conforms_to:
-                assert "Drawable" in conforms_to, "Should capture Drawable protocol conformance"
+        assert shape_chunks, "No CLASS chunk captured for 'class Shape'"
+        metadata = shape_chunks[0].metadata
+        # Drawable is declared as a protocol in this file, so it is not a superclass
+        assert metadata.get("conforms_to") == ["Drawable"], (
+            f"Expected conforms_to == ['Drawable'], got: {metadata}"
+        )
+        assert "inherits" not in metadata, f"Drawable is not a superclass: {metadata}"
 
     def test_class_inheritance_metadata(self):
         """Test that class inheritance is extracted in metadata."""
@@ -680,11 +693,55 @@ class DerivedClass: BaseClass {
 
         # Find DerivedClass
         derived_chunks = [c for c in chunks if "DerivedClass" in c.symbol and c.chunk_type == ChunkType.CLASS]
-        if derived_chunks and derived_chunks[0].metadata:
-            # Check for inheritance
-            inherits = derived_chunks[0].metadata.get("inherits", [])
-            if inherits:
-                assert "BaseClass" in inherits, "Should capture BaseClass inheritance"
+        assert derived_chunks, "No CLASS chunk captured for 'class DerivedClass'"
+        metadata = derived_chunks[0].metadata
+        assert metadata.get("inherits") == ["BaseClass"], (
+            f"Expected inherits == ['BaseClass'], got: {metadata}"
+        )
+        assert "conforms_to" not in metadata, f"BaseClass is not a protocol: {metadata}"
+
+    @pytest.mark.parametrize(
+        "declaration, symbol, expected",
+        [
+            # Neither type is declared in the file: the first is recorded as the
+            # superclass, and a later entry can only be a protocol
+            (
+                "class Shape: Base, Drawable {}",
+                "Shape",
+                {"inherits": ["Base"], "conforms_to": ["Drawable"]},
+            ),
+            # Generic and qualified types are recorded as written
+            (
+                "class Box: Foo<Int>, Module.Proto {}",
+                "Box",
+                {"inherits": ["Foo<Int>"], "conforms_to": ["Module.Proto"]},
+            ),
+            (
+                "struct Point: Equatable, Hashable {}",
+                "Point",
+                {"conforms_to": ["Equatable", "Hashable"]},
+            ),
+            (
+                "protocol Sized: Measurable, Module.Proto {}",
+                "protocol Sized",
+                {"inherits": ["Measurable", "Module.Proto"]},
+            ),
+        ],
+        ids=["class", "generic_and_qualified", "struct", "protocol"],
+    )
+    def test_inheritance_clause_metadata(self, declaration, symbol, expected):
+        """Test that each listed type is recorded under the key for its role."""
+        chunks = parse_swift(declaration)
+
+        matching = [c for c in chunks if c.symbol == symbol]
+        assert matching, (
+            f"Expected a chunk named {symbol!r}, got: {sorted(c.symbol for c in chunks)}"
+        )
+        metadata = matching[0].metadata
+        relations = {
+            key: metadata[key] for key in ("inherits", "conforms_to") if key in metadata
+        }
+        assert relations == expected
 
     def test_failable_initializer_metadata(self):
         """Test that failable initializers have metadata."""
@@ -809,8 +866,12 @@ extension Int: Printable {
         assert any(c.metadata.get("kind") == "extension" for c in extension_chunks), (
             f"Expected a CLASS chunk with kind='extension', got: {symbols}"
         )
-        assert any(c.symbol == "extension Int" for c in extension_chunks), (
-            f"Expected a CLASS chunk named 'extension Int', got: {symbols}"
+        named = [c for c in extension_chunks if c.symbol == "extension Int: Printable"]
+        assert named, (
+            f"Expected a CLASS chunk named 'extension Int: Printable', got: {symbols}"
+        )
+        assert named[0].metadata.get("adds_conformance") == ["Printable"], (
+            f"Expected adds_conformance == ['Printable'], got: {named[0].metadata}"
         )
 
 
