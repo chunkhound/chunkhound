@@ -121,9 +121,7 @@ def _promote_recovery_candidate(
 
 
 @contextmanager
-def _rust_recovery_lease(
-    db_path: Path, paths: DuckDBCompactionPaths
-) -> Iterator[None]:
+def _rust_recovery_lease(db_path: Path, paths: DuckDBCompactionPaths) -> Iterator[None]:
     """Acquire the exclusive coordination lease for Rust swap recovery.
 
     Rust compaction (``src/db/duckdb_backend/compaction.rs``) runs while the
@@ -379,9 +377,7 @@ class DuckDBConnectionManager:
         if not _is_missing_or_empty_db(db_path) and paths.compact.exists():
             _remove_db_and_wal_best_effort(paths.compact)
 
-    def _recover_phase2(
-        self, db_path: Path, paths: DuckDBCompactionPaths
-    ) -> None:
+    def _recover_phase2(self, db_path: Path, paths: DuckDBCompactionPaths) -> None:
         """Finish a ``phase2`` ``.compact`` swap or fall back to ``.old``."""
         if paths.compact.exists():
             _promote_recovery_candidate(
