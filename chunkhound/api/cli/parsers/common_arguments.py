@@ -169,6 +169,11 @@ def _add_section(
             continue
         setattr(action, CONFIG_SECTION_FLAG, section)
 
+    if "websearch" in configs:
+        from chunkhound.core.config.websearch_config import WebSearchConfig
+
+        WebSearchConfig.add_cli_arguments(parser)
+
 
 def build_forwarded_argv(
     parser: argparse.ArgumentParser,
