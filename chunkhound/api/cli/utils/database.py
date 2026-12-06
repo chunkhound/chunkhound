@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from chunkhound.core.config.config import Config
+from chunkhound.utils.duckdb_paths import duckdb_compaction_paths
 
 
 def verify_database_exists(config: Config) -> Path:
@@ -26,11 +27,8 @@ def verify_database_exists(config: Config) -> Path:
         # .compact_backup with a .swap_intent marker; allow writable opens to
         # reach DuckDBConnectionManager recovery instead of failing early.
         if config.database.provider == "duckdb" and not config.database.read_only:
-            intent_path = Path(f"{actual_db_path}.swap_intent")
-            backup_path = actual_db_path.with_suffix(
-                actual_db_path.suffix + ".compact_backup"
-            )
-            if intent_path.exists() or backup_path.exists():
+            markers = duckdb_compaction_paths(actual_db_path).recovery_markers
+            if any(marker.exists() for marker in markers):
                 return actual_db_path
         raise FileNotFoundError(
             f"Database not found at {actual_db_path}. "

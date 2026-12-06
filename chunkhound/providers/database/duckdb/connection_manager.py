@@ -5,6 +5,8 @@ import shutil
 import stat
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -35,13 +37,19 @@ import duckdb
 from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
+from chunkhound.utils.duckdb_paths import (
+    DuckDBCompactionPaths,
+    duckdb_compaction_paths,
+    sidecar_path,
+)
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.utils.windows_constants import _unlink_compacted
 
-
-def _sidecar_path(path: Path, suffix: str) -> Path:
-    """Append ``suffix`` verbatim to ``path`` (matches Rust sidecar naming)."""
-    return Path(f"{path}{suffix}")
+_RUST_SWAP_PHASES: dict[str, str] = {
+    "pre-swap": "pre_swap_or_phase1",
+    "phase1": "pre_swap_or_phase1",
+    "phase2": "phase2",
+}
 
 
 def _is_missing_or_empty_db(path: Path) -> bool:
@@ -61,15 +69,15 @@ def _surface_recovery_warning(message: str) -> None:
         logger.warning(message)
 
 
-def _remove_db_and_wal(path: Path) -> None:
-    """Remove a DB file and its WAL sidecar; fails closed if ``path`` is a dir."""
-    path.unlink()
-    _sidecar_path(path, ".wal").unlink(missing_ok=True)
+def _remove_db_and_wal_strict(path: Path, *, missing_ok: bool = False) -> None:
+    """Remove a DB file and its WAL sidecar; raises OSError (e.g. dir target)."""
+    path.unlink(missing_ok=missing_ok)
+    sidecar_path(path, ".wal").unlink(missing_ok=True)
 
 
-def _remove_db_best_effort(path: Path) -> None:
-    """Best-effort removal of a DB file and its WAL sidecar."""
-    for target in (path, _sidecar_path(path, ".wal")):
+def _remove_db_and_wal_best_effort(path: Path) -> None:
+    """Best-effort removal of a DB file and its WAL sidecar (ignores OSError)."""
+    for target in (path, sidecar_path(path, ".wal")):
         try:
             target.unlink(missing_ok=True)
         except OSError:
@@ -82,8 +90,8 @@ def _rename_db_with_wal(src: Path, dst: Path) -> None:
     Drops any stale destination WAL before the main rename so DuckDB can never
     replay an old WAL onto the newly promoted database file.
     """
-    src_wal = _sidecar_path(src, ".wal")
-    dst_wal = _sidecar_path(dst, ".wal")
+    src_wal = sidecar_path(src, ".wal")
+    dst_wal = sidecar_path(dst, ".wal")
     if dst_wal.exists():
         dst_wal.unlink()
     os.replace(src, dst)
@@ -91,17 +99,96 @@ def _rename_db_with_wal(src: Path, dst: Path) -> None:
         os.replace(src_wal, dst_wal)
 
 
-def _promote_recovery_candidate(src: Path, dst: Path, warning: str) -> None:
+def _promote_recovery_candidate(
+    src: Path,
+    dst: Path,
+    warning: str,
+    *,
+    context: str = "interrupted Rust compaction",
+) -> None:
     """Warn and atomically promote ``src`` (and its WAL) onto ``dst``."""
     _surface_recovery_warning(warning)
     try:
         if dst.exists():
-            _remove_db_and_wal(dst)
+            _remove_db_and_wal_strict(dst)
         _rename_db_with_wal(src, dst)
     except OSError as error:
         raise RuntimeError(
-            f"Failed to recover interrupted Rust compaction from {src}: {error}"
+            f"Failed to recover {context} from {src} to {dst}: {error}. "
+            f"Preserve and inspect {src}, {dst}, and adjacent sidecars in "
+            f"{dst.parent} before retrying."
         ) from error
+
+
+@contextmanager
+def _rust_recovery_lease(
+    db_path: Path, paths: DuckDBCompactionPaths
+) -> Iterator[None]:
+    """Acquire the exclusive coordination lease for Rust swap recovery.
+
+    Rust compaction (``src/db/duckdb_backend/compaction.rs``) runs while the
+    backend holds a shared ``acquire_shared`` lease (kept across ``conn = None``
+    in ``mod.rs`` / ``pipeline.rs``). Only an exclusive ``InstallLease``
+    (``acquire_install_lease(target, "duckdb")``) conflicts with that shared
+    lease and prevents Python recovery from racing a live Rust swap or
+    concurrent Rust ``open()`` / ``read_file_states()``.
+
+    Limitation: ``acquire_install_lease(..., "duckdb")`` enforces a
+    directory-layout target named ``chunks.db`` whose leaf is not a symlink or
+    directory; if ``.swap_intent`` sits beside another filename or invalid leaf
+    shape, recovery fails closed with ``DatabaseLayoutError``. If
+    ``chunkhound_native`` is unavailable, recovery also fails closed so Python
+    never mutates Rust swap files unguarded.
+    """
+    try:
+        import chunkhound_native
+    except ImportError as error:
+        raise RuntimeError(
+            f"Cannot safely recover Rust compaction marker {paths.swap_intent} "
+            f"for {db_path}: chunkhound_native is unavailable to acquire the "
+            f"coordination lease ({error}). Install chunkhound_native or verify "
+            f"no ChunkHound process is active and inspect {paths.old} and "
+            f"{paths.compact}."
+        ) from error
+
+    acquire_install_lease = getattr(chunkhound_native, "acquire_install_lease", None)
+    if acquire_install_lease is None:
+        raise RuntimeError(
+            f"Cannot safely recover Rust compaction marker {paths.swap_intent} "
+            f"for {db_path}: chunkhound_native lacks acquire_install_lease. "
+            f"Rebuild or reinstall chunkhound_native and inspect {paths.old} and "
+            f"{paths.compact}."
+        )
+
+    try:
+        lease = acquire_install_lease(str(db_path), "duckdb")
+    except chunkhound_native.DatabaseBusyError as error:
+        raise chunkhound_native.DatabaseBusyError(
+            f"Cannot recover Rust compaction marker {paths.swap_intent} for "
+            f"{db_path}: another ChunkHound process holds the database lease. "
+            f"Wait for the active process to finish or close other ChunkHound "
+            f"users and retry (inspect {paths.old} and {paths.compact} if "
+            f"recovery remains stuck)."
+        ) from error
+    except chunkhound_native.DatabaseLayoutError as error:
+        raise chunkhound_native.DatabaseLayoutError(
+            f"Cannot acquire coordination lease to recover {paths.swap_intent} "
+            f"for {db_path}: {error}. Inspect {db_path}, {paths.old}, "
+            f"{paths.compact}, and {paths.swap_intent} before retrying."
+        ) from error
+
+    try:
+        if lease.interrupted:
+            install_marker = sidecar_path(db_path, ".chunkhound-install.json")
+            raise chunkhound_native.DatabaseInterruptedError(
+                f"Cannot recover Rust compaction marker {paths.swap_intent} for "
+                f"{db_path}: interrupted database installation marker exists at "
+                f"{install_marker}. Reinstall or re-index the database after "
+                f"inspecting {paths.old} and {paths.compact}."
+            )
+        yield
+    finally:
+        lease.close()
 
 
 class DuckDBConnectionManager:
@@ -270,79 +357,108 @@ class DuckDBConnectionManager:
         ]
         return any(indicator in error_msg for indicator in held_indicators)
 
-    def _recover_rust_swap_intent(self, db_path: Path) -> None:
+    def _recover_pre_swap_or_phase1(
+        self, db_path: Path, paths: DuckDBCompactionPaths, phase: str
+    ) -> None:
+        """Restore ``.old`` for an interrupted ``pre-swap`` or ``phase1`` swap."""
+        if paths.old.exists() and _is_missing_or_empty_db(db_path):
+            _promote_recovery_candidate(
+                paths.old,
+                db_path,
+                "WARNING: Recovering DuckDB database from interrupted "
+                f"Rust compaction ({phase}): {paths.old}",
+            )
+        elif not paths.old.exists() and _is_missing_or_empty_db(db_path):
+            raise RuntimeError(
+                f"{phase} crash recovery failed: live database {db_path} and "
+                f"backup {paths.old} are both missing (intent marker: "
+                f"{paths.swap_intent}). Inspect {db_path.parent} for any "
+                f"remaining backup or {paths.compact} before re-indexing."
+            )
+        paths.swap_intent.unlink(missing_ok=True)
+        if not _is_missing_or_empty_db(db_path) and paths.compact.exists():
+            _remove_db_and_wal_best_effort(paths.compact)
+
+    def _recover_phase2(
+        self, db_path: Path, paths: DuckDBCompactionPaths
+    ) -> None:
+        """Finish a ``phase2`` ``.compact`` swap or fall back to ``.old``."""
+        if paths.compact.exists():
+            _promote_recovery_candidate(
+                paths.compact,
+                db_path,
+                "WARNING: Finishing DuckDB database swap from interrupted "
+                f"Rust compaction (phase2): {paths.compact}",
+            )
+        elif _is_missing_or_empty_db(db_path):
+            if paths.old.exists():
+                _promote_recovery_candidate(
+                    paths.old,
+                    db_path,
+                    "WARNING: Recovering DuckDB database from interrupted "
+                    f"Rust compaction (phase2): {paths.old}",
+                )
+            else:
+                raise RuntimeError(
+                    f"phase2 crash recovery failed: {paths.compact}, {db_path}, "
+                    f"and {paths.old} are all missing or empty (intent marker: "
+                    f"{paths.swap_intent}). Inspect {db_path.parent} for "
+                    "remaining database files before re-indexing."
+                )
+
+        if not _is_missing_or_empty_db(db_path) and not paths.compact.exists():
+            _remove_db_and_wal_best_effort(paths.old)
+            paths.swap_intent.unlink(missing_ok=True)
+
+    def _recover_rust_swap_intent(
+        self, db_path: Path, paths: DuckDBCompactionPaths
+    ) -> None:
         """Recover Rust ``.swap_intent`` / ``.old`` / ``.compact`` crash artifacts.
 
         Mirrors ``DuckDbHnswBackend::recover_swap_intent`` in
-        ``src/db/duckdb_backend/recovery.rs`` so a crash during Rust compaction
-        is repaired cleanly even when the next startup opens the DB via Python.
+        ``src/db/duckdb_backend/recovery.rs`` under an exclusive native install
+        lease so a crash during Rust compaction is repaired cleanly without
+        racing a live Rust compaction holding its shared backend lease.
         """
-        intent_path = _sidecar_path(db_path, ".swap_intent")
-        try:
-            intent = intent_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        if not os.path.lexists(paths.swap_intent):
             return
-        except (OSError, UnicodeDecodeError) as error:
-            raise RuntimeError(
-                f"swap_intent present but unreadable: {error}"
-            ) from error
 
-        phase = intent.strip()
-        old_path = _sidecar_path(db_path, ".old")
-        compact_path = _sidecar_path(db_path, ".compact")
-
-        if phase in ("pre-swap", "phase1"):
-            if old_path.exists() and _is_missing_or_empty_db(db_path):
-                _promote_recovery_candidate(
-                    old_path,
-                    db_path,
-                    "WARNING: Recovering DuckDB database from interrupted "
-                    f"Rust compaction ({phase}): {old_path}",
-                )
-            elif not old_path.exists() and _is_missing_or_empty_db(db_path):
+        with _rust_recovery_lease(db_path, paths):
+            try:
+                intent = paths.swap_intent.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return
+            except (OSError, UnicodeDecodeError) as error:
                 raise RuntimeError(
-                    f"{phase} crash recovery: live db and .old backup both missing"
-                )
-            intent_path.unlink(missing_ok=True)
-            if not _is_missing_or_empty_db(db_path) and compact_path.exists():
-                _remove_db_best_effort(compact_path)
-            return
+                    f"swap_intent present but unreadable at {paths.swap_intent}: "
+                    f"{error}. Inspect {paths.swap_intent}, {paths.old}, "
+                    f"{paths.compact}, and {db_path} before removing stale "
+                    "markers or retrying."
+                ) from error
 
-        if phase == "phase2":
-            if compact_path.exists():
-                _promote_recovery_candidate(
-                    compact_path,
-                    db_path,
-                    "WARNING: Finishing DuckDB database swap from interrupted "
-                    f"Rust compaction (phase2): {compact_path}",
-                )
-            elif _is_missing_or_empty_db(db_path):
-                if old_path.exists():
-                    _promote_recovery_candidate(
-                        old_path,
-                        db_path,
-                        "WARNING: Recovering DuckDB database from interrupted "
-                        f"Rust compaction (phase2): {old_path}",
-                    )
-                else:
-                    raise RuntimeError(
-                        "phase2 crash recovery: no compact, live db, or .old backup"
-                    )
+            phase = intent.strip()
+            handler = _RUST_SWAP_PHASES.get(phase)
+            if handler == "pre_swap_or_phase1":
+                self._recover_pre_swap_or_phase1(db_path, paths, phase)
+                return
+            if handler == "phase2":
+                self._recover_phase2(db_path, paths)
+                return
 
-            if not _is_missing_or_empty_db(db_path) and not compact_path.exists():
-                _remove_db_best_effort(old_path)
-                intent_path.unlink(missing_ok=True)
-            return
-
-        raise RuntimeError(f"unrecognized swap_intent {phase!r}")
+            raise RuntimeError(
+                f"unrecognized swap_intent {phase!r} in {paths.swap_intent}. "
+                f"Preserve and inspect {db_path}, {paths.old}, {paths.compact}, "
+                f"and {paths.swap_intent} (expected 'pre-swap', 'phase1', or "
+                "'phase2') before retrying."
+            )
 
     def _recover_interrupted_compaction(self) -> None:
         """Restore a live DB if a prior Rust or Python compaction crashed mid-swap.
 
         Cross-engine recovery contract:
         1. Rust swap artifacts (``.swap_intent``, ``.old``, ``.compact``, and
-           ``.wal`` sidecars) are resolved first using the same pre-open rules as
-           ``src/db/duckdb_backend/recovery.rs``.
+           ``.wal`` sidecars) are resolved first under an exclusive install lease
+           using the same pre-open rules as ``src/db/duckdb_backend/recovery.rs``.
         2. Legacy Python compaction artifacts (``.compact_backup``,
            ``.compact_new``, and ``.wal`` sidecars) are resolved next.
         """
@@ -350,39 +466,26 @@ class DuckDBConnectionManager:
             return
 
         db_path = Path(self.db_path)
-        self._recover_rust_swap_intent(db_path)
-
-        backup_path = db_path.with_suffix(db_path.suffix + ".compact_backup")
-        staged_path = db_path.with_suffix(db_path.suffix + ".compact_new")
-        wal_backup = backup_path.with_suffix(".compact_backup.wal")
-        wal_path = db_path.with_suffix(db_path.suffix + ".wal")
+        paths = duckdb_compaction_paths(db_path)
+        self._recover_rust_swap_intent(db_path, paths)
 
         live_missing_or_empty = _is_missing_or_empty_db(db_path)
 
-        if backup_path.exists() and live_missing_or_empty:
-            _surface_recovery_warning(
+        if paths.compact_backup.exists() and live_missing_or_empty:
+            _promote_recovery_candidate(
+                paths.compact_backup,
+                db_path,
                 "WARNING: Recovering DuckDB database from interrupted "
-                f"compaction backup: {backup_path}"
+                f"compaction backup: {paths.compact_backup}",
+                context="interrupted DuckDB compaction",
             )
-            try:
-                db_path.unlink(missing_ok=True)
-                os.replace(backup_path, db_path)
-                if wal_backup.exists():
-                    wal_path.unlink(missing_ok=True)
-                    os.replace(wal_backup, wal_path)
-            except OSError as error:
-                raise RuntimeError(
-                    "Failed to recover interrupted DuckDB compaction from "
-                    f"{backup_path}: {error}"
-                ) from error
 
         if not live_missing_or_empty:
-            for stale_path in (backup_path, wal_backup):
-                stale_path.unlink(missing_ok=True)
+            _remove_db_and_wal_strict(paths.compact_backup, missing_ok=True)
 
         for stale_path in (
-            staged_path,
-            staged_path.with_suffix(staged_path.suffix + ".wal"),
+            paths.compact_new,
+            sidecar_path(paths.compact_new, ".wal"),
         ):
             _unlink_compacted(stale_path)
 

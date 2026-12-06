@@ -14,15 +14,27 @@ orphans the real data in `.old` / `.compact`.
 from __future__ import annotations
 
 import io
+import re
+import sys
 from pathlib import Path
 
 import pytest
 
-from chunkhound.api.cli.utils.database import verify_database_exists
-from chunkhound.core.config.config import Config
-from chunkhound.core.config.database_config import DatabaseConfig
-from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-from tests.contracts.pipeline_harness import chunk_ids_for_path, index_with_rust
+duckdb = pytest.importorskip("duckdb")
+native = pytest.importorskip("chunkhound_native")
+
+from chunkhound.api.cli.utils.database import verify_database_exists  # noqa: E402
+from chunkhound.core.config.config import Config  # noqa: E402
+from chunkhound.core.config.database_config import DatabaseConfig  # noqa: E402
+from chunkhound.providers.database.duckdb.connection_manager import (  # noqa: E402
+    _RUST_SWAP_PHASES,
+)
+from chunkhound.providers.database.duckdb_provider import DuckDBProvider  # noqa: E402
+from chunkhound.utils.duckdb_paths import duckdb_compaction_paths  # noqa: E402
+from tests.contracts.pipeline_harness import (  # noqa: E402
+    chunk_ids_for_path,
+    index_with_rust,
+)
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "pipeline"
 
@@ -150,8 +162,8 @@ def test_python_startup_finishes_phase2_swap_and_drops_stale_live_wal(
     assert not intent_file.exists()
     assert not old_file.exists()
     assert not compact_file.exists()
-    if stale_live_wal.exists():
-        assert b"STALE_WAL_MUST_NOT_REPLAY" not in stale_live_wal.read_bytes()
+    assert not stale_live_wal.exists()
+    assert chunk_ids_for_path(db_dir, "phase2_marker.py")
 
 
 def test_python_startup_recovers_phase2_from_old_when_compact_missing(
@@ -205,8 +217,10 @@ def test_python_startup_fails_closed_on_unrecognized_or_unreadable_swap_intent(
         base_directory=tmp_path,
         config=DatabaseConfig(fragmentation_threshold_pct=30.0),
     )
-    with pytest.raises(RuntimeError, match="unrecognized swap_intent"):
+    with pytest.raises(RuntimeError, match="unrecognized swap_intent") as exc_info:
         provider.connect()
+    assert str(db_file) in str(exc_info.value)
+    assert str(Path(f"{db_file}.old")) in str(exc_info.value)
 
     assert not db_file.exists()
     assert Path(f"{db_file}.old").exists()
@@ -221,8 +235,11 @@ def test_python_startup_fails_closed_on_unrecognized_or_unreadable_swap_intent(
         base_directory=tmp_path,
         config=DatabaseConfig(fragmentation_threshold_pct=30.0),
     )
-    with pytest.raises(RuntimeError, match="swap_intent present but unreadable"):
+    with pytest.raises(
+        RuntimeError, match="swap_intent present but unreadable"
+    ) as exc_info2:
         provider2.connect()
+    assert str(db_file) in str(exc_info2.value)
 
     assert not db_file.exists()
     assert Path(f"{db_file}.old").exists()
@@ -248,7 +265,10 @@ def test_python_readonly_startup_does_not_mutate_rust_swap_artifacts(
         base_directory=tmp_path,
         config=DatabaseConfig(read_only=True),
     )
-    with pytest.raises(Exception):
+    with pytest.raises(
+        duckdb.IOException,
+        match="Cannot open database.*in read-only mode: database does not exist",
+    ):
         provider.connect()
 
     assert not db_file.exists()
@@ -311,3 +331,174 @@ def test_verify_database_exists_allows_writable_rust_crash_recovery(
     )
     with pytest.raises(FileNotFoundError):
         verify_database_exists(readonly_cfg)
+
+
+@pytest.mark.parametrize("lease_kind", ["shared", "install"])
+def test_python_recovery_does_not_mutate_while_another_lease_is_held(
+    tmp_path: Path, lease_kind: str
+) -> None:
+    """Python recovery fails closed and leaves swap files intact under held leases.
+
+    Simulates a live Rust compaction (which holds a shared ``acquire_shared``
+    lease across the swap window) or another exclusive installer holding the
+    coordination lock. Once the competing lease closes, recovery succeeds.
+    """
+    db_dir = tmp_path / "db"
+    expected_ids = _seed_rust_db(db_dir)
+    db_file = db_dir / "chunks.db"
+
+    _simulate_phase1_crash(
+        db_file,
+        intent="phase1",
+        leave_empty_live=False,
+        leave_partial_compact=True,
+    )
+
+    held = (
+        native.acquire_database_lease(str(db_file))
+        if lease_kind == "shared"
+        else native.acquire_install_lease(str(db_file), "duckdb")
+    )
+    try:
+        provider = DuckDBProvider(
+            db_file,
+            base_directory=tmp_path,
+            config=DatabaseConfig(fragmentation_threshold_pct=30.0),
+        )
+        with pytest.raises(native.DatabaseBusyError) as exc_info:
+            provider.connect()
+        assert str(db_file) in str(exc_info.value)
+
+        assert not db_file.exists()
+        assert Path(f"{db_file}.old").exists()
+        assert Path(f"{db_file}.compact").exists()
+        assert Path(f"{db_file}.swap_intent").read_text(encoding="utf-8") == "phase1"
+    finally:
+        held.close()
+
+    recovered = DuckDBProvider(
+        db_file,
+        base_directory=tmp_path,
+        config=DatabaseConfig(fragmentation_threshold_pct=30.0),
+    )
+    recovered.connect()
+    try:
+        assert recovered.get_stats()["files"] > 0
+    finally:
+        recovered.disconnect()
+
+    assert not Path(f"{db_file}.swap_intent").exists()
+    assert not Path(f"{db_file}.old").exists()
+    assert not Path(f"{db_file}.compact").exists()
+    assert chunk_ids_for_path(db_dir, "main.py") == expected_ids
+
+
+def test_python_recovery_fails_closed_when_native_extension_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing ``chunkhound_native`` refuses swap recovery (never runs unlocked)."""
+    db_dir = tmp_path / "db"
+    _seed_rust_db(db_dir)
+    db_file = db_dir / "chunks.db"
+
+    _simulate_phase1_crash(
+        db_file,
+        intent="phase1",
+        leave_empty_live=False,
+        leave_partial_compact=True,
+    )
+
+    monkeypatch.setitem(sys.modules, "chunkhound_native", None)
+    provider = DuckDBProvider(
+        db_file,
+        base_directory=tmp_path,
+        config=DatabaseConfig(fragmentation_threshold_pct=30.0),
+    )
+    with pytest.raises(RuntimeError, match="chunkhound_native is unavailable") as exc:
+        provider.connect()
+    assert str(Path(f"{db_file}.swap_intent")) in str(exc.value)
+    assert str(Path(f"{db_file}.old")) in str(exc.value)
+
+    assert not db_file.exists()
+    assert Path(f"{db_file}.old").exists()
+    assert Path(f"{db_file}.compact").exists()
+    assert Path(f"{db_file}.swap_intent").exists()
+
+
+def test_python_recovery_fails_closed_when_install_marker_exists(
+    tmp_path: Path,
+) -> None:
+    """An interrupted install marker blocks swap recovery without touching ``.old``."""
+    db_dir = tmp_path / "db"
+    _seed_rust_db(db_dir)
+    db_file = db_dir / "chunks.db"
+
+    _simulate_phase1_crash(
+        db_file,
+        intent="phase1",
+        leave_empty_live=False,
+        leave_partial_compact=False,
+    )
+    install_marker = Path(f"{db_file}.chunkhound-install.json")
+    install_marker.write_text("{", encoding="utf-8")
+
+    provider = DuckDBProvider(
+        db_file,
+        base_directory=tmp_path,
+        config=DatabaseConfig(fragmentation_threshold_pct=30.0),
+    )
+    with pytest.raises(native.DatabaseInterruptedError) as exc_info:
+        provider.connect()
+    assert str(install_marker) in str(exc_info.value)
+
+    assert not db_file.exists()
+    assert Path(f"{db_file}.old").exists()
+    assert Path(f"{db_file}.swap_intent").exists()
+
+
+def test_python_and_rust_swap_phase_and_sidecar_tables_match() -> None:
+    """Verify Python swap phase dispatch and sidecar paths match Rust sources."""
+    repo_root = Path(__file__).resolve().parents[2]
+    recovery_rs = repo_root / "src" / "db" / "duckdb_backend" / "recovery.rs"
+    mod_rs = repo_root / "src" / "db" / "duckdb_backend" / "mod.rs"
+    if not recovery_rs.exists() or not mod_rs.exists():
+        pytest.skip("Rust source tree not present")
+
+    recovery_src = recovery_rs.read_text(encoding="utf-8")
+    match_block = re.search(
+        r"^(?P<indent>[ ]*)match intent\.trim\(\)\s*\{(?P<body>.*?)^(?P=indent)\}",
+        recovery_src,
+        re.DOTALL | re.MULTILINE,
+    )
+    assert match_block is not None, (
+        "Could not locate match intent.trim() in recovery.rs"
+    )
+    rust_phases = set(
+        re.findall(r'^\s*"([^"]+)"\s*=>', match_block.group("body"), re.MULTILINE)
+    )
+    assert set(_RUST_SWAP_PHASES.keys()) == rust_phases
+
+    mod_src = mod_rs.read_text(encoding="utf-8")
+    candidates_block = re.search(
+        r"RECOVERY_CANDIDATE_SUFFIXES:\s*\[&str;\s*\d+\]\s*=\s*\[(.*?)\];",
+        mod_src,
+        re.DOTALL,
+    )
+    assert candidates_block is not None
+    rust_suffixes = set(re.findall(r'"([^"]+)"', candidates_block.group(1)))
+    intent_match = re.search(r'SWAP_INTENT_SUFFIX:\s*&str\s*=\s*"([^"]+)"', mod_src)
+    assert intent_match is not None
+    rust_suffixes.add(intent_match.group(1))
+
+    paths = duckdb_compaction_paths(Path("chunks.db"))
+    python_suffixes = {
+        p.name.removeprefix("chunks.db")
+        for p in (
+            paths.compact_backup,
+            paths.compact_new,
+            paths.old,
+            paths.compact,
+            paths.swap_intent,
+        )
+    }
+    assert python_suffixes == rust_suffixes
