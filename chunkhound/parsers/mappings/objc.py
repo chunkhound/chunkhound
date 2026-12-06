@@ -388,6 +388,11 @@ class ObjCMapping(BaseMapping):
 
             (property_declaration) @definition
 
+            ; Brace ivars of @implementation, @synthesize / @dynamic directives
+            (class_implementation (instance_variables) @definition)
+
+            (property_implementation) @definition
+
             ; Capture #define macros at any scope
             ; Note: Tree-sitter queries search entire tree by default (top-level, function-scoped, nested blocks)
             (preproc_def) @definition
@@ -411,6 +416,32 @@ class ObjCMapping(BaseMapping):
         #     """
 
         return None
+
+    def _ivar_names(self, node: TSNode, source: str) -> list[str]:
+        """Names declared in an @implementation brace ivar block."""
+        names: list[str] = []
+        for declarator in self.walk_tree(node):
+            if declarator and declarator.type == "struct_declarator":
+                ident = next(
+                    (n for n in self.walk_tree(declarator) if n.type == "identifier"),
+                    None,
+                )
+                if ident:
+                    names.append(self.get_node_text(ident, source).strip())
+        return names
+
+    def _property_impl_names(self, node: TSNode, source: str) -> list[str]:
+        """Property names of a @synthesize / @dynamic directive (not backing ivars)."""
+        names: list[str] = []
+        after_equals = False
+        for child in node.children:
+            if child.type == "=":
+                after_equals = True
+            elif child.type == ",":
+                after_equals = False
+            elif child.type == "identifier" and not after_equals:
+                names.append(self.get_node_text(child, source).strip())
+        return names
 
     def extract_name(
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
@@ -460,6 +491,17 @@ class ObjCMapping(BaseMapping):
                     name_node = self.find_child_by_type(def_node, "identifier")
                     if name_node:
                         return self.get_node_text(name_node, source).strip()
+
+                # For @implementation brace ivars
+                elif def_node.type == "instance_variables":
+                    names = self._ivar_names(def_node, source)
+                    return "ivars " + ", ".join(names) if names else "ivars"
+
+                # For @synthesize / @dynamic directives
+                elif def_node.type == "property_implementation":
+                    keyword = def_node.children[0].type
+                    names = self._property_impl_names(def_node, source)
+                    return f"{keyword} {', '.join(names)}".strip()
 
             return "unnamed_definition"
 
@@ -586,6 +628,17 @@ class ObjCMapping(BaseMapping):
                     attributes = self.extract_property_attributes(def_node, source)
                     if attributes:
                         metadata["attributes"] = attributes
+
+                # For @implementation brace ivars
+                elif def_node.type == "instance_variables":
+                    metadata["kind"] = "field"
+                    metadata["ivars"] = self._ivar_names(def_node, source)
+
+                # For @synthesize / @dynamic directives
+                elif def_node.type == "property_implementation":
+                    metadata["kind"] = "property"
+                    metadata["directive"] = def_node.children[0].type.lstrip("@")
+                    metadata["properties"] = self._property_impl_names(def_node, source)
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:

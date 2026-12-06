@@ -394,6 +394,13 @@ class TestObjCPropertySynthesis:
         # Should parse without errors
         assert len(chunks) > 0, "Should parse file with @synthesize"
 
+        synth = [c for c in chunks if "@synthesize name = _name;" in c.code]
+        assert synth, f"@synthesize not captured; chunks: {[c.code for c in chunks]}"
+        assert synth[0].chunk_type == ChunkType.PROPERTY
+        assert synth[0].metadata["directive"] == "synthesize"
+        assert synth[0].metadata["properties"] == ["name"]
+        assert "@synthesize age = _age;" in synth[0].code
+
     def test_captures_dynamic_properties(self):
         """Test that @dynamic directives are parsed."""
         content = """
@@ -429,6 +436,12 @@ class TestObjCPropertySynthesis:
 
         # Should parse without errors
         assert len(chunks) > 0, "Should parse file with @dynamic"
+
+        dyn = [c for c in chunks if "@dynamic dynamicProperty;" in c.code]
+        assert dyn, f"@dynamic not captured; chunks: {[c.code for c in chunks]}"
+        assert dyn[0].chunk_type == ChunkType.PROPERTY
+        assert dyn[0].metadata["directive"] == "dynamic"
+        assert dyn[0].metadata["properties"] == ["dynamicProperty"]
 
 
 class TestObjCInstanceVariables:
@@ -482,6 +495,12 @@ class TestObjCInstanceVariables:
 
         # Should parse implementation with ivars
         assert len(chunks) > 0, "Should parse implementation with ivars"
+
+        ivars = [c for c in chunks if "NSString *_internalState;" in c.code]
+        assert ivars, f"ivars not captured; chunks: {[c.code for c in chunks]}"
+        assert ivars[0].chunk_type == ChunkType.FIELD
+        assert ivars[0].metadata["ivars"] == ["_internalState", "_counter"]
+        assert "NSInteger _counter;" in ivars[0].code
 
 
 class TestObjCClassExtensions:
