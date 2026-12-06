@@ -25,8 +25,12 @@ def add_websearch_subparser(subparsers: Any) -> argparse.ArgumentParser:
     """Add websearch command subparser to the main parser."""
     p = subparsers.add_parser(
         "websearch",
-        help="Search the web via DuckDuckGo",
-        description="Search DuckDuckGo and print results.",
+        help="Search the web via configurable search engines",
+        description=(
+            "Search the web via configurable search engines (DuckDuckGo by "
+            "default, with Bing fallback), fetch the top pages, and run deep "
+            "research over the fetched content to produce a cited answer."
+        ),
     )
     set_command_docs(
         p,
@@ -68,7 +72,7 @@ def add_websearch_subparser(subparsers: Any) -> argparse.ArgumentParser:
     )
 
     add_common_arguments(p)
-    add_config_arguments(p, ["embedding", "llm", "research"])
+    add_config_arguments(p, ["embedding", "llm", "research", "websearch"])
 
     return cast(argparse.ArgumentParser, p)
 
