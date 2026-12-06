@@ -134,6 +134,11 @@ def add_config_arguments(parser: argparse.ArgumentParser, configs: list[str]) ->
 
         _add_section(parser, ResearchConfig.add_cli_arguments, "research")
 
+    if "websearch" in configs:
+        from chunkhound.core.config.websearch_config import WebSearchConfig
+
+        _add_section(parser, WebSearchConfig.add_cli_arguments, "websearch")
+
 
 # Flags defined by MCPConfig that belong to the `mcp` command itself.
 MCP_TRANSPORT_FLAGS = frozenset(
@@ -168,11 +173,6 @@ def _add_section(
         if keep_own and keep_own.intersection(action.option_strings):
             continue
         setattr(action, CONFIG_SECTION_FLAG, section)
-
-    if "websearch" in configs:
-        from chunkhound.core.config.websearch_config import WebSearchConfig
-
-        WebSearchConfig.add_cli_arguments(parser)
 
 
 def build_forwarded_argv(
@@ -222,7 +222,7 @@ def build_forwarded_argv(
 
 
 def add_git_diff_arguments(parser: argparse.ArgumentParser) -> None:
-    """Add mutually-exclusive git commit-range arguments shared by search and research."""
+    """Add mutually-exclusive git commit-range arguments for search and research."""
     diff_group = parser.add_mutually_exclusive_group()
     diff_group.add_argument(
         "--commit-range",

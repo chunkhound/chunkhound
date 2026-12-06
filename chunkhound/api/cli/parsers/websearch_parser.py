@@ -26,7 +26,11 @@ def add_websearch_subparser(subparsers: Any) -> argparse.ArgumentParser:
     p = subparsers.add_parser(
         "websearch",
         help="Search the web via configurable search engines",
-        description="Search the web and print results.",
+        description=(
+            "Search the web via configurable search engines (DuckDuckGo by "
+            "default, with Bing fallback), fetch the top pages, and run deep "
+            "research over the fetched content to produce a cited answer."
+        ),
     )
     set_command_docs(
         p,
