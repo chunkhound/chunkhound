@@ -74,7 +74,7 @@ class _FakeDB:
             )
         else:
             file_id = self.insert_file(file_model)
-        _, to_insert = plan_chunks(file_id, self.get_chunks_by_file_id(file_id))
+        _, to_insert, _ = plan_chunks(file_id, self.get_chunks_by_file_id(file_id))
         return file_id, existing is not None, self.insert_chunks_batch(to_insert)
 
     async def get_file_by_path_async(self, path: str, as_model: bool = False):

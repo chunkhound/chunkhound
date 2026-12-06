@@ -1,6 +1,6 @@
 """Chunk caching service for content-based chunk comparison and caching."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from chunkhound.core.models.chunk import Chunk
 from chunkhound.utils.normalization import normalize_content
@@ -10,10 +10,13 @@ from chunkhound.utils.normalization import normalize_content
 class ChunkDiff:
     """Represents differences between new and existing chunks for smart updates."""
 
-    unchanged: list[Chunk]  # Chunks with matching content
+    unchanged: list[Chunk]  # Same content at the same line range
     modified: list[Chunk]  # Chunks with different content
     added: list[Chunk]  # New chunks not in existing set
     deleted: list[Chunk]  # Existing chunks not in new set
+    # Same content at a different line range: (stored chunk, new chunk). Only the
+    # position changes, so the stored row and its embedding can be kept.
+    moved: list[tuple[Chunk, Chunk]] = field(default_factory=list)
 
 
 class ChunkCacheService:
@@ -34,7 +37,12 @@ class ChunkCacheService:
     def diff_chunks(
         self, new_chunks: list[Chunk], existing_chunks: list[Chunk]
     ) -> ChunkDiff:
-        """Compare chunks by normalized content comparison to identify changes.
+        """Compare chunks by normalized content to identify changes.
+
+        Chunks with the same content are paired up. A pair with the same line
+        range is unchanged; a pair whose range differs is reported as moved, so
+        the caller can update the stored position without re-embedding. Copies
+        left over on either side are deleted or added.
 
         Args:
             new_chunks: Newly parsed chunks from file
@@ -43,47 +51,39 @@ class ChunkCacheService:
         Returns:
             ChunkDiff object categorizing chunk changes
         """
-        # Build content lookup for existing chunks using normalized comparison
-        # Use normalized content as key, but handle potential duplicates by using lists
         existing_by_content: dict[str, list[Chunk]] = {}
         for chunk in existing_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in existing_by_content:
-                existing_by_content[normalized_code] = []
-            existing_by_content[normalized_code].append(chunk)
+            key = self._normalize_code_for_comparison(chunk.code)
+            existing_by_content.setdefault(key, []).append(chunk)
 
-        # Build content lookup for new chunks
         new_by_content: dict[str, list[Chunk]] = {}
         for chunk in new_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in new_by_content:
-                new_by_content[normalized_code] = []
-            new_by_content[normalized_code].append(chunk)
+            key = self._normalize_code_for_comparison(chunk.code)
+            new_by_content.setdefault(key, []).append(chunk)
 
-        # Find intersections and differences using content strings
-        existing_content = set(existing_by_content.keys())
-        new_content = set(new_by_content.keys())
+        diff = ChunkDiff(unchanged=[], modified=[], added=[], deleted=[])
+        for content in existing_by_content.keys() | new_by_content.keys():
+            old = existing_by_content.get(content, [])
+            new = new_by_content.get(content, [])
 
-        unchanged_content = existing_content & new_content
-        deleted_content = existing_content - new_content
-        added_content = new_content - existing_content
+            # Same content and same range: nothing to write.
+            new_ranges = [(c.start_line, c.end_line) for c in new]
+            still_old = []
+            for chunk in old:
+                rng = (chunk.start_line, chunk.end_line)
+                if rng in new_ranges:
+                    del new[new_ranges.index(rng)]
+                    new_ranges.remove(rng)
+                    diff.unchanged.append(chunk)
+                else:
+                    still_old.append(chunk)
 
-        # Flatten lists for result
-        unchanged_chunks = []
-        for content in unchanged_content:
-            unchanged_chunks.extend(existing_by_content[content])
+            # Same content, different range: pair up in file order.
+            still_old.sort(key=lambda c: c.start_line)
+            new.sort(key=lambda c: c.start_line)
+            pairs = min(len(still_old), len(new))
+            diff.moved.extend(zip(still_old[:pairs], new[:pairs]))
+            diff.deleted.extend(still_old[pairs:])
+            diff.added.extend(new[pairs:])
 
-        deleted_chunks = []
-        for content in deleted_content:
-            deleted_chunks.extend(existing_by_content[content])
-
-        added_chunks = []
-        for content in added_content:
-            added_chunks.extend(new_by_content[content])
-
-        return ChunkDiff(
-            unchanged=unchanged_chunks,
-            modified=[],  # Still using add/delete approach for simplicity
-            added=added_chunks,
-            deleted=deleted_chunks,
-        )
+        return diff
