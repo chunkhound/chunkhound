@@ -485,7 +485,7 @@ uvicorn==0.37.0
     #   mcp
 voyageai==0.3.5
     # via chunkhound (pyproject.toml)
-watchdog==6.0.0
+watchdog==7.1.1
     # via chunkhound (pyproject.toml)
 websockets==17.4
     # via

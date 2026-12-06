@@ -6,6 +6,27 @@ from packaging.tags import Tag
 import hatch_build
 
 
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("6.2.0a10", "chunkhound-native==6.2.0a10"),
+        ("6.2.0b1", "chunkhound-native==6.2.0b1"),
+        ("6.2.0rc1", "chunkhound-native==6.2.0rc1"),
+        ("6.2.0", "chunkhound-native==6.2.0"),
+    ],
+)
+def test_release_native_requirement_pins_every_official_channel(
+    version: str, expected: str
+) -> None:
+    assert hatch_build._release_native_requirement(version) == expected
+
+
+@pytest.mark.parametrize("version", ["6.2.0.dev1", "6.2.0+local", "6.2.0.post1"])
+def test_release_native_requirement_refuses_unofficial_versions(version: str) -> None:
+    with pytest.raises(RuntimeError, match="stable or a/b/rc"):
+        hatch_build._release_native_requirement(version)
+
+
 def test_load_supported_watchman_platforms_matches_declared_slots() -> None:
     assert hatch_build._load_supported_watchman_platforms() == {
         "linux-x86_64",

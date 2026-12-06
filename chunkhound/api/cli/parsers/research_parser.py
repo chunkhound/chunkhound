@@ -5,11 +5,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from .common_arguments import (
+    PATH_FILTER_HELP,
     add_common_arguments,
     add_config_arguments,
     add_git_diff_arguments,
     nonempty_path_filter,
 )
+from .doc_metadata import add_documented_argument, set_command_docs
 
 
 def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
@@ -29,11 +31,27 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "Synthesis budgets scale automatically based on repository size."
         ),
     )
+    set_command_docs(
+        research_parser,
+        examples=(
+            'chunkhound research "How does the auth system work?"',
+            'chunkhound research "How are database migrations handled?" '
+            "--path-filter src/db/",
+            'chunkhound research "Summarize behavior changes for reviewers" '
+            "--commit-range main..HEAD",
+            'chunkhound research "What changed in billing since v2.4?" '
+            "--commit-range v2.4..HEAD",
+        ),
+        notes=(
+            "`research` needs an embedding provider for reranking and an LLM provider "
+            "for the answer. The configuration page explains how to set them up.",
+        ),
+    )
 
     # Required query argument
     research_parser.add_argument(
         "query",
-        help="Research question to investigate",
+        help="Question to research about the codebase",
     )
 
     # Optional positional argument with default to current directory
@@ -45,21 +63,24 @@ def add_research_subparser(subparsers: Any) -> argparse.ArgumentParser:
         help="Directory path to research (default: current directory)",
     )
 
-    research_parser.add_argument(
+    add_documented_argument(
+        research_parser,
         "--path-filter",
         type=nonempty_path_filter,
-        help="Optional path filter (e.g., 'src/', 'tests/')",
+        help=PATH_FILTER_HELP,
+        examples=("--path-filter src/db/",),
     )
 
-    research_parser.add_argument(
+    add_documented_argument(
+        research_parser,
         "--previous-query",
         type=str,
         default=None,
         help=(
-            "Prior query for follow-up framing — synthesizer phrases the answer "
-            "in that topic's context. Does not steer which code is searched or "
-            "retrieved."
+            "Earlier question in the same topic. The answer is framed in that "
+            "topic's context. It does not change which code is searched"
         ),
+        examples=('--previous-query "How does the auth system work?"',),
     )
 
     # Git diff / commit-range arguments
