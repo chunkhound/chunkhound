@@ -1766,11 +1766,19 @@ class RealtimePipelineMixin:
             self._indexed_files.add(normalize_file_path(file_path))
             self._file_condition.notify_all()
         await self.add_file(file_path, priority="embed")
-        self._debug(
-            f"processed {file_path} operation={mutation.operation} "
-            f"skip_embeddings=True chunks={result.get('chunks')} "
-            f"embeddings={result.get('embeddings')}"
-        )
+
+        # Record processing summary into MCP debug log
+        try:
+            chunks = result.get("chunks", None) if isinstance(result, dict) else None
+            embeds = (
+                result.get("embeddings", None) if isinstance(result, dict) else None
+            )
+            self._debug(
+                f"processed {file_path} operation={mutation.operation} "
+                f"skip_embeddings=True chunks={chunks} embeddings={embeds}"
+            )
+        except Exception:
+            pass
 
     async def _process_loop(self) -> None:
         """Main processing loop - simple and robust."""
