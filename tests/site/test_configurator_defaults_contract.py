@@ -39,7 +39,7 @@ _CONFIGURATOR_DEFAULT = re.compile(
     re.MULTILINE,
 )
 
-# The two places configuration.md promises the VoyageAI recommendation: the
+# The two places configuration.template.md promises the VoyageAI recommendation: the
 # Embedding Providers table row and the fallback prose. Both must name the same
 # pair the configurator emits.
 _VOYAGE_TABLE_RECOMMENDATION = re.compile(
@@ -93,9 +93,9 @@ def _changelog() -> str:
 
 
 def _configuration_docs() -> str:
-    return (ROOT / "site" / "src" / "pages" / "docs" / "configuration.md").read_text(
-        encoding="utf-8"
-    )
+    return (
+        ROOT / "site" / "src" / "content-src" / "configuration.template.md"
+    ).read_text(encoding="utf-8")
 
 
 def _llm_models_by_provider() -> dict[str, str]:
@@ -142,7 +142,7 @@ def test_runtime_fallback_differs_from_configurator_recommendation() -> None:
 
 
 def test_configuration_docs_promise_the_voyageai_recommendation() -> None:
-    """Both VoyageAI promises in configuration.md — the provider table row and
+    """Both VoyageAI promises in configuration.template.md — the provider table row and
     the fallback prose — must name the exact models the configurator emits.
     Renaming one place alone would tell users a config they get is not the one
     they read about."""
@@ -155,17 +155,17 @@ def test_configuration_docs_promise_the_voyageai_recommendation() -> None:
     assert table, "the VoyageAI table row must state the configurator's models"
     assert prose, "the VoyageAI fallback prose must state the recommended models"
     assert table.groups() == expected, (
-        f"configuration.md's VoyageAI row says {table.groups()}, "
+        f"configuration.template.md's VoyageAI row says {table.groups()}, "
         f"the configurator emits {expected}"
     )
     assert prose.groups() == expected, (
-        f"configuration.md's VoyageAI prose says {prose.groups()}, "
+        f"configuration.template.md's VoyageAI prose says {prose.groups()}, "
         f"the configurator emits {expected}"
     )
 
 
 def test_configuration_docs_list_every_omission_capable_provider() -> None:
-    """configuration.md names the providers whose canonical endpoints omit the
+    """configuration.template.md names the providers whose canonical endpoints omit the
     output cap. The registry owns that fact, so a new SUPPORTED entry must not
     leave the prose list stale (Vercel and Requesty had drifted)."""
     supported = {
@@ -183,7 +183,7 @@ def test_configuration_docs_list_every_omission_capable_provider() -> None:
 
 
 def test_configuration_docs_match_configurator_llm_defaults() -> None:
-    """configuration.md's 'configurator defaults to X' claims must equal the
+    """configuration.template.md's 'configurator defaults to X' claims must equal the
     presets the configurator emits for that provider."""
     docs = _configuration_docs()
     documented = dict(_CONFIGURATOR_DEFAULT.findall(docs))
@@ -194,7 +194,7 @@ def test_configuration_docs_match_configurator_llm_defaults() -> None:
     for provider, model in documented.items():
         assert provider in presets, f"docs default for unknown provider {provider}"
         assert presets[provider] == model, (
-            f"configuration.md says {provider} defaults to {model}, but the "
+            f"configuration.template.md says {provider} defaults to {model}, but the "
             f"configurator emits {presets[provider]}"
         )
 
@@ -202,7 +202,7 @@ def test_configuration_docs_match_configurator_llm_defaults() -> None:
 def test_research_route_facts_stay_in_sync_across_docs_and_changelog() -> None:
     """The research-model pin lives in four files. constants.ts owns the ID and
     the verification month; both gateway presets interpolate them, and
-    configuration.md plus CHANGELOG.md carry guarded copies. Anchored patterns
+    configuration.template.md plus CHANGELOG.md carry guarded copies. Anchored patterns
     keep an unrelated row from satisfying the promise, so a later model change
     cannot leave the docs silently stale."""
     facts = run_tsx_json(_RESEARCH_ROUTE_SCRIPT)

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # type-checkers only; avoid runtime hard dep
     import mcp.types as types  # noqa: F401
@@ -23,8 +23,6 @@ if TYPE_CHECKING:
     from chunkhound.database_factory import DatabaseServices
     from chunkhound.embeddings import EmbeddingManager
     from chunkhound.llm_manager import LLMManager
-
-T = TypeVar("T")
 
 
 def has_reranker_support(embedding_manager: EmbeddingManager | None) -> bool:
@@ -69,7 +67,7 @@ class EmbeddingProviderError(MCPError):
     pass
 
 
-async def with_timeout(
+async def with_timeout[T](
     coro: Coroutine[Any, Any, T],
     timeout_seconds: float,
     error_message: str = "Operation timed out",
@@ -89,7 +87,7 @@ async def with_timeout(
     """
     try:
         return await asyncio.wait_for(coro, timeout=timeout_seconds)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise MCPError(error_message)
 
 

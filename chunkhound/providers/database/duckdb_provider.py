@@ -25,6 +25,7 @@ import duckdb
 from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
+from chunkhound.core.index_format import INDEX_FORMAT_VERSION
 from chunkhound.core.models import Chunk, Embedding, File
 from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.core.utils import normalize_path_for_lookup
@@ -39,6 +40,7 @@ from chunkhound.providers.database.duckdb.embedding_repository import (
     DuckDBEmbeddingRepository,
 )
 from chunkhound.providers.database.duckdb.file_repository import DuckDBFileRepository
+from chunkhound.utils.duckdb_paths import duckdb_compaction_paths
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.like_utils import escape_like_pattern
 from chunkhound.providers.database.serial_database_provider import (
@@ -460,8 +462,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
         if _write_indexed_root_sidecar(sidecar, current_root):
             logger.warning(
-                "DuckDB indexed-root sidecar was missing for %s; treated as legacy "
-                "DB migration and claimed current root %s. Future opens under a "
+                "DuckDB indexed-root sidecar was missing for {}; treated as legacy "
+                "DB migration and claimed current root {}. Future opens under a "
                 "different root will fail.",
                 self._connection_manager.db_path,
                 current_root,
@@ -1133,9 +1135,15 @@ class DuckDBProvider(SerialDatabaseProvider):
         data_blocks = 0
         for (t,) in tables:
             escaped = t.replace("'", "''")
+            # Segments that overflow (e.g. long strings) list their extra
+            # blocks in additional_block_ids, so count those too.
             count = conn.execute(
-                f"SELECT COUNT(DISTINCT block_id) FROM pragma_storage_info('{escaped}') "
-                f"WHERE block_id >= 0"
+                f"SELECT COUNT(DISTINCT b) FROM ("
+                f"SELECT block_id AS b FROM pragma_storage_info('{escaped}') "
+                f"UNION ALL "
+                f"SELECT unnest(additional_block_ids) "
+                f"FROM pragma_storage_info('{escaped}')"
+                f") WHERE b >= 0"
             ).fetchone()[0]
             data_blocks += count
 
@@ -1497,8 +1505,9 @@ class DuckDBProvider(SerialDatabaseProvider):
         self._executor.set_compaction_in_progress(True)
         _t0 = time.monotonic()
         db_path = Path(cast(str, self._connection_manager.db_path))
-        backup_path = db_path.with_suffix(db_path.suffix + ".compact_backup")
-        compacted_path = db_path.with_suffix(db_path.suffix + ".compact_new")
+        compaction_paths = duckdb_compaction_paths(db_path)
+        backup_path = compaction_paths.compact_backup
+        compacted_path = compaction_paths.compact_new
         original_size = 0
         had_hnsw = False
 
@@ -1679,11 +1688,12 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             current_version = self._get_schema_version(conn)
             if current_version == 0:
-                conn.execute("""
-                    INSERT INTO schema_version (version, description)
-                    VALUES (1, 'Initial schema')
-                """)
-                logger.info("Schema version initialized to 1")
+                conn.execute(
+                    "INSERT INTO schema_version (version, description) "
+                    "VALUES (?, 'ChunkHound index format')",
+                    [INDEX_FORMAT_VERSION],
+                )
+                logger.info(f"Index format initialized to {INDEX_FORMAT_VERSION}")
 
             logger.info(
                 "DuckDB schema created successfully with multi-dimension support"

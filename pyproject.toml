@@ -15,7 +15,7 @@ keywords = [
     "CAST algorithm",
     "vector search",
 ]
-requires-python = ">=3.10,<3.15"
+requires-python = ">=3.14,<3.15"
 authors = [
     {name = "Ofri Wolfus"},
 ]
@@ -24,10 +24,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Text Processing :: Indexing",
@@ -40,7 +36,7 @@ classifiers = [
 ]
 [tool.hatch.metadata.hooks.custom]
 path = "hatch_build.py"
-# Stable builds keep this dependency range. Alpha release builds replace only
+# Ordinary builds keep this range. Official release-artifact builds replace only
 # chunkhound-native with the exact main version and persist it in the sdist.
 dependencies = [
     "duckdb==1.5.4",
@@ -76,7 +72,8 @@ dependencies = [
     "tree-sitter-elixir>=0.3.4",
     "tree-sitter-lua>=0.4.0",
     "tree-sitter-make>=0.1.0",
-    "watchdog>=4.0.0",
+    # 7.1.1 adds WindowsApiObserver(notify_filter=...) and EventsLostEvent.
+    "watchdog>=7.1.1",
     "xxhash>=3.0.0",
     "tree-sitter-bash>=0.25.0",
     "tree-sitter-c>=0.24.1",
@@ -119,7 +116,6 @@ dependencies = [
     "anthropic>=0.96.0,<1.0.0",
     "msgpack>=1.0",
     "zstandard>=0.23.0",
-    "tomli>=2.0.0; python_version < '3.11'",
     "tree-sitter-html>=0.23.2",
     "tree-sitter-css>=0.25.0",
     "lark>=1.1.0",
@@ -205,10 +201,10 @@ supported_platforms = [
 
 [tool.black]
 line-length = 88
-target-version = ["py310"]
+target-version = ["py314"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py314"
 line-length = 88
 
 [tool.ruff.lint]
@@ -220,7 +216,11 @@ select = [
     "N",  # pep8-naming
     "UP", # pyupgrade
 ]
-ignore = []
+ignore = [
+    # Quoted annotations still name TYPE_CHECKING-only symbols. Python 3.14
+    # defers evaluation, but the lookup is still the module globals.
+    "UP037",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # Tool descriptions are LLM-facing strings — wrapping them breaks formatting
@@ -229,7 +229,7 @@ ignore = []
 "chunkhound/services/prompts/fetchurl.py" = ["E501"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.14"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
@@ -288,7 +288,6 @@ dev = [
     "pytest>=8.4.0",
     "pytest-asyncio>=1.0.0",
     "pytest-rerunfailures>=13.0",
-    "pytest-split>=0.9.0",
     "pytest-timeout>=2.1.0",
     "pytest-xdist>=3.8.0",
     "ruff>=0.11.12",

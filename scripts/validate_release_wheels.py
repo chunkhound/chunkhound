@@ -4,7 +4,7 @@ Requires uv on PATH. From a checkout with downloaded artifacts, run:
     uv run --no-project python scripts/validate_release_wheels.py \
         --main-dist main-dist --native-dist native-dist
 
-The wheel directories may also be absolute paths. Validation uses Python 3.12
+The wheel directories may also be absolute paths. Validation uses Python 3.14
 in an isolated uv environment outside the checkout, never the local project
 installation. The real smoke check is shared with native-wheel builds.
 """
@@ -38,7 +38,7 @@ def main() -> None:
         if validation_dir.is_relative_to(smoke_script.parent.parent):
             raise SystemExit("Set the system temporary directory outside the checkout")
         subprocess.run(
-            ["uv", "python", "install", "3.12"], cwd=validation_dir, check=True
+            ["uv", "python", "install", "3.14"], cwd=validation_dir, check=True
         )
         subprocess.run(
             [
@@ -47,7 +47,7 @@ def main() -> None:
                 "--no-project",
                 "--isolated",
                 "--python",
-                "3.12",
+                "3.14",
                 "--with",
                 str(wheels[0]),
                 "--with",

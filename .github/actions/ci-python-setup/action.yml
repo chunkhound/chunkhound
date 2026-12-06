@@ -10,6 +10,9 @@ inputs:
   opencode:
     description: Install the pinned opencode CLI for integration tests
     default: "false"
+  build-rust-extension:
+    description: Build the Rust extension after dependency sync
+    default: "true"
 runs:
   using: composite
   steps:
@@ -19,9 +22,6 @@ runs:
         python-version: ${{ inputs.python-version }}
     - name: Install uv
       uses: astral-sh/setup-uv@v3
-    - name: Resolve docs version
-      shell: bash
-      run: bash scripts/resolve_docs_version.sh
     - uses: actions/setup-node@v6
       if: inputs.site == 'true'
       with:
@@ -61,4 +61,5 @@ runs:
         name: site-contributors-record
         path: site/src/lib
     - name: Build Rust extension
+      if: inputs.build-rust-extension == 'true'
       uses: ./.github/actions/build-rust-extension

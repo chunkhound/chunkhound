@@ -27,7 +27,7 @@ export const DEFAULT_RETRIEVAL = "voyageai";
 // for the recommended research model.
 export const DEFAULT_RESEARCH = "vercel";
 // Research-route facts with one owner: providers.ts interpolates them, and
-// configuration.md plus CHANGELOG.md hold guarded copies. Both gateway
+// configuration.template.md plus CHANGELOG.md hold guarded copies. Both gateway
 // catalogs list this model without an expiration date, unlike launch models.
 export const RESEARCH_MODEL = "deepseek/deepseek-v4.1-flash";
 // Month the LLM model IDs were last verified against live provider catalogs.

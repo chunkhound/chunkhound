@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import ssl
 import sys
 import urllib.error
@@ -44,10 +43,7 @@ async def fetchurl_command(args: argparse.Namespace, config: Config) -> None:
             warning_callback=formatter.warning,
             verbose_log=formatter.verbose_info,
         )
-    # asyncio.TimeoutError is a distinct class on Python 3.10 (not an alias
-    # for the builtin TimeoutError until 3.11) — keep both until
-    # requires-python >= 3.11.
-    except (TimeoutError, asyncio.TimeoutError):
+    except TimeoutError:
         formatter.error("fetchurl timed out")
         sys.exit(124)
     except (FetchUrlError, SsrfBlockedError) as e:

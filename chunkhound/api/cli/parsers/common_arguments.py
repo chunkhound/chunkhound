@@ -3,8 +3,17 @@
 import argparse
 from collections.abc import Set as AbstractSet
 from pathlib import Path
+from typing import Any
 
 from chunkhound.core.audience import parse_audience
+
+# Set on arguments that come from a config model rather than the command itself.
+CONFIG_SECTION_FLAG = "config_section_arg"
+
+PATH_FILTER_HELP = (
+    "Match whole path segments: a directory such as src/db/ can occur "
+    "anywhere in the path; a file such as db/query.py must match the end"
+)
 
 
 def _parse_audience(value: str) -> str:
@@ -65,7 +74,7 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--config",
         type=Path,
-        help="Configuration file path",
+        help=("Path to a configuration file. Same as setting CHUNKHOUND_CONFIG_FILE"),
     )
     add_remote_config_arguments(parser)
     parser.add_argument(
@@ -78,6 +87,10 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
 def add_config_arguments(parser: argparse.ArgumentParser, configs: list[str]) -> None:
     """Add CLI arguments for specified config sections.
 
+    Every argument added here is tagged as a config-section argument, so the
+    CLI reference docs can point to the configuration page instead of
+    repeating these options in each command table.
+
     Args:
         parser: Argument parser to add config arguments to
         configs: List of config section names to include
@@ -85,37 +98,76 @@ def add_config_arguments(parser: argparse.ArgumentParser, configs: list[str]) ->
     if "database" in configs:
         from chunkhound.core.config.database_config import DatabaseConfig
 
-        DatabaseConfig.add_cli_arguments(parser)
+        _add_section(parser, DatabaseConfig.add_cli_arguments, "database")
 
     if "embedding" in configs:
         from chunkhound.core.config.embedding_config import EmbeddingConfig
 
-        EmbeddingConfig.add_cli_arguments(parser)
+        _add_section(parser, EmbeddingConfig.add_cli_arguments, "embedding")
 
     if "indexing" in configs:
         from chunkhound.core.config.indexing_config import IndexingConfig
 
-        IndexingConfig.add_cli_arguments(parser)
+        _add_section(parser, IndexingConfig.add_cli_arguments, "indexing")
 
     if "mcp" in configs:
         from chunkhound.core.config.mcp_config import MCPConfig
 
-        MCPConfig.add_cli_arguments(parser)
+        # The MCP transport flags are the mcp command's own interface, so they
+        # stay untagged and appear in its command table.
+        _add_section(
+            parser, MCPConfig.add_cli_arguments, "mcp", keep_own=MCP_TRANSPORT_FLAGS
+        )
 
     if "llm" in configs:
         from chunkhound.core.config.llm_config import LLMConfig
 
-        LLMConfig.add_cli_arguments(parser)
+        _add_section(parser, LLMConfig.add_cli_arguments, "llm")
 
     if "fetchurl" in configs:
         from chunkhound.core.config.fetchurl_config import FetchUrlConfig
 
-        FetchUrlConfig.add_cli_arguments(parser)
+        _add_section(parser, FetchUrlConfig.add_cli_arguments, "fetchurl")
 
     if "research" in configs:
         from chunkhound.core.config.research_config import ResearchConfig
 
-        ResearchConfig.add_cli_arguments(parser)
+        _add_section(parser, ResearchConfig.add_cli_arguments, "research")
+
+
+# Flags defined by MCPConfig that belong to the `mcp` command itself.
+MCP_TRANSPORT_FLAGS = frozenset(
+    {
+        "--stdio",
+        "--show-setup",
+        "--transport",
+        "--host",
+        "--port",
+        "--auth-token",
+        "--cors",
+    }
+)
+
+
+def _add_section(
+    parser: argparse.ArgumentParser,
+    add_arguments: Any,
+    section: str,
+    keep_own: frozenset[str] = frozenset(),
+) -> None:
+    """Run one config section's add_cli_arguments and tag the arguments it adds.
+
+    The tag holds the section name (e.g. "llm"). Arguments whose flags are in
+    ``keep_own`` are left untagged.
+    """
+    before = set(map(id, parser._actions))
+    add_arguments(parser)
+    for action in parser._actions:
+        if id(action) in before:
+            continue
+        if keep_own and keep_own.intersection(action.option_strings):
+            continue
+        setattr(action, CONFIG_SECTION_FLAG, section)
 
 
 def build_forwarded_argv(
@@ -172,14 +224,17 @@ def add_git_diff_arguments(parser: argparse.ArgumentParser) -> None:
         type=str,
         default=None,
         dest="commit_range",
-        help="Git revision range (e.g. 'HEAD~10..HEAD', 'v1.0..v2.0').",
+        help=(
+            "Limit to changes in a git revision range, such as HEAD~10..HEAD "
+            "or v1.0..v2.0"
+        ),
     )
     diff_group.add_argument(
         "--commit-hash",
         type=str,
         default=None,
         dest="commit_hash",
-        help="Single commit hash — searches only that commit's diff (<hash>^..<hash>).",
+        help="Limit to the changes introduced by one commit",
     )
     diff_group.add_argument(
         "--last-n",
@@ -187,9 +242,9 @@ def add_git_diff_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         dest="last_n_commits",
         help=(
-            "Last N commits reachable from HEAD (merge commits count). "
-            "A value above the available history covers the full history. "
-            "With merged branches the range can include substantially more than N commits (up to ~100 extra in a large repository)."
+            "Limit to the last N commits reachable from HEAD. A value above the "
+            "available history covers all of it. Merged branches can add more "
+            "commits than N"
         ),
     )
     parser.add_argument(
@@ -197,5 +252,9 @@ def add_git_diff_arguments(parser: argparse.ArgumentParser) -> None:
         choices=["diff", "db", "both"],
         default="diff",
         dest="vector_source",
-        help="Search scope when commit input given: 'diff' (default), 'both', or 'db'.",
+        help=(
+            "With a commit option: search only the changed code (diff, the default), "
+            "the changed code plus the indexed database (both), or only the indexed "
+            "database (db)"
+        ),
     )
