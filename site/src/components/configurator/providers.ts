@@ -26,6 +26,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  IMPACT_RELAY_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -446,6 +447,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.morseApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Morse, with zero data retention.",
+  },
+  {
+    id: "impact-relay",
+    name: "Impact Relay",
+    svg: IMPACT_RELAY_SVG,
+    description: "Recommended model: Gemma 4 26B (free)",
+    config: { provider: "impact-relay", model: "gemma-4-26b-free" },
+    apiKeyPlaceholder: "<YOUR_IMPACT_RELAY_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.impactRelayApiKey],
+    recommendation:
+      "<strong>Gemma 4 26B (free)</strong> — the OpenAI-compatible route through Impact Relay.",
   },
   {
     id: "anthropic",

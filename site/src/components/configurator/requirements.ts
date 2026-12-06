@@ -5,6 +5,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  IMPACT_RELAY_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -288,5 +289,11 @@ export const requirements = {
     label: "Morse API key",
     provider: "morse",
     svg: MORSE_SVG,
+  }),
+  impactRelayApiKey: apiKeyRequirement({
+    id: "impact-relay-api-key",
+    label: "Impact Relay API key",
+    provider: "impact-relay",
+    svg: IMPACT_RELAY_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

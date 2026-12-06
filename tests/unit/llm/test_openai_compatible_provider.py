@@ -295,6 +295,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "impact-relay",
+            "model": "gemma-4-26b-free",
+            "expected_name": "impact-relay",
+            "expected_base_url": "https://api.impact-relay.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'impact-relay'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="impact-relay",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -459,6 +474,7 @@ class TestFactoryPipeline:
             "teamorouter": 5,
             "llmtr": 5,
             "morse": 5,
+            "impact-relay": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected
