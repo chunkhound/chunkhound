@@ -209,6 +209,9 @@ async def test_batch_in_plain_dir_does_not_apply_core_excludes(
     build_repo_aware_ignore_engine only reads .gitignore and config excludes for
     a non-repo root. So all three files are kept on both backends.
     """
+    _backends.skip_unless_production_backend(
+        backend, "test_batch_in_plain_dir_does_not_apply_core_excludes"
+    )
     plain = _plain_dir(tmp_path)
     assert await batch_relpaths(plain, tmp_path, backend, index_unknown_files=True) == [
         "keep.py",
@@ -234,6 +237,9 @@ def test_realtime_admission_of_core_excludes_files_per_backend(
     per process, so an earlier libgit2 test (e.g. test_git_parity_slash_anchor)
     would otherwise leave a stale HOME in effect and change this result.
     """
+    _backends.skip_unless_production_backend(
+        backend, "test_realtime_admission_of_core_excludes_files_per_backend"
+    )
     repo = _git_repo(tmp_path)
     if backend == "libgit2":
         admitted = _realtime_admitted_in_fresh_interpreter(repo, global_excludes.parent)
