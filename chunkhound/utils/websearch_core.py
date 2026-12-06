@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
-from typing import IO, TYPE_CHECKING, Any, TypeVar
+from typing import IO, TYPE_CHECKING, Any
 
 import psutil
 from loguru import logger
@@ -42,8 +42,6 @@ from chunkhound.utils.websearch_verdict import (
 )
 
 _MAX_FETCH_CONCURRENCY = 5
-
-T = TypeVar("T")
 
 WEBSEARCH_LIMIT_MAX = 100
 
@@ -458,7 +456,7 @@ async def _start_chrome(browser: zd.Browser) -> zd.Browser:
     try:
         await asyncio.wait_for(browser.start(), timeout=_BROWSER_START_TIMEOUT_S)
         return browser
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         await _cleanup_browser(browser)
         raise _launch_timeout() from exc
     except BaseException:
@@ -471,7 +469,7 @@ async def _shutdown_browser(browser: zd.Browser) -> None:
     cancelled = False
     try:
         await asyncio.wait_for(browser.stop(), timeout=_BROWSER_STOP_TIMEOUT_S)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("Chrome stop exceeded {:g}s", _BROWSER_STOP_TIMEOUT_S)
     except asyncio.CancelledError:
         cancelled = True
@@ -678,7 +676,7 @@ def _raise_if_page_too_large(size: int) -> None:
         )
 
 
-async def _await_with_page_limit(
+async def _await_with_page_limit[T](
     awaitable: Awaitable[T], oversized: asyncio.Event
 ) -> T:
     """Abort a CDP operation as soon as streamed response bytes exceed the cap."""
@@ -950,7 +948,7 @@ async def _close_tab_quietly(tab: zd.Tab) -> None:
     """
     try:
         await asyncio.wait_for(tab.close(), timeout=5)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         pass
 
 
@@ -1102,7 +1100,7 @@ async def _fetch_page(
                     timeout=10,
                 )
                 cookie_header = "; ".join(f"{c.name}={c.value}" for c in cookies)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 cookie_header = ""
             # Close the tab *before* urllib so Chrome stops holding the
             # in-flight PDF download. _close_tab_quietly only swallows
@@ -1267,7 +1265,7 @@ async def fetch_pages(
     urls: list[str],
     progress_callback: Callable[[str], None] | None = None,
     warning_callback: Callable[[str], None] | None = None,
-) -> AsyncGenerator[tuple[str, str, str | bytes], None]:
+) -> AsyncGenerator[tuple[str, str, str | bytes]]:
     """Yield completed bodies with a bounded, downstream-driven task window.
 
     At most _MAX_FETCH_CONCURRENCY requests/results exist ahead of the

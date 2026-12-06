@@ -2,10 +2,10 @@
 
 This module provides TOML-specific parsing and extraction logic
 for the universal concept system. Since tree-sitter-toml is not available,
-it uses Python's built-in tomllib/toml module with custom structure detection.
+it uses Python's built-in tomllib module with custom structure detection.
 """
 
-import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -14,20 +14,6 @@ from tree_sitter import Node
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
-
-# Handle tomllib availability (Python 3.11+)
-if sys.version_info >= (3, 11):
-    import tomllib
-
-    HAS_TOMLLIB = True
-else:
-    try:
-        import tomli as tomllib
-
-        HAS_TOMLLIB = True
-    except ImportError:
-        HAS_TOMLLIB = False
-        tomllib = None
 
 
 class TomlMapping(BaseMapping):
@@ -103,9 +89,6 @@ class TomlMapping(BaseMapping):
         # Convert bytes to string for TOML parsing
         source = content.decode("utf-8")
 
-        if not HAS_TOMLLIB:
-            return "toml_unavailable"
-
         try:
             data = tomllib.loads(source)
 
@@ -128,16 +111,11 @@ class TomlMapping(BaseMapping):
                 return "toml_definition"
 
             elif concept == UniversalConcept.BLOCK:
-                # Look for table structures
-                if isinstance(data, dict):
-                    # Count nested tables
-                    table_count = sum(1 for v in data.values() if isinstance(v, dict))
-                    if table_count > 0:
-                        return "toml_tables"
-                    else:
-                        return "toml_kvpairs"
-
-                return "toml_block"
+                # Count nested tables
+                table_count = sum(1 for v in data.values() if isinstance(v, dict))
+                if table_count > 0:
+                    return "toml_tables"
+                return "toml_kvpairs"
 
             elif concept == UniversalConcept.STRUCTURE:
                 return "toml_document"
@@ -183,11 +161,6 @@ class TomlMapping(BaseMapping):
             elif def_node.type == "table":
                 metadata["kind"] = "table"
                 metadata["chunk_type_hint"] = "table"
-
-        if not HAS_TOMLLIB:
-            metadata["parser_unavailable"] = True
-            metadata["parser_note"] = "tomllib/tomli not available"
-            return metadata
 
         source = content.decode("utf-8")
         try:
@@ -365,14 +338,8 @@ class TomlMapping(BaseMapping):
 
         source = content.decode("utf-8")
 
-        if not HAS_TOMLLIB:
-            return None
-
         try:
             data = tomllib.loads(source)
-
-            if not isinstance(data, dict):
-                return None
 
             constants = []
 

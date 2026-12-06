@@ -328,8 +328,23 @@ public class MyClass extends BaseClass {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors and capture the method
-        assert len(chunks) > 0, "Should capture class and method"
+        # Should capture the method together with its @Override annotation
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert method_chunks, (
+            "No METHOD chunk captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        to_string = next(
+            (c for c in method_chunks if c.symbol == "toString"), None
+        )
+        assert to_string is not None, (
+            f"METHOD 'toString' not captured; methods were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
+        annotations = to_string.metadata.get("annotations") or []
+        assert "@Override" in annotations, (
+            f"@Override annotation not captured; annotations were: {annotations}"
+        )
 
     def test_captures_suppresswarnings_annotation(self):
         """Test that @SuppressWarnings annotation is captured."""
@@ -346,8 +361,24 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should capture class with annotations"
+        # Should capture the annotated field and method with their annotations
+        field_chunks = [c for c in chunks if c.chunk_type == ChunkType.FIELD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "unusedField" for c in field_chunks), (
+            f"Expected a FIELD chunk named 'unusedField', got: {symbols}"
+        )
+        assert any("@SuppressWarnings" in a
+                   for c in field_chunks for a in c.metadata.get("annotations", [])), (
+            f"@SuppressWarnings not recorded on the field; chunks were: {symbols}"
+        )
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert any(c.symbol == "method" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'method', got: {symbols}"
+        )
+        assert any("@SuppressWarnings" in a
+                   for c in method_chunks for a in c.metadata.get("annotations", [])), (
+            f"@SuppressWarnings not recorded on the method; chunks were: {symbols}"
+        )
 
     def test_captures_custom_annotation(self):
         """Test that custom annotations are captured."""
@@ -472,9 +503,16 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Comments may or may not be captured depending on configuration
-        # Just ensure parsing doesn't fail
-        assert len(chunks) > 0, "Should parse file with comments"
+        # Should capture the comments and record their type
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '//' line comments; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        metadata = [c.metadata for c in comment_chunks]
+        assert any(c.metadata.get("comment_type") == "line" for c in comment_chunks), (
+            f"comment_type metadata missing; metadata was: {metadata}"
+        )
 
     def test_captures_block_comments(self):
         """Test that block comments /* */ are captured."""
@@ -512,8 +550,16 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse Javadoc without errors
-        assert len(chunks) > 0, "Should parse file with Javadoc comments"
+        # Should capture the Javadoc comment as a comment chunk
+        javadoc_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.COMMENT
+            and c.metadata.get("comment_type") == "javadoc"
+        ]
+        assert javadoc_chunks, (
+            "Javadoc comment not captured; comment chunks were: "
+            f"{[c.metadata for c in chunks if c.chunk_type == ChunkType.COMMENT]}"
+        )
 
     def test_filters_empty_comments(self):
         """Test that very short or empty comments are filtered."""
@@ -714,8 +760,16 @@ public class LambdaExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse class with lambda"
+        # Should capture the enclosing method and preserve the lambda body
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "example" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'example', got: {symbols}"
+        )
+        assert any("() -> System.out.println" in c.code for c in chunks), (
+            "lambda expression not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_parses_lambda_with_block(self):
         """Test that lambda expressions with blocks are parsed."""
@@ -732,8 +786,16 @@ public class LambdaExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse class with lambda block"
+        # Should capture the enclosing method and preserve the block lambda body
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "example" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'example', got: {symbols}"
+        )
+        assert any("item -> {" in c.code for c in chunks), (
+            "block lambda body not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
     def test_parses_method_reference(self):
         """Test that method references are parsed."""
@@ -748,8 +810,16 @@ public class MethodRefExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse class with method references"
+        # Should capture the enclosing method and preserve the method reference
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "example" for c in method_chunks), (
+            f"Expected a METHOD chunk named 'example', got: {symbols}"
+        )
+        assert any("System.out::println" in c.code for c in chunks), (
+            "method reference not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
 
 class TestJavaPackages:
@@ -787,8 +857,19 @@ public class MyClass {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with imports"
+        # Adjacent imports are merged into a single IMPORT chunk that keeps the
+        # first import path in metadata; every import line must survive in its code.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for 'import java.util.List'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        import_path = import_chunks[0].metadata.get("import_path")
+        assert import_path == "java.util.List", (
+            f"Expected import_path='java.util.List', got: {import_path!r}"
+        )
+        assert "import java.util.ArrayList;" in import_chunks[0].code
+        assert "import java.io.IOException;" in import_chunks[0].code
 
     def test_captures_static_imports(self):
         """Test that static import statements are parsed."""
@@ -805,8 +886,16 @@ public class MathExample {
 """
         chunks = parse_java(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with static imports"
+        # Adjacent imports merge into one IMPORT chunk flagged as static.
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "No IMPORT chunk captured for the static imports; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert import_chunks[0].metadata.get("is_static_import") is True, (
+            "Expected is_static_import=True, got: "
+            f"{import_chunks[0].metadata.get('is_static_import')!r}"
+        )
 
 
 class TestJavaSymbolNames:

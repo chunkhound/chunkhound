@@ -1,0 +1,114 @@
+name: Publish site
+
+# Builds the documentation site and deploys it to GitHub Pages.
+#
+# The only caller is release.yml, after a STABLE GitHub Release is published, so
+# the docs republish alongside a real release and never for a prerelease. The
+# other publication paths never reach this workflow at all: automatic alphas run
+# inside ci.yml, and RC/beta tags run in release-rc.yml; neither calls
+# release.yml. release.yml additionally gates on the release's prerelease flag.
+#
+# ci.yml still builds and validates the site on every PR and main push
+# (site-build / site-build-validation / site-tests). Those jobs keep the docs
+# honest but no longer deploy: this workflow is the only path that publishes.
+#
+# workflow_dispatch republishes the docs on demand without cutting a release.
+#
+# NOTE: the github-pages environment must allow deployments from tag refs, not
+# just `main`, or release-triggered runs are rejected before they deploy.
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Commit whose docs to publish
+        required: true
+        type: string
+      release_tag:
+        description: >-
+          Tag of the release this run publishes, used to skip a superseded
+          release. Empty (manual dispatch) disables the staleness check.
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: >-
+          Tag or ref to publish docs from (default main). The build action and
+          generators load from this ref, so a ref predating them will fail.
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          # workflow_call passes source_sha; workflow_dispatch passes ref.
+          ref: ${{ inputs.source_sha || inputs.ref || 'main' }}
+          fetch-depth: 0  # docs/site version resolution requires tags
+      - uses: ./.github/actions/build-site
+        with:
+          github-token: ${{ github.token }}
+          check: "true"
+      # Upload the Pages artifact straight from the build job: deploy-pages reads
+      # it from this run, so there is no site-dist round-trip to the deploy job.
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist/
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # Serialize only Pages deployments. Pages may discard a superseded pending
+    # deployment; never cancel a running one.
+    concurrency:
+      group: chunkhound-pages-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # Inside the deployment lock: if two stable releases overlap, the older one
+      # can finish building last and roll the docs back. Re-publish only when
+      # this run is still the latest stable release. Manual dispatch carries no
+      # release_tag, so it always deploys (an intentional republish).
+      #
+      # `releases/latest` is ordered by creation date, not by version. An
+      # older-line backport published after a newer stable release therefore
+      # counts as "latest": it deploys the older line's docs and the newer tag is
+      # skipped. That is the intended "newest publication wins" policy; republish
+      # an older line deliberately via workflow_dispatch.
+      - name: Check this is still the latest stable release
+        id: guard
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          latest="$(gh api "repos/$REPOSITORY/releases/latest" --jq '.tag_name')"
+          if [[ "$RELEASE_TAG" == "$latest" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            # A warning (not just a step-summary line) so a release run that
+            # deploys nothing is not silently green.
+            echo "::warning::Skipping superseded docs publish: $RELEASE_TAG is not the latest stable release ($latest)"
+            echo "Superseded docs publish skipped: $RELEASE_TAG is not the latest stable release ($latest)" >> "$GITHUB_STEP_SUMMARY"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - id: deployment
+        if: steps.guard.outputs.deploy != 'false'
+        uses: actions/deploy-pages@v5
