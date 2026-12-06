@@ -444,6 +444,12 @@ class DataManager {
             # At minimum, should capture the function
             assert len(func_chunks) > 0, "Should find async function"
 
+        assert async_funcs, (
+            "async metadata not captured; metadata was: "
+            f"{[c.metadata for c in func_chunks]}"
+        )
+        assert "fetchData" in async_funcs[0].symbol
+
     def test_throwing_function_metadata(self):
         """Test that throwing functions are captured with throws metadata."""
         content = """
@@ -665,6 +671,12 @@ class Shape: Drawable {
             if conforms_to:
                 assert "Drawable" in conforms_to, "Should capture Drawable protocol conformance"
 
+        assert shape_chunks, "No CLASS chunk captured for 'class Shape'"
+        shape_conforms = shape_chunks[0].metadata.get("conforms_to")
+        assert shape_conforms == ["Drawable"], (
+            f"Expected conforms_to == ['Drawable'], got: {shape_conforms!r}"
+        )
+
     def test_class_inheritance_metadata(self):
         """Test that class inheritance is extracted in metadata."""
         content = """
@@ -685,6 +697,12 @@ class DerivedClass: BaseClass {
             inherits = derived_chunks[0].metadata.get("inherits", [])
             if inherits:
                 assert "BaseClass" in inherits, "Should capture BaseClass inheritance"
+
+        assert derived_chunks, "No CLASS chunk captured for 'class DerivedClass'"
+        derived_inherits = derived_chunks[0].metadata.get("inherits")
+        assert derived_inherits == ["BaseClass"], (
+            f"Expected inherits == ['BaseClass'], got: {derived_inherits!r}"
+        )
 
     def test_failable_initializer_metadata(self):
         """Test that failable initializers have metadata."""

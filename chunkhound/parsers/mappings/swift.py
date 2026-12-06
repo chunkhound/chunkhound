@@ -350,6 +350,12 @@ class SwiftMapping(BaseMapping):
                     if type_name:
                         inherited.append(type_name)
 
+            # The grammar emits one inheritance_specifier per inherited type
+            for spec in self.find_children_by_type(node, "inheritance_specifier"):
+                type_name = self.get_node_text(spec, source).strip()
+                if type_name:
+                    inherited.append(type_name)
+
         except Exception as e:
             logger.error(f"Failed to extract inherited types: {e}")
 
@@ -410,6 +416,15 @@ class SwiftMapping(BaseMapping):
             if modifiers_node:
                 modifier_text = self.get_node_text(modifiers_node, source).strip()
                 return "async" in modifier_text
+
+            # `func f() async` puts an `async` keyword child on the declaration
+            if any(child.type == "async" for child in node.children):
+                return True
+
+            # `async func f()` leaves a stray `async` in a preceding ERROR node
+            prev = node.prev_sibling
+            if prev is not None and prev.type == "ERROR":
+                return self.get_node_text(prev, source).strip() == "async"
 
         except Exception:
             pass
@@ -693,13 +708,16 @@ class SwiftMapping(BaseMapping):
 
                     # Extract inherited types/protocols (or protocols for extensions)
                     if declaration_kind == "extension":
-                        protocols = self.extract_extension_protocols(def_node, source)
+                        protocols = self.extract_inherited_types(def_node, source)
                         if protocols:
                             metadata["adds_conformance"] = protocols
                     elif declaration_kind == "class":
                         inherited = self.extract_inherited_types(def_node, source)
                         if inherited:
                             metadata["inherits"] = inherited
+                            # Swift syntax cannot tell a superclass from a
+                            # protocol, so every entry is also a conformance
+                            metadata["conforms_to"] = inherited
                     else:
                         # For structs, enums, actors
                         inherited = self.extract_inherited_types(def_node, source)
