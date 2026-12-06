@@ -890,8 +890,16 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with line comments"
+        # QUIRK (#593): the parser absorbs the leading line comment into the
+        # enclosing class chunk's code; there is no separate COMMENT chunk.
+        class_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "This is a comment" in c.code
+        ]
+        assert class_chunks, (
+            "Line comment text not captured in the CLASS chunk; "
+            f"chunks were: {[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
 
     def test_captures_block_comments(self):
         """Test that block comments (/* */) are captured."""
