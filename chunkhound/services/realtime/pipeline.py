@@ -1630,13 +1630,18 @@ class RealtimePipelineMixin:
     async def _run_embed_pass(
         self, mutation: RealtimeMutation, *, promoted: bool = False
     ) -> bool:
-        """Record one whole-index pass and report whether it completed."""
+        """Record one whole-index pass and report whether it completed.
+
+        Only a pass that returned a result or failed for a reason other than a
+        busy database counts as an attempt. A busy pass leaves idle coverage
+        free to queue repair once the database answers and no retry owns it.
+        """
         self._record_processing_started(mutation.path)
-        self._embed_pass_since_change = True
         completed = False
         try:
             coordinator = self.services.indexing_coordinator
             result = await coordinator.generate_missing_embeddings()
+            self._embed_pass_since_change = True
             if result["status"] in ("error", "partial"):
                 raise RuntimeError(result["error"])
             completed = True
@@ -1645,6 +1650,7 @@ class RealtimePipelineMixin:
             if not promoted:
                 self._handle_compaction_busy(mutation, "embed")
         except Exception as error:
+            self._embed_pass_since_change = True
             message = f"Embedding generation failed in realtime embed pass: {error}"
             logger.warning(message)
             self._record_processing_error()
