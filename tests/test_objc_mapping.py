@@ -399,7 +399,10 @@ class TestObjCPropertySynthesis:
         assert synth[0].chunk_type == ChunkType.PROPERTY
         assert synth[0].metadata["directive"] == "synthesize"
         assert synth[0].metadata["properties"] == ["name"]
-        assert "@synthesize age = _age;" in synth[0].code
+        age = [c for c in chunks if c.metadata.get("properties") == ["age"]]
+        assert age, f"second @synthesize lost; chunks: {[c.symbol for c in chunks]}"
+        assert age[0].symbol == "@synthesize age"
+        assert age[0].code == "@synthesize age = _age;"
 
     def test_captures_dynamic_properties(self):
         """Test that @dynamic directives are parsed."""
