@@ -4,6 +4,7 @@ import pytest
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
+from tests.helpers.mapping_helpers import find_chunk
 
 
 def parse_csharp(content: str):
@@ -940,13 +941,17 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # Return types should be visible in the code chunks
-        has_int = any("int Add" in c.code or "int" in c.code for c in chunks)
-        has_string = any("string GetString" in c.code or "string" in c.code for c in chunks)
-        has_void = any("void" in c.code for c in chunks)
-
-        assert has_int or has_string or has_void, \
-            "Expected return types to be visible in code"
+        # The return types must be visible inside the METHOD chunk for 'Add'
+        method_code = find_chunk(chunks, ChunkType.METHOD, "Add").code
+        assert "public int Add" in method_code, (
+            f"'int' return type not captured; code was: {method_code!r}"
+        )
+        assert "public string GetString" in method_code, (
+            f"'string' return type not captured; code was: {method_code!r}"
+        )
+        assert "public void VoidMethod" in method_code, (
+            f"'void' return type not captured; code was: {method_code!r}"
+        )
 
     def test_method_parameter_metadata(self):
         """Test that method parameters are visible in code."""
@@ -963,12 +968,17 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Parameters should be visible in the code chunks
-        has_params = any("string name" in c.code or "int age" in c.code for c in chunks)
-        has_generics = any("List<string>" in c.code or "Dictionary<string, int>" in c.code for c in chunks)
-
-        assert has_params or has_generics, \
-            "Expected parameters to be visible in code"
+        # Parameters must be visible inside the METHOD chunk for 'Method'
+        method_code = find_chunk(chunks, ChunkType.METHOD, "Method").code
+        assert "string name" in method_code and "int age" in method_code, (
+            f"Parameters not captured; code was: {method_code!r}"
+        )
+        assert "List<string>" in method_code, (
+            f"Generic parameters not captured; code was: {method_code!r}"
+        )
+        assert "Dictionary<string, int>" in method_code, (
+            f"Generic parameters not captured; code was: {method_code!r}"
+        )
 
     def test_generic_type_parameter_metadata(self):
         """Test that generic type parameters are visible in code."""
