@@ -218,6 +218,7 @@ def test_homepage_layout_has_expected_sections_and_order() -> None:
     assert re.findall(r'href="([^"]+)"', nav_tabs.group(1)) == [
         "/docs/getting-started/",
         "/docs/architecture/",
+        "/docs/faq/",
     ]
     assert "remote embedding, reranking, and LLM providers" in homepage
     assert 'id="agent-scale"' not in homepage
@@ -552,8 +553,8 @@ def test_closing_install_command_is_one_click_target() -> None:
     homepage = (DIST / "index.html").read_text(encoding="utf-8")
 
     button = re.search(
-        r'<button[^>]*data-copy="uv tool install chunkhound"[^>]*>\s*'
-        r"<code[^>]*>uv tool install chunkhound</code>",
+        r'<button[^>]*data-copy="uv tool install --python 3.14 chunkhound"[^>]*>\s*'
+        r"<code[^>]*>uv tool install --python 3.14 chunkhound</code>",
         homepage,
     )
     assert button, "install command text must live inside the copy button"
@@ -577,7 +578,7 @@ def test_homepage_publishes_the_install_path_and_closing_claims() -> None:
     homepage = (DIST / "index.html").read_text(encoding="utf-8")
 
     assert "Own the runtime. Own the index. Choose the models." in homepage
-    assert "uv tool install chunkhound" in homepage
+    assert "uv tool install --python 3.14 chunkhound" in homepage
     assert 'href="/docs/getting-started/"' in homepage
     assert "What do you need to understand next?" not in homepage
     assert "Free and open source, supported by its community." not in homepage
@@ -826,9 +827,9 @@ console.log(JSON.stringify({ pages: DOCS_PAGES }));"""
         f"/{path.parent.relative_to(DIST).as_posix()}/"
         for path in (DIST / "docs").glob("*/index.html")
     }
-    assert built == {page["href"] for page in nav["pages"]}, (
-        "DOCS_PAGES and the built docs tree disagree"
-    )
+    # Every nav guide lives under /docs/ — one tree, no root-level extras.
+    nav_hrefs = {page["href"] for page in nav["pages"]}
+    assert built == nav_hrefs, "DOCS_PAGES and the built docs tree disagree"
     for page in nav["pages"]:
         html = (DIST / page["href"].strip("/") / "index.html").read_text(
             encoding="utf-8"

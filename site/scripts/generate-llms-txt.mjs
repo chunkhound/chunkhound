@@ -225,7 +225,7 @@ const llmsTxt = [
   "## Project",
   "",
   "- [GitHub](https://github.com/chunkhound/chunkhound): Source code, issues, and install instructions.",
-  "- [PyPI](https://pypi.org/project/chunkhound/): Published package (`uv tool install chunkhound`).",
+  "- [PyPI](https://pypi.org/project/chunkhound/): Published package (`uv tool install --python 3.14 chunkhound`).",
   "",
 ].join("\n");
 

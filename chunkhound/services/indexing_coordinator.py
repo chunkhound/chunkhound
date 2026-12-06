@@ -14,10 +14,12 @@
 """
 
 import asyncio
+import inspect
 import math
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime
 from fnmatch import fnmatch
 from functools import partial
@@ -71,33 +73,6 @@ from .chunk_cache_service import ChunkCacheService
 from .progress_utils import _update_speed_field
 from .realtime_path_filter import RealtimePathFilter, RealtimePathFilterSettings
 from .rust_incremental_precheck import RustRunPlan, plan_rust_run
-
-# Lazy multiprocessing start-method guard — applied once before pool creation.
-# RATIONALE: Linux defaults to 'fork' which is unsafe with asyncio event loops.
-# 'spawn' starts a fresh Python interpreter, avoiding fork-related segfaults.
-# Windows/macOS already use 'spawn'; Python 3.14 will make it the default everywhere.
-_mp_configured = False
-
-
-def _ensure_mp_start_method() -> None:
-    """Set the multiprocessing start method once, lazily, before pool creation."""
-    global _mp_configured
-    if _mp_configured:
-        return
-    desired = os.getenv("CHUNKHOUND_MP_START_METHOD", "spawn")
-    current = multiprocessing.get_start_method(allow_none=True)
-    if current != desired:
-        try:
-            multiprocessing.set_start_method(desired, force=True)
-            logger.debug(
-                f"Set multiprocessing start method to '{desired}' (was {current})"
-            )
-        except RuntimeError:
-            logger.debug(
-                f"Multiprocessing start method remains"
-                f" '{multiprocessing.get_start_method()}'; desired '{desired}'"
-            )
-    _mp_configured = True
 
 
 def _progress_info(stored: int, skipped: int, errs: int, chunks: int) -> str:
@@ -800,7 +775,7 @@ class IndexingCoordinator(BaseService):
             # parallel path where batches are stored as they complete.
             if on_batch is not None and results:
                 try:
-                    if asyncio.iscoroutinefunction(on_batch):
+                    if inspect.iscoroutinefunction(on_batch):
                         await on_batch(results)
                     else:
                         on_batch(results)
@@ -831,10 +806,11 @@ class IndexingCoordinator(BaseService):
         ]
 
         # Process batches in parallel using ProcessPoolExecutor
-        _ensure_mp_start_method()
         loop = asyncio.get_running_loop()
         with ProcessPoolExecutor(
-            max_workers=num_workers, initializer=exit_when_parent_dies
+            max_workers=num_workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=exit_when_parent_dies,
         ) as executor:
             # Submit all batches for concurrent processing
             # Pass config for structured file size filtering (JSON/YAML/TOML)
@@ -868,7 +844,7 @@ class IndexingCoordinator(BaseService):
                 # Stream results to storage if callback provided
                 if on_batch is not None:
                     try:
-                        if asyncio.iscoroutinefunction(on_batch):
+                        if inspect.iscoroutinefunction(on_batch):
                             await on_batch(batch_result)
                         else:
                             on_batch(batch_result)
@@ -1503,7 +1479,7 @@ class IndexingCoordinator(BaseService):
                                     )
                             except Exception:
                                 logger.debug(
-                                    "change-detection fallback failed for %s",
+                                    "change-detection fallback failed for {}",
                                     rel,
                                     exc_info=True,
                                 )
@@ -1958,12 +1934,16 @@ class IndexingCoordinator(BaseService):
                     "error": str(e),
                     "pipeline": "rust",
                     "rust_pipeline_error": True,
+                    "transient": e.transient,
                 }
             else:
                 return {
                     "status": "error",
                     "error": str(e),
                     "pipeline": "rust" if _use_rust else "python",
+                    # A worker died in a process pool this run created (the
+                    # Python path's parse pool); the next run creates another.
+                    "transient": isinstance(e, BrokenProcessPool),
                 }
 
     def _extract_file_id(self, file_record: dict[str, Any] | File) -> int | None:
@@ -2475,7 +2455,7 @@ class IndexingCoordinator(BaseService):
                 )
             except Exception as e:
                 logger.debug(
-                    "Failed to precompute repo roots for parallel discovery: %s", e
+                    "Failed to precompute repo roots for parallel discovery: {}", e
                 )
                 precomputed_roots = []
 
@@ -2507,10 +2487,11 @@ class IndexingCoordinator(BaseService):
             )
 
         # Process subtrees in parallel
-        _ensure_mp_start_method()
         loop = asyncio.get_running_loop()
         with ProcessPoolExecutor(
-            max_workers=num_workers, initializer=exit_when_parent_dies
+            max_workers=num_workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=exit_when_parent_dies,
         ) as executor:
             futures = []
             for subtree in top_level_items:

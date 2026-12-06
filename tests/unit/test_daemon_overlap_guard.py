@@ -5,7 +5,6 @@ import multiprocessing
 import os
 import socket
 import subprocess
-import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -1236,9 +1235,6 @@ def test_format_startup_failure_parses_prefixed_breadcrumbs_and_keeps_legacy_sup
     assert "Last startup error: watchman session bootstrap exploded" in message
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="Python 3.10 lacks safe-path mode"
-)
 def test_module_subprocess_excludes_project_from_import_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

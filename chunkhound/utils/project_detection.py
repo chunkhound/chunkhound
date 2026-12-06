@@ -5,10 +5,9 @@ from pathlib import Path
 
 
 def _exists_or_false(path: Path) -> bool:
-    # Path.exists() on Python <3.12 propagates PermissionError (EACCES /
-    # ERROR_ACCESS_DENIED) — e.g. probing a locked-down C:\Users on Windows
-    # aborts the entire walk. Treat any OSError as "not present" so discovery
-    # continues past inaccessible parents.
+    # A permission error or other OS failure while probing a parent, for
+    # example a locked-down C:\Users on Windows, must not abort the walk.
+    # Treat any OSError as "not present" so discovery continues.
     try:
         return path.exists()
     except OSError:
