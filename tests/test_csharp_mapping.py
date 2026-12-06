@@ -4,6 +4,7 @@ import pytest
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
+from tests.helpers.mapping_helpers import find_chunk
 
 
 def parse_csharp(content: str):
@@ -941,15 +942,7 @@ public class Calculator {
         chunks = parse_csharp(content)
 
         # The return types must be visible inside the METHOD chunk for 'Add'
-        method_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.METHOD and c.symbol == "Add"
-        ]
-        assert method_chunks, (
-            "Expected a METHOD chunk named 'Add', got: "
-            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
-        )
-        method_code = method_chunks[0].code
+        method_code = find_chunk(chunks, ChunkType.METHOD, "Add").code
         assert "public int Add" in method_code, (
             f"'int' return type not captured; code was: {method_code!r}"
         )
@@ -976,15 +969,7 @@ public class MyClass {
         chunks = parse_csharp(content)
 
         # Parameters must be visible inside the METHOD chunk for 'Method'
-        method_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.METHOD and c.symbol == "Method"
-        ]
-        assert method_chunks, (
-            "Expected a METHOD chunk named 'Method', got: "
-            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
-        )
-        method_code = method_chunks[0].code
+        method_code = find_chunk(chunks, ChunkType.METHOD, "Method").code
         assert "string name" in method_code and "int age" in method_code, (
             f"Parameters not captured; code was: {method_code!r}"
         )

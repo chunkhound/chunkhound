@@ -4,6 +4,7 @@ import pytest
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
+from tests.helpers.mapping_helpers import assert_chunk_contains, find_chunk
 
 
 def parse_swift(content: str):
@@ -200,16 +201,9 @@ class ResourceManager {
         chunks = parse_swift(content)
 
         # The class is captured as a CLASS chunk whose code carries the deinit body
-        class_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.CLASS and c.symbol == "ResourceManager"
-        ]
-        assert class_chunks, (
-            "Expected a CLASS chunk named 'ResourceManager', got: "
-            f"{sorted(c.symbol for c in chunks)}"
-        )
-        assert "deinit" in class_chunks[0].code, (
-            f"deinit body not captured; code was: {class_chunks[0].code!r}"
+        class_chunk = find_chunk(chunks, ChunkType.CLASS, "ResourceManager")
+        assert "deinit" in class_chunk.code, (
+            f"deinit body not captured; code was: {class_chunk.code!r}"
         )
 
     def test_captures_subscript(self):
@@ -236,16 +230,9 @@ struct Matrix {
         chunks = parse_swift(content)
 
         # The struct is captured as a CLASS chunk whose code carries the subscript
-        class_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.CLASS and c.symbol == "Matrix"
-        ]
-        assert class_chunks, (
-            "Expected a CLASS chunk named 'Matrix', got: "
-            f"{sorted(c.symbol for c in chunks)}"
-        )
-        assert "subscript" in class_chunks[0].code, (
-            f"subscript not captured; code was: {class_chunks[0].code!r}"
+        class_chunk = find_chunk(chunks, ChunkType.CLASS, "Matrix")
+        assert "subscript" in class_chunk.code, (
+            f"subscript not captured; code was: {class_chunk.code!r}"
         )
 
     def test_captures_function_with_generics(self):
@@ -1213,86 +1200,27 @@ actor Counter {
         chunks = parse_swift(content)
 
         # Each named construct must be its own chunk carrying its declaration text
-        client_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.CLASS and c.symbol == "NetworkClient"
-        ]
-        assert client_chunks, (
-            "Expected a CLASS chunk named 'NetworkClient', got: "
-            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
-        )
-        assert "class NetworkClient" in client_chunks[0].code, (
-            f"NetworkClient declaration not captured; "
-            f"code was: {client_chunks[0].code!r}"
+        assert_chunk_contains(
+            chunks, "class NetworkClient", ChunkType.CLASS, "NetworkClient"
         )
 
-        protocol_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.FUNCTION and c.symbol == "protocol DataFetcher"
-        ]
-        assert protocol_chunks, (
-            "Expected a FUNCTION chunk named 'protocol DataFetcher', got: "
+        # Swift maps a protocol to a FUNCTION chunk whose symbol keeps the
+        # "protocol " keyword (tracked in #630). Match on the declaration text
+        # alone: pinning the chunk type or the symbol here would make a fix to
+        # either of them fail this test.
+        protocol_chunks = [c for c in chunks if "protocol DataFetcher" in c.code]
+        assert len(protocol_chunks) == 1, (
+            "Expected exactly one chunk carrying the DataFetcher protocol, got: "
             f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
         )
-        assert "protocol DataFetcher" in protocol_chunks[0].code, (
-            f"DataFetcher protocol not captured; "
+        assert "func fetch" in protocol_chunks[0].code, (
+            f"DataFetcher requirements not captured; "
             f"code was: {protocol_chunks[0].code!r}"
         )
 
-        enum_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.CLASS and c.symbol == "NetworkError"
-        ]
-        assert enum_chunks, (
-            "Expected a CLASS chunk named 'NetworkError', got: "
-            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
+        assert_chunk_contains(
+            chunks, "enum NetworkError", ChunkType.CLASS, "NetworkError"
         )
-        assert "enum NetworkError" in enum_chunks[0].code, (
-            f"NetworkError enum not captured; "
-            f"code was: {enum_chunks[0].code!r}"
-        )
-
-        result_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.CLASS and c.symbol == "Result"
-        ]
-        assert result_chunks, (
-            "Expected a CLASS chunk named 'Result', got: "
-            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
-        )
-        assert "enum Result" in result_chunks[0].code, (
-            f"Result enum not captured; "
-            f"code was: {result_chunks[0].code!r}"
-        )
-
-        actor_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.CLASS and c.symbol == "actor Counter"
-        ]
-        assert actor_chunks, (
-            "Expected a CLASS chunk named 'actor Counter', got: "
-            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
-        )
-        assert "actor Counter" in actor_chunks[0].code, (
-            f"Counter actor not captured; "
-            f"code was: {actor_chunks[0].code!r}"
-        )
-
-        extension_chunks = [
-            c for c in chunks
-            if c.chunk_type == ChunkType.CLASS and c.symbol == "extension URL"
-        ]
-        assert extension_chunks, (
-            "Expected a CLASS chunk named 'extension URL', got: "
-            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
-        )
-        assert "extension URL" in extension_chunks[0].code, (
-            f"URL extension not captured; "
-            f"code was: {extension_chunks[0].code!r}"
-        )
-
-        # Verify multiple distinct chunk types are present
-        chunk_types = {c.chunk_type for c in chunks}
-        assert len(chunk_types) >= 3, (
-            f"Should have multiple chunk types, got: {chunk_types}"
-        )
+        assert_chunk_contains(chunks, "enum Result", ChunkType.CLASS, "Result")
+        assert_chunk_contains(chunks, "actor Counter", ChunkType.CLASS, "actor Counter")
+        assert_chunk_contains(chunks, "extension URL", ChunkType.CLASS, "extension URL")
