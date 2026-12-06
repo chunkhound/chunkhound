@@ -12,7 +12,6 @@ from loguru import logger
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
-from chunkhound.utils.windows_constants import IS_WINDOWS
 
 # The watchdog event types that can mean a file's content changed, and the type
 # the consumer sees for each. This map is the only place a watchdog type is
@@ -27,14 +26,11 @@ from chunkhound.utils.windows_constants import IS_WINDOWS
 # `modified, modified`, so its duplicate check must neither drop a write made
 # while the file is being processed nor let a dropped duplicate skip the
 # debounce refresh (see `_consume_events`).
-# `attrib` is a change: on Windows, watchdog 7 reports an in-place write as
+# `attrib` is a change: on Windows, watchdog reports an in-place write as
 # `attrib` whenever the record's change time is ahead of its write time, which
 # an ordinary append usually is, so for most writes it is the only signal. On
-# Linux it is IN_ATTRIB (chmod, touch), which watchdog 6 already reported as
-# `modified`. Reads raise no `attrib` on Windows because the observer's
-# notify_filter omits FILE_NOTIFY_CHANGE_LAST_ACCESS. watchdog before 7.1.1
-# has no such argument; ignore_windows_last_access() clears that bit on the
-# module global those releases read.
+# Linux it is IN_ATTRIB (chmod, touch). Reads raise no `attrib` on Windows
+# because the observer's notify_filter omits FILE_NOTIFY_CHANGE_LAST_ACCESS.
 WATCHDOG_TO_CONSUMER_EVENT = {
     "created": "created",
     "modified": "modified",
@@ -44,44 +40,19 @@ WATCHDOG_TO_CONSUMER_EVENT = {
 }
 
 
-def windows_notify_filter() -> int | None:
-    """Windows ``dwNotifyFilter`` with last-access removed, or None off Windows.
+def windows_notify_filter() -> int:
+    """Windows ``dwNotifyFilter`` with last-access removed.
 
     watchdog 7.1.1 passes this to ``ReadDirectoryChangesW`` as
     ``WindowsApiObserver(notify_filter=...)``. One observer uses one mask for
     every watch. Writes still arrive through LAST_WRITE, SIZE and ATTRIBUTES.
-    ``None`` means this is not Windows, or this watchdog has no notify constants.
     """
-    if not IS_WINDOWS:
-        return None
-    try:
-        from watchdog.observers import winapi
-    except ImportError:
-        return None
-    flags = getattr(winapi, "WATCHDOG_FILE_NOTIFY_FLAGS", None)
-    last_access = getattr(winapi, "FILE_NOTIFY_CHANGE_LAST_ACCESS", None)
-    if not isinstance(flags, int) or not isinstance(last_access, int):
-        return None
-    return flags & ~last_access
+    from watchdog.observers.winapi import (
+        FILE_NOTIFY_CHANGE_LAST_ACCESS,
+        WATCHDOG_FILE_NOTIFY_FLAGS,
+    )
 
-
-def ignore_windows_last_access() -> None:
-    """Drop last-access from watchdog's process-wide Windows notify mask.
-
-    watchdog before 7.1.1 has no ``notify_filter`` argument. It reads
-    ``WATCHDOG_FILE_NOTIFY_FLAGS`` on every ``ReadDirectoryChangesW`` call.
-    Python 3.10 installs that line (6.x). The startup path calls this only
-    when the observer constructor has no ``notify_filter`` parameter. The
-    assignment is process-wide; ChunkHound's watchdog observer is its only
-    user here. When last-access updates are on, every read of a file not read
-    for an hour would otherwise take a queue slot.
-    """
-    narrowed = windows_notify_filter()
-    if narrowed is None:
-        return
-    from watchdog.observers import winapi
-
-    winapi.WATCHDOG_FILE_NOTIFY_FLAGS = narrowed
+    return WATCHDOG_FILE_NOTIFY_FLAGS & ~FILE_NOTIFY_CHANGE_LAST_ACCESS
 
 
 def watchdog_event_filter() -> list[type]:
@@ -99,25 +70,30 @@ def watchdog_event_filter() -> list[type]:
     events of the same class stay out of the filter.
     """
     # Imported here so this module stays importable without watchdog.
-    import watchdog.events as watchdog_events
+    from watchdog.events import (
+        DirCreatedEvent,
+        DirDeletedEvent,
+        DirMovedEvent,
+        EventsLostEvent,
+        FileAttribEvent,
+        FileCreatedEvent,
+        FileDeletedEvent,
+        FileModifiedEvent,
+        FileMovedEvent,
+    )
 
-    names = {
-        "created": ("FileCreatedEvent", "DirCreatedEvent"),
-        "modified": ("FileModifiedEvent",),
-        "deleted": ("FileDeletedEvent", "DirDeletedEvent"),
-        "moved": ("FileMovedEvent", "DirMovedEvent"),
-        # Only watchdog 7 has the attrib classes; 6 reports attrib as modified.
-        "attrib": ("FileAttribEvent",),
-    }
-    classes = [
-        getattr(watchdog_events, name)
-        for event_type in sorted(names)
-        for name in names[event_type]
-        if hasattr(watchdog_events, name)
+    classes: list[type] = [
+        FileAttribEvent,
+        FileCreatedEvent,
+        DirCreatedEvent,
+        FileDeletedEvent,
+        DirDeletedEvent,
+        FileModifiedEvent,
+        FileMovedEvent,
+        DirMovedEvent,
     ]
-    events_lost = getattr(watchdog_events, "EventsLostEvent", None)
-    if events_lost is not None and sys.platform.startswith("linux"):
-        classes.append(events_lost)
+    if sys.platform.startswith("linux"):
+        classes.append(EventsLostEvent)
     return classes
 
 
@@ -291,9 +267,15 @@ class SimpleEventHandler:
 
         # Handle directory creation
         if event_type == "created" and event.is_directory:
-            # Queue directory creation for processing
+            # An excluded directory is never walked. Judge it where it sits in
+            # the tree: resolving first would turn a link under node_modules/
+            # into its target outside the root, which no exclude rule matches.
             file_path = Path(normalize_file_path(event.src_path))
             self._record_source_event("dir_created", file_path)
+            if self._path_filter.excludes_directory(Path(event.src_path)):
+                self._record_filtered_event("dir_created", file_path)
+                return
+            # Queue directory creation for processing
             self._queue_event("dir_created", file_path)
             return
 

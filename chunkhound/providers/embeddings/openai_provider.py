@@ -6,11 +6,10 @@ import math
 import random
 import re
 from collections.abc import AsyncIterator, Sequence
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 import httpx
 from loguru import logger
-from typing_extensions import NotRequired
 
 from chunkhound.core import analytics as ch_analytics
 from chunkhound.core.config.embedding_config import (

@@ -442,7 +442,7 @@ class OpenCodeCLIProvider(BaseCLIProvider):
 
         try:
             await asyncio.wait_for(process.wait(), timeout=5)
-        except (asyncio.TimeoutError, ProcessLookupError):
+        except (TimeoutError, ProcessLookupError):
             pass
 
         try:
@@ -452,7 +452,7 @@ class OpenCodeCLIProvider(BaseCLIProvider):
 
         try:
             await asyncio.wait_for(process.wait(), timeout=5)
-        except (asyncio.TimeoutError, ProcessLookupError):
+        except (TimeoutError, ProcessLookupError):
             pass
 
     async def _run_single_attempt(
@@ -579,7 +579,7 @@ class OpenCodeCLIProvider(BaseCLIProvider):
                 )
             return _PhaseResult(action="success", output=output, attempts_used=1)
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             cmd_ctx = self._describe_command_context(model=model, use_json=use_json)
             error = RuntimeError(
                 f"OpenCode CLI command timed out after {request_timeout}s ({cmd_ctx})"

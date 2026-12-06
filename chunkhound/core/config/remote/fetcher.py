@@ -220,7 +220,7 @@ async def fetch(url: str, auth_header: str | None) -> Any | None:
                 _fetch_with_redirects(client, url, headers),
                 timeout=_TIMEOUT_SECONDS,
             )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         log_if_not_mcp(
             "WARNING",
             "Remote-config fetch timed out after {}s: {}",

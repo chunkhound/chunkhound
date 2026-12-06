@@ -1,13 +1,9 @@
 """Pytest plugin that splits a run into equal-count, round-robin CI shards."""
 
-from typing import TypeVar
-
 import pytest
 
-T = TypeVar("T")
 
-
-def select_shard(items: list[T], splits: int, shard: int) -> list[T]:
+def select_shard[T](items: list[T], splits: int, shard: int) -> list[T]:
     """Return shard ``shard`` (1-based) of ``splits``: every Nth item by order.
 
     Counts differ by at most one and membership depends only on collection

@@ -43,19 +43,13 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
 from tests.ignore._backends import (
     BACKEND_SPECS,
     expected_evaluator_class,
     require_known_backend,
 )
-
-if TYPE_CHECKING:
-    from chunkhound.utils.ignore_engine import (
-        RepoAwareIgnoreEvaluator,
-        RepoAwareLibgit2Evaluator,
-    )
 
 
 def run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -106,9 +100,7 @@ def git_ignored(paths: Iterable[str], repo: Path) -> dict[str, bool]:
     return out
 
 
-def assert_engine_backend(
-    eng: RepoAwareIgnoreEvaluator | RepoAwareLibgit2Evaluator, backend: str
-) -> None:
+def assert_engine_backend(eng: object, backend: str) -> None:
     """Fail loudly if the built engine is not the requested backend.
 
     libgit2 can silently degrade: when pygit2 imports but a repo fails to
@@ -131,9 +123,23 @@ def build_backend_engine(
     *,
     sources: Iterable[str] = ("gitignore",),
     config_exclude: Iterable[str] = (),
-) -> RepoAwareIgnoreEvaluator | RepoAwareLibgit2Evaluator:
+) -> Any:
     """Build the repo-aware engine for ``backend`` and verify what was built."""
     from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
+
+    if backend in ("rust", "rust-libgit2"):
+        from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+        native_backend = "libgit2" if backend == "rust-libgit2" else "python"
+        rust_eng = RustIgnoreMatcher(
+            repo,
+            sources=list(sources),
+            chignore_file=".chignore",
+            config_exclude=list(config_exclude),
+            backend=native_backend,
+        )
+        assert_engine_backend(rust_eng, backend)
+        return rust_eng
 
     eng = build_repo_aware_ignore_engine(
         repo,

@@ -21,7 +21,7 @@ interface Props {
 }
 const { variant = "quiet" } = Astro.props;
 
-const command = "uv tool install chunkhound";
+const command = "uv tool install --python 3.14 chunkhound";
 ---
 
 <!-- The button IS the field. A separate icon-only button left the command text

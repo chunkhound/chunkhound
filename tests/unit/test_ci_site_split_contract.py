@@ -113,7 +113,9 @@ def test_site_tests_flaky_gate_is_the_failure_gate() -> None:
     assert "check_flaky_annotations.py site-test-results.xml" in gate["run"]
 
 
-def test_deploy_gate_waits_for_site_contracts() -> None:
+def test_ci_has_no_pages_deploy_jobs() -> None:
+    # Deployment moved to publish-site.yml (called from release.yml); ci.yml
+    # now only builds and validates the site.
     jobs = _jobs()
-    assert "site-tests" in _needs(jobs["pages-artifact"])
-    assert _needs(jobs["deploy"]) == ["pages-artifact"]
+    assert "pages-artifact" not in jobs
+    assert "deploy" not in jobs

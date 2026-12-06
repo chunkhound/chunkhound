@@ -339,6 +339,9 @@ site/src/pages/docs/changelog.md
 # Generated — configuration page: site/src/content-src/configuration.template.md with option tables from the config models
 site/src/pages/docs/configuration.md
 
+# Generated — CLI reference page: site/src/content-src/cli-reference.template.md with command sections from the argparse parser
+site/src/pages/docs/cli-reference.md
+
 # Generated — contributor count resolved from the GitHub API at build time
 site/src/lib/contributors.json
 

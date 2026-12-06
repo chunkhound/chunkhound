@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -25,19 +24,6 @@ from chunkhound.services.realtime.service import RealtimeIndexingService
 # A missing event has to be waited out. The sentinel and the write use the
 # caller's filesystem timeout.
 _SILENCE_TIMEOUT_SECONDS = 1.5
-
-
-def _restore_windows_notify_flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put watchdog's process-wide Windows mask back after the test.
-
-    watchdog 6 assigns that global while the observer is constructed.
-    """
-    if sys.platform != "win32":
-        return
-    winapi = pytest.importorskip("watchdog.observers.winapi")
-    monkeypatch.setattr(
-        winapi, "WATCHDOG_FILE_NOTIFY_FLAGS", winapi.WATCHDOG_FILE_NOTIFY_FLAGS
-    )
 
 
 def _age_access_time(path: Path, *, hours: float) -> int:
@@ -71,7 +57,7 @@ async def _drain_until(
     while time.monotonic() < deadline:
         try:
             item = await asyncio.wait_for(queue.get(), 0.1)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             continue
         items.append(item)
         if predicate(item):
@@ -87,7 +73,6 @@ async def _assert_quiet(
 
 async def _write_events_after_a_quiet_read(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     *,
     source_text: str,
     age_access_hours: float | None,
@@ -105,7 +90,6 @@ async def _write_events_after_a_quiet_read(
     """
     import chunkhound.services.realtime.startup as startup_module
 
-    _restore_windows_notify_flags(monkeypatch)
     source = tmp_path / "module.py"
     sentinel = tmp_path / "sentinel.py"
     source.write_text(source_text)

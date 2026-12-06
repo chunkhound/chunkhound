@@ -260,6 +260,9 @@ async def test_batch_and_realtime_agree_on_every_file(
     Batch uses the same backend, so each backend is checked against its own
     batch result.
     """
+    _backends.skip_unless_production_backend(
+        backend, "test_batch_and_realtime_agree_on_every_file"
+    )
     root = tmp_path / "repo"
     root.mkdir()
     builder(root)
@@ -319,6 +322,9 @@ async def test_info_exclude_per_side_behavior(tmp_path: Path, backend: str) -> N
     so it drops sec/a.py for both backends. Realtime python admits it because
     the python engine never reads info/exclude; libgit2 realtime drops it.
     """
+    _backends.skip_unless_production_backend(
+        backend, "test_info_exclude_per_side_behavior"
+    )
     root = tmp_path / "repo"
     root.mkdir()
     _layout_info_exclude(root)

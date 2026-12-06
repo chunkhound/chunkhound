@@ -12,7 +12,7 @@ import copy
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -20,6 +20,9 @@ from loguru import logger
 
 from chunkhound.core.config.config import Config
 from chunkhound.database_factory import DatabaseServices
+from chunkhound.providers.database.serial_executor import (
+    COMPACTION_OPERATION_TIMEOUT_SECONDS,
+)
 from chunkhound.watchman import (
     PrivateWatchmanSidecar,
     WatchmanCliSession,
@@ -81,6 +84,15 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     # Backoff before each retry of a resync whose scan raised.
     _RESYNC_RETRY_DELAYS_SECONDS: tuple[float, ...] = (5.0, 15.0, 45.0)
     _STALL_THRESHOLD_SECONDS = 30.0
+    # A Rust run holding the database with no progress callback for this long
+    # reads stalled. Every phase but the single native steps below
+    # reports per batch.
+    _RUST_HOLD_STALL_SECONDS = 600.0
+    # These steps report nothing until write-done; allow twice what the
+    # executor allows the same work.
+    # test_rust_progress_phases checks these names against the Rust emit sites.
+    _RUST_SINGLE_STEP_PHASES = ("write-compact", "write-index")
+    _RUST_SINGLE_STEP_STALL_SECONDS = 2 * COMPACTION_OPERATION_TIMEOUT_SECONDS
     _EVENT_PRESSURE_WINDOW_SECONDS = 30.0
     _EVENT_PRESSURE_MAX_TRACKED_PATHS = 64
     _EVENT_PRESSURE_ELEVATED_EVENTS = 20
@@ -96,6 +108,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     # Retry budget shared by delete-conflict and compaction-busy retries.
     _MAX_RETRY_BUDGET = 5
     _RETRY_BASE_DELAY_SECONDS = 0.1
+    # Poll interval while a Rust run or a compaction holds the database; such
+    # a wait spends no retry budget.
+    _HELD_DB_RETRY_DELAY_SECONDS = 0.5
     _DELETE_BATCH_SIZE = 64
     _MUTATION_PRIORITIES = {
         "delete": 0,
@@ -331,7 +346,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     @staticmethod
     def _utc_now() -> str:
         """Return an ISO8601 UTC timestamp."""
-        return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        return datetime.now(UTC).replace(microsecond=0).isoformat()
 
     @classmethod
     def _default_pipeline_snapshot(cls) -> dict[str, Any]:
@@ -400,8 +415,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         except ValueError:
             return None
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     @classmethod
     def _latest_timestamp(cls, *values: Any) -> datetime | None:
@@ -468,7 +483,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             },
             # EventsLostEvent deliveries. One kernel overflow emits one event
             # per scheduled watch. Startup schedules one recursive watch.
-            # watchdog 6 has no EventsLostEvent, so this stays 0 there.
             "inotify_overflow": {
                 "count": 0,
                 "last_at": None,
@@ -650,10 +664,13 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         pipeline = self._build_pipeline_snapshot()
         status["pipeline"].update(pipeline)
         status["startup"] = self._startup_tracker.snapshot()
-        live_indexing_state = self._derive_live_indexing_state(pipeline)
+        # Read once, so the state and its hint cannot disagree within one read.
+        live_indexing_state, rust_hold_stall = self._derive_live_indexing_state(
+            pipeline
+        )
         status["live_indexing_state"] = live_indexing_state
         status["live_indexing_hint"] = self._derive_live_indexing_hint(
-            live_indexing_state
+            live_indexing_state, rust_hold_stall
         )
         return status
 
@@ -713,7 +730,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
 
         snapshot["oldest_pending_at"] = oldest_mutation.first_queued_at
         snapshot["oldest_pending_age_seconds"] = max(
-            int((datetime.now(timezone.utc) - oldest_pending_at).total_seconds()),
+            int((datetime.now(UTC) - oldest_pending_at).total_seconds()),
             0,
         )
         snapshot["oldest_pending_operation"] = self._status_operation(
@@ -888,28 +905,43 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         return pipeline
 
-    def _derive_live_indexing_state(self, pipeline: dict[str, Any]) -> str:
+    def _derive_live_indexing_state(
+        self, pipeline: dict[str, Any]
+    ) -> tuple[str, tuple[float, str | None] | None]:
+        """Return the live state, and the stalled Rust hold when that is why.
+
+        The database provider is read only once the service is neither
+        degraded nor uninitialized, so those states never touch it.
+        """
         if (
             self._service_state == "degraded"
             or self._last_error is not None
             or self._last_resync_error is not None
             or self._needs_resync
         ):
-            return "degraded"
+            return "degraded", None
         if (
             self._effective_backend == "uninitialized"
             or not self.monitoring_ready.is_set()
         ):
-            return "uninitialized"
+            return "uninitialized", None
+
+        # Ahead of busy and idle: a hung initial scan holds with no backlog.
+        rust_hold_stall = self._stalled_rust_hold()
+        if rust_hold_stall is not None:
+            return "stalled", rust_hold_stall
 
         if self._active_processing_count > 0:
-            return "busy"
+            return "busy", None
 
         backlog_size = (
             self.event_queue.qsize() + self.file_queue.qsize() + len(self.pending_files)
         )
         if backlog_size <= 0:
-            return "idle"
+            return "idle", None
+        # A known owner is writing; the backlog waits for it, not on a stall.
+        if self._database_held_by_owner():
+            return "busy", None
 
         accepted_at = self._parse_status_timestamp(pipeline["last_accepted_event_at"])
         latest_progress_at = self._latest_timestamp(
@@ -917,7 +949,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             pipeline["last_processing_completed_at"],
         )
         if accepted_at is not None:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             accepted_age_seconds = (now - accepted_at).total_seconds()
             progress_is_stale = (
                 latest_progress_at is None
@@ -929,10 +961,41 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 accepted_age_seconds > self._STALL_THRESHOLD_SECONDS
                 and progress_is_stale
             ):
-                return "stalled"
-        return "busy"
+                return "stalled", None
+        return "busy", None
 
-    def _derive_live_indexing_hint(self, live_indexing_state: str) -> str:
+    def _stalled_rust_hold(self) -> tuple[float, str | None] | None:
+        """Return (idle seconds, last phase) when a Rust hold has stopped progressing.
+
+        A native run cannot be interrupted from Python, so a hung one is
+        reported rather than recovered.
+        """
+        provider = self.services.provider
+        # The ceiling follows the store stage's step, not the last report: a
+        # parse or embed report can land while the store thread runs a single
+        # native step. Before the store thread first reports it may be
+        # rebuilding missing vector indexes at open, which reports nothing, so
+        # that wait gets the single-step ceiling too; a hang there reads late.
+        # Read the store phase first: a report landing between the two reads
+        # then only refreshes the idle time, a hold ending between them reads
+        # None, and a hold starting between them reads the long ceiling.
+        store_phase = provider.rust_pipeline_store_phase()
+        progress = provider.rust_pipeline_progress()
+        if progress is None:
+            return None
+        idle_seconds, _phase = progress
+        ceiling = (
+            self._RUST_SINGLE_STEP_STALL_SECONDS
+            if store_phase is None or store_phase in self._RUST_SINGLE_STEP_PHASES
+            else self._RUST_HOLD_STALL_SECONDS
+        )
+        return progress if idle_seconds > ceiling else None
+
+    def _derive_live_indexing_hint(
+        self,
+        live_indexing_state: str,
+        rust_hold_stall: tuple[float, str | None] | None,
+    ) -> str:
         if live_indexing_state == "degraded":
             if self._event_queue_overflow_state == "reconciling":
                 return (
@@ -953,6 +1016,18 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 "Live indexing is degraded; inspect last_error and resync.last_error."
             )
         if live_indexing_state == "stalled":
+            if rust_hold_stall is not None:
+                idle_seconds, phase = rust_hold_stall
+                since = (
+                    f"last phase: {phase}"
+                    if phase is not None
+                    else "no progress since the run started"
+                )
+                return (
+                    "The Rust indexing run has reported no progress for "
+                    f"{idle_seconds:.0f}s ({since}) while holding "
+                    "the database; realtime writes wait for it."
+                )
             return (
                 "Accepted events are queued but processing has not advanced in "
                 "30s; inspect pipeline timestamps and processing_error_count."
@@ -979,7 +1054,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             await asyncio.wait_for(self.monitoring_ready.wait(), timeout=timeout)
             logger.debug("Monitoring became ready after setup")
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(f"Monitoring not ready after {timeout}s")
             self._set_warning(f"Monitoring not ready after {timeout}s")
             return False
@@ -1005,7 +1080,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         try:
             await asyncio.wait_for(_wait(), timeout=timeout)
             return normalized in self._indexed_files
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     async def wait_for_file_removed(
@@ -1028,7 +1103,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         try:
             await asyncio.wait_for(_wait(), timeout=timeout)
             return normalized in self._removed_files
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     def reset_file_tracking(self, path: Path | str) -> None:

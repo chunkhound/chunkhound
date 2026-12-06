@@ -121,7 +121,7 @@ async def test_empty_retired_setting_preserves_real_mcp_framing(
         process.stdin.close()
         try:
             await asyncio.wait_for(process.wait(), timeout=30)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.wait()
         stderr = (await stderr_task).decode(errors="replace")

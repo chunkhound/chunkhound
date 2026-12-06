@@ -67,6 +67,12 @@
       "authUrl": "https://llmtr.com/dashboard/keys"
     },
     {
+      "id": "morse",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.trymorse.ai"
+    },
+    {
       "id": "obscurify-ai",
       "requiresModel": true,
       "customEndpointRequiresModel": true,

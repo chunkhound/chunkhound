@@ -27,7 +27,7 @@ END_MARKER = "<!-- END POSITIONING -->"
 POSITIONING_CONTENT = POSITIONING_FILE.read_text(encoding="utf-8")
 
 SURROUNDING_PREFIX = "# ChunkHound\n\nIntro text.\n\n"
-SURROUNDING_SUFFIX = "\n\n## Requirements\n\n- Python 3.10+\n"
+SURROUNDING_SUFFIX = "\n\n## Requirements\n\n- Python 3.14\n"
 
 
 def _stale_block() -> str:

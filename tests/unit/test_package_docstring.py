@@ -14,14 +14,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import chunkhound
-
-try:  # tomllib ships with 3.11+; tomli is the pinned fallback on 3.10.
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - runs only on 3.10
-    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -33,6 +29,7 @@ def test_package_docstring_matches_pyproject_description() -> None:
         pyproject = tomllib.load(handle)
 
     assert chunkhound.__doc__ is not None
+
     # Compare modulo a single trailing period on either side: docstrings
     # conventionally end with one, and the description (homepage copy) does too.
     def _without_trailing_period(s: str) -> str:

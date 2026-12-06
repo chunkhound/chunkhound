@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from platform import machine as current_machine
 from platform import system as current_system
@@ -18,10 +19,6 @@ from packaging.version import Version
 _REPO_ROOT = Path(__file__).resolve().parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 build env
-    import tomli as tomllib
 
 try:
     from hatchling.builders.hooks.plugin.interface import BuildHookInterface
