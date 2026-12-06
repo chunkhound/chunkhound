@@ -449,20 +449,21 @@ class RealtimeStartupMixin:
         return path.expanduser().absolute()
 
     async def _cancel_processing_tasks(self) -> None:
-        tasks = [task for task in (self.event_consumer_task, self.process_task) if task]
-        if tasks:
-            for task in tasks:
-                task.cancel()
-            done, pending = await asyncio.wait(tasks, timeout=5.0)
-            if pending:
-                raise asyncio.TimeoutError(
-                    "Realtime processing tasks did not stop within 5s"
-                )
-            for task in done:
-                if not task.cancelled():
-                    task.result()
-        self.event_consumer_task = None
-        self.process_task = None
+        if self.event_consumer_task:
+            self.event_consumer_task.cancel()
+            try:
+                await self.event_consumer_task
+            except asyncio.CancelledError:
+                pass
+            self.event_consumer_task = None
+
+        if self.process_task:
+            self.process_task.cancel()
+            try:
+                await self.process_task
+            except asyncio.CancelledError:
+                pass
+            self.process_task = None
 
     async def _stop_observer(self) -> None:
         if self.observer:

@@ -55,8 +55,12 @@ async def test_overdue_embed_runs_ahead_of_queued_changes(realtime_setup, monkey
     try:
         await asyncio.wait_for(changed_done.wait(), timeout=5)
     finally:
-        await service.stop()
+        await asyncio.wait_for(service.stop(), timeout=5)
     assert task.cancelled()
+    # stop() reached its trailing cleanup.
+    health = await service.get_health()
+    assert health["service_state"] == "stopped"
+    assert health["pending_mutations"]["total"] == 0
     assert completed_paths[:3] == [str(deleted), str(embedded), str(changed)]
     rows = services.provider.execute_query(
         "SELECT COUNT(*) AS n FROM embeddings_8 WHERE provider = ? AND model = ?",
