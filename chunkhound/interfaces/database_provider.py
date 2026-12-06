@@ -568,13 +568,18 @@ class DatabaseProvider(Protocol):
     async def store_file_result_async(
         self,
         file: File,
-        plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
+        plan_chunks: Callable[
+            [int, list[Chunk]], tuple[list[int], list[Chunk], list[tuple[int, Chunk]]]
+        ],
     ) -> tuple[int, bool, list[int]]:
         """Store one parsed file and its chunks as one atomic operation.
 
         Upserts the file row, then calls ``plan_chunks(file_id, existing_chunks)``
-        for ``(chunk_ids_to_delete, chunks_to_insert)`` and applies both, all in
-        one database submission that commits or rolls back as a unit.
+        for ``(chunk_ids_to_delete, chunks_to_insert, moved_chunks)`` and
+        applies them, all in one database submission that commits or rolls back
+        as a unit. ``moved_chunks`` pairs a stored chunk id with the new chunk
+        that has the same content at a different position; its stored position
+        is updated so the row and its embedding are kept.
         Returns ``(file_id, is_existing, inserted_chunk_ids)``.
         """
         ...

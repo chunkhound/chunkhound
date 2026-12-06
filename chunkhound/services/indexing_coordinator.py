@@ -1976,26 +1976,34 @@ class IndexingCoordinator(BaseService):
         chunk_dicts: list[dict[str, Any]],
         file_id: int,
         existing_chunks: list[Chunk],
-    ) -> tuple[list[int], list[Chunk]]:
-        """Return (chunk ids to delete, chunks to insert) for one file.
+    ) -> tuple[list[int], list[Chunk], list[tuple[int, Chunk]]]:
+        """Return (ids to delete, chunks to insert, moved chunks) for one file.
 
         Pure Python: it runs on the database thread inside the provider's
-        store_file_result operation. Unchanged chunks keep their embeddings.
+        store_file_result operation. Unchanged chunks keep their embeddings,
+        and so do moved ones: only their stored position is updated.
         """
         new_chunks = [
             Chunk.from_dict({**chunk_data, "file_id": file_id})
             for chunk_data in chunk_dicts
         ]
         if not existing_chunks:
-            return [], self._validate_chunk_sizes(new_chunks)
+            return [], self._validate_chunk_sizes(new_chunks), []
         chunk_diff = self._chunk_cache.diff_chunks(new_chunks, existing_chunks)
         delete_ids = [
             int(chunk.id)
             for chunk in chunk_diff.deleted + chunk_diff.modified
             if chunk.id is not None
         ]
-        return delete_ids, self._validate_chunk_sizes(
-            chunk_diff.added + chunk_diff.modified
+        moved = [
+            (int(old.id), new)
+            for old, new in chunk_diff.moved
+            if old.id is not None
+        ]
+        return (
+            delete_ids,
+            self._validate_chunk_sizes(chunk_diff.added + chunk_diff.modified),
+            moved,
         )
 
     async def get_stats(self) -> dict[str, Any]:
