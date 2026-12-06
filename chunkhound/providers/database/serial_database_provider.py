@@ -426,7 +426,9 @@ class SerialDatabaseProvider(ABC):
     async def store_file_result_async(
         self,
         file: File,
-        plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
+        plan_chunks: Callable[
+            [int, list[Chunk]], tuple[list[int], list[Chunk], list[tuple[int, Chunk]]]
+        ],
     ) -> tuple[int, bool, list[int]]:
         """Store one parsed file and its chunks in ONE executor submission."""
         return cast(
@@ -439,7 +441,9 @@ class SerialDatabaseProvider(ABC):
         conn: Any,
         state: dict[str, Any],
         file: File,
-        plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
+        plan_chunks: Callable[
+            [int, list[Chunk]], tuple[list[int], list[Chunk], list[tuple[int, Chunk]]]
+        ],
     ) -> tuple[int, bool, list[int]]:
         """Upsert a file and apply its chunk changes inside one transaction.
 
@@ -474,7 +478,15 @@ class SerialDatabaseProvider(ABC):
             else:
                 file_id = self._executor_insert_file(conn, state, file)
                 existing_chunks = []
-            delete_ids, to_insert = plan_chunks(file_id, existing_chunks)
+            delete_ids, to_insert, moved = plan_chunks(file_id, existing_chunks)
+            if moved:
+                if hasattr(self, "_executor_update_chunk_positions"):
+                    # Same content at new lines: keep the row and its embedding.
+                    self._executor_update_chunk_positions(conn, state, moved)
+                else:
+                    # No in-place update: replace the rows so lines stay correct.
+                    delete_ids = delete_ids + [chunk_id for chunk_id, _ in moved]
+                    to_insert = to_insert + [chunk for _, chunk in moved]
             if delete_ids and hasattr(self, "_executor_delete_chunks_batch"):
                 self._executor_delete_chunks_batch(conn, state, delete_ids)
             inserted = (

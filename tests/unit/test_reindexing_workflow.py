@@ -868,6 +868,43 @@ def validate_input(data):
         assert len(old_upper_results) == 0, "Should NOT find old logic"
         assert len(old_simple_results) == 0, "Should NOT find old comment"
 
+    @pytest.mark.asyncio
+    async def test_reindex_after_line_shift_moves_chunks_and_keeps_embeddings(
+        self, real_components, tmp_path
+    ) -> None:
+        """Lines added above a chunk move its stored range but keep its embedding."""
+        coordinator = real_components["coordinator"]
+        db = real_components["db"]
+        body = "def compute(x):\n    total = x * 2\n    return total + 1\n"
+        test_file = tmp_path / "shift.py"
+        test_file.write_text(body)
+
+        result = await coordinator.process_file(test_file, skip_embeddings=True)
+        before = db.get_chunks_by_file_id(result["file_id"], as_model=True)
+        assert before
+        for chunk in before:
+            db.insert_embedding(
+                Embedding(
+                    chunk_id=chunk.id,
+                    provider="test",
+                    model="mini",
+                    dims=3,
+                    vector=[0.1, 0.2, 0.3],
+                )
+            )
+
+        test_file.write_text("import os\n\n\n" + body)
+        await coordinator.process_file(test_file, skip_embeddings=True)
+        after = {
+            c.id: (c.start_line, c.end_line)
+            for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
+        }
+
+        # Same rows, three lines lower, still embedded.
+        moved = {c.id: (c.start_line + 3, c.end_line + 3) for c in before}
+        assert {cid: after[cid] for cid in moved if cid in after} == moved
+        assert db.get_existing_embeddings(list(moved), "test", "mini") == set(moved)
+
 
 class TestIndexingCoordinatorOperations:
     """Test IndexingCoordinator core operations with real components."""
