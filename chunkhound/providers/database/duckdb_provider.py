@@ -40,6 +40,7 @@ from chunkhound.providers.database.duckdb.embedding_repository import (
     DuckDBEmbeddingRepository,
 )
 from chunkhound.providers.database.duckdb.file_repository import DuckDBFileRepository
+from chunkhound.utils.duckdb_paths import duckdb_compaction_paths
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.like_utils import escape_like_pattern
 from chunkhound.providers.database.serial_database_provider import (
@@ -1504,8 +1505,9 @@ class DuckDBProvider(SerialDatabaseProvider):
         self._executor.set_compaction_in_progress(True)
         _t0 = time.monotonic()
         db_path = Path(cast(str, self._connection_manager.db_path))
-        backup_path = db_path.with_suffix(db_path.suffix + ".compact_backup")
-        compacted_path = db_path.with_suffix(db_path.suffix + ".compact_new")
+        compaction_paths = duckdb_compaction_paths(db_path)
+        backup_path = compaction_paths.compact_backup
+        compacted_path = compaction_paths.compact_new
         original_size = 0
         had_hnsw = False
 
