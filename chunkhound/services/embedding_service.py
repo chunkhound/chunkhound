@@ -242,8 +242,7 @@ class EmbeddingService(BaseService):
         target = self._embedding_target()
         if target is None:
             return None
-        ids = await asyncio.to_thread(self._get_chunk_ids_without_embeddings, *target)
-        return len(ids)
+        return await asyncio.to_thread(self._count_chunks_without_embeddings, *target)
 
     async def generate_missing_embeddings(
         self,
@@ -863,6 +862,21 @@ class EmbeddingService(BaseService):
         return self._get_chunk_ids_without_embeddings_fallback(
             provider, model, exclude_patterns
         )
+
+    def _count_chunks_without_embeddings(self, provider: str, model: str) -> int:
+        """Count the chunks _get_chunk_ids_without_embeddings would return."""
+        if not getattr(self._db, "supports_embedding_sql_queries", False):
+            return len(
+                self._get_chunk_ids_without_embeddings_fallback(provider, model, None)
+            )
+        absent_clauses, params = self._build_embedding_absence_clauses(
+            self._get_all_embedding_tables(), provider, model
+        )
+        where_clause = f"WHERE {' AND '.join(absent_clauses)}" if absent_clauses else ""
+        rows = self._db.execute_query(
+            f"SELECT COUNT(*) AS missing FROM chunks c {where_clause}", params
+        )
+        return int(rows[0]["missing"])
 
     def _get_chunk_ids_without_embeddings_sql(
         self,
