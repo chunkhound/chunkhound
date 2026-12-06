@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pathlib import Path
 
 import pytest
@@ -191,10 +192,8 @@ async def test_provider_batch_failure_is_reported_and_keeps_promoted_embed(
     assert await services.embedding_service.count_chunks_missing_embeddings() == 0
 
 
-@pytest.mark.parametrize("skip_scan", [False, True], ids=["scan", "skip"])
-async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
-    realtime_setup, monkeypatch, skip_scan
-):
+def _daemon_server(service, services, root):
+    """An MCP server wired to the realtime service as a daemon start wires it."""
     from chunkhound.mcp_server.base import MCPServerBase
 
     class _Server(MCPServerBase):
@@ -204,23 +203,47 @@ async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
         async def run(self) -> None:
             pass
 
-    service, root, _, services = realtime_setup
+        def _realtime_startup_mode(self) -> str:
+            # Only a daemon start reuses a fresh-instance resync as its scan.
+            return "daemon"
+
     server = _Server(config=service.config)
     server.services = services
     server.realtime_indexing = service
     server._scan_target_path = root
+    # What initialize() and the daemon publish record before the initial scan.
+    server._warm_ready_started_monotonic = time.monotonic()
+    server._startup_publish_complete.set()
+    service._resync_callback = server._request_realtime_resync
+    return server
 
-    # The first idle check measures the index before the scan writes a chunk.
+
+async def _fresh_instance_resync(service):
+    await service.request_resync(
+        "realtime_loss_of_sync", {"loss_of_sync_reason": "fresh_instance"}
+    )
+    await asyncio.wait_for(asyncio.shield(service._resync_dispatch_task), timeout=10)
+    return await service.get_health()
+
+
+@pytest.mark.parametrize("skip_scan", [False, True], ids=["scan", "skip"])
+async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
+    realtime_setup, monkeypatch, skip_scan
+):
+    service, root, _, services = realtime_setup
+    server = _daemon_server(service, services, root)
+
+    # Idle repair has already closed an earlier gap before the scan runs.
+    await _seed_unembedded(services, root / "old.py")
     service.process_task = asyncio.create_task(service._process_loop())
     await _wait_for_coverage(service, "measured", 0)
 
     scanned = root / "scanned.py"
     scanned.write_text("def scanned():\n    return 1\n", encoding="utf-8")
     if skip_scan:
-        # A fresh-instance resync wrote the chunk and startup reuses it.
-        await services.indexing_coordinator.process_file(scanned, skip_embeddings=True)
-        server._warm_ready_fresh_instance_resync_authoritative = True
-        server._warm_ready_fresh_instance_resync_completed_monotonic = 0.0
+        # A successful fresh-instance reconciliation indexes it; startup reuses it.
+        resync = (await _fresh_instance_resync(service))["resync"]
+        assert (resync["performed_count"], resync["last_error"]) == (1, None)
     else:
         # The provider is unavailable while the scan runs, so it leaves a gap.
         provider = services.indexing_coordinator._embedding_provider
@@ -228,11 +251,13 @@ async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
 
         async def down_during_scan(texts):
             if server._scan_progress["is_scanning"]:
+                rejected.append(len(texts))
                 raise RuntimeError("provider unavailable")
             return await embed(texts)
 
         monkeypatch.setattr(provider, "embed", down_during_scan)
 
+    rejected: list[int] = []
     service.monitoring_ready.set()
     monitoring_task = asyncio.get_running_loop().create_future()
     try:
@@ -240,8 +265,10 @@ async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
     finally:
         monitoring_task.cancel()
 
-    # The skip path really skipped; the scan path really scanned.
-    assert (server._scan_progress["scan_started_at"] is None) == skip_scan
+    # The skip path really skipped; the scan path really scanned and left a gap.
+    skipped = server._warm_ready_initial_scan_skipped_monotonic is not None
+    assert skipped == skip_scan
+    assert bool(rejected) != skip_scan
 
     async def wait_for_repair():
         while await services.embedding_service.count_chunks_missing_embeddings():
@@ -249,6 +276,45 @@ async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
 
     await asyncio.wait_for(wait_for_repair(), timeout=5)
     await _wait_for_coverage(service, "measured", 0)
+
+
+async def test_resync_whose_embeddings_fail_is_reported_and_not_rescanned(
+    realtime_setup, monkeypatch
+):
+    service, root, _, services = realtime_setup
+    server = _daemon_server(service, services, root)
+    (root / "unembedded.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+
+    async def offline(texts):
+        raise RuntimeError("provider offline")
+
+    provider = services.indexing_coordinator._embedding_provider
+    monkeypatch.setattr(provider, "embed", offline)
+    scans = 0
+    run_directory_scan = server._run_directory_scan
+
+    async def counted_scan(*args, **kwargs):
+        nonlocal scans
+        scans += 1
+        return await run_directory_scan(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_run_directory_scan", counted_scan)
+    # A scan retry would land well inside the wait below.
+    monkeypatch.setattr(service, "_RESYNC_RETRY_DELAYS_SECONDS", (0.01,) * 3)
+
+    await _fresh_instance_resync(service)
+    await asyncio.sleep(0.2)
+    health = await service.get_health()
+    resync = health["resync"]
+    assert "failed to embed" in resync["last_error"]
+    assert resync["needs_resync"] is True
+    assert (resync["performed_count"], resync["last_completed_at"]) == (0, None)
+    assert health["service_state"] == "degraded"
+    assert scans == 1
+    assert service._resync_dispatch_task is None
+    # The failed reconciliation finished but cannot stand in for the initial scan.
+    assert server._warm_ready_fresh_instance_resync_completed_monotonic is not None
+    assert not server._should_skip_initial_scan_for_startup_fresh_instance()
 
 
 async def test_failed_coverage_check_publishes_warning(realtime_setup, monkeypatch):

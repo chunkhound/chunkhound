@@ -887,8 +887,8 @@ class RealtimePipelineMixin:
                     self._emit_status_update()
 
                 # A scan that raised (e.g. a failed Rust handover) is
-                # retried after a backoff. An error status from the embedding
-                # follow-up is not: re-running the scan cannot fix it.
+                # retried after a backoff. An error or partial status from the
+                # embedding follow-up is not: re-running the scan cannot fix it.
                 delays = self._RESYNC_RETRY_DELAYS_SECONDS
                 if scan_raised and self._resync_retry_count < len(delays):
                     delay = delays[self._resync_retry_count]
@@ -1673,8 +1673,10 @@ class RealtimePipelineMixin:
         """Measure coverage again at the next idle point.
 
         For chunks written outside the realtime queue, such as by the initial
-        scan. An idle repair follows the usual rules if the count shows a gap.
+        scan. Those writes change the index, so one idle repair may run again
+        if the count shows a gap, even after an earlier pass on the old index.
         """
+        self._embed_pass_since_change = False
         self._coverage_dirty = True
         if self._idle_wait_scope is not None:
             self._idle_wait_scope.cancel()
