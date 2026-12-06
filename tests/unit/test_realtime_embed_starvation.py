@@ -187,6 +187,66 @@ async def test_provider_batch_failure_is_reported_and_keeps_promoted_embed(
     assert await services.embedding_service.count_chunks_missing_embeddings() == 0
 
 
+@pytest.mark.parametrize("skip_scan", [False, True], ids=["scan", "skip"])
+async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
+    realtime_setup, monkeypatch, skip_scan
+):
+    from chunkhound.mcp_server.base import MCPServerBase
+
+    class _Server(MCPServerBase):
+        def _register_tools(self) -> None:
+            pass
+
+        async def run(self) -> None:
+            pass
+
+    service, root, _, services = realtime_setup
+    server = _Server(config=service.config)
+    server.services = services
+    server.realtime_indexing = service
+    server._scan_target_path = root
+
+    # The first idle check measures the index before the scan writes a chunk.
+    service.process_task = asyncio.create_task(service._process_loop())
+    await _wait_for_coverage(service, "measured", 0)
+
+    scanned = root / "scanned.py"
+    scanned.write_text("def scanned():\n    return 1\n", encoding="utf-8")
+    if skip_scan:
+        # A fresh-instance resync wrote the chunk and startup reuses it.
+        await services.indexing_coordinator.process_file(scanned, skip_embeddings=True)
+        server._warm_ready_fresh_instance_resync_authoritative = True
+        server._warm_ready_fresh_instance_resync_completed_monotonic = 0.0
+    else:
+        # The provider is unavailable while the scan runs, so it leaves a gap.
+        provider = services.indexing_coordinator._embedding_provider
+        embed = provider.embed
+
+        async def down_during_scan(texts):
+            if server._scan_progress["is_scanning"]:
+                raise RuntimeError("provider unavailable")
+            return await embed(texts)
+
+        monkeypatch.setattr(provider, "embed", down_during_scan)
+
+    service.monitoring_ready.set()
+    monitoring_task = asyncio.get_running_loop().create_future()
+    try:
+        await server._coordinated_initial_scan(root, monitoring_task)
+    finally:
+        monitoring_task.cancel()
+
+    # The skip path really skipped; the scan path really scanned.
+    assert (server._scan_progress["scan_started_at"] is None) == skip_scan
+
+    async def wait_for_repair():
+        while await services.embedding_service.count_chunks_missing_embeddings():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_repair(), timeout=5)
+    await _wait_for_coverage(service, "measured", 0)
+
+
 async def test_failed_coverage_check_publishes_warning(realtime_setup, monkeypatch):
     service, _, _, services = realtime_setup
 

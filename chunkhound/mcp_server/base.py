@@ -828,6 +828,9 @@ class MCPServerBase(ABC):
                 )
                 self._emit_warm_ready_summary_if_ready()
         finally:
+            # The scan, or the resync a skip reuses, wrote chunks outside the
+            # realtime queue. Measure coverage on the post-scan index.
+            realtime_indexing.request_embedding_coverage_refresh()
             if not ready_task.done():
                 ready_task.cancel()
                 try:

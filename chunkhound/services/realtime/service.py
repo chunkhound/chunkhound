@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from anyio import CancelScope
 from loguru import logger
 
 from chunkhound.core.config.config import Config
@@ -185,11 +186,14 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._embedding_coverage = self._default_embedding_coverage()
         # True until coverage is measured once, and again after any work.
         self._coverage_dirty = True
-        # True once an embed pass has run since the last non-embed mutation. A pass
-        # embeds every chunk missing a vector, so another one with nothing changed in
-        # between can only repeat it: chunks it could not embed (provider down, a chunk
-        # the model rejects) must not queue a repair pass, or the loop spins on
-        # embed -> coverage check -> embed. The next change or a restart retries them.
+        # The idle wait for queued work; cancelling it re-measures coverage.
+        self._idle_wait_scope: CancelScope | None = None
+        # True once an embed pass has reached the provider step since the last
+        # non-embed mutation. A pass embeds every chunk missing a vector, so another
+        # one with nothing changed in between can only repeat it: chunks it could not
+        # embed (provider down, a chunk the model rejects) must not queue a repair
+        # pass, or the loop spins on embed -> coverage check -> embed. The next change
+        # or a restart retries them. A pass the busy database blocked does not count.
         self._embed_pass_since_change = False
         self._pending_path_counts: dict[str, int] = {}
         self.failed_files: set[str] = set()

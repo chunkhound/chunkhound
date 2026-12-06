@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from anyio import move_on_after
+from anyio import CancelScope, move_on_after
 from loguru import logger
 
 from chunkhound.core.utils.path_utils import normalize_realtime_path
@@ -29,6 +29,8 @@ from .events import (
 
 
 class RealtimePipelineMixin:
+    _idle_wait_scope: CancelScope | None
+
     def _emit_status_update(self) -> None:
         try:
             if self._status_callback:
@@ -1667,6 +1669,16 @@ class RealtimePipelineMixin:
                 self._release_pending_mutation(mutation)
             self._emit_status_update()
 
+    def request_embedding_coverage_refresh(self) -> None:
+        """Measure coverage again at the next idle point.
+
+        For chunks written outside the realtime queue, such as by the initial
+        scan. An idle repair follows the usual rules if the count shows a gap.
+        """
+        self._coverage_dirty = True
+        if self._idle_wait_scope is not None:
+            self._idle_wait_scope.cancel()
+
     async def _refresh_embedding_coverage(self) -> None:
         """Publish coverage when idle and retry after temporary database contention."""
         self._coverage_dirty = False
@@ -1777,7 +1789,11 @@ class RealtimePipelineMixin:
                         self._COVERAGE_RETRY_SECONDS if self._coverage_dirty else None
                     )
                     with move_on_after(retry) as deadline:
-                        _, _, queued_mutation = await self.file_queue.get()
+                        self._idle_wait_scope = deadline
+                        try:
+                            _, _, queued_mutation = await self.file_queue.get()
+                        finally:
+                            self._idle_wait_scope = None
                     if deadline.cancelled_caught:
                         continue
                     self._coverage_dirty = True
