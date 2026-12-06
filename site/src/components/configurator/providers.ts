@@ -26,6 +26,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  WORLDROUTER_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -446,6 +447,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.morseApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Morse, with zero data retention.",
+  },
+  {
+    id: "worldrouter",
+    name: "WorldRouter",
+    svg: WORLDROUTER_SVG,
+    description: "Recommended model: Claude Sonnet 4.6",
+    config: { provider: "worldrouter", model: "claude-sonnet-4-6:value-lite" },
+    apiKeyPlaceholder: "<YOUR_WORLDROUTER_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.worldrouterApiKey],
+    recommendation:
+      "<strong>Claude Sonnet 4.6</strong> — the OpenAI-compatible route through WorldRouter.",
   },
   {
     id: "anthropic",
