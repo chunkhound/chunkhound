@@ -43,22 +43,24 @@ class ChunkCacheService:
         Returns:
             ChunkDiff object categorizing chunk changes
         """
-        # Build content lookup for existing chunks using normalized comparison
-        # Use normalized content as key, but handle potential duplicates by using lists
-        existing_by_content: dict[str, list[Chunk]] = {}
-        for chunk in existing_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in existing_by_content:
-                existing_by_content[normalized_code] = []
-            existing_by_content[normalized_code].append(chunk)
+        # A chunk is unchanged only if both its normalized content and its line
+        # range match; otherwise the stored row would keep stale line anchors
+        # after lines are inserted or removed above it.
+        def key(chunk: Chunk) -> tuple[str, int, int]:
+            return (
+                self._normalize_code_for_comparison(chunk.code),
+                chunk.start_line,
+                chunk.end_line,
+            )
 
-        # Build content lookup for new chunks
-        new_by_content: dict[str, list[Chunk]] = {}
+        # Handle potential duplicates by using lists
+        existing_by_content: dict[tuple[str, int, int], list[Chunk]] = {}
+        for chunk in existing_chunks:
+            existing_by_content.setdefault(key(chunk), []).append(chunk)
+
+        new_by_content: dict[tuple[str, int, int], list[Chunk]] = {}
         for chunk in new_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in new_by_content:
-                new_by_content[normalized_code] = []
-            new_by_content[normalized_code].append(chunk)
+            new_by_content.setdefault(key(chunk), []).append(chunk)
 
         # Find intersections and differences using content strings
         existing_content = set(existing_by_content.keys())
