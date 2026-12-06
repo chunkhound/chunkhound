@@ -109,6 +109,22 @@ def _nearest_repo(
     return None
 
 
+def _repository_below(
+    directory: Path, root: Path, locations: list[tuple[Path, Path]]
+) -> bool:
+    """Whether a detected repository sits strictly below ``directory``.
+
+    Compared where each sits in the workspace, as ``_nearest_repo`` chooses
+    the repository holding a path. Such a repository's own rules govern the
+    paths in it, so no rule of the policy around ``directory`` decides its
+    whole subtree.
+    """
+    in_tree = _in_tree_path(directory, root)
+    return any(
+        location != in_tree and location.is_relative_to(in_tree)
+        for location, _resolved in locations
+    )
+
 
 class IgnoreEngine:
     def __init__(
@@ -603,6 +619,15 @@ class RepoAwareIgnoreEvaluator:
             self._workspace_engine = IgnoreEngine(self.root, compiled)
 
     def matches(self, path: Path, is_dir: bool) -> MatchInfo | None:
+        """Return a match when ``path`` is excluded, by the repository holding it.
+
+        For a directory a match means its whole subtree is excluded, as for
+        ``IgnoreEngine.matches``, so walks may prune it. A directory with a
+        detected repository below it is therefore never matched (see
+        ``_repository_below``); each path under it is matched on its own.
+        """
+        if is_dir and _repository_below(path, self.root, self._repo_locations):
+            return None
         nearest = _nearest_repo(path, self.root, self._repo_locations, self.repo_roots)
         if nearest is not None:
             rr, in_repo = nearest
@@ -856,6 +881,10 @@ class RepoAwareLibgit2Evaluator:
         return _spec_excludes_file(self._cfg_rules, rel)
 
     def matches(self, path: Path, is_dir: bool) -> MatchInfo | None:
+        # A directory match prunes its whole subtree, which a repository below
+        # it does not share (see RepoAwareIgnoreEvaluator.matches).
+        if is_dir and _repository_below(path, self.root, self._repo_locations):
+            return None
         # Hard exclude via config_exclude first
         try:
             rel_cfg = _in_tree_path(path, self.root).relative_to(self.root).as_posix()
