@@ -755,6 +755,56 @@ def test_polling_snapshot_skips_files_behind_linked_package(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+def test_polling_snapshot_reaches_admitted_file_in_repository_below_excluded_dir(
+    tmp_path: Path,
+) -> None:
+    """A repository found below a directory the outer repository excludes
+    keeps its own rules: polling reaches the file admission accepts there, as
+    the startup scan does, and still skips the excluded sibling. Watched from
+    the outer repository, the inner one is not found, so neither admits it."""
+    workspace = tmp_path / "W"
+    outer = workspace / "A"
+    inner = outer / "cache" / "B"
+    _git_init(outer)
+    _git_init(inner)
+    app = inner / "src" / "app.py"
+    app.parent.mkdir(parents=True)
+    app.write_text("def app():\n    return 1\n", encoding="utf-8")
+    sibling = outer / "cache" / "junk" / "skip.py"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text("X = 1\n", encoding="utf-8")
+
+    def config_for(root: Path) -> Config:
+        return Config(
+            target_dir=root,
+            database={"path": str(tmp_path / f"{root.name}.duckdb")},
+            indexing={
+                "include": ["**/*.py"],
+                "exclude": ["/cache/**"],
+                "realtime_backend": "watchdog",
+            },
+        )
+
+    for root, admitted in ((workspace, [app]), (outer, [])):
+        config = config_for(root)
+        path_filter = RealtimePathFilter(config=config, root_path=root)
+        assert path_filter.should_index(app) is bool(admitted)
+        assert not path_filter.should_index(sibling)
+        services = create_services(tmp_path / f"{root.name}.duckdb", config)
+        services.provider.connect()
+        try:
+            service = RealtimeIndexingService(services, config)
+
+            current_files, files_checked, truncated = service._polling_snapshot(root)
+
+            assert list(current_files) == admitted
+            assert files_checked == len(admitted)
+            assert truncated is False
+        finally:
+            services.provider.disconnect()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 def test_polling_snapshot_keeps_directory_reincluded_by_gitignore_whitelist(
     tmp_path: Path,
 ) -> None:
