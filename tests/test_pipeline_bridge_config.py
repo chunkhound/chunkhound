@@ -333,7 +333,7 @@ def test_embed_thread_http_clients_are_closed_with_their_loops() -> None:
 
     Leaving httpx AsyncClients bound to worker loops causes Windows
     Proactor transports to raise 'Event loop is closed' from __del__
-    after a successful `chunkhound index` (Python 3.10).
+    after a successful `chunkhound index` on Windows.
     """
     import asyncio
 

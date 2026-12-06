@@ -76,28 +76,28 @@ class ResearchConfig(BaseSettings):
         default=_DEFAULT_NUM_EXPANDED_QUERIES,
         ge=1,
         le=5,
-        description="Number of additional queries to generate from root query",
+        description="Number of additional queries to generate from root query (1-5)",
     )
 
     initial_page_size: int = Field(
         default=30,
         ge=10,
         le=100,
-        description="Results per vector query in multi-hop search",
+        description="Results per vector query in multi-hop search (10-100)",
     )
 
     relevance_threshold: float = Field(
         default=_DEFAULT_RELEVANCE_THRESHOLD,
         ge=0.3,
         le=0.8,
-        description="Minimum rerank score for chunk inclusion",
+        description="Minimum rerank score for chunk inclusion (0.3-0.8)",
     )
 
     max_symbols: int = Field(
         default=_DEFAULT_MAX_SYMBOLS,
         ge=1,
         le=20,
-        description="Maximum symbols to extract for regex search augmentation",
+        description="Maximum symbols to extract for regex search augmentation (1-20)",
     )
 
     regex_augmentation_ratio: float = Field(
@@ -105,7 +105,8 @@ class ResearchConfig(BaseSettings):
         ge=0.1,
         le=1.0,
         description=(
-            "Regex target as fraction of semantic count (industry standard: 0.3)"
+            "Regex target as fraction of semantic count "
+            "(industry standard: 0.3) (0.1-1.0)"
         ),
     )
 
@@ -113,49 +114,53 @@ class ResearchConfig(BaseSettings):
         default=_DEFAULT_REGEX_MIN_RESULTS,
         ge=10,
         le=100,
-        description="Minimum regex results regardless of augmentation ratio",
+        description="Minimum regex results regardless of augmentation ratio (10-100)",
     )
 
     regex_scan_page_size: int = Field(
         default=100,
         ge=50,
         le=200,
-        description="Internal pagination batch size for regex exclusion scanning",
+        description=(
+            "Batch size when paging through regex results to exclude matches (50-200)"
+        ),
     )
 
     multi_hop_time_limit: float = Field(
         default=5.0,
         ge=1.0,
         le=15.0,
-        description="Maximum duration for multi-hop expansion (seconds)",
+        description="Maximum duration for multi-hop expansion (seconds) (1.0-15.0)",
     )
 
     multi_hop_result_limit: int = Field(
         default=500,
         ge=100,
         le=2000,
-        description="Maximum chunks accumulated during multi-hop expansion",
+        description="Maximum chunks accumulated during multi-hop expansion (100-2000)",
     )
 
     multi_hop_min_candidates: int = Field(
         default=5,
         ge=1,
         le=20,
-        description="Minimum candidates above threshold to continue expansion",
+        description="Minimum candidates above threshold to continue expansion (1-20)",
     )
 
     multi_hop_score_degradation: float = Field(
         default=0.15,
         ge=0.05,
         le=0.5,
-        description="Maximum score drop in top-5 before terminating expansion",
+        description=(
+            "Maximum score drop in top-5 before terminating expansion (0.05-0.5)"
+        ),
     )
 
     multi_hop_min_relevance: float = Field(
         default=0.3,
         ge=0.1,
         le=0.8,
-        description="Quality floor for expansion candidates",
+        description="Quality floor for expansion candidates (0.1-0.8)",
     )
 
     # Phase 1.5: Depth Exploration Parameters
@@ -168,14 +173,16 @@ class ResearchConfig(BaseSettings):
         default=5,
         ge=1,
         le=15,
-        description="Maximum files to explore for additional aspects (top-K by score)",
+        description=(
+            "Maximum files to explore for additional aspects (top-K by score) (1-15)"
+        ),
     )
 
     exploration_queries_per_file: int = Field(
         default=2,
         ge=1,
         le=3,
-        description="Number of aspect-based queries to generate per file",
+        description="Number of aspect-based queries to generate per file (1-3)",
     )
 
     depth_exploration_max_completion_tokens: int = Field(
@@ -184,7 +191,7 @@ class ResearchConfig(BaseSettings):
         le=50_000,
         description=(
             "Maximum completion token budget for depth exploration query generation "
-            "(includes reasoning tokens for thinking models)"
+            "(includes reasoning tokens for thinking models) (1-50000)"
         ),
     )
 
@@ -193,35 +200,37 @@ class ResearchConfig(BaseSettings):
         default=1,
         ge=0,
         le=5,
-        description="Minimum gaps to process after selection",
+        description="Minimum gaps to process after selection (0-5)",
     )
 
     max_gaps: int = Field(
         default=10,
         ge=5,
         le=30,
-        description="Maximum gaps to fill after selection",
+        description="Maximum gaps to fill after selection (5-30)",
     )
 
     gap_similarity_threshold: float = Field(
         default=0.25,
         ge=0.1,
         le=0.5,
-        description="Cosine distance threshold for clustering similar gaps",
+        description="Cosine distance threshold for clustering similar gaps (0.1-0.5)",
     )
 
     shard_budget: int = Field(
         default=40_000,
         ge=20_000,
         le=60_000,
-        description="Token budget per gap detection shard for LLM processing",
+        description=(
+            "Token budget per gap detection shard for LLM processing (20000-60000)"
+        ),
     )
 
     min_cluster_size: int = Field(
         default=5,
         ge=1,
         le=20,
-        description="Minimum cluster size for HDBSCAN clustering",
+        description="Minimum cluster size for HDBSCAN clustering (1-20)",
     )
 
     # Phase 3: Synthesis Parameters
@@ -229,56 +238,56 @@ class ResearchConfig(BaseSettings):
         default=20_000,
         ge=10_000,
         le=100_000,
-        description="Output token budget for final synthesis",
+        description="Output token budget for final synthesis (10000-100000)",
     )
 
     max_compression_iterations: int = Field(
         default=5,
         ge=1,
         le=10,
-        description="Maximum compression loop iterations before error",
+        description="Maximum compression loop iterations before error (1-10)",
     )
 
     max_boundary_expansion_lines: int = Field(
         default=_DEFAULT_MAX_BOUNDARY_EXPANSION_LINES,
         ge=50,
         le=500,
-        description="Maximum lines to expand for complete functions/classes",
+        description="Maximum lines to expand for complete functions/classes (50-500)",
     )
 
     max_chunks_per_file_repr: int = Field(
         default=_DEFAULT_MAX_CHUNKS_PER_FILE_REPR,
         ge=1,
         le=10,
-        description="Top chunks per file for representative document creation",
+        description="Top chunks per file for representative document creation (1-10)",
     )
 
     max_tokens_per_file_repr: int = Field(
         default=_DEFAULT_MAX_TOKENS_PER_FILE_REPR,
         ge=500,
         le=5000,
-        description="Token limit per file representative document",
+        description="Token limit per file representative document (500-5000)",
     )
 
     context_window: int = Field(
         default=150_000,
         ge=50_000,
         le=200_000,
-        description="Maximum tokens for LLM context window",
+        description="Maximum tokens for LLM context window (50000-200000)",
     )
 
     compression_max_depth: int = Field(
         default=10,
         ge=1,
         le=20,
-        description="Maximum recursion depth for hierarchical compression",
+        description="Maximum recursion depth for hierarchical compression (1-20)",
     )
 
     final_synthesis_threshold: int = Field(
         default=75_000,
         ge=30_000,
         le=200_000,
-        description="Maximum tokens for final synthesis LLM call",
+        description="Maximum tokens for final synthesis LLM call (30000-200000)",
     )
 
     # Context Enhancement Parameters
@@ -291,7 +300,7 @@ class ResearchConfig(BaseSettings):
         default=50,
         ge=10,
         le=200,
-        description="Lines to expand before/after retrieved chunks",
+        description="Lines to expand before/after retrieved chunks (10-200)",
     )
 
     import_resolution_enabled: bool = Field(
@@ -303,7 +312,9 @@ class ResearchConfig(BaseSettings):
         default=10,
         ge=1,
         le=50,
-        description="Maximum number of import source files to fetch per synthesis",
+        description=(
+            "Maximum number of import source files to fetch per synthesis (1-50)"
+        ),
     )
 
     # Exhaustive Mode
@@ -316,7 +327,7 @@ class ResearchConfig(BaseSettings):
         default=600.0,
         ge=60.0,
         le=1800.0,
-        description="Safety timeout for exhaustive mode (seconds)",
+        description="Safety timeout for exhaustive mode (seconds) (60-1800)",
     )
 
     def get_effective_time_limit(self) -> float:

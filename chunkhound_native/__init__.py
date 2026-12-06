@@ -1,4 +1,5 @@
 import importlib
+import importlib.machinery
 import sys
 from pathlib import Path
 
@@ -43,6 +44,21 @@ try:
     # which would mask a genuinely broken reimport.
     _native_module = importlib.import_module(".chunkhound_native", __name__)
 except ImportError as e:
+    # A source checkout ships only this __init__.py; the compiled extension
+    # appears here after `make dev`. Until then this directory shadows any
+    # installed chunkhound-native wheel on sys.path, so reinstalling the
+    # wheel can't help -- say what's actually going on.
+    if (_PKG_DIR.parent / "Cargo.toml").is_file() and not any(
+        (_PKG_DIR / f"chunkhound_native{suffix}").exists()
+        for suffix in importlib.machinery.EXTENSION_SUFFIXES
+    ):
+        raise ImportError(
+            f"chunkhound_native is being imported from the source tree "
+            f"({_PKG_DIR}), which has no compiled extension yet. It shadows "
+            "any installed chunkhound-native wheel, so reinstalling the wheel "
+            "won't help. Run 'make dev' to build the extension into the "
+            f"source tree (needs Rust, see CONTRIBUTING.md). Loader error: {e}"
+        ) from e
     _bundled = _find_bundled_duckdb_files()
     if not _bundled:
         raise ImportError(
@@ -65,3 +81,13 @@ IndexingPipeline = _native_module.IndexingPipeline
 PipelineReport = _native_module.PipelineReport
 ParseCallConfig = _native_module.ParseCallConfig
 AnalyticsRecorder = _native_module.AnalyticsRecorder
+DatabaseLease = _native_module.DatabaseLease
+InstallLease = _native_module.InstallLease
+acquire_database_lease = _native_module.acquire_database_lease
+acquire_install_lease = _native_module.acquire_install_lease
+DatabaseBusyError = _native_module.DatabaseBusyError
+DatabaseInterruptedError = _native_module.DatabaseInterruptedError
+DatabaseLayoutError = _native_module.DatabaseLayoutError
+DatabaseFilesystemError = _native_module.DatabaseFilesystemError
+PipelineCancellationToken = _native_module.PipelineCancellationToken
+PipelineCancelledError = _native_module.PipelineCancelledError

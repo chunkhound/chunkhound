@@ -4,6 +4,7 @@ import argparse
 from typing import Any, cast
 
 from .common_arguments import add_common_arguments, add_config_arguments
+from .doc_metadata import add_documented_argument, set_command_docs
 
 
 def add_fetchurl_subparser(subparsers: Any) -> argparse.ArgumentParser:
@@ -16,17 +17,37 @@ def add_fetchurl_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "a Markdown answer. Requires configured LLM and reranker."
         ),
     )
-    p.add_argument("url", help="URL to fetch (http:// or https:// only)")
+    set_command_docs(
+        p,
+        examples=(
+            "chunkhound fetchurl https://example.com/spec.html",
+            "chunkhound fetchurl https://example.com/rfc.pdf "
+            '-q "how are retries bounded?"',
+        ),
+        notes=(
+            "`fetchurl` needs an LLM provider and a reranker. See "
+            "[Fetch URL](/docs/configuration/#fetch-url) for setup.",
+            "Hosts that resolve to loopback, private, link-local, reserved, multicast, "
+            "or unspecified addresses are rejected.",
+        ),
+    )
+
     p.add_argument(
+        "url",
+        help="Page to fetch: an http:// or https:// URL, HTML or PDF",
+    )
+    add_documented_argument(
+        p,
         "--query",
         "-q",
         dest="query",
         default="",
         metavar="TEXT",
         help=(
-            "Optional question to focus the extraction on. When set, enables "
-            "reranking on long pages to focus the answer."
+            "Question to focus the extraction on. On long pages, this also turns "
+            "on reranking (default: no question)"
         ),
+        examples=('--query "how are retries bounded?"',),
     )
 
     add_common_arguments(p)

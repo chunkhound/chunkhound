@@ -7,6 +7,12 @@ from pathlib import Path
 
 import pytest
 
+# Not parametrized over the ``backend`` fixture on purpose: detect_repo_roots()
+# takes no backend argument and never opens a repo through pygit2. It only
+# walks the tree and reads .gitignore prune scopes, so libgit2 has no code
+# path here. Backend parity for these prune rules is covered through the
+# engine-level tests (tests/ignore/test_git_parity*.py) and
+# tests/ignore/test_walk_with_repo_aware_engine.py.
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None,
     reason="git required for repo-root detection tests",

@@ -61,7 +61,7 @@ def path_contains(parent: str | Path, child: str | Path) -> bool:
 
 
 @contextmanager
-def database_cleanup_context(provider: Any = None) -> Generator[None, None, None]:
+def database_cleanup_context(provider: Any = None) -> Generator[None]:
     """Context manager for proper database cleanup on Windows.
 
     Args:
@@ -100,7 +100,7 @@ def cleanup_database_resources(provider: Any = None) -> None:
 
 
 @contextmanager
-def windows_safe_tempdir() -> Generator[Path, None, None]:
+def windows_safe_tempdir() -> Generator[Path]:
     """Create a temporary directory with Windows-safe cleanup.
 
     Uses database cleanup utilities to ensure proper resource cleanup

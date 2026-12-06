@@ -152,11 +152,15 @@ class TestObjCProtocols:
 """
         chunks = parse_objc(content)
 
-        # Protocols might be captured as CLASS, INTERFACE, or BLOCK
-        relevant_chunks = [c for c in chunks
-                          if c.chunk_type in (ChunkType.CLASS, ChunkType.INTERFACE, ChunkType.BLOCK)]
-
-        assert len(relevant_chunks) > 0, "Should capture @protocol declaration"
+        # @protocol is captured as an INTERFACE chunk naming the protocol
+        protocol_chunks = [c for c in chunks if c.chunk_type == ChunkType.INTERFACE]
+        assert protocol_chunks, (
+            "No INTERFACE chunk captured for '@protocol MyProtocol'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert "MyProtocol" in protocol_chunks[0].symbol, (
+            f"Expected 'MyProtocol' in symbol, got: {protocol_chunks[0].symbol!r}"
+        )
 
 
 class TestObjCCategories:
@@ -191,7 +195,12 @@ class TestObjCCategories:
 """
         chunks = parse_objc(content)
 
-        assert len(chunks) > 0, "Should capture category implementation"
+        # Should capture the method defined in the category implementation
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-utilityMethod" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-utilityMethod', got: {symbols}"
+        )
 
 
 class TestObjCProperties:
@@ -214,8 +223,10 @@ class TestObjCProperties:
         property_chunks = [c for c in chunks
                           if c.chunk_type in (ChunkType.PROPERTY, ChunkType.FIELD)]
 
-        # At minimum, the interface should be captured
-        assert len(chunks) > 0, "Should capture interface with properties"
+        assert property_chunks, (
+            "@property declarations not captured; chunk types were: "
+            f"{sorted({str(c.chunk_type) for c in chunks})}"
+        )
 
 
 class TestObjCComments:
@@ -289,8 +300,17 @@ class TestObjCBlocks:
 """
         chunks = parse_objc(content)
 
-        # Should capture the class and method with block parameter
-        assert len(chunks) > 0, "Should parse file with blocks"
+        # Should capture the block property and the method with a block parameter
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert any("completionBlock" in c.code for c in property_chunks), (
+            "completionBlock property not captured; property code was: "
+            f"{[c.code for c in property_chunks]}"
+        )
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert any("performWithBlock" in c.symbol for c in method_chunks), (
+            "performWithBlock method not captured; methods were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
 
 
 class TestObjCModernLiterals:
@@ -321,8 +341,16 @@ class TestObjCModernLiterals:
 """
         chunks = parse_objc(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with modern literals"
+        # Should capture the method and preserve its modern literal syntax
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-useLiterals" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-useLiterals', got: {symbols}"
+        )
+        assert any('@[@"one"' in c.code for c in chunks), (
+            "array literal not preserved in any chunk; codes were: "
+            f"{[c.code for c in chunks]}"
+        )
 
 
 class TestObjCPropertySynthesis:
@@ -493,8 +521,16 @@ class TestObjCClassExtensions:
 """
         chunks = parse_objc(content)
 
-        # Should parse class extension
-        assert len(chunks) > 0, "Should parse class extension"
+        # Should capture the class extension's method and property
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-privateMethod" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-privateMethod', got: {symbols}"
+        )
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert any("privateProperty" in c.code for c in property_chunks), (
+            f"Expected a PROPERTY chunk for 'privateProperty', got: {symbols}"
+        )
 
 
 class TestObjCForwardDeclarations:
@@ -544,8 +580,12 @@ class TestObjCForwardDeclarations:
 """
         chunks = parse_objc(content)
 
-        # Should parse file with forward declarations
-        assert len(chunks) > 0, "Should parse file with @class declarations"
+        # Should capture the method declared after the @class forward declarations
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        symbols = sorted(c.symbol for c in chunks)
+        assert any(c.symbol == "-workWith:" for c in method_chunks), (
+            f"Expected a METHOD chunk named '-workWith:', got: {symbols}"
+        )
 
 
 class TestObjCSymbolNames:
@@ -702,8 +742,19 @@ class TestObjCMetadata:
         # Check for methods with metadata
         method_chunks = [c for c in chunks if "Method" in c.symbol or "method" in c.symbol.lower()]
 
-        # At least should have parsed the implementation
-        assert len(chunks) > 0, "Should extract chunks"
+        assert method_chunks, (
+            "No method chunk captured; symbols were: "
+            f"{sorted(c.symbol for c in chunks)}"
+        )
+        # The instance method must be captured with its '-' scope marker
+        assert any("-" in c.symbol for c in method_chunks), (
+            "instance method ('-') not captured; method symbols were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
+        assert any("+" in c.symbol for c in method_chunks), (
+            "class method ('+') not captured; method symbols were: "
+            f"{sorted(c.symbol for c in method_chunks)}"
+        )
 
     def test_property_attributes_metadata(self):
         """Test that property attributes metadata is extracted."""
@@ -719,8 +770,16 @@ class TestObjCMetadata:
 """
         chunks = parse_objc(content)
 
-        # Should capture interface with properties
-        assert len(chunks) > 0, "Should parse interface with properties"
+        # Should capture the merged PROPERTY chunk carrying all four declarations
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert property_chunks, (
+            "No PROPERTY chunk captured for the four @property declarations; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        assert all(
+            name in property_chunks[0].code
+            for name in ("name", "delegate", "identifier", "count")
+        ), f"property declarations missing; code was: {property_chunks[0].code!r}"
 
     def test_protocol_conformance_metadata(self):
         """Test that protocol conformance metadata is extracted."""
@@ -764,8 +823,16 @@ class TestObjCMetadata:
 """
         chunks = parse_objc(content)
 
-        # Should parse file with comments
-        assert len(chunks) > 0, "Should parse file with various comment types"
+        # Should capture the comment and record its type
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '//' / '///' / '/* */'; "
+            f"chunk types were: {sorted({str(c.chunk_type) for c in chunks})}"
+        )
+        metadata = [c.metadata for c in comment_chunks]
+        assert any(c.metadata.get("comment_type") == "line" for c in comment_chunks), (
+            f"comment_type metadata missing; metadata was: {metadata}"
+        )
 
 
 class TestObjCComplexFile:
