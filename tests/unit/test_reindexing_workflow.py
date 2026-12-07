@@ -700,9 +700,17 @@ def function2():
         result1 = await coordinator.process_file(test_file)
         result2 = await coordinator.process_file(test_file)
 
-        # Should have chunks
-        chunks = db.get_chunks_by_file_id(result1["file_id"], as_model=True)
-        assert len(chunks) > 0, "Should have chunks for original file"
+        # Re-indexing identical content must preserve, not duplicate, chunks
+        assert result1["status"] == "success"
+        assert result2["status"] == "success"
+        assert result2["file_id"] == result1["file_id"]
+
+        chunks1 = db.get_chunks_by_file_id(result1["file_id"], as_model=True)
+        chunks2 = db.get_chunks_by_file_id(result2["file_id"], as_model=True)
+        assert len(chunks1) > 0, "Should have chunks for original file"
+        assert len(chunks2) == len(chunks1), (
+            f"Identical re-index changed chunk count: {len(chunks1)} -> {len(chunks2)}"
+        )
 
     @pytest.mark.asyncio
     async def test_file_content_updates_correctly(self, real_components, tmp_path):

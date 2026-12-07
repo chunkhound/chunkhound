@@ -55,6 +55,11 @@ def test_python_docs_has_script_blocks(python_docs_chunks):
 
 def test_python_docs_no_div_in_blocks(python_docs_chunks):
     block_chunks = [c for c in python_docs_chunks if c.chunk_type == ChunkType.BLOCK]
+    # Anchor: a real semantic element must be extracted, so the negative check
+    # below cannot pass merely because nothing meaningful was parsed
+    assert any("nav" in (c.symbol or "").lower() for c in block_chunks), (
+        f"<nav> block not extracted; got: {[c.symbol for c in block_chunks][:20]}"
+    )
     symbols = [c.symbol or "" for c in block_chunks]
     div_chunks = [s for s in symbols if s.startswith("div")]
     assert len(div_chunks) == 0, (

@@ -57,6 +57,10 @@ async def test_mcp_with_official_client():
         if index_process.returncode != 0:
             print(f"Index failed: {stderr.decode()}")
             return False
+        assert db_path.exists(), (
+            f"Index reported success but created no database at {db_path}; "
+            f"stdout={stdout!r} stderr={stderr!r}"
+        )
         
         print("Index completed successfully")
         
@@ -146,6 +150,10 @@ async def test_mcp_manual_proper_protocol():
         if index_process.returncode != 0:
             print(f"Manual: Index failed: {stderr.decode()}")
             return False
+        assert db_path.exists(), (
+            f"Manual: index reported success but created no database at {db_path}; "
+            f"stdout={stdout!r} stderr={stderr!r}"
+        )
 
         print("Manual: Index completed successfully")
 
