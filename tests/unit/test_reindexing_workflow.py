@@ -905,6 +905,76 @@ def validate_input(data):
         assert {cid: after[cid] for cid in moved if cid in after} == moved
         assert db.get_existing_embeddings(list(moved), "test", "mini") == set(moved)
 
+    @pytest.mark.asyncio
+    async def test_reindex_after_same_line_edit_updates_byte_range(
+        self, real_components, tmp_path
+    ) -> None:
+        """A longer earlier line shifts the bytes of a chunk whose lines stay put."""
+        coordinator = real_components["coordinator"]
+        db = real_components["db"]
+        body = "def compute(x):\n    total = x * 2\n    return total + 1\n"
+        test_file = tmp_path / "bytes.py"
+        test_file.write_text("def setup():\n    return 1\n\n\n" + body)
+        result = await coordinator.process_file(test_file, skip_embeddings=True)
+        (before,) = [
+            c
+            for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
+            if c.code.startswith("def compute")
+        ]
+
+        test_file.write_text("def setup():\n    return 1000\n\n\n" + body)
+        await coordinator.process_file(test_file, skip_embeddings=True)
+        (after,) = [
+            c
+            for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
+            if c.code.startswith("def compute")
+        ]
+
+        start = test_file.read_text().index("def compute")
+        assert (after.start_line, after.end_line) == (
+            before.start_line,
+            before.end_line,
+        )
+        assert after.start_byte == start
+        assert after.id == before.id
+
+    @pytest.mark.asyncio
+    async def test_reindex_after_line_shift_lancedb_replaces_moved_chunks(
+        self, tmp_path
+    ) -> None:
+        """Providers without in-place position updates still store correct lines."""
+        pytest.importorskip("lancedb")
+        from chunkhound.providers.database.lancedb_provider import LanceDBProvider
+
+        db = LanceDBProvider(
+            db_path=tmp_path / "test.lancedb",
+            base_directory=tmp_path,
+            embedding_manager=None,
+            config=None,
+        )
+        db.connect()
+        parser = create_parser_for_language(Language.PYTHON)
+        coordinator = IndexingCoordinator(db, tmp_path, None, {Language.PYTHON: parser})
+        body = "def compute(x):\n    total = x * 2\n    return total + 1\n"
+        test_file = tmp_path / "shift.py"
+        test_file.write_text(body)
+        result = await coordinator.process_file(test_file, skip_embeddings=True)
+        before = sorted(
+            (c.start_line, c.end_line)
+            for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
+        )
+        assert before
+
+        test_file.write_text("import os\n\n\n" + body)
+        await coordinator.process_file(test_file, skip_embeddings=True)
+        after = sorted(
+            (c.start_line, c.end_line)
+            for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
+            if c.start_line > 1
+        )
+        assert after == [(s + 3, e + 3) for s, e in before]
+        db.disconnect()
+
 
 class TestIndexingCoordinatorOperations:
     """Test IndexingCoordinator core operations with real components."""

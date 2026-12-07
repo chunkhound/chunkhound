@@ -39,7 +39,7 @@ from chunkhound.core.models import Chunk, File
 from chunkhound.core.types.common import FilePath, Language
 from chunkhound.core.utils import estimate_tokens_chunking
 from chunkhound.core.utils.path_utils import get_relative_path_safe
-from chunkhound.interfaces.database_provider import DatabaseProvider
+from chunkhound.interfaces.database_provider import ChunkPlan, DatabaseProvider
 from chunkhound.interfaces.embedding_provider import APIEmbeddingProvider
 from chunkhound.parsers.chunk_splitter import (
     CASTConfig,
@@ -1976,8 +1976,8 @@ class IndexingCoordinator(BaseService):
         chunk_dicts: list[dict[str, Any]],
         file_id: int,
         existing_chunks: list[Chunk],
-    ) -> tuple[list[int], list[Chunk], list[tuple[int, Chunk]]]:
-        """Return (ids to delete, chunks to insert, moved chunks) for one file.
+    ) -> ChunkPlan:
+        """Return the chunk changes (deletes, inserts, moves) for one file.
 
         Pure Python: it runs on the database thread inside the provider's
         store_file_result operation. Unchanged chunks keep their embeddings,
@@ -1988,7 +1988,7 @@ class IndexingCoordinator(BaseService):
             for chunk_data in chunk_dicts
         ]
         if not existing_chunks:
-            return [], self._validate_chunk_sizes(new_chunks), []
+            return ChunkPlan([], self._validate_chunk_sizes(new_chunks), [])
         chunk_diff = self._chunk_cache.diff_chunks(new_chunks, existing_chunks)
         delete_ids = [
             int(chunk.id)
@@ -2000,7 +2000,7 @@ class IndexingCoordinator(BaseService):
             for old, new in chunk_diff.moved
             if old.id is not None
         ]
-        return (
+        return ChunkPlan(
             delete_ids,
             self._validate_chunk_sizes(chunk_diff.added + chunk_diff.modified),
             moved,
