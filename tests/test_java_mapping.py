@@ -1346,8 +1346,16 @@ public class MyClass {
 }
 """
         chunks = parse_java_concepts(content, UniversalConcept.DEFINITION)
-        constructor_chunks = [c for c in chunks if c.metadata.get("kind") == "constructor"]
-        assert len(constructor_chunks) > 0, "Should capture constructor with kind='constructor'"
+        constructor_chunks = [
+            c for c in chunks if c.metadata.get("kind") == "constructor"
+        ]
+        assert constructor_chunks, (
+            f"Should capture constructor with kind='constructor'; got: "
+            f"{[(c.name, c.metadata) for c in chunks]}"
+        )
+        assert any(
+            c.name == "MyClass" for c in constructor_chunks
+        ), f"constructor chunk not named after its class; got: {[c.name for c in constructor_chunks]}"
 
     def test_class_kind(self, parse_java_concepts):
         """Test class kind is captured in metadata."""
@@ -1382,7 +1390,13 @@ public class MyClass {
 """
         chunks = parse_java_concepts(content, UniversalConcept.DEFINITION)
         field_chunks = [c for c in chunks if c.metadata.get("kind") == "field"]
-        assert len(field_chunks) > 0, "Should capture field with kind='field'"
+        assert field_chunks, (
+            f"Should capture field with kind='field'; got: "
+            f"{[(c.name, c.metadata) for c in chunks]}"
+        )
+        assert any(
+            c.name == "myField" for c in field_chunks
+        ), f"field chunk not named 'myField'; got: {[c.name for c in field_chunks]}"
 
     def test_annotation_type_kind(self, parse_java_concepts):
         """Test annotation type kind is captured in metadata."""
