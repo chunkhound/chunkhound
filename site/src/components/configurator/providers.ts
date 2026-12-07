@@ -26,6 +26,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  INFER_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -446,6 +447,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.morseApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Morse, with zero data retention.",
+  },
+  {
+    id: "infer",
+    name: "Infer by Flow7",
+    svg: INFER_SVG,
+    description: "Recommended model: GPT-6.2 Sol",
+    config: { provider: "infer", model: "infer/gpt-6.2-sol:low-cost" },
+    apiKeyPlaceholder: "<YOUR_INFER_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.inferApiKey],
+    recommendation:
+      "<strong>GPT-6.2 Sol</strong> — the OpenAI-compatible route through Infer, on its Low cost route. The <code>:low-cost</code> suffix picks the route; <code>:official</code> uses the lab's own API.",
   },
   {
     id: "anthropic",
