@@ -57,3 +57,32 @@ def test_verify_database_exists_prefers_chunks_db(tmp_path: Path) -> None:
     cfg = Config(target_dir=tmp_path, database={"path": db_dir, "provider": "duckdb"})
 
     assert verify_database_exists(cfg) == db_dir / "chunks.db"
+
+
+def test_verify_database_exists_finds_default_layout_from_parent_dir(
+    tmp_path: Path,
+) -> None:
+    """`--db .chunkhound` finds the default index at `.chunkhound/db/chunks.db`."""
+    db_dir = tmp_path / ".chunkhound"
+    db_file = db_dir / "db" / "chunks.db"
+    db_file.parent.mkdir(parents=True)
+    db_file.write_bytes(b"")
+
+    cfg = Config(target_dir=tmp_path, database={"path": db_dir, "provider": "duckdb"})
+
+    assert verify_database_exists(cfg) == db_file
+
+
+@pytest.mark.parametrize("with_db_dir", [False, True])
+def test_get_db_path_keeps_chunks_db_for_directory_without_index(
+    tmp_path: Path, with_db_dir: bool
+) -> None:
+    """A first index into an existing directory still targets `chunks.db`."""
+    db_dir = tmp_path / ".chunkhound"
+    db_dir.mkdir()
+    if with_db_dir:
+        (db_dir / "db").mkdir()
+
+    cfg = Config(target_dir=tmp_path, database={"path": db_dir, "provider": "duckdb"})
+
+    assert cfg.database.get_db_path() == db_dir / "chunks.db"
