@@ -367,7 +367,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=0.96.0,<1.0.0" },
     { name = "anyio", specifier = ">=4.5.0" },
     { name = "black", marker = "extra == 'dev'", specifier = ">=23.0.0" },
-    { name = "chunkhound-native", specifier = ">=6.1.0" },
+    { name = "chunkhound-native", specifier = ">=6.3.0a28" },
     { name = "duckdb", specifier = "==1.5.4" },
     { name = "google-genai", specifier = ">=1.51.0" },
     { name = "httpx", specifier = ">=0.28.1" },
@@ -465,13 +465,13 @@ dev = [
 
 [[package]]
 name = "chunkhound-native"
-version = "6.1.0"
+version = "6.3.0a31"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/fc/4c1b3d7f20151c705ac2fa89978a67fcd371c5b02c5e40c2b29f089ab76c/chunkhound_native-6.1.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:f760d5021982727f992af376766b5e2d566414bb70c627b3fb0aa5ef712c51ff", size = 38712395, upload-time = "2026-10-20T11:02:24.979Z" },
-    { url = "https://files.pythonhosted.org/packages/97/01/b016b00a4d8579ab07382fe77ffa2253d1032c548920ffa887f4685c85f8/chunkhound_native-6.1.0-cp310-abi3-manylinux_2_31_aarch64.whl", hash = "sha256:c74c84b6b65d8e25cd27970004a3e74dca7de42270e11f2d37ddeddc3261f7b5", size = 24661579, upload-time = "2026-10-20T11:02:28.518Z" },
-    { url = "https://files.pythonhosted.org/packages/00/e0/9bb6ec73eb0a7dd6bd8acd6d942baa82cb14c7cd86a9de960c45299b1dd9/chunkhound_native-6.1.0-cp310-abi3-manylinux_2_31_x86_64.whl", hash = "sha256:1c404cd3bcbb12eb9e79c90913f71f7f981a2c6a10dce382f1a316158673e17c", size = 26919403, upload-time = "2026-10-20T11:02:30.91Z" },
-    { url = "https://files.pythonhosted.org/packages/8d/87/c86cde59c3f5c8abb1f4c53762ad2d09b918b685be7b0acc43a73c61293c/chunkhound_native-6.1.0-cp310-abi3-win_amd64.whl", hash = "sha256:4974f1982a8382ffbe9d1afc52bad7c679af04afb4f8b2ee61723a0fe2e87e03", size = 16539327, upload-time = "2026-10-20T11:02:33.908Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/6a/5262a72d117a6b7dec65135f36fbf4d0488b7bcbbdb5ae939150a3c20aa7/chunkhound_native-6.3.0a31-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:0c6dc6a327283d24baf25ceb209fe67c0dce4c598369b86571691f38eea89670", size = 37652736, upload-time = "2026-12-07T06:00:01.719Z" },
+    { url = "https://files.pythonhosted.org/packages/40/46/accd5da0680a2049c1cdbcc372178531c5f7bf31d8eefd54fc85689fd1cc/chunkhound_native-6.3.0a31-cp310-abi3-manylinux_2_31_aarch64.whl", hash = "sha256:f1fdcccbb05cf27d1d896a9c5f77c7011a42cfb37ab14b83a611366912635ab1", size = 24755869, upload-time = "2026-12-07T06:00:04.939Z" },
+    { url = "https://files.pythonhosted.org/packages/de/e0/ca3a34b8aea1ff6ae323655b501f447f11fc970fd18187296aa5a4985e37/chunkhound_native-6.3.0a31-cp310-abi3-manylinux_2_31_x86_64.whl", hash = "sha256:e06dc6a8801365cf6856db826fbc2e8fae70ddbb64feb80f06285c011faa1804", size = 27005638, upload-time = "2026-12-07T06:00:08.052Z" },
+    { url = "https://files.pythonhosted.org/packages/07/ea/0adc10cf6c1d410ceada095b9692bb7a396853d9d9c1a6a6534403b330f4/chunkhound_native-6.3.0a31-cp310-abi3-win_amd64.whl", hash = "sha256:3cc2a62a46c14cc40e18a0dfb115a737b907297376bc781fd9363754470c5639", size = 16006264, upload-time = "2026-12-07T06:00:11.073Z" },
 ]
 
 [[package]]
