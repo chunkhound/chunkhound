@@ -39,7 +39,7 @@ from chunkhound.core.models import Chunk, File
 from chunkhound.core.types.common import FilePath, Language
 from chunkhound.core.utils import estimate_tokens_chunking
 from chunkhound.core.utils.path_utils import get_relative_path_safe
-from chunkhound.interfaces.database_provider import ChunkPlan, DatabaseProvider
+from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.interfaces.embedding_provider import APIEmbeddingProvider
 from chunkhound.parsers.chunk_splitter import (
     CASTConfig,
@@ -1204,16 +1204,9 @@ class IndexingCoordinator(BaseService):
             # Test DB fakes may not expose db_path — fall through to Python
             # before the cleanup gate fires so orphan cleanup isn't skipped.
             return False
-        if Path(str(self._db.db_path)).name != "chunks.db":
-            # Rust pipeline hardcodes appending "chunks.db" to the directory
-            # it receives, so it can only write to a file named chunks.db.
-            # Fall back to Python for any other DB filename.
-            if log_reason:
-                logger.info(
-                    "Rust pipeline skipped — db_path '{}' is not named chunks.db; "
-                    "using Python path",
-                    self._db.db_path,
-                )
+        if str(self._db.db_path) == ":memory:":
+            # Rust opens its own connection, which for :memory: would be a
+            # second, separate database that Python never sees.
             return False
         return True
 
@@ -1976,34 +1969,26 @@ class IndexingCoordinator(BaseService):
         chunk_dicts: list[dict[str, Any]],
         file_id: int,
         existing_chunks: list[Chunk],
-    ) -> ChunkPlan:
-        """Return the chunk changes (deletes, inserts, moves) for one file.
+    ) -> tuple[list[int], list[Chunk]]:
+        """Return (chunk ids to delete, chunks to insert) for one file.
 
         Pure Python: it runs on the database thread inside the provider's
-        store_file_result operation. Unchanged chunks keep their embeddings,
-        and so do moved ones: only their stored position is updated.
+        store_file_result operation. Unchanged chunks keep their embeddings.
         """
         new_chunks = [
             Chunk.from_dict({**chunk_data, "file_id": file_id})
             for chunk_data in chunk_dicts
         ]
         if not existing_chunks:
-            return ChunkPlan([], self._validate_chunk_sizes(new_chunks), [])
+            return [], self._validate_chunk_sizes(new_chunks)
         chunk_diff = self._chunk_cache.diff_chunks(new_chunks, existing_chunks)
         delete_ids = [
             int(chunk.id)
             for chunk in chunk_diff.deleted + chunk_diff.modified
             if chunk.id is not None
         ]
-        moved = [
-            (int(old.id), new)
-            for old, new in chunk_diff.moved
-            if old.id is not None
-        ]
-        return ChunkPlan(
-            delete_ids,
-            self._validate_chunk_sizes(chunk_diff.added + chunk_diff.modified),
-            moved,
+        return delete_ids, self._validate_chunk_sizes(
+            chunk_diff.added + chunk_diff.modified
         )
 
     async def get_stats(self) -> dict[str, Any]:

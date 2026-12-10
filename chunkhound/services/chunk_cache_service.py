@@ -1,6 +1,7 @@
 """Chunk caching service for content-based chunk comparison and caching."""
 
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass
 
 from chunkhound.core.models.chunk import Chunk
 from chunkhound.utils.normalization import normalize_content
@@ -14,9 +15,6 @@ class ChunkDiff:
     modified: list[Chunk]  # Chunks with different content
     added: list[Chunk]  # New chunks not in existing set
     deleted: list[Chunk]  # Existing chunks not in new set
-    # Same content at a different position (lines, or bytes when stored):
-    # (stored chunk, new chunk). The stored row and its embedding can be kept.
-    moved: list[tuple[Chunk, Chunk]] = field(default_factory=list)
 
 
 class ChunkCacheService:
@@ -26,18 +24,6 @@ class ChunkCacheService:
         """Initialize chunk cache service."""
         pass
 
-    @staticmethod
-    def _same_bytes(stored: Chunk, new: Chunk) -> bool:
-        """Whether two chunks on the same lines also have the same byte range.
-
-        An edit that changes the length of an earlier line shifts the byte
-        offsets without moving the lines. Providers that do not store byte
-        offsets (LanceDB) return None, and then only the lines are compared.
-        """
-        if stored.start_byte is None or stored.end_byte is None:
-            return True
-        return (stored.start_byte, stored.end_byte) == (new.start_byte, new.end_byte)
-
     def _normalize_code_for_comparison(self, code: str) -> str:
         """Normalize code content for comparison while preserving semantic meaning.
 
@@ -46,20 +32,38 @@ class ChunkCacheService:
         """
         return normalize_content(code)
 
+    @staticmethod
+    def _same_positions(old: list[Chunk], new: list[Chunk]) -> bool:
+        """Whether two groups of chunks cover exactly the same ranges.
+
+        Bytes are compared too, since an edit to an earlier line shifts them
+        without moving lines. LanceDB does not store byte offsets (they come
+        back as None), so there only the lines are compared.
+        """
+        use_bytes = all(
+            c.start_byte is not None and c.end_byte is not None for c in old
+        )
+
+        def position(c: Chunk) -> tuple[int | None, ...]:
+            lines = (c.start_line, c.end_line)
+            return (*lines, c.start_byte, c.end_byte) if use_bytes else lines
+
+        return Counter(map(position, old)) == Counter(map(position, new))
+
     def diff_chunks(
         self, new_chunks: list[Chunk], existing_chunks: list[Chunk]
     ) -> ChunkDiff:
-        """Compare chunks by normalized content to identify changes.
+        """Compare chunks by normalized content and position to identify changes.
 
-        Chunks with the same content are paired up. A pair at the same position
-        (line range, plus byte range when the stored chunk has one) is
-        unchanged; a pair whose position differs is reported as moved, so the
-        caller can update the stored position without re-embedding. Copies left
-        over on either side are deleted or added.
+        All chunks sharing one content are unchanged only if their positions all
+        match; otherwise every stored copy is deleted and every new one added,
+        as the Rust pipeline replaces a changed file's chunks. Copies are never
+        split up because LanceDB gives identical content the same chunk id, so
+        deleting one copy would delete the others.
 
         Args:
             new_chunks: Newly parsed chunks from file
-            existing_chunks: Currently stored chunks from database
+            existing_chunks: Existing chunks from database
 
         Returns:
             ChunkDiff object categorizing chunk changes
@@ -74,37 +78,15 @@ class ChunkCacheService:
             key = self._normalize_code_for_comparison(chunk.code)
             new_by_content.setdefault(key, []).append(chunk)
 
+        # modified stays empty: a change is a delete plus an add
         diff = ChunkDiff(unchanged=[], modified=[], added=[], deleted=[])
         for content in existing_by_content.keys() | new_by_content.keys():
-            new_by_lines: dict[tuple[int, int], list[Chunk]] = {}
-            for chunk in new_by_content.get(content, []):
-                new_by_lines.setdefault((chunk.start_line, chunk.end_line), []).append(
-                    chunk
-                )
-
-            # Same content at the same position: nothing to write.
-            still_old: list[Chunk] = []
-            for chunk in existing_by_content.get(content, []):
-                candidates = new_by_lines.get((chunk.start_line, chunk.end_line), [])
-                match = next(
-                    (i for i, c in enumerate(candidates) if self._same_bytes(chunk, c)),
-                    None,
-                )
-                if match is None:
-                    still_old.append(chunk)
-                else:
-                    del candidates[match]
-                    diff.unchanged.append(chunk)
-            still_new = [c for chunks in new_by_lines.values() for c in chunks]
-
-            # Same content at a new position. Repeated copies of one content are
-            # paired in file order; pairing the "wrong" copies is harmless, since
-            # they share the content and therefore the embedding.
-            still_old.sort(key=lambda c: c.start_line)
-            still_new.sort(key=lambda c: c.start_line)
-            pairs = min(len(still_old), len(still_new))
-            diff.moved.extend(zip(still_old[:pairs], still_new[:pairs]))
-            diff.deleted.extend(still_old[pairs:])
-            diff.added.extend(still_new[pairs:])
+            old = existing_by_content.get(content, [])
+            new = new_by_content.get(content, [])
+            if self._same_positions(old, new):
+                diff.unchanged.extend(old)
+            else:
+                diff.deleted.extend(old)
+                diff.added.extend(new)
 
         return diff

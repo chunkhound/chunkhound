@@ -63,7 +63,7 @@ def main() -> None:
 
         db_dir = root / "db"
         db_dir.mkdir()
-        config = {**_CONFIG_TEMPLATE, "db_path": str(db_dir)}
+        config = {**_CONFIG_TEMPLATE, "db_path": str(db_dir / "chunks.db")}
         seen_parse_configs: list[ParseCallConfig] = []
 
         def parse_batch_callback(

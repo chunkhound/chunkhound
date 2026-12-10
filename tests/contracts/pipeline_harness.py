@@ -448,7 +448,7 @@ def default_rust_config(
     differed between two files with no test-specific reason).
     """
     config: dict[str, Any] = {
-        "db_path": str(db_dir.resolve()),
+        "db_path": str(db_dir.resolve() / "chunks.db"),
         "db_batch_size": 100,
         "compaction_threshold": 0.60,
         "compaction_min_size_mb": 10,

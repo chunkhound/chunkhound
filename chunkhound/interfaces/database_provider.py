@@ -2,21 +2,9 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Protocol
 
 from chunkhound.core.models import Chunk, Embedding, File
-
-
-class ChunkPlan(NamedTuple):
-    """Chunk changes for one file, applied by ``store_file_result_async``."""
-
-    delete_ids: list[int]
-    to_insert: list[Chunk]
-    # (stored chunk id, new chunk): same content at a new position
-    moved: list[tuple[int, Chunk]]
-
-
-PlanChunks = Callable[[int, list[Chunk]], ChunkPlan]
 
 
 class ScopeAggregationProvider(Protocol):
@@ -580,16 +568,13 @@ class DatabaseProvider(Protocol):
     async def store_file_result_async(
         self,
         file: File,
-        plan_chunks: PlanChunks,
+        plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
     ) -> tuple[int, bool, list[int]]:
         """Store one parsed file and its chunks as one atomic operation.
 
         Upserts the file row, then calls ``plan_chunks(file_id, existing_chunks)``
-        for a :class:`ChunkPlan` and applies it, all in one database submission
-        that commits or rolls back as a unit. ``ChunkPlan.moved`` pairs a stored
-        chunk id with the new chunk
-        that has the same content at a different position; its stored position
-        is updated so the row and its embedding are kept.
+        for ``(chunk_ids_to_delete, chunks_to_insert)`` and applies both, all in
+        one database submission that commits or rolls back as a unit.
         Returns ``(file_id, is_existing, inserted_chunk_ids)``.
         """
         ...

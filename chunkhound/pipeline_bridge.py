@@ -879,7 +879,7 @@ async def run_rust_pipeline(
 
     Args:
         files_to_process: List of (path, content_hash) tuples from change detection.
-        db_path: Parent directory containing ``chunks.db``.
+        db_path: DuckDB database file (any filename).
         project_root: Root directory being indexed.
         force_reindex: Skip incremental diff — re-index every file.
         skip_embeddings: Skip embedding generation (e.g. --no-embeddings).

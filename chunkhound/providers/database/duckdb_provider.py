@@ -3436,25 +3436,6 @@ class DuckDBProvider(SerialDatabaseProvider):
             f"delete_chunks_batch(count={len(chunk_ids)})",
         )
 
-    def _executor_update_chunk_positions(
-        self, conn: Any, state: dict[str, Any], moved: list[tuple[int, Chunk]]
-    ) -> None:
-        """Move stored chunks to new line/byte ranges, keeping rows and embeddings."""
-        conn.executemany(
-            "UPDATE chunks SET start_line = ?, end_line = ?, start_byte = ?, "
-            "end_byte = ? WHERE id = ?",
-            [
-                [
-                    chunk.start_line,
-                    chunk.end_line,
-                    chunk.start_byte,
-                    chunk.end_byte,
-                    chunk_id,
-                ]
-                for chunk_id, chunk in moved
-            ],
-        )
-
     def delete_chunk(self, chunk_id: int) -> None:
         """Delete a single chunk by ID with proper foreign key handling."""
         self._execute_in_db_thread_sync("delete_chunk", chunk_id)

@@ -11,7 +11,14 @@ from chunkhound.core.types.common import Language, FileId
 from chunkhound.core.types.common import ChunkType, LineNumber
 from chunkhound.parsers.parser_factory import create_parser_for_language
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+from chunkhound.services.chunk_cache_service import ChunkCacheService
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
+
+
+@pytest.fixture
+def python_pipeline(monkeypatch):
+    """For tests of Python-path internals; any DuckDB file now defaults to Rust."""
+    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
 
 
 @pytest.fixture
@@ -141,6 +148,7 @@ def test_process_directory_cleans_orphaned_hnsw_records_without_invalidating_duc
     assert followup_embeddings[0]["count"] == 1
 
 
+@pytest.mark.usefixtures("python_pipeline")
 def test_process_directory_returns_deterministic_error_when_orphan_cleanup_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -181,6 +189,7 @@ def test_process_directory_returns_deterministic_error_when_orphan_cleanup_fails
     assert "hnsw delete exploded" in error
 
 
+@pytest.mark.usefixtures("python_pipeline")
 def test_orphan_cleanup_restores_rows_when_hnsw_index_recreation_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -295,6 +304,7 @@ def test_orphan_cleanup_restores_rows_when_hnsw_index_recreation_fails(
     assert provider.get_file_by_path("orphan.py", as_model=False) is None
 
 
+@pytest.mark.usefixtures("python_pipeline")
 def test_process_directory_fails_closed_when_orphan_cleanup_delete_returns_false(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -343,6 +353,7 @@ def test_process_directory_fails_closed_when_orphan_cleanup_delete_returns_false
     assert "reason=excluded_by_current_policy" in error
 
 
+@pytest.mark.usefixtures("python_pipeline")
 def test_process_directory_batches_orphan_cleanup_by_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -399,6 +410,7 @@ def test_process_directory_batches_orphan_cleanup_by_reason(
     ]
 
 
+@pytest.mark.usefixtures("python_pipeline")
 def test_subtree_reindex_keeps_sibling_rows_outside_active_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -442,6 +454,7 @@ def test_subtree_reindex_keeps_sibling_rows_outside_active_directory(
     assert provider.get_file_by_path("other/sibling.py", as_model=False) is not None
 
 
+@pytest.mark.usefixtures("python_pipeline")
 def test_process_directory_drops_nonstandard_hnsw_indexes_for_excluded_existing_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -869,10 +882,10 @@ def validate_input(data):
         assert len(old_simple_results) == 0, "Should NOT find old comment"
 
     @pytest.mark.asyncio
-    async def test_reindex_after_line_shift_moves_chunks_and_keeps_embeddings(
+    async def test_reindex_after_line_shift_replaces_moved_chunks(
         self, real_components, tmp_path
     ) -> None:
-        """Lines added above a chunk move its stored range but keep its embedding."""
+        """Lines added above a chunk replace its row with one at the new range."""
         coordinator = real_components["coordinator"]
         db = real_components["db"]
         body = "def compute(x):\n    total = x * 2\n    return total + 1\n"
@@ -882,28 +895,46 @@ def validate_input(data):
         result = await coordinator.process_file(test_file, skip_embeddings=True)
         before = db.get_chunks_by_file_id(result["file_id"], as_model=True)
         assert before
-        for chunk in before:
-            db.insert_embedding(
-                Embedding(
-                    chunk_id=chunk.id,
-                    provider="test",
-                    model="mini",
-                    dims=3,
-                    vector=[0.1, 0.2, 0.3],
-                )
-            )
 
         test_file.write_text("import os\n\n\n" + body)
         await coordinator.process_file(test_file, skip_embeddings=True)
-        after = {
-            c.id: (c.start_line, c.end_line)
+        old_code = {c.code for c in before}
+        after = [
+            c
             for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
-        }
+            if c.code in old_code
+        ]
 
-        # Same rows, three lines lower, still embedded.
-        moved = {c.id: (c.start_line + 3, c.end_line + 3) for c in before}
-        assert {cid: after[cid] for cid in moved if cid in after} == moved
-        assert db.get_existing_embeddings(list(moved), "test", "mini") == set(moved)
+        assert sorted((c.start_line, c.end_line) for c in after) == sorted(
+            (c.start_line + 3, c.end_line + 3) for c in before
+        )
+        assert not {c.id for c in after} & {c.id for c in before}
+
+    def test_diff_replaces_every_copy_when_one_duplicate_moves(self) -> None:
+        """Identical chunks are kept or replaced together, never split up."""
+
+        def copy(chunk_id: int | None, line: int) -> Chunk:
+            return Chunk(
+                id=chunk_id,
+                file_id=FileId(1),
+                code="x = 1",
+                start_line=LineNumber(line),
+                end_line=LineNumber(line),
+                chunk_type=ChunkType.BLOCK,
+                language=Language.PYTHON,
+                symbol="x",
+            )
+
+        service = ChunkCacheService()
+        stored = [copy(1, 1), copy(2, 9)]
+
+        same = service.diff_chunks([copy(None, 1), copy(None, 9)], stored)
+        assert same.unchanged == stored
+        assert not same.added and not same.deleted
+
+        moved = service.diff_chunks([copy(None, 1), copy(None, 12)], stored)
+        assert moved.deleted == stored
+        assert [c.start_line for c in moved.added] == [1, 12]
 
     @pytest.mark.asyncio
     async def test_reindex_after_same_line_edit_updates_byte_range(
@@ -936,13 +967,13 @@ def validate_input(data):
             before.end_line,
         )
         assert after.start_byte == start
-        assert after.id == before.id
+        assert after.end_byte == start + (before.end_byte - before.start_byte)
 
     @pytest.mark.asyncio
     async def test_reindex_after_line_shift_lancedb_replaces_moved_chunks(
         self, tmp_path
     ) -> None:
-        """Providers without in-place position updates still store correct lines."""
+        """LanceDB replaces moved chunks and keeps no row at the old lines."""
         pytest.importorskip("lancedb")
         from chunkhound.providers.database.lancedb_provider import LanceDBProvider
 
@@ -959,20 +990,39 @@ def validate_input(data):
         test_file = tmp_path / "shift.py"
         test_file.write_text(body)
         result = await coordinator.process_file(test_file, skip_embeddings=True)
-        before = sorted(
-            (c.start_line, c.end_line)
-            for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
-        )
+        before = db.get_chunks_by_file_id(result["file_id"], as_model=True)
         assert before
 
         test_file.write_text("import os\n\n\n" + body)
         await coordinator.process_file(test_file, skip_embeddings=True)
+        old_code = {c.code for c in before}
         after = sorted(
             (c.start_line, c.end_line)
             for c in db.get_chunks_by_file_id(result["file_id"], as_model=True)
-            if c.start_line > 1
+            if c.code in old_code
         )
-        assert after == [(s + 3, e + 3) for s, e in before]
+        assert after == sorted((c.start_line + 3, c.end_line + 3) for c in before)
+        db.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_rust_pipeline_writes_a_db_not_named_chunks_db(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Any DuckDB filename takes the Rust path and is written in place."""
+        monkeypatch.delenv("CHUNKHOUND_USE_RUST", raising=False)
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "a.py").write_text("def compute(x):\n    return x * 2\n")
+        db = DuckDBProvider(tmp_path / ".chhound.db", base_directory=project)
+        db.connect()
+        parser = create_parser_for_language(Language.PYTHON)
+        coordinator = IndexingCoordinator(db, project, None, {Language.PYTHON: parser})
+
+        assert coordinator.resolve_rust_pipeline_decision()
+        await coordinator.process_directory(project, patterns=["**/*.py"])
+
+        assert db.get_file_by_path("a.py") is not None
+        assert not (tmp_path / "chunks.db").exists()
         db.disconnect()
 
 

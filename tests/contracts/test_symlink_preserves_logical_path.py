@@ -45,7 +45,7 @@ class TestSymlinkPreservesLogicalPath:
 
         first = await run_rust_pipeline(
             files_to_process,
-            db_path=db_dir,
+            db_path=db_dir / "chunks.db",
             project_root=project_root,
             force_reindex=True,
             skip_embeddings=True,
@@ -65,7 +65,7 @@ class TestSymlinkPreservesLogicalPath:
         # should be classified as changed or removed.
         second = await run_rust_pipeline(
             files_to_process,
-            db_path=db_dir,
+            db_path=db_dir / "chunks.db",
             project_root=project_root,
             force_reindex=False,
             skip_embeddings=True,
