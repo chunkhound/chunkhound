@@ -1204,16 +1204,9 @@ class IndexingCoordinator(BaseService):
             # Test DB fakes may not expose db_path — fall through to Python
             # before the cleanup gate fires so orphan cleanup isn't skipped.
             return False
-        if Path(str(self._db.db_path)).name != "chunks.db":
-            # Rust pipeline hardcodes appending "chunks.db" to the directory
-            # it receives, so it can only write to a file named chunks.db.
-            # Fall back to Python for any other DB filename.
-            if log_reason:
-                logger.info(
-                    "Rust pipeline skipped — db_path '{}' is not named chunks.db; "
-                    "using Python path",
-                    self._db.db_path,
-                )
+        if str(self._db.db_path) == ":memory:":
+            # Rust opens its own connection, which for :memory: would be a
+            # second, separate database that Python never sees.
             return False
         return True
 

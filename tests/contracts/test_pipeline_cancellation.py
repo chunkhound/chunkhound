@@ -34,7 +34,7 @@ def parse_fixture(paths, config):
 def pipeline(root, **overrides):
     return native.IndexingPipeline(
         {
-            "db_path": str(root),
+            "db_path": str(root / "chunks.db"),
             "skip_embeddings": True,
             "parse_batch_size": 1,
             "embed_batch_size": 100,
