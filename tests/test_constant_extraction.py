@@ -135,6 +135,12 @@ NOT_IMPLEMENTED_LANGUAGES = {
         # === NOT YET IMPLEMENTED (continued) ===
         pytest.param(Language.DART, "const MAX = 100;", ["MAX"], id="dart"),
         pytest.param(Language.GROOVY, "class Test { static final int MAX = 100 }", ["MAX"], id="groovy"),
+        # Go: const with explicit type (WORKS)
+        pytest.param(Language.GO, "const MAX int = 100", ["MAX"], id="go-typed"),
+        # Objective-C: const declaration (WORKS)
+        pytest.param(Language.OBJC, "const int MAX = 100;", ["MAX"], id="objc-const"),
+        # Kotlin: plain val is immutable (WORKS)
+        pytest.param(Language.KOTLIN, "val IMMUTABLE = 200", ["IMMUTABLE"], id="kotlin-val"),
     ],
 )
 def test_basic_constant_extraction(parse_constants, language, code, expected_names):
@@ -154,7 +160,6 @@ def test_basic_constant_extraction(parse_constants, language, code, expected_nam
 # Python UPPER_SNAKE_CASE Pattern Tests
 # Tests UPPER_SNAKE_CASE constant detection via module-level assignment capture.
 # =============================================================================
-
 
 
 @pytest.mark.parametrize(
@@ -251,7 +256,6 @@ def test_python_no_duplicate_constants_for_list_assignment(parse_constants):
 # =============================================================================
 
 
-
 @pytest.mark.parametrize(
     "code",
     [
@@ -287,7 +291,6 @@ def test_java_partial_modifiers_not_extracted(parse_constants, code):
     assert not has_max, f"Should not extract constant for: {code}"
 
 
-
 def test_java_enum_members(parse_constants):
     """Test Java enum members are extracted as constants (not yet implemented)."""
     code = """
@@ -308,7 +311,6 @@ public enum Status {
 # NOTE: C preproc_def is NOT captured by DEFINITION queries. C++ captures
 # const/constexpr declarations but not #define macros directly.
 # =============================================================================
-
 
 
 @pytest.mark.parametrize(
@@ -427,14 +429,6 @@ def test_cpp_const_declarations(parse_constants, code, expected_name):
 # =============================================================================
 
 
-def test_go_single_const(parse_constants):
-    """Test Go single const declaration."""
-    code = "const MAX = 100"
-    constants = parse_constants(code, Language.GO)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
 def test_go_const_block(parse_constants):
     """Test Go const block with multiple constants."""
     code = """
@@ -463,25 +457,9 @@ const (
     assert len(constants) >= 1, "Expected iota constants"
 
 
-def test_go_typed_const(parse_constants):
-    """Test Go const with explicit type."""
-    code = "const MAX int = 100"
-    constants = parse_constants(code, Language.GO)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
 # =============================================================================
 # Rust Const/Static Mutability Tests
 # =============================================================================
-
-
-def test_rust_const_item(parse_constants):
-    """Test Rust const item extraction."""
-    code = "const MAX: i32 = 100;"
-    constants = parse_constants(code, Language.RUST)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
 
 
 def test_rust_const_with_type(parse_constants):
@@ -572,16 +550,6 @@ let mut mutable2: i32 = 400;
 # =============================================================================
 
 
-
-def test_typescript_const_declaration(parse_constants):
-    """Test TypeScript const declaration (not yet implemented)."""
-    code = "const MAX = 100;"
-    constants = parse_constants(code, Language.TYPESCRIPT)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-
 def test_typescript_const_with_type(parse_constants):
     """Test TypeScript const with type annotation (not yet implemented)."""
     code = "const MAX: number = 100;"
@@ -590,7 +558,6 @@ def test_typescript_const_with_type(parse_constants):
     max_const = next((c for c in constants if c["name"] == "MAX"), None)
     if max_const and "type" in max_const:
         assert "number" in max_const["type"]
-
 
 
 def test_typescript_enum_members(parse_constants):
@@ -607,7 +574,6 @@ enum Color {
     assert "RED" in names, f"Expected enum constants, got: {names}"
 
 
-
 def test_javascript_multi_const(parse_constants):
     """Test JavaScript multiple const declarations (not yet implemented)."""
     code = "const A = 1, B = 2, C = 3;"
@@ -621,7 +587,6 @@ def test_javascript_multi_const(parse_constants):
 # NOTE: C# field_declaration is NOT captured as standalone DEFINITION concepts.
 # These tests document desired behavior.
 # =============================================================================
-
 
 
 @pytest.mark.parametrize(
@@ -656,7 +621,6 @@ def test_csharp_partial_modifiers_not_extracted(parse_constants, code):
     has_max = any(c["name"] == "MAX" for c in constants)
     # These should not be extracted (and aren't, because nothing is extracted)
     assert not has_max, f"Should not extract constant for: {code}"
-
 
 
 def test_csharp_enum_members(parse_constants):
@@ -826,7 +790,6 @@ const (
     assert len(constants) >= 1
 
 
-
 def test_typescript_multiple_const_in_block(parse_constants):
     """Test TypeScript multiple const declarations (not yet implemented)."""
     code = """
@@ -871,7 +834,6 @@ def test_type_annotation_extraction(parse_constants, language, code, expected_ty
 # =============================================================================
 
 
-
 def test_constants_in_parsed_file_python(parse_file_constants):
     """Test Python constants flow through file parsing pipeline."""
     code = """
@@ -882,7 +844,6 @@ DEFAULT_TIMEOUT = 30
     constants = parse_file_constants(code, "config.py", Language.PYTHON)
     names = {c["name"] for c in constants}
     assert len(names.intersection({"MAX_VALUE", "API_KEY", "DEFAULT_TIMEOUT"})) >= 1
-
 
 
 def test_java_constants_in_parsed_file(parse_file_constants):
@@ -898,7 +859,6 @@ public class Config {
     assert (
         "MAX_CONNECTIONS" in names or "API_URL" in names
     ), f"Expected Java constants, got: {names}"
-
 
 
 def test_typescript_constants_in_parsed_file(parse_file_constants):
@@ -944,54 +904,6 @@ const API_KEY: &str = "secret";
 
 
 # --- WORKING LANGUAGES ---
-
-
-def test_swift_let_constant(parse_constants):
-    """Test Swift let constant extraction (WORKS)."""
-    code = "let MAX = 100"
-    constants = parse_constants(code, Language.SWIFT)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-def test_php_const_declaration(parse_constants):
-    """Test PHP const declaration (WORKS)."""
-    code = "<?php\nconst MAX = 100;"
-    constants = parse_constants(code, Language.PHP)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-def test_makefile_variable_assignment(parse_constants):
-    """Test Makefile variable assignment extraction (WORKS)."""
-    code = "MAX = 100"
-    constants = parse_constants(code, Language.MAKEFILE)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-def test_zig_const_declaration(parse_constants):
-    """Test Zig const declaration (WORKS)."""
-    code = "const MAX = 100;"
-    constants = parse_constants(code, Language.ZIG)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-def test_objc_define_macro(parse_constants):
-    """Test Objective-C #define macro extraction (WORKS)."""
-    code = "#define MAX 100"
-    constants = parse_constants(code, Language.OBJC)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-def test_objc_const_declaration(parse_constants):
-    """Test Objective-C const declaration extraction (WORKS)."""
-    code = "const int MAX = 100;"
-    constants = parse_constants(code, Language.OBJC)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
 
 
 def test_objc_method_scoped_const(parse_constants):
@@ -1079,14 +991,6 @@ def test_objc_non_const_variable_not_extracted(parse_constants):
     assert "regular" not in names, f"Should not extract non-const variable"
 
 
-def test_haskell_top_level_constant(parse_constants):
-    """Test Haskell top-level constant binding (WORKS)."""
-    code = "maxValue = 100"
-    constants = parse_constants(code, Language.HASKELL)
-    names = {c["name"] for c in constants}
-    assert "maxValue" in names
-
-
 def test_haskell_let_binding(parse_constants):
     """Test Haskell let binding constant extraction."""
     code = "example = let localConst = 100 in localConst * 2"
@@ -1126,23 +1030,6 @@ def test_haskell_nested_let_in_where(parse_constants):
 
 
 # --- NOT YET IMPLEMENTED ---
-
-
-
-def test_kotlin_const_val(parse_constants):
-    """Test Kotlin const val extraction (WORKS)."""
-    code = "const val MAX = 100"
-    constants = parse_constants(code, Language.KOTLIN)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-def test_kotlin_val_immutable(parse_constants):
-    """Test Kotlin regular val (immutable) extraction (WORKS)."""
-    code = "val IMMUTABLE = 200"
-    constants = parse_constants(code, Language.KOTLIN)
-    names = {c["name"] for c in constants}
-    assert "IMMUTABLE" in names
 
 
 def test_kotlin_var_not_extracted(parse_constants):
@@ -1195,24 +1082,6 @@ class MyClass {
     names = {c["name"] for c in constants}
     assert "COMPANION_CONST" in names, f"Expected COMPANION_CONST in {names}"
     assert "COMPANION_VAL" in names, f"Expected COMPANION_VAL in {names}"
-
-
-
-def test_dart_const_declaration(parse_constants):
-    """Test Dart const declaration."""
-    code = "const MAX = 100;"
-    constants = parse_constants(code, Language.DART)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
-
-
-
-def test_groovy_static_final(parse_constants):
-    """Test Groovy static final field extraction."""
-    code = "class Test { static final int MAX = 100 }"
-    constants = parse_constants(code, Language.GROOVY)
-    names = {c["name"] for c in constants}
-    assert "MAX" in names
 
 
 def test_groovy_local_final(parse_constants):
