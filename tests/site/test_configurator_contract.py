@@ -958,6 +958,14 @@ def test_morse_llm_configurator_emits_model() -> None:
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_atlara_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "atlara")
+
+    assert config["provider"] == "atlara"
+    assert config["model"] == "DeepSeek-V4.1-Flash"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_gemini_llm_configurator_emits_model() -> None:
     config = _load_preset("llmProviders", "gemini")
 
@@ -1188,6 +1196,7 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "teamorouter": "deepseek-v4-flash",
         "llmtr": "qwen/qwen3.8-flash",
         "morse": "deepseek/deepseek-v4.1-flash",
+        "atlara": "DeepSeek-V4.1-Flash",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",

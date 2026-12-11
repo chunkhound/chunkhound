@@ -19,6 +19,12 @@
       "authUrl": "https://www.api-route.com/api-keys"
     },
     {
+      "id": "atlara",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://cloud.atlara.ai"
+    },
+    {
       "id": "atlascloud",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
