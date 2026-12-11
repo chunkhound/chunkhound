@@ -295,6 +295,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "atlara",
+            "model": "DeepSeek-V4.1-Flash",
+            "expected_name": "atlara",
+            "expected_base_url": "https://api.atlara.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'atlara'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="atlara",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -459,6 +474,7 @@ class TestFactoryPipeline:
             "teamorouter": 5,
             "llmtr": 5,
             "morse": 5,
+            "atlara": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

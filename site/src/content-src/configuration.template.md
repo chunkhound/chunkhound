@@ -624,6 +624,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | TeamoRouter | `teamorouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly | Must be set explicitly | TeamoRouter API. Registry providers require explicit `model`. |
 | LLMTR | `llmtr` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | LLMTR API. Registry providers require explicit `model`. |
 | Morse | `morse` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Morse API. Registry providers require explicit `model`. |
+| Atlara | `atlara` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Atlara API. Registry providers require explicit `model`. |
 
 `"model"` is a convenience shorthand that sets both `utility_model` and `synthesis_model` to the same value. To use different models per role, set `utility_model` and `synthesis_model` explicitly.
 

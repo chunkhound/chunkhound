@@ -5,6 +5,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  ATLARA_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -288,5 +289,11 @@ export const requirements = {
     label: "Morse API key",
     provider: "morse",
     svg: MORSE_SVG,
+  }),
+  atlaraApiKey: apiKeyRequirement({
+    id: "atlara-api-key",
+    label: "Atlara API key",
+    provider: "atlara",
+    svg: ATLARA_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;
