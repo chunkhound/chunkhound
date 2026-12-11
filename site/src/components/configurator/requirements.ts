@@ -5,6 +5,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  WORLDROUTER_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -288,5 +289,11 @@ export const requirements = {
     label: "Morse API key",
     provider: "morse",
     svg: MORSE_SVG,
+  }),
+  worldrouterApiKey: apiKeyRequirement({
+    id: "worldrouter-api-key",
+    label: "WorldRouter API key",
+    provider: "worldrouter",
+    svg: WORLDROUTER_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;
