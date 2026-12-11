@@ -4222,14 +4222,25 @@ END_VAR
 
     # --- Type Reference Tests ---
 
-    def test_user_type_reference_creates_import(self, twincat_parser):
-        """Test user-defined type reference creates IMPORT chunk."""
-        xml = """<?xml version="1.0" encoding="utf-8"?>
+    @pytest.mark.parametrize(
+        "var_decl, var_name",
+        [
+            ("fbMotor : FB_Motor;", "fbMotor"),
+            ("aMotors : ARRAY[0..9] OF FB_Motor;", "aMotors"),
+            ("pMotor : POINTER TO FB_Motor;", "pMotor"),
+            ("refMotor : REFERENCE TO FB_Motor;", "refMotor"),
+        ],
+    )
+    def test_user_type_reference_creates_import(
+        self, twincat_parser, var_decl, var_name
+    ):
+        """A user-type reference creates one IMPORT chunk."""
+        xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
-  <POU Name="FB_Test" Id="{1234}" SpecialFunc="None">
+  <POU Name="FB_Test" Id="{{1234}}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_Test
 VAR
-    fbMotor : FB_Motor;
+    {var_decl}
 END_VAR
 ]]></Declaration>
     <Implementation><ST><![CDATA[]]></ST></Implementation>
@@ -4240,7 +4251,7 @@ END_VAR
         import_chunks = find_imports_by_type(chunks, "type_reference")
         assert len(import_chunks) == 1
         assert import_chunks[0].metadata["referenced_type"] == "FB_Motor"
-        assert import_chunks[0].metadata["var_name"] == "fbMotor"
+        assert import_chunks[0].metadata["var_name"] == var_name
 
     def test_primitive_types_not_imported(self, twincat_parser):
         """Test primitive types (BOOL, INT, REAL, etc.) don't create type_reference imports."""
@@ -4264,62 +4275,6 @@ END_VAR
         # No imports for primitive types
         assert len(import_chunks) == 0
 
-    def test_array_of_user_type_creates_import(self, twincat_parser):
-        """Test ARRAY OF user-defined type creates type_reference import."""
-        xml = """<?xml version="1.0" encoding="utf-8"?>
-<TcPlcObject Version="1.1.0.1">
-  <POU Name="FB_Test" Id="{1234}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_Test
-VAR
-    aMotors : ARRAY[0..9] OF FB_Motor;
-END_VAR
-]]></Declaration>
-    <Implementation><ST><![CDATA[]]></ST></Implementation>
-  </POU>
-</TcPlcObject>"""
-        chunks = twincat_parser.extract_universal_chunks(xml)
-        assert_no_parse_errors(twincat_parser)
-        import_chunks = find_imports_by_type(chunks, "type_reference")
-        assert len(import_chunks) == 1
-        assert import_chunks[0].metadata["referenced_type"] == "FB_Motor"
-
-    def test_pointer_to_user_type_creates_import(self, twincat_parser):
-        """Test POINTER TO user-defined type creates type_reference import."""
-        xml = """<?xml version="1.0" encoding="utf-8"?>
-<TcPlcObject Version="1.1.0.1">
-  <POU Name="FB_Test" Id="{1234}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_Test
-VAR
-    pMotor : POINTER TO FB_Motor;
-END_VAR
-]]></Declaration>
-    <Implementation><ST><![CDATA[]]></ST></Implementation>
-  </POU>
-</TcPlcObject>"""
-        chunks = twincat_parser.extract_universal_chunks(xml)
-        assert_no_parse_errors(twincat_parser)
-        import_chunks = find_imports_by_type(chunks, "type_reference")
-        assert len(import_chunks) == 1
-        assert import_chunks[0].metadata["referenced_type"] == "FB_Motor"
-
-    def test_reference_to_user_type_creates_import(self, twincat_parser):
-        """Test REFERENCE TO user-defined type creates type_reference import."""
-        xml = """<?xml version="1.0" encoding="utf-8"?>
-<TcPlcObject Version="1.1.0.1">
-  <POU Name="FB_Test" Id="{1234}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_Test
-VAR
-    refMotor : REFERENCE TO FB_Motor;
-END_VAR
-]]></Declaration>
-    <Implementation><ST><![CDATA[]]></ST></Implementation>
-  </POU>
-</TcPlcObject>"""
-        chunks = twincat_parser.extract_universal_chunks(xml)
-        assert_no_parse_errors(twincat_parser)
-        import_chunks = find_imports_by_type(chunks, "type_reference")
-        assert len(import_chunks) == 1
-        assert import_chunks[0].metadata["referenced_type"] == "FB_Motor"
 
     def test_type_reference_deduplication(self, twincat_parser):
         """Test same user type referenced multiple times creates only one import."""
@@ -4444,87 +4399,44 @@ class TestTwinCATImportResolution:
 
         return TwinCATMapping()
 
-    def test_resolve_direct_symbol(self, tmp_path, mapping):
-        """Test resolving a direct symbol name to .TcPOU file."""
-        motor_file = tmp_path / "FB_Motor.TcPOU"
-        motor_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
-            "FB_Motor", tmp_path, tmp_path / "Main.TcPOU"
-        )
-        assert resolved == [motor_file]
-
-    def test_resolve_var_declaration(self, tmp_path, mapping):
-        """Test resolving type from variable declaration."""
-        motor_file = tmp_path / "FB_Motor.TcPOU"
-        motor_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
-            "motor : FB_Motor;", tmp_path, tmp_path / "Main.TcPOU"
-        )
-        assert resolved == [motor_file]
-
-    def test_resolve_extends_keyword(self, tmp_path, mapping):
-        """Test resolving type from EXTENDS clause."""
-        base_file = tmp_path / "FB_Base.TcPOU"
-        base_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
-            "EXTENDS FB_Base", tmp_path, tmp_path / "FB_Child.TcPOU"
-        )
-        assert resolved == [base_file]
-
-    def test_resolve_implements_keyword(self, tmp_path, mapping):
-        """Test resolving type from IMPLEMENTS clause."""
-        interface_file = tmp_path / "I_Runnable.TcPOU"
-        interface_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
-            "IMPLEMENTS I_Runnable", tmp_path, tmp_path / "FB_Motor.TcPOU"
-        )
-        assert resolved == [interface_file]
-
-    def test_resolve_pointer_to_type(self, tmp_path, mapping):
-        """Test resolving type from POINTER TO declaration."""
-        motor_file = tmp_path / "FB_Motor.TcPOU"
-        motor_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
-            "pMotor : POINTER TO FB_Motor;", tmp_path, tmp_path / "Main.TcPOU"
-        )
-        assert resolved == [motor_file]
-
-    def test_resolve_reference_to_type(self, tmp_path, mapping):
-        """Test resolving type from REFERENCE TO declaration."""
-        motor_file = tmp_path / "FB_Motor.TcPOU"
-        motor_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
-            "refMotor : REFERENCE TO FB_Motor;", tmp_path, tmp_path / "Main.TcPOU"
-        )
-        assert resolved == [motor_file]
-
-    def test_resolve_array_of_type(self, tmp_path, mapping):
-        """Test resolving type from ARRAY OF declaration."""
-        motor_file = tmp_path / "FB_Motor.TcPOU"
-        motor_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
-            "motors : ARRAY[0..9] OF FB_Motor;", tmp_path, tmp_path / "Main.TcPOU"
-        )
-        assert resolved == [motor_file]
-
-    def test_resolve_nested_pointer_array(self, tmp_path, mapping):
-        """Test resolving type from nested POINTER TO ARRAY OF declaration."""
-        motor_file = tmp_path / "FB_Motor.TcPOU"
-        motor_file.write_text("<xml/>")
-
-        resolved = mapping.resolve_import_paths(
+    @pytest.mark.parametrize(
+        "import_text",
+        [
+            "FB_Motor",
+            "motor : FB_Motor;",
+            "pMotor : POINTER TO FB_Motor;",
+            "refMotor : REFERENCE TO FB_Motor;",
+            "motors : ARRAY[0..9] OF FB_Motor;",
             "pMotors : POINTER TO ARRAY[0..9] OF FB_Motor;",
-            tmp_path,
-            tmp_path / "Main.TcPOU",
+        ],
+    )
+    def test_resolve_type_reference(self, tmp_path, mapping, import_text):
+        """Resolve a user type from each declaration form to its .TcPOU file."""
+        motor_file = tmp_path / "FB_Motor.TcPOU"
+        motor_file.write_text("<xml/>")
+
+        resolved = mapping.resolve_import_paths(
+            import_text, tmp_path, tmp_path / "Main.TcPOU"
         )
         assert resolved == [motor_file]
+
+    @pytest.mark.parametrize(
+        "type_name, import_text",
+        [
+            ("FB_Base", "EXTENDS FB_Base"),
+            ("I_Runnable", "IMPLEMENTS I_Runnable"),
+        ],
+    )
+    def test_resolve_keyword_clause(self, tmp_path, mapping, type_name, import_text):
+        """Resolve the referenced type from EXTENDS/IMPLEMENTS clauses."""
+        type_file = tmp_path / f"{type_name}.TcPOU"
+        type_file.write_text("<xml/>")
+
+        resolved = mapping.resolve_import_paths(
+            import_text, tmp_path, tmp_path / "Main.TcPOU"
+        )
+        assert resolved == [type_file]
+
 
     def test_case_insensitive_matching(self, tmp_path, mapping):
         """Test case-insensitive file matching."""
