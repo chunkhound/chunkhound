@@ -346,4 +346,8 @@ def test_resolve_import_paths(tmp_path, files, dirs, source, import_text, expect
     _write_tree(tmp_path, files, dirs)
     mapping = PythonMapping()
     resolved = mapping.resolve_import_paths(import_text, tmp_path, tmp_path / source)
-    assert {p.relative_to(tmp_path).as_posix() for p in resolved} == set(expected)
+    resolved_rel = {p.relative_to(tmp_path).as_posix() for p in resolved}
+    assert resolved_rel == set(expected)
+    assert len(resolved) == len(expected), (
+        f"expected {len(expected)} resolved path(s), got {len(resolved)}: {resolved}"
+    )
