@@ -276,7 +276,7 @@ CASES = [
     ),
     pytest.param(
         {},
-        [],
+        ["pkg"],
         "pkg/source.py",
         "from ..... import foo",
         [],
@@ -284,7 +284,7 @@ CASES = [
     ),
     pytest.param(
         {},
-        [],
+        ["pkg"],
         "pkg/source.py",
         "from .nonexistent import bar",
         [],
