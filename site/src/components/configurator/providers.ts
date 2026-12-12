@@ -27,6 +27,7 @@ import {
   LLMTR_SVG,
   MORSE_SVG,
   INFER_SVG,
+  AIRUB_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -459,6 +460,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.inferApiKey],
     recommendation:
       "<strong>GPT-6.2 Sol</strong> — the OpenAI-compatible route through Infer, on its Low cost route. The <code>:low-cost</code> suffix picks the route; <code>:official</code> uses the lab's own API.",
+  },
+  {
+    id: "airub",
+    name: "airub",
+    svg: AIRUB_SVG,
+    description: "Recommended model: Claude Sonnet 5.5",
+    config: { provider: "airub", model: "claude-sonnet-5-5" },
+    apiKeyPlaceholder: "<YOUR_AIRUB_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.airubApiKey],
+    recommendation:
+      "<strong>Claude Sonnet 5.5</strong> — through airub's OpenAI-compatible API.",
   },
   {
     id: "anthropic",

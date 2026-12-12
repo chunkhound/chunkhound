@@ -310,6 +310,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "airub",
+            "model": "claude-sonnet-5-5",
+            "expected_name": "airub",
+            "expected_base_url": "https://api.airub.ru/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'airub'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="airub",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -475,6 +490,7 @@ class TestFactoryPipeline:
             "llmtr": 5,
             "morse": 5,
             "infer": 5,
+            "airub": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected
