@@ -958,6 +958,14 @@ def test_morse_llm_configurator_emits_model() -> None:
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_airub_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "airub")
+
+    assert config["provider"] == "airub"
+    assert config["model"] == "claude-sonnet-5-5"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_gemini_llm_configurator_emits_model() -> None:
     config = _load_preset("llmProviders", "gemini")
 
@@ -1188,6 +1196,7 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "teamorouter": "deepseek-v4-flash",
         "llmtr": "qwen/qwen3.8-flash",
         "morse": "deepseek/deepseek-v4.1-flash",
+        "airub": "claude-sonnet-5-5",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",
