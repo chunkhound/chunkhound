@@ -7,6 +7,7 @@ contracts for known Voyage models plus unknown/custom Voyage-compatible models.
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -599,7 +600,7 @@ class TestRerankViaHttpBatching:
 
         provider_with_rerank_url._rerank_http_batch = fake_batch
 
-        results = await provider_with_rerank_url._rerank_via_http("q", docs, top_k=2)
+        results = await provider_with_rerank_url.rerank("q", docs, top_k=2)
         assert len(results) == 2
         assert results[0].index == 2
 
@@ -620,7 +621,7 @@ class TestRerankViaHttpBatching:
         provider_with_rerank_url._rerank_http_batch = fake_batch
 
         docs = ["d0", "d1", "d2", "d3"]
-        results = await provider_with_rerank_url._rerank_via_http("q", docs, top_k=None)
+        results = await provider_with_rerank_url.rerank("q", docs, top_k=None)
 
         assert call_log == [2, 2]
         all_indices = {r.index for r in results}
@@ -641,7 +642,7 @@ class TestRerankViaHttpBatching:
 
         provider_with_rerank_url._rerank_http_batch = fake_batch
 
-        results = await provider_with_rerank_url._rerank_via_http(
+        results = await provider_with_rerank_url.rerank(
             "q", ["d0", "d1", "d2", "d3"], top_k=2
         )
         assert len(results) == 2
@@ -660,7 +661,7 @@ class TestRerankViaHttpBatching:
 
         provider_with_rerank_url._rerank_http_batch = fake_batch
 
-        results = await provider_with_rerank_url._rerank_via_http(
+        results = await provider_with_rerank_url.rerank(
             "q", ["d0", "d1", "d2", "d3"], top_k=None
         )
         scores = [r.score for r in results]
@@ -1506,3 +1507,137 @@ class TestVoyageQueryInputType:
 
         assert await p.embed_query([]) == []
         p._client.embed.assert_not_called()
+
+# ---------------------------------------------------------------------------
+# Token-bounded rerank requests
+# ---------------------------------------------------------------------------
+
+
+class TestRerankTokenBatching:
+    """One rerank request must never exceed the API's per-request token budget."""
+
+    @staticmethod
+    def _sdk_provider(batch_calls: list[list[str]]) -> VoyageAIEmbeddingProvider:
+        provider = _make_provider(api_key="test-key", rerank_model="rerank-2.5")
+
+        def rerank(*, query, documents, model, top_k):
+            batch_calls.append(list(documents))
+            results = [
+                SimpleNamespace(index=i, relevance_score=float(len(documents[i])))
+                for i in range(len(documents))
+            ]
+            results.sort(key=lambda item: item.relevance_score, reverse=True)
+            return SimpleNamespace(results=results[:top_k] if top_k else results)
+
+        provider._client.rerank = rerank
+        return provider
+
+    def test_plan_keeps_every_batch_within_the_token_budget(self, provider_official):
+        provider_official.get_max_rerank_tokens_per_batch = lambda: 1_000
+        query = "q" * 30  # 10 tokens
+        documents = ["d" * 300] * 25  # 100 tokens each, plus the query's 10
+
+        ranges = provider_official._plan_rerank_batches(query, documents)
+
+        assert ranges[0][0] == 0 and ranges[-1][1] == len(documents)
+        assert all(a[1] == b[0] for a, b in zip(ranges, ranges[1:]))
+        for start, end in ranges:
+            tokens = sum(
+                provider_official.estimate_tokens(d)
+                + provider_official.estimate_tokens(query)
+                for d in documents[start:end]
+            )
+            assert tokens <= 1_000
+        assert len(ranges) == 3
+
+    def test_plan_gives_an_oversized_document_its_own_request(self, provider_official):
+        provider_official.get_max_rerank_tokens_per_batch = lambda: 1_000
+
+        ranges = provider_official._plan_rerank_batches(
+            "q", ["a" * 30, "b" * 30_000, "c" * 30]
+        )
+
+        assert ranges == [(0, 1), (1, 2), (2, 3)]
+
+    def test_plan_is_a_single_request_when_everything_fits(self, provider_official):
+        assert provider_official._plan_rerank_batches("q", ["a", "b", "c"]) == [(0, 3)]
+
+    def test_rerank_token_budget_is_not_the_embedding_budget(self, provider_official):
+        assert provider_official.get_max_rerank_tokens_per_batch() == 600_000
+        assert (
+            provider_official.get_max_rerank_tokens_per_batch()
+            != provider_official.get_max_tokens_per_batch()
+        )
+
+    @pytest.mark.asyncio
+    async def test_sdk_rerank_splits_oversized_input_and_scores_each_once(self):
+        calls: list[list[str]] = []
+        provider = self._sdk_provider(calls)
+        provider.get_max_rerank_tokens_per_batch = lambda: 1_000
+        documents = [("d" * (90 * (i + 1))) for i in range(12)]  # distinct lengths
+
+        results = await provider.rerank("q", documents, top_k=len(documents))
+
+        assert len(calls) > 1
+        assert [d for call in calls for d in call] == documents
+        assert sorted(r.index for r in results) == list(range(len(documents)))
+        assert [r.score for r in results] == sorted(
+            (r.score for r in results), reverse=True
+        )
+        assert results[0].index == len(documents) - 1  # longest doc scores highest
+
+    @pytest.mark.asyncio
+    async def test_sdk_rerank_applies_top_k_after_merging_batches(self):
+        calls: list[list[str]] = []
+        provider = self._sdk_provider(calls)
+        provider.get_max_rerank_tokens_per_batch = lambda: 1_000
+        documents = [("d" * (90 * (i + 1))) for i in range(12)]
+
+        results = await provider.rerank("q", documents, top_k=3)
+
+        assert [r.index for r in results] == [11, 10, 9]
+
+    @pytest.mark.asyncio
+    async def test_sdk_rerank_sends_one_request_when_input_fits(self):
+        calls: list[list[str]] = []
+        provider = self._sdk_provider(calls)
+
+        await provider.rerank("q", ["a", "bb", "ccc"], top_k=2)
+
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_sdk_rerank_raises_when_a_batch_still_fails(self):
+        calls: list[list[str]] = []
+        provider = self._sdk_provider(calls)
+        provider.get_max_rerank_tokens_per_batch = lambda: 1_000
+        provider._retry_attempts = 1
+        original = provider._client.rerank
+
+        def flaky(*, query, documents, model, top_k):
+            if len(calls) == 1:
+                raise ValueError("rejected")
+            return original(query=query, documents=documents, model=model, top_k=top_k)
+
+        provider._client.rerank = flaky
+
+        with pytest.raises(RuntimeError, match="Reranking failed"):
+            await provider.rerank("q", ["d" * 300] * 25, top_k=None)
+
+    @pytest.mark.asyncio
+    async def test_http_rerank_splits_by_tokens(self, provider_with_rerank_url):
+        from chunkhound.interfaces.embedding_provider import RerankResult
+
+        provider_with_rerank_url.get_max_rerank_tokens_per_batch = lambda: 1_000
+        sizes: list[int] = []
+
+        async def fake_batch(query, documents, top_k):
+            sizes.append(len(documents))
+            return [RerankResult(index=i, score=0.5) for i in range(len(documents))]
+
+        provider_with_rerank_url._rerank_http_batch = fake_batch
+
+        results = await provider_with_rerank_url.rerank("q", ["d" * 300] * 25, None)
+
+        assert len(sizes) > 1 and sum(sizes) == 25
+        assert sorted(r.index for r in results) == list(range(25))

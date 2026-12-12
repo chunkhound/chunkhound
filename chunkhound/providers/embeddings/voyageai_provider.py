@@ -196,6 +196,11 @@ DEFAULT_UNKNOWN_MODEL_CONFIG: VoyageModelConfig = {
 }
 
 
+# Total-token budget of one VoyageAI rerank request. This is the rerank limit, not the
+# embedding ``max_tokens_per_batch`` above; the API rejects any request whose query and
+# documents together exceed it ("max allowed tokens per submitted batch is 600000").
+RERANK_MAX_TOKENS_PER_BATCH = 600_000
+
 # Base backoff (seconds) for each retry category. Network errors fall through
 # to the per-provider ``self._retry_delay`` so the existing instance setting
 # still drives generic connection retries.
@@ -1023,8 +1028,8 @@ class VoyageAIEmbeddingProvider:
     def get_max_rerank_batch_size(self) -> int:
         """Get maximum documents per batch for reranking operations.
 
-        VoyageAI's SDK handles batching internally, so we return a large limit.
-        The actual batch splitting is managed by the VoyageAI client library.
+        The SDK sends whatever it is given as one request, so ``rerank`` splits
+        documents itself, by this count and by ``get_max_rerank_tokens_per_batch``.
 
         Implements bounded override pattern: user can set batch size, but it's
         clamped to a conservative default of 1000 for safety.
@@ -1042,6 +1047,41 @@ class VoyageAIEmbeddingProvider:
         # VoyageAI SDK handles batching, but we set a conservative client-side limit
         # to prevent memory issues when processing very large result sets
         return default_limit
+
+    def get_max_rerank_tokens_per_batch(self) -> int:
+        """Get the token budget of a single rerank request."""
+        return RERANK_MAX_TOKENS_PER_BATCH
+
+    def _plan_rerank_batches(
+        self, query: str, documents: list[str]
+    ) -> list[tuple[int, int]]:
+        """Split documents into contiguous ``(start, end)`` ranges that fit one request.
+
+        A request is bounded by document count (``get_max_rerank_batch_size``) and by
+        total tokens. The API counts the query once per document, so each document
+        costs its own tokens plus the query's. A document that alone exceeds the budget
+        still gets its own request: the API truncates it rather than rejecting it.
+        """
+        max_documents = self.get_max_rerank_batch_size()
+        max_tokens = self.get_max_rerank_tokens_per_batch()
+        query_tokens = self.estimate_tokens(query)
+
+        ranges: list[tuple[int, int]] = []
+        start = 0
+        batch_tokens = 0
+        for index, document in enumerate(documents):
+            document_tokens = self.estimate_tokens(document) + query_tokens
+            if index > start and (
+                index - start >= max_documents
+                or batch_tokens + document_tokens > max_tokens
+            ):
+                ranges.append((start, index))
+                start = index
+                batch_tokens = 0
+            batch_tokens += document_tokens
+        if start < len(documents):
+            ranges.append((start, len(documents)))
+        return ranges
 
     # Reranking Operations
     def supports_reranking(self) -> bool:
@@ -1075,15 +1115,36 @@ class VoyageAIEmbeddingProvider:
         if not documents:
             return []
 
-        if self._rerank_url:
-            return await self._rerank_via_http(query, documents, top_k)
+        ranges = self._plan_rerank_batches(query, documents)
+        rerank_batch = (
+            self._rerank_http_batch if self._rerank_url else self._rerank_via_sdk
+        )
+        if len(ranges) == 1:
+            results = await rerank_batch(query, documents, top_k)
+            return results[:top_k] if top_k is not None else results
 
-        return await self._rerank_via_sdk(query, documents, top_k)
+        logger.info(
+            "Splitting {} documents into {} rerank requests",
+            len(documents),
+            len(ranges),
+        )
+        # Every request goes to the same model, so scores share one scale and a batch
+        # that still fails raises instead of leaving a mix of scored and unscored
+        # documents for the caller to rank.
+        all_results: list[RerankResult] = []
+        for start, end in ranges:
+            batch_results = await rerank_batch(query, documents[start:end], None)
+            all_results.extend(
+                RerankResult(index=r.index + start, score=r.score)
+                for r in batch_results
+            )
+        all_results.sort(key=lambda r: r.score, reverse=True)
+        return all_results[:top_k] if top_k is not None else all_results
 
     async def _rerank_via_sdk(
         self, query: str, documents: list[str], top_k: int | None
     ) -> list[RerankResult]:
-        """Rerank using the VoyageAI SDK (official API)."""
+        """Rerank one request-sized batch using the VoyageAI SDK (official API)."""
         rerank_model = self._rerank_model
         if rerank_model is None:
             raise RuntimeError("VoyageAI SDK reranking requires rerank_model")
@@ -1176,34 +1237,6 @@ class VoyageAIEmbeddingProvider:
                     raise RuntimeError(f"Reranking failed: {e}") from e
 
         raise RuntimeError(f"Reranking failed after {self._retry_attempts} attempts")
-
-    async def _rerank_via_http(
-        self, query: str, documents: list[str], top_k: int | None
-    ) -> list[RerankResult]:
-        """Rerank using a separate HTTP reranker service (TEI or Cohere format).
-
-        Handles batching when document count exceeds rerank_batch_size.
-        """
-        batch_limit = self.get_max_rerank_batch_size()
-
-        if len(documents) <= batch_limit:
-            results = await self._rerank_http_batch(query, documents, top_k)
-            if top_k is not None:
-                results = results[:top_k]
-            return results
-
-        # Split into batches and aggregate
-        all_results: list[RerankResult] = []
-        for start in range(0, len(documents), batch_limit):
-            batch = documents[start : start + batch_limit]
-            batch_results = await self._rerank_http_batch(query, batch, top_k=None)
-            for r in batch_results:
-                all_results.append(RerankResult(index=r.index + start, score=r.score))
-
-        all_results.sort(key=lambda r: r.score, reverse=True)
-        if top_k is not None:
-            all_results = all_results[:top_k]
-        return all_results
 
     async def _rerank_http_batch(
         self, query: str, documents: list[str], top_k: int | None

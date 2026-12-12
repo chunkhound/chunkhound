@@ -888,20 +888,23 @@ class TransientSearchService:
             provider, force_strategy
         )
         if not use_rerank:
-            if threshold is not None:
-                candidates = [
-                    result
-                    for result in candidates
-                    if float(result.get("score", 0.0)) >= threshold
-                ]
-            return candidates[:snapshot_size]
+            return self._cosine_fallback(candidates, threshold, snapshot_size)
         if not candidates:
             return []
 
         documents = [str(result.get("content", "")) for result in candidates]
-        rerank_results = await embedding_provider.rerank(
-            query=query, documents=documents, top_k=len(documents)
-        )
+        try:
+            rerank_results = await embedding_provider.rerank(
+                query=query, documents=documents, top_k=len(documents)
+            )
+        except Exception as error:
+            # A provider that rejects the request must not fail the whole search.
+            # Cosine order is a single, consistent scale, unlike a partial rerank.
+            logger.warning(
+                "Combined final rerank failed; returning cosine-ordered results: {}",
+                error,
+            )
+            return self._cosine_fallback(candidates, threshold, snapshot_size)
         scores: dict[int, float] = {}
         for rerank_result in rerank_results:
             index = rerank_result.index
@@ -938,6 +941,21 @@ class TransientSearchService:
                 result for result in ranked if float(result["score"]) >= threshold
             ]
         return ranked
+
+    @staticmethod
+    def _cosine_fallback(
+        candidates: list[dict[str, Any]],
+        threshold: float | None,
+        snapshot_size: int,
+    ) -> list[dict[str, Any]]:
+        """Keep merged candidates on their original (cosine) scores."""
+        if threshold is not None:
+            candidates = [
+                result
+                for result in candidates
+                if float(result.get("score", 0.0)) >= threshold
+            ]
+        return candidates[:snapshot_size]
 
     @staticmethod
     def _merge(
