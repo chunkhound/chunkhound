@@ -26,6 +26,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  AIRUB_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -446,6 +447,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.morseApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Morse, with zero data retention.",
+  },
+  {
+    id: "airub",
+    name: "airub",
+    svg: AIRUB_SVG,
+    description: "Recommended model: Claude Sonnet 5.5",
+    config: { provider: "airub", model: "claude-sonnet-5-5" },
+    apiKeyPlaceholder: "<YOUR_AIRUB_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.airubApiKey],
+    recommendation:
+      "<strong>Claude Sonnet 5.5</strong> — through airub's OpenAI-compatible API.",
   },
   {
     id: "anthropic",

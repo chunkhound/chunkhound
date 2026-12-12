@@ -237,4 +237,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://trymorse.ai/inference/docs",
         auth_url="https://console.trymorse.ai",
     ),
+    "airub": OpenAICompatibleSpec(
+        name="airub",
+        default_base_url="https://api.airub.ru/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://airub.ru/docs",
+        auth_url="https://airub.ru/cabinet/keys",
+    ),
 }
