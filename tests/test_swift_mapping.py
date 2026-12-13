@@ -59,7 +59,7 @@ struct Point {
             assert struct_chunks[0].metadata.get("value_type") is True, "Struct should be marked as value type"
 
     def test_captures_protocol_declaration(self):
-        """Test that protocol declarations are captured."""
+        """Test that a protocol is an INTERFACE chunk named by the protocol alone."""
         content = """
 protocol Drawable {
     func draw()
@@ -67,12 +67,10 @@ protocol Drawable {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        assert len(chunks) > 0, "Should capture protocol"
-        # Protocol should be prefixed
-        has_protocol = any("Drawable" in s for s in symbols)
-        assert has_protocol, f"Expected 'Drawable' in symbols, got: {sorted(symbols)}"
+        assert_chunk_contains(
+            chunks, "protocol Drawable", ChunkType.INTERFACE, "Drawable"
+        )
 
     def test_captures_enum_declaration(self):
         """Test that enum declarations are captured."""
@@ -725,7 +723,7 @@ class DerivedClass: BaseClass {
             ),
             (
                 "protocol Sized: Measurable, Module.Proto {}",
-                "protocol Sized",
+                "Sized",
                 {"inherits": ["Measurable", "Module.Proto"]},
             ),
         ],
@@ -815,8 +813,8 @@ func identity<T>(value: T) -> T {
         has_identity = any("identity" in s for s in symbols)
         assert has_identity, f"Expected 'identity' in symbols, got: {sorted(symbols)}"
 
-    def test_protocol_symbols_prefix(self):
-        """Test that protocol symbols include 'protocol' prefix."""
+    def test_protocol_symbol_has_no_keyword_prefix(self):
+        """Test that a protocol's symbol is its name, without the 'protocol' keyword."""
         content = """
 protocol Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool
@@ -825,9 +823,7 @@ protocol Equatable {
         chunks = parse_swift(content)
         symbols = {c.symbol for c in chunks}
 
-        # Protocol should be identifiable
-        has_equatable = any("Equatable" in s for s in symbols)
-        assert has_equatable, f"Expected 'Equatable' in symbols, got: {sorted(symbols)}"
+        assert "Equatable" in symbols, f"Expected 'Equatable' in symbols, got: {sorted(symbols)}"
 
     def test_actor_symbols_prefix(self):
         """Test that actor symbols include 'actor' prefix."""
