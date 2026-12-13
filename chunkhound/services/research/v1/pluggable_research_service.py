@@ -600,9 +600,7 @@ class PluggableResearchService(ProgressEmitterMixin):
             return [task.result() for task in tasks]
         except asyncio.CancelledError:
             caller = asyncio.current_task()
-            caller_cancelled = (
-                caller is not None and getattr(caller, "cancelling", lambda: 1)() > 0
-            )
+            caller_cancelled = caller is not None and caller.cancelling() > 0
             try:
                 await cancel_and_settle()
             except asyncio.CancelledError:

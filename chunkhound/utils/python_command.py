@@ -4,9 +4,10 @@ import sys
 
 
 def python_module_command(module: str) -> list[str]:
-    """Keep the project cwd for file access while loading installed modules."""
-    if sys.version_info >= (3, 11):
-        return [sys.executable, "-P", "-m", module]
-    # Python 3.10 lacks -P. Starting elsewhere and calling os.chdir at daemon
-    # startup would change cwd handling for config that falls back to Path.cwd().
-    return [sys.executable, "-m", module]
+    """Keep the project cwd for file access while loading installed modules.
+
+    ``-P`` stops ``python -m`` from putting the working directory on
+    ``sys.path``, so a daemon serving a ChunkHound checkout loads the
+    installed package.
+    """
+    return [sys.executable, "-P", "-m", module]

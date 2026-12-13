@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import http.client
-import importlib.abc
 import importlib.resources
 import io
 import json
@@ -22,6 +21,7 @@ import zipfile
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib.resources.abc import Traversable
 from pathlib import Path, PurePosixPath
 from platform import machine as current_machine
 from platform import system as current_system
@@ -201,7 +201,7 @@ def _normalize_platform_key(
     return normalized_system, normalized_machine
 
 
-def _resource(relative_path: PurePosixPath) -> importlib.abc.Traversable:
+def _resource(relative_path: PurePosixPath) -> Traversable:
     return importlib.resources.files(_RUNTIME_PACKAGE).joinpath(*relative_path.parts)
 
 
@@ -1032,7 +1032,7 @@ def _ensure_downloaded_source_archive(source: WatchmanRuntimeSource) -> Path:
     return archive_path
 
 
-def _iter_ar_members(archive_path: Path) -> Generator[tuple[str, bytes], None, None]:
+def _iter_ar_members(archive_path: Path) -> Generator[tuple[str, bytes]]:
     payload = archive_path.read_bytes()
     if not payload.startswith(_AR_GLOBAL_HEADER):
         raise RuntimeError(f"Unsupported ar archive header: {archive_path}")
@@ -1343,7 +1343,7 @@ def _release_runtime_lock(handle: io.BufferedRandom) -> None:
 @contextmanager
 def _locked_runtime_hydration_root(
     destination_root: Path,
-) -> Generator[None, None, None]:
+) -> Generator[None]:
     lock_path = destination_root.with_name(f"{destination_root.name}.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:

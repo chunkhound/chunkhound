@@ -305,7 +305,7 @@ async def test_codex_timeout_terminates_the_process_tree(
             self.killed = False
 
         async def communicate(self):  # type: ignore[override]
-            raise asyncio.TimeoutError
+            raise TimeoutError
 
         def kill(self) -> None:
             self.killed = True

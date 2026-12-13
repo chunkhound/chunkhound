@@ -219,7 +219,7 @@ def _is_transient_llm_error(exc: BaseException) -> bool:
         "APITimeoutError",
     }:
         return True
-    if isinstance(exc, (TimeoutError, ConnectionError, OSError, asyncio.TimeoutError)):
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
         return True
     error_str = str(exc).lower()
     return any(

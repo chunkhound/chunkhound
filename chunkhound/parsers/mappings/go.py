@@ -7,10 +7,9 @@ semantic concepts used by the unified parser.
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, assert_never
 
 from tree_sitter import Node
-from typing_extensions import assert_never
 
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping

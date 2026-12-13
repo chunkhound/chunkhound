@@ -155,7 +155,7 @@ def test_build_watchman_runtime_command_prefix_uses_current_interpreter_for_brid
 
     assert command == [
         "/tmp/chunkhound-python",
-        *(["-P"] if sys.version_info >= (3, 11) else []),
+        "-P",
         "-m",
         "chunkhound.watchman_runtime.bridge",
     ]
@@ -1214,6 +1214,5 @@ def test_materialize_watchman_binary_rewrites_corrupt_payload(tmp_path: Path) ->
 
     assert repaired_path == binary_path
     assert (
-        hashlib.sha256(repaired_path.read_bytes()).hexdigest()
-        == runtime.source_digest
+        hashlib.sha256(repaired_path.read_bytes()).hexdigest() == runtime.source_digest
     )

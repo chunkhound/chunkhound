@@ -3,11 +3,8 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
-from typing import TypeVar
 
 from chunkhound.utils.text import slugify_kebab
-
-T = TypeVar("T")
 
 
 def _strip_markdown_for_search(markdown: str) -> str:
@@ -171,7 +168,7 @@ def _escape_yaml(value: str) -> str:
     return escaped[1:-1]
 
 
-def _chunked(items: Iterable[T], size: int) -> list[list[T]]:
+def _chunked[T](items: Iterable[T], size: int) -> list[list[T]]:
     if size <= 0:
         return [list(items)]
     batch: list[T] = []

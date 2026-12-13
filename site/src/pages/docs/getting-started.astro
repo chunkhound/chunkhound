@@ -9,8 +9,8 @@ import { SHIKI_THEMES } from '../../lib/shiki-config.js';
 import { getChunkhoundVersion } from "../../lib/version";
 
 const chunkhoundVersion = getChunkhoundVersion();
-const posixCode = `# Skip if you already have uv\ncurl -LsSf https://astral.sh/uv/install.sh | sh\nuv tool install chunkhound`;
-const psCode = `# Skip if you already have uv\npowershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"\nuv tool install chunkhound`;
+const posixCode = `# Skip if you already have uv\ncurl -LsSf https://astral.sh/uv/install.sh | sh\nuv tool install --python 3.14 chunkhound`;
+const psCode = `# Skip if you already have uv\npowershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"\nuv tool install --python 3.14 chunkhound`;
 ---
 
 <DocsLayout

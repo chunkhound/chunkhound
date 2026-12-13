@@ -297,7 +297,7 @@ class ChunkHoundDaemon(MCPServerBase):
 
             await self.serve_connection(_read_frame, _write_frame)
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self.debug_log("Client registration timed out")
         except Exception as e:
             self.debug_log(f"Client handler error: {e}")
@@ -349,7 +349,7 @@ class ChunkHoundDaemon(MCPServerBase):
 
         try:
             await asyncio.wait_for(self.cleanup(), timeout=10.0)
-        except (asyncio.TimeoutError, Exception) as e:
+        except (TimeoutError, Exception) as e:
             self.debug_log(f"Cleanup error (non-fatal): {e}")
 
         if self._lock_written:

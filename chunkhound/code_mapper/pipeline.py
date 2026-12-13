@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from loguru import logger
@@ -249,7 +249,7 @@ async def run_code_mapper_overview_hyde(
         created_from_sha="CODE_MAPPER",
         previous_target_sha="CODE_MAPPER",
         target_sha="CODE_MAPPER",
-        generated_at=datetime.now(timezone.utc).isoformat(),
+        generated_at=datetime.now(UTC).isoformat(),
         llm_config={},
         generation_stats={"overview_mode": "hyde_scope_only"},
     )

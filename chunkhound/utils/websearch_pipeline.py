@@ -21,7 +21,7 @@ class NoPagesFetchedError(Exception):
 
 
 class WebSearchTimeoutError(TimeoutError):
-    """Phase timeout; distinct from wait_for so 3.11 does not remap it."""
+    """Phase-deadline timeout, distinct from a provider or socket TimeoutError."""
 
 
 def websearch_discovery_timeout(total: float) -> float:
@@ -63,7 +63,7 @@ async def _cancel_and_wait(task: asyncio.Task[Any], *, deadline: float) -> None:
 
 
 async def _close_pages_by_deadline(
-    pages: AsyncGenerator[Any, None], *, deadline: float
+    pages: AsyncGenerator[Any], *, deadline: float
 ) -> None:
     """Close a page stream without delaying a timeout response past its deadline."""
     close_task = asyncio.create_task(pages.aclose())
@@ -92,8 +92,9 @@ async def run_websearch(
 
     Discovery (expansion + DuckDuckGo) is capped at a quarter of the total,
     at most 60s. Fetch overlaps research under whatever time remains. Research
-    stays on the same task as the page async generator: wrapping only
-    research in wait_for moves iteration to a child task and hangs on 3.10.
+    and the page stream run in one child task awaited with asyncio.wait:
+    wait_for and asyncio.timeout wait for the cancelled work's cleanup, which
+    would push the timeout response past the deadline.
 
     When the total deadline expires, this function responds immediately and
     lets cooperative task/generator cleanup finish in the background. Callers
@@ -199,9 +200,8 @@ async def run_websearch(
         raise
     except WebSearchTimeoutError:
         raise
-    except (asyncio.TimeoutError, TimeoutError):
-        # On 3.11+ asyncio.TimeoutError is the builtin, so provider/socket
-        # timeouts are indistinguishable by type. Only the budget decides.
+    except TimeoutError:
+        # Provider and socket timeouts share this class. Only the budget decides.
         if loop.time() >= deadline:
             raise _timeout("research", total) from None
         raise

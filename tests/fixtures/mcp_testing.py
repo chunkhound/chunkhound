@@ -60,7 +60,7 @@ class MCPServerTestFixture:
                 self.process.terminate()
                 try:
                     await asyncio.wait_for(self._wait_for_process(), timeout=5.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Force kill if graceful termination fails
                     self.process.kill()
                     await asyncio.wait_for(self._wait_for_process(), timeout=2.0)

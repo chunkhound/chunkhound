@@ -115,8 +115,8 @@ def test_copy_handler_announces_failure_on_install_command() -> None:
     script = (
         browser_dom(
             """
-<button class="install-command copy-btn" data-copy="uv tool install chunkhound">
-  <code>uv tool install chunkhound</code>
+<button class="install-command copy-btn" data-copy="uv tool install --python 3.14 chunkhound">
+  <code>uv tool install --python 3.14 chunkhound</code>
   <span class="copy-status sr-only" data-copy-status role="status" aria-live="polite"></span>
 </button>
 """
@@ -161,8 +161,8 @@ def test_install_pill_copies_from_a_click_anywhere_inside_it() -> None:
     script = (
         browser_dom(
             """
-<button class="install-command copy-btn" data-copy="uv tool install chunkhound">
-  <code>uv tool install chunkhound</code>
+<button class="install-command copy-btn" data-copy="uv tool install --python 3.14 chunkhound">
+  <code>uv tool install --python 3.14 chunkhound</code>
   <span class="copy-status sr-only" data-copy-status role="status" aria-live="polite"></span>
 </button>
 """
@@ -190,6 +190,6 @@ console.log(JSON.stringify({
     rendered = run_tsx_json(script)
 
     assert rendered == {
-        "writes": ["uv tool install chunkhound"],
+        "writes": ["uv tool install --python 3.14 chunkhound"],
         "status": "Copied",
     }

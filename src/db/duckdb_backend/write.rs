@@ -18,7 +18,7 @@ impl DuckDbHnswBackend {
     /// Batch size for path-based DELETE operations (delete_paths, pre_delete_for_upsert).
     /// 500 paths per batch balances SQL round-trip overhead vs memory usage for IN-list
     /// parameter binding.
-    const DELETE_BATCH: usize = 500;
+    pub(crate) const DELETE_BATCH: usize = 500;
 
     fn collect_dims_and_count(batch: &DbWriterBatch) -> (HashSet<u32>, usize) {
         let mut dims = HashSet::new();

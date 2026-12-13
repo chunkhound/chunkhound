@@ -178,7 +178,7 @@ Following comprehensive gap analysis (see `V2_TEST_COVERAGE_GAP_ANALYSIS.md`), t
 
 #### test_llm_json_validation.py - Enhanced with 6 network failure tests ✅
 ```
-✓ Synthesis timeout error (asyncio.TimeoutError)
+✓ Synthesis timeout error (TimeoutError)
 ✓ Synthesis rate limit error (HTTP 429)
 ✓ Synthesis network failure (httpx.ConnectError)
 ✓ Synthesis gateway error 502 (Bad Gateway)

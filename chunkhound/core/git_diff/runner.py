@@ -107,7 +107,7 @@ async def _run_git_capture(cwd: Path | str, *args: str) -> tuple[int, bytes, byt
             await asyncio.wait_for(
                 asyncio.shield(communication), _GIT_CLEANUP_TIMEOUT_SECONDS
             )
-        except (asyncio.TimeoutError, OSError):
+        except (TimeoutError, OSError):
             communication.cancel()
         finally:
             await asyncio.gather(communication, return_exceptions=True)
@@ -246,7 +246,7 @@ async def _cleanup_git_diff_process(
         cleanup = asyncio.gather(drain_stdout(), proc.wait())
         try:
             await asyncio.wait_for(cleanup, _GIT_CLEANUP_TIMEOUT_SECONDS)
-        except (asyncio.TimeoutError, OSError):
+        except (TimeoutError, OSError):
             cleanup.cancel()
         finally:
             await asyncio.gather(cleanup, return_exceptions=True)
@@ -299,7 +299,7 @@ async def stream_git_diff_fragments(
         async def await_git(awaitable: Awaitable[T]) -> T:
             nonlocal budget
             if budget <= 0:
-                raise asyncio.TimeoutError
+                raise TimeoutError
             started = loop.time()
             try:
                 return await asyncio.wait_for(awaitable, timeout=budget)
@@ -326,7 +326,7 @@ async def stream_git_diff_fragments(
                 stderr_task,
                 timeout=max(budget, _GIT_STDERR_READ_TIMEOUT_SECONDS),
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise TimeoutError(
                 f"git diff timed out after {_GIT_DIFF_TIMEOUT_SECONDS}s"
                 f" for range {current_range!r}"

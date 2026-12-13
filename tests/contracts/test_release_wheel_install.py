@@ -48,14 +48,14 @@ def test_combined_wheel_gate_uses_isolated_python_and_real_smoke_script(
     runpy.run_path(str(SCRIPT), run_name="__main__")
 
     assert len(calls) == 2
-    assert calls[0][0] == ["uv", "python", "install", "3.12"]
+    assert calls[0][0] == ["uv", "python", "install", "3.14"]
     assert calls[1][0] == [
         "uv",
         "run",
         "--no-project",
         "--isolated",
         "--python",
-        "3.12",
+        "3.14",
         "--with",
         str(main_wheel),
         "--with",

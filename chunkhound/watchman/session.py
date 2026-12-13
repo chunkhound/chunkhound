@@ -7,7 +7,7 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -52,7 +52,7 @@ def build_watchman_base_command(
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def sanitize_watchman_subscription_suffix(value: str) -> str:
@@ -508,7 +508,7 @@ class WatchmanCliSession:
                     await asyncio.wait_for(
                         process.wait(), timeout=self._PROCESS_EXIT_TIMEOUT_SECONDS
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     process.kill()
                     await asyncio.wait_for(
                         process.wait(), timeout=self._PROCESS_EXIT_TIMEOUT_SECONDS
@@ -763,7 +763,7 @@ class WatchmanCliSession:
                     await asyncio.wait_for(
                         process.wait(), timeout=self._PROCESS_EXIT_TIMEOUT_SECONDS
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     process.kill()
                     await asyncio.wait_for(
                         process.wait(), timeout=self._PROCESS_EXIT_TIMEOUT_SECONDS

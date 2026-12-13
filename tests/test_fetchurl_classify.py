@@ -11,7 +11,6 @@ surfaces as a test failure instead of a production incident.
 
 from __future__ import annotations
 
-import asyncio
 import socket
 import ssl
 from pathlib import Path
@@ -61,7 +60,6 @@ def test_terminal_exceptions_reraise(exc: BaseException) -> None:
         ValueError("Navigation failed: net::ERR_ABORTED"),
         URLError("connection refused"),
         TimeoutError(),
-        asyncio.TimeoutError(),
         socket.timeout("read"),  # noqa: UP041 — mirror the classifier's explicit tuple
     ],
 )

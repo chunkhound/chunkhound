@@ -211,7 +211,7 @@ class SwiftMapping(BaseMapping):
                 type_name = self.get_node_text(type_node, source).strip()
 
                 # Check for protocol conformances in extension
-                protocols = self.extract_extension_protocols(node, source)
+                protocols = self.extract_inherited_types(node, source)
                 if protocols:
                     return f"extension {type_name}: {', '.join(protocols)}"
 
@@ -289,49 +289,15 @@ class SwiftMapping(BaseMapping):
 
         return param_types
 
-    def extract_extension_protocols(
-        self, node: TSNode | None, source: str
-    ) -> list[str]:
-        """Extract protocol names from an extension's conformance list.
-
-        Args:
-            node: Tree-sitter extension declaration node
-            source: Source code string
-
-        Returns:
-            List of protocol names
-        """
-        if node is None:
-            return []
-
-        protocols: list[str] = []
-
-        try:
-            # Find type_inheritance_clause
-            inheritance_node = self.find_child_by_type(node, "type_inheritance_clause")
-            if inheritance_node:
-                # Extract type identifiers
-                for identifier in self.find_children_by_type(
-                    inheritance_node, "type_identifier"
-                ):
-                    protocol_name = self.get_node_text(identifier, source).strip()
-                    if protocol_name:
-                        protocols.append(protocol_name)
-
-        except Exception as e:
-            logger.error(f"Failed to extract extension protocols: {e}")
-
-        return protocols
-
     def extract_inherited_types(self, node: TSNode | None, source: str) -> list[str]:
         """Extract inherited types (superclasses and protocols) from a type declaration.
 
         Args:
-            node: Tree-sitter type declaration node
+            node: Tree-sitter type or extension declaration node
             source: Source code string
 
         Returns:
-            List of inherited type names
+            List of inherited types as written (e.g., ["Base<T>", "Module.Proto"])
         """
         if node is None:
             return []
@@ -339,21 +305,37 @@ class SwiftMapping(BaseMapping):
         inherited: list[str] = []
 
         try:
-            # Find type_inheritance_clause
-            inheritance_node = self.find_child_by_type(node, "type_inheritance_clause")
-            if inheritance_node:
-                # Extract all type identifiers
-                for identifier in self.find_children_by_type(
-                    inheritance_node, "type_identifier"
-                ):
-                    type_name = self.get_node_text(identifier, source).strip()
-                    if type_name:
-                        inherited.append(type_name)
+            # The grammar emits one inheritance_specifier per listed type
+            for spec in self.find_children_by_type(node, "inheritance_specifier"):
+                type_name = " ".join(self.get_node_text(spec, source).split())
+                if type_name:
+                    inherited.append(type_name)
 
         except Exception as e:
             logger.error(f"Failed to extract inherited types: {e}")
 
         return inherited
+
+    def is_protocol_in_file(self, node: TSNode, name: str, content: bytes) -> bool:
+        """Check if a type name used by a declaration is a protocol in the same file.
+
+        Args:
+            node: Tree-sitter declaration node that lists the type
+            name: Listed type name
+            content: Source code as bytes
+
+        Returns:
+            True if the nearest enclosing-scope declaration of name is a protocol
+        """
+        scope = node.parent
+        while scope is not None:
+            for decl in scope.children:
+                if decl.type in ("class_declaration", "protocol_declaration"):
+                    declared = self.find_child_by_type(decl, "type_identifier")
+                    if declared and self.get_node_text(declared, content) == name:
+                        return decl.type == "protocol_declaration"
+            scope = scope.parent
+        return False
 
     def extract_access_modifier(self, node: TSNode | None, source: str) -> str | None:
         """Extract access modifier from a Swift declaration.
@@ -404,17 +386,8 @@ class SwiftMapping(BaseMapping):
         if node is None:
             return False
 
-        try:
-            # Find function_modifiers or check for "async" keyword
-            modifiers_node = self.find_child_by_type(node, "function_modifiers")
-            if modifiers_node:
-                modifier_text = self.get_node_text(modifiers_node, source).strip()
-                return "async" in modifier_text
-
-        except Exception:
-            pass
-
-        return False
+        # `func f() async` puts an `async` keyword child on the declaration
+        return any(child.type == "async" for child in node.children)
 
     def is_throwing_function(self, node: TSNode | None, source: str) -> bool:
         """Check if a function can throw errors.
@@ -693,13 +666,24 @@ class SwiftMapping(BaseMapping):
 
                     # Extract inherited types/protocols (or protocols for extensions)
                     if declaration_kind == "extension":
-                        protocols = self.extract_extension_protocols(def_node, source)
+                        protocols = self.extract_inherited_types(def_node, source)
                         if protocols:
                             metadata["adds_conformance"] = protocols
                     elif declaration_kind == "class":
                         inherited = self.extract_inherited_types(def_node, source)
-                        if inherited:
-                            metadata["inherits"] = inherited
+                        # A superclass must be listed first, so later entries
+                        # are protocols. The first entry is a conformance when
+                        # this file declares it as a protocol; otherwise it is
+                        # recorded as the superclass.
+                        split = 1
+                        if inherited and self.is_protocol_in_file(
+                            def_node, inherited[0], content
+                        ):
+                            split = 0
+                        if inherited[:split]:
+                            metadata["inherits"] = inherited[:split]
+                        if inherited[split:]:
+                            metadata["conforms_to"] = inherited[split:]
                     else:
                         # For structs, enums, actors
                         inherited = self.extract_inherited_types(def_node, source)

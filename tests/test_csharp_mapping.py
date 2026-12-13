@@ -4,6 +4,7 @@ import pytest
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
+from tests.helpers.mapping_helpers import find_chunk
 
 
 def parse_csharp(content: str):
@@ -11,6 +12,11 @@ def parse_csharp(content: str):
     factory = get_parser_factory()
     parser = factory.create_parser(Language.CSHARP)
     return parser.parse_content(content, "test.cs", FileId(1))
+
+
+def _chunk_types(chunks):
+    """Chunk types present, for failure diagnostics."""
+    return sorted({str(c.chunk_type) for c in chunks})
 
 
 class TestCSharpClassParsing:
@@ -453,8 +459,18 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse without errors and capture the method
-        assert len(chunks) > 0, "Should capture class and method with attribute"
+        # Should capture the method carrying the [Obsolete] attribute
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert method_chunks, (
+            "No METHOD chunk captured; chunk types were: "
+            f"{_chunk_types(chunks)}"
+        )
+        assert any(
+            c.symbol == "OldMethod" and "Obsolete" in c.code for c in method_chunks
+        ), (
+            "METHOD 'OldMethod' with [Obsolete] attribute not captured; methods were: "
+            f"{[(c.symbol, c.code) for c in method_chunks]}"
+        )
 
     def test_captures_multiple_attributes(self):
         """Test that multiple attributes are captured."""
@@ -608,8 +624,16 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse XML doc comments without errors
-        assert len(chunks) > 0, "Should parse file with XML doc comments"
+        # Should capture the XML documentation comment
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert comment_chunks, (
+            "No COMMENT chunk captured for '///' XML doc comments; "
+            f"chunk types were: {_chunk_types(chunks)}"
+        )
+        code = [c.code for c in comment_chunks]
+        assert any("<summary>" in c.code for c in comment_chunks), (
+            f"XML doc text not captured; comment code was: {code}"
+        )
 
     def test_captures_summary_tag(self):
         """Test that <summary> tags in XML comments are captured."""
@@ -625,8 +649,16 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # Should parse XML doc comments without errors
-        assert len(chunks) > 0, "Should parse file with summary tags"
+        # QUIRK (#593): there is no COMMENT chunk for a '///' doc line; the
+        # text is absorbed into the documented method chunk's code.
+        method_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.METHOD and c.symbol == "Add"
+        ]
+        assert any("<summary>" in c.code for c in method_chunks), (
+            "XML '<summary>' tag not captured in METHOD 'Add'; chunk code was: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
 
     def test_captures_param_returns_tags(self):
         """Test that <param> and <returns> tags are captured."""
@@ -649,11 +681,29 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # Should parse comprehensive XML doc comments
-        assert len(chunks) > 0, "Should parse file with param/returns tags"
+        # QUIRK (#593): no COMMENT chunk is emitted for the '///' doc lines;
+        # the text is absorbed into the documented method chunk's code.
+        method_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.METHOD and c.symbol == "Divide"
+        ]
+        assert any("<param" in c.code for c in method_chunks), (
+            "XML '<param>' tag not captured in METHOD 'Divide'; chunk code was: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
+        assert any("<returns>" in c.code for c in method_chunks), (
+            "XML '<returns>' tag not captured in METHOD 'Divide'; chunk code was: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
 
-    def test_filters_empty_comments(self):
-        """Test that very short or empty comments are filtered."""
+    def test_keeps_declarations_next_to_empty_comments(self):
+        """Empty comments merge into one COMMENT chunk and are not dropped.
+
+        QUIRK (#593): the parser does not filter empty or very short comments;
+        it merges them into a single COMMENT chunk (see its ``merged_from``
+        metadata). What this test proves is that the declarations around them
+        are still captured.
+        """
         content = """
 //
 /* */
@@ -664,8 +714,19 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Should parse but filter very short comments
-        assert len(chunks) > 0, "Should parse file with minimal comments"
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert any(c.metadata.get("merged_from") for c in comment_chunks), (
+            "Expected the empty comments to merge into one COMMENT chunk; "
+            f"comment metadata was: {[c.metadata for c in comment_chunks]}"
+        )
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert any(c.symbol == "MyClass" for c in class_chunks), (
+            "CLASS 'MyClass' not captured; chunk types were: "
+            f"{_chunk_types(chunks)}"
+        )
+        assert any(c.chunk_type == ChunkType.FIELD for c in chunks), (
+            "FIELD 'field' not captured despite empty comments"
+        )
 
 
 class TestCSharpNamespacesAndUsings:
@@ -701,8 +762,16 @@ namespace MyApp {
 """
         chunks = parse_csharp(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with using statements"
+        # Should capture the using directives as an import chunk
+        import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+        assert import_chunks, (
+            "using directives not captured; chunk types were: "
+            f"{_chunk_types(chunks)}"
+        )
+        assert any("System.Collections.Generic" in c.code for c in import_chunks), (
+            "using System.Collections.Generic not captured; import code was: "
+            f"{[c.code for c in import_chunks]}"
+        )
 
 
 class TestCSharpModifiers:
@@ -914,13 +983,17 @@ public class Calculator {
 """
         chunks = parse_csharp(content)
 
-        # Return types should be visible in the code chunks
-        has_int = any("int Add" in c.code or "int" in c.code for c in chunks)
-        has_string = any("string GetString" in c.code or "string" in c.code for c in chunks)
-        has_void = any("void" in c.code for c in chunks)
-
-        assert has_int or has_string or has_void, \
-            "Expected return types to be visible in code"
+        # The return types must be visible inside the METHOD chunk for 'Add'
+        method_code = find_chunk(chunks, ChunkType.METHOD, "Add").code
+        assert "public int Add" in method_code, (
+            f"'int' return type not captured; code was: {method_code!r}"
+        )
+        assert "public string GetString" in method_code, (
+            f"'string' return type not captured; code was: {method_code!r}"
+        )
+        assert "public void VoidMethod" in method_code, (
+            f"'void' return type not captured; code was: {method_code!r}"
+        )
 
     def test_method_parameter_metadata(self):
         """Test that method parameters are visible in code."""
@@ -937,12 +1010,17 @@ public class MyClass {
 """
         chunks = parse_csharp(content)
 
-        # Parameters should be visible in the code chunks
-        has_params = any("string name" in c.code or "int age" in c.code for c in chunks)
-        has_generics = any("List<string>" in c.code or "Dictionary<string, int>" in c.code for c in chunks)
-
-        assert has_params or has_generics, \
-            "Expected parameters to be visible in code"
+        # Parameters must be visible inside the METHOD chunk for 'Method'
+        method_code = find_chunk(chunks, ChunkType.METHOD, "Method").code
+        assert "string name" in method_code and "int age" in method_code, (
+            f"Parameters not captured; code was: {method_code!r}"
+        )
+        assert "List<string>" in method_code, (
+            f"Generic parameters not captured; code was: {method_code!r}"
+        )
+        assert "Dictionary<string, int>" in method_code, (
+            f"Generic parameters not captured; code was: {method_code!r}"
+        )
 
     def test_generic_type_parameter_metadata(self):
         """Test that generic type parameters are visible in code."""
@@ -961,11 +1039,15 @@ public class Container<T> where T : class {
 """
         chunks = parse_csharp(content)
 
-        # Generic type parameters should be visible in code chunks
-        has_generic = any("<T>" in c.code or "where T" in c.code for c in chunks)
-
-        assert has_generic or len(chunks) > 0, \
-            "Expected generic type parameters to be visible in code"
+        # The generic class and its methods are captured as typed chunks.
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert any(c.symbol == "Container" for c in class_chunks), (
+            "CLASS 'Container' not captured; chunk types were: "
+            f"{_chunk_types(chunks)}"
+        )
+        assert any(c.chunk_type == ChunkType.METHOD for c in chunks), (
+            "No METHOD chunk captured for 'GetValue' / 'SetValue'"
+        )
 
 
 class TestCSharpComplexModule:

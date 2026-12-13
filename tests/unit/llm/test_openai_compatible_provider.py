@@ -280,6 +280,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "morse",
+            "model": "deepseek/deepseek-v4.1-flash",
+            "expected_name": "morse",
+            "expected_base_url": "https://inference.trymorse.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'morse'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="morse",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -443,6 +458,7 @@ class TestFactoryPipeline:
             "aigrow": 5,
             "teamorouter": 5,
             "llmtr": 5,
+            "morse": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

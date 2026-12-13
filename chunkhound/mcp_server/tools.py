@@ -10,7 +10,6 @@ import asyncio
 import inspect
 import re
 import ssl
-import types
 import urllib.error
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -18,17 +17,13 @@ from pathlib import Path
 from typing import (
     Any,
     Literal,
+    NotRequired,
     TypedDict,
     Union,
     cast,
     get_args,
     get_origin,
 )
-
-try:
-    from typing import NotRequired  # type: ignore[attr-defined]
-except (ImportError, AttributeError):
-    from typing_extensions import NotRequired
 
 from chunkhound.core.config.config import Config
 from chunkhound.database_factory import DatabaseServices
@@ -137,9 +132,9 @@ def _python_type_to_json_schema_type(type_hint: Any) -> dict[str, Any]:
     origin = get_origin(type_hint)
     args = get_args(type_hint)
 
-    # Handle Union types (including Optional which is Union[T, None])
-    # Note: Python 3.10+ uses types.UnionType for X | Y syntax
-    if origin is Union or isinstance(type_hint, types.UnionType):
+    # Handle Union types (including Optional which is Union[T, None]).
+    # On 3.14, X | Y and Optional[X] both have origin typing.Union.
+    if origin is Union:
         # Filter out NoneType to find the actual type
         non_none_types = [arg for arg in args if arg is not type(None)]
         if len(non_none_types) == 1:
@@ -991,7 +986,7 @@ async def websearch_impl(
         raise MCPError(f"Web search failed: HTTP {e.code} {e.reason}") from e
     except urllib.error.URLError as e:
         raise MCPError(f"Web search failed: {e.reason}") from e
-    except (TimeoutError, asyncio.TimeoutError) as e:
+    except TimeoutError as e:
         raise MCPError(str(e)) from None
     except asyncio.CancelledError:
         raise
@@ -1050,10 +1045,7 @@ async def fetchurl_impl(
             warning_callback=warnings.append,
             verbose_log=None,
         )
-    # asyncio.TimeoutError is a distinct class on Python 3.10 (aliased to
-    # builtin TimeoutError only from 3.11); keep both until requires-python
-    # >= 3.11.
-    except (TimeoutError, asyncio.TimeoutError) as e:
+    except TimeoutError as e:
         raise MCPError("fetchurl timed out") from e
     except (FetchUrlError, SsrfBlockedError) as e:
         raise MCPError(f"fetchurl failed: {e}") from e

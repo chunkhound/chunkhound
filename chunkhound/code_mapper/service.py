@@ -110,7 +110,7 @@ _RETRYABLE_POI_ERROR_SUBSTRINGS = (
 
 def _is_retryable_poi_error(exc: Exception) -> bool:
     for chained in _iter_exception_chain(exc):
-        if isinstance(chained, (asyncio.TimeoutError, TimeoutError, OSError)):
+        if isinstance(chained, (TimeoutError, OSError)):
             return True
 
     message = str(exc).strip().lower()

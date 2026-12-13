@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from chunkhound.code_mapper.llm import build_llm_metadata_and_map_hyde
@@ -158,7 +158,7 @@ class CodeMapperOrchestrator:
             created_from_sha=created_from_sha,
             previous_target_sha=created_from_sha,
             target_sha=created_from_sha,
-            generated_at=datetime.now(timezone.utc).isoformat(),
+            generated_at=datetime.now(UTC).isoformat(),
             llm_config=llm_meta,
             generation_stats={"overview_only": "true"} if overview_only else {},
         )

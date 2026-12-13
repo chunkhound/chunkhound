@@ -81,39 +81,48 @@ class MCPConfig(BaseModel):
         parser.add_argument(
             "--stdio",
             action="store_true",
-            help="Use stdio transport (default, without the daemon)",
+            help=(
+                "Serve over stdio in this process, without the shared daemon. "
+                "Ignored with --transport http."
+            ),
         )
 
         parser.add_argument(
             "--show-setup",
             action="store_true",
-            help="Display MCP setup instructions and exit",
+            help="Print client setup instructions and exit",
         )
 
         parser.add_argument(
             "--transport",
             choices=["stdio", "http"],
-            help="Transport type for MCP server (default: stdio)",
+            help=(
+                "Transport for MCP clients: stdio (default) or http. "
+                "HTTP serves over a local port and is needed for remote clients."
+            ),
         )
 
         parser.add_argument(
             "--host",
             type=str,
-            help="Host to bind the HTTP transport to (default: 127.0.0.1)",
+            help=(
+                "Address the HTTP transport listens on (default: 127.0.0.1). "
+                "A non-loopback address requires --auth-token."
+            ),
         )
 
         parser.add_argument(
             "--port",
             type=int,
-            help="Port to bind the HTTP transport to (default: 5173)",
+            help="Port the HTTP transport listens on (default: 5173)",
         )
 
         parser.add_argument(
             "--auth-token",
             type=str,
             help=(
-                "Bearer token required to authenticate HTTP transport requests. "
-                "Generate one with: "
+                "Bearer token that HTTP clients must send. Required for a "
+                "non-loopback --host and for --cors. Generate one with: "
                 'python -c "import secrets; print(secrets.token_urlsafe(32))"'
             ),
         )
@@ -121,7 +130,10 @@ class MCPConfig(BaseModel):
         parser.add_argument(
             "--cors",
             action="store_true",
-            help="Enable CORS for the HTTP transport (for browser-based clients)",
+            help=(
+                "Allow browser clients to call the HTTP transport. Only has an effect "
+                "with --transport http, and requires --auth-token."
+            ),
         )
 
     @classmethod

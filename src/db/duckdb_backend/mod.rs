@@ -3,12 +3,16 @@ use std::path::PathBuf;
 
 use duckdb::Connection;
 
-use crate::db::DbConfig;
+use crate::database_coordination::lease::Lease;
+use crate::db::{database_path_string, DbBackend, DbConfig};
 use crate::error::DbError;
 use crate::types::{BatchResult, DbFileEntry, DbWriterBatch};
 
 mod compaction;
+mod format;
 mod hnsw;
+#[cfg(test)]
+mod ownership_tests;
 mod read;
 mod recovery;
 mod schema;
@@ -16,9 +20,39 @@ mod write;
 
 pub(crate) use read::check_disk_usage_limit;
 
+/// Compaction leftovers that recovery inspects, next to the live file.
+pub(crate) const RECOVERY_CANDIDATE_SUFFIXES: [&str; 4] =
+    [".compact_backup", ".compact_new", ".old", ".compact"];
+pub(crate) const SWAP_INTENT_SUFFIX: &str = ".swap_intent";
+pub(crate) const EXPORT_TMP_SUFFIX: &str = ".export_tmp";
+/// Every DuckDB file owned by one index; a replacement install must move all of
+/// them aside, or a stale one (e.g. `.swap_intent`) would act on the new database.
+pub(crate) const INDEX_FILE_SUFFIXES: &[&str] = &[
+    "",
+    ".wal",
+    ".wal.corrupt",
+    ".compact_backup",
+    ".compact_backup.wal",
+    ".compact_new",
+    ".compact_new.wal",
+    ".old",
+    ".old.wal",
+    ".compact",
+    ".compact.wal",
+    SWAP_INTENT_SUFFIX,
+    EXPORT_TMP_SUFFIX,
+    ".root.json",
+    ".embedding.json",
+];
+
+#[cfg(test)]
+type CompactionClosedHook = Box<dyn Fn(&std::path::Path) + Send>;
+
 pub struct DuckDbHnswBackend {
     config: DbConfig,
     conn: Option<Connection>,
+    // Declaration order keeps the connection's implicit drop ahead of ownership release.
+    lease: Option<Lease>,
     has_vss: bool,
     hnsw_bulk_mode: bool,
     // Dims for which embeddings_N tables are known to exist in this session.
@@ -31,6 +65,8 @@ pub struct DuckDbHnswBackend {
     // so we can assert close() still restores HNSW after a partial drop.
     #[cfg(test)]
     fail_drop_after: Option<usize>,
+    #[cfg(test)]
+    compaction_closed_hook: Option<CompactionClosedHook>,
 }
 
 impl DuckDbHnswBackend {
@@ -38,12 +74,15 @@ impl DuckDbHnswBackend {
         DuckDbHnswBackend {
             config,
             conn: None,
+            lease: None,
             has_vss: false,
             hnsw_bulk_mode: false,
             known_dims: HashSet::new(),
             saved_hnsw_metrics: HashMap::new(),
             #[cfg(test)]
             fail_drop_after: None,
+            #[cfg(test)]
+            compaction_closed_hook: None,
         }
     }
 
@@ -52,21 +91,17 @@ impl DuckDbHnswBackend {
             .as_ref()
             .ok_or_else(|| DbError::Other("not open".into()))
     }
-}
 
-impl crate::db::DbBackend for DuckDbHnswBackend {
-    fn open(&mut self) -> Result<(), DbError> {
-        // Idempotent: already open on Windows (exclusive file lock) would error on re-open.
-        if self.conn.is_some() {
-            return Ok(());
-        }
+    fn open_owned(&mut self) -> Result<(), DbError> {
         // Crash recovery: check for swap_intent file (Invariant 17)
         let db_path = PathBuf::from(&self.config.db_path);
+        Self::preflight_index_formats(&db_path)?;
         let recovered = Self::recover_swap_intent(&db_path)?;
         Self::discard_incomplete_compact_if_phase1(recovered, &db_path);
 
         self.known_dims.clear();
         let conn = Connection::open(&self.config.db_path)?;
+        Self::check_index_format(&conn)?;
         // Defer WAL auto-checkpoints. DuckDB checkpoints synchronously on
         // COMMIT once the WAL exceeds checkpoint_threshold, and each checkpoint
         // does work proportional to the whole DB file (measured ~30ms/MiB) —
@@ -101,6 +136,26 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
         self.ensure_all_hnsw_indexes()?;
         Ok(())
     }
+}
+
+impl crate::db::DbBackend for DuckDbHnswBackend {
+    fn open(&mut self) -> Result<(), DbError> {
+        if self.conn.is_some() {
+            return Ok(());
+        }
+        if self.lease.is_none() {
+            let lease = crate::database_coordination::lease::acquire_shared(std::path::Path::new(
+                &self.config.db_path,
+            ))?;
+            self.config.db_path = database_path_string(lease.target())?;
+            self.lease = Some(lease);
+        }
+        let result = self.open_owned();
+        if result.is_err() {
+            let _ = self.close();
+        }
+        result
+    }
 
     fn close(&mut self) -> Result<(), DbError> {
         // Collect the first error encountered but always drop the connection so the
@@ -120,6 +175,7 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
             }
         }
         self.conn = None;
+        self.lease = None;
         result
     }
 
@@ -160,7 +216,12 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
     }
 
     fn read_file_states(&self) -> Result<Vec<DbFileEntry>, DbError> {
-        read::read_file_states(self)
+        let lease = crate::database_coordination::lease::acquire_shared(std::path::Path::new(
+            &self.config.db_path,
+        ))?;
+        // Reject non-UTF-8 targets as `open()` does, before any recovery step.
+        database_path_string(lease.target())?;
+        read::read_file_states(lease.target())
     }
 }
 
@@ -171,6 +232,24 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
 mod test_support {
     use super::*;
     use crate::types::{ChunkRecord, FileRecord};
+
+    pub(super) fn snapshot_files(
+        root: &std::path::Path,
+    ) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+        std::fs::read_dir(root)
+            .expect("snapshot directory")
+            .map(|entry| {
+                let path = entry.expect("directory entry").path();
+                let bytes = std::fs::read(&path).expect("snapshot bytes");
+                let modified = path
+                    .metadata()
+                    .expect("metadata")
+                    .modified()
+                    .expect("mtime");
+                (path, (bytes, modified))
+            })
+            .collect()
+    }
 
     pub(super) fn config(db_path: String) -> DbConfig {
         DbConfig {

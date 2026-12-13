@@ -10,7 +10,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -180,7 +180,7 @@ class WatchmanSidecarMetadata:
 
 def _iso_from_epoch(epoch_seconds: float) -> str:
     return (
-        datetime.fromtimestamp(epoch_seconds, timezone.utc)
+        datetime.fromtimestamp(epoch_seconds, UTC)
         .replace(microsecond=0)
         .isoformat()
     )

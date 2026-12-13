@@ -161,6 +161,10 @@ def _iter_batches(values: list[int], batch_size: int) -> list[list[int]]:
     return [values[idx : idx + batch_size] for idx in range(0, len(values), batch_size)]
 
 
+# Keeps each delete predicate small enough for LanceDB's SQL parser.
+_DELETE_BATCH_SIZE = 1000
+
+
 class LanceDBProvider(SerialDatabaseProvider):
     """LanceDB implementation using serial executor pattern."""
 
@@ -1234,6 +1238,18 @@ class LanceDBProvider(SerialDatabaseProvider):
                 self._chunks_table.delete(f"id = {chunk_id}")
             except Exception as e:
                 logger.error(f"Error deleting chunk {chunk_id}: {e}")
+
+    def _executor_delete_chunks_batch(
+        self, conn: Any, state: dict[str, Any], chunk_ids: list[int]
+    ) -> None:
+        """Delete chunk rows and their inline embeddings, in bounded predicates."""
+        chunks_table: Any = self._chunks_table
+        if not chunk_ids or chunks_table is None:
+            return
+
+        unique_ids = list(dict.fromkeys(int(chunk_id) for chunk_id in chunk_ids))
+        for batch in _iter_batches(unique_ids, _DELETE_BATCH_SIZE):
+            chunks_table.delete(f"id IN ({', '.join(map(str, batch))})")
 
     def update_chunk(self, chunk_id: int, **kwargs) -> None:
         """Update chunk record with new values."""
