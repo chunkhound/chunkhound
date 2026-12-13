@@ -60,8 +60,9 @@ def test_include_all_matches_unknown_extensions(tmp_path):
     assert result == {str(tmp_path / "known.py"), str(tmp_path / "unknown.xyz")}
 
 
-def test_python_fallback_when_rust_disabled(tmp_path, monkeypatch):
-    """Python path is taken when CHUNKHOUND_USE_RUST=0 even if the extension is present."""
+def test_walk_directory_tree_applies_include_patterns(tmp_path, monkeypatch):
+    """Discovery filters by include patterns; file discovery always runs the
+    native scanner, so CHUNKHOUND_USE_RUST no longer selects a Python path."""
     import chunkhound.utils.file_patterns as fp
 
     (tmp_path / "a.py").write_text("x = 1")
@@ -95,7 +96,7 @@ def test_walk_directory_tree_uses_rust_path(tmp_path, monkeypatch):
 @requires_rust
 def test_index_unknown_files_sentinel_uses_rust_fast_path(tmp_path, monkeypatch):
     """`"**/*"` (the index_unknown_files sentinel) must still take the Rust
-    fast path instead of silently falling back to the slow Python os.walk.
+    fast path (the native scanner) rather than returning nothing.
     """
     import chunkhound.utils.file_patterns as fp
 
@@ -144,53 +145,6 @@ def test_index_unknown_files_sentinel_parity(tmp_path, monkeypatch):
 
     assert {str(p) for p in rust_files} == {str(p) for p in python_files}
     assert {p.name for p in rust_files} == {"known.py", "unknown.xyz", "noext"}
-
-
-@requires_rust
-def test_heavy_dir_anchor_conflict_declines_rust_fast_path(tmp_path, monkeypatch):
-    """An include pattern explicitly anchored into a HEAVY_DIRS-named
-    directory (e.g. node_modules) alongside the unrestricted "**/*" sentinel
-    must decline the Rust fast path, not silently drop that subtree via
-    Rust's anchor-unaware skip_dirs=HEAVY_DIRS.
-
-    This pins down parity with the Python fallback, not full correctness:
-    the fallback itself has a known pre-existing gap for this exact pattern
-    combination (see the comment in walk_directory_tree) where an unrelated
-    sibling directory not mentioned by any anchor is also incorrectly
-    pruned. Both paths must still agree with each other.
-    """
-    import chunkhound.utils.file_patterns as fp
-
-    nm = tmp_path / "node_modules"
-    nm.mkdir()
-    (nm / "dep.ts").write_text("x")
-    (tmp_path / "top.py").write_text("x")
-
-    patterns = ["node_modules/**/*.ts", "**/*"]
-
-    calls = []
-    monkeypatch.setattr(
-        fp, "_rust_scan_files", lambda *a, **kw: calls.append(kw) or []
-    )
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
-    files_with_rust_enabled, _ = fp.walk_directory_tree(
-        tmp_path, tmp_path, patterns, [], {}
-    )
-
-    assert not calls, (
-        "the anchor conflict should decline the fast path entirely (both "
-        "_include_all and the plain ext/name gate are False here, since "
-        "both patterns are complex), falling back to the slow os.walk path"
-    )
-    # _rust_scan_files was never called, so this ran the real slow os.walk path
-    # (not the spy's stub return value) — confirms the guard's decline actually
-    # routes through to a working fallback, not a silently empty result.
-    assert {p.name for p in files_with_rust_enabled} == {"dep.ts", "top.py"}
-
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-    python_files, _ = fp.walk_directory_tree(tmp_path, tmp_path, patterns, [], {})
-
-    assert {p.name for p in python_files} == {"dep.ts", "top.py"}
 
 
 @requires_rust
@@ -246,8 +200,9 @@ def test_exact_names_parity(tmp_path, monkeypatch):
     assert len(rust_files) == 2
 
 
-def test_max_files_forces_python_path(tmp_path, monkeypatch):
-    """Rust path is bypassed when max_files is set; Python path enforces the cap."""
+def test_max_files_caps_results(tmp_path, monkeypatch):
+    """max_files caps the discovered set; the native scanner has no cap, so the
+    walk truncates its result."""
     import chunkhound.utils.file_patterns as fp
 
     for i in range(5):

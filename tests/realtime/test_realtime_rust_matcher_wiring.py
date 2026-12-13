@@ -7,10 +7,10 @@ matcher. Phase 4 wires that matcher into the realtime path: when the configured
 native ``IgnoreMatcher`` (through ``build_repo_aware_ignore_engine``) instead of
 the Python engine, guarded by the realtime parity tests.
 
-The production names ``python`` / ``libgit2`` still build the Python engine in
-this phase, so merging it alone changes nothing for users; the native names
-``rust`` / ``rust-libgit2`` select the matcher's python / libgit2 mode. Phases
-5-6 rebuild batch discovery on the matcher and delete the Python engine.
+The production names ``python`` / ``libgit2`` now also select the matcher's
+python / libgit2 mode: the Phase 6 cutover deleted the Python engine and the
+``rust`` / ``rust-libgit2`` alias names, so every ``gitignore_backend`` value
+builds the one native matcher.
 """
 
 from __future__ import annotations

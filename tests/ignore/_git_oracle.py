@@ -1,34 +1,53 @@
 """Shared git-as-oracle helpers for tests/ignore/ parity tests.
 
-Helper-test mapping (Phase 1). Helper tests stay until Phase 6. Each row
-names the behavior-level test that covers the same behavior, or says it is
-not yet covered.
+Helper-test mapping (Phase 6, when the helper tests were deleted). Each row
+names the behavior-level test that covers the same behavior, or says it is not
+covered at behavior level. The Phase 6 cutover removed the Python ignore engine
+and the ``os.walk`` fallback, so the helper tests whose subject was deleted
+(`tests/unit/test_prune_helpers.py`, `tests/test_fnmatch_to_gitignore.py`,
+`tests/unit/test_discovery_backend_gitignore_prune.py`) are gone.
 
 - tests/test_fnmatch_to_gitignore.py (_fnmatch_to_gitignore table)
-                                    -> NOT YET COVERED at behavior level;
-                                       only the helper test checks it.
+                                    -> DELETED. The helper survives (the
+                                       ``scan_files`` exclude path still uses
+                                       it); its table is exercised at behavior
+                                       level by
+                                       tests/test_rust_scanner.py::test_exclude_
+                                       patterns_parity, which compares the
+                                       transformed excludes against the walk.
 - tests/unit/test_prune_helpers.py (_extract_include_prefixes,
   _can_prune_dir_by_prefix, _should_prune_heavy_dir)
-                                    -> NOT YET COVERED at behavior level.
-                                       ignore/test_ignore_matrix_new_cases.py
+                                    -> DELETED with the helpers: the Phase 6
+                                       os.walk fallback that used them is gone.
+                                       The plain-dir walk user exclude is
+                                       covered by
+                                       ignore/test_ignore_matrix_new_cases.py::
                                        test_user_exclude_subtree_pattern_walk_
-                                       uses_requested_backend covers only the
-                                       plain-dir walk user exclude.
+                                       uses_requested_backend.
 - tests/unit/test_global_gitignore.py (mocked git config)
-                                    -> ignore/test_global_excludes_end_to_end.py
-                                       (real core.excludesFile; batch + realtime).
+                                    -> DELETED. The surviving
+                                       ``_collect_global_gitignore_patterns``
+                                       and the real ``core.excludesFile``
+                                       behavior are covered end to end by
+                                       ignore/test_global_excludes_end_to_end.py:
+                                       test_batch_in_git_repo_applies_glob_but_
+                                       not_dir_pattern (the 'scratch/' dir
+                                       pattern) and
+                                       test_realtime_python_drops_core_excludes_
+                                       files_like_git ('*.glob' + 'scratch/').
 - tests/unit/test_discovery_backend_gitignore_prune.py (repo-root prune gate)
-                                    -> NOT YET COVERED at behavior level in
-                                       tests/ignore; the unit file is the only
-                                       coverage.
+                                    -> DELETED. Its subject,
+                                       ``IndexingCoordinator._get_or_detect_repo_
+                                       roots`` (the repo-root cache key), is
+                                       internal to the coordinator and is not
+                                       covered at behavior level in
+                                       tests/ignore.
 - tests/ignore/test_detect_repo_roots_gitignore_prune.py (detect_repo_roots prune)
                                     -> itself; no git-parity test covers prune.
 - tests/test_rust_scanner.py::test_heavy_dir_anchor_conflict_declines_
   rust_fast_path (fast-path decline)
-                                    -> itself. NOT covered by
-                                       contracts/test_ignore_batch_realtime_
-                                       consistency.py, which uses only
-                                       include=['**/*'] and no anchored pattern.
+                                    -> DELETED with the fallback: there is no
+                                       slow Python path left to decline to.
 - tests/realtime/test_realtime_ignore_parity.py::test_realtime_path_filter_
   logs_*_once (log-once)
                                     -> KEPT: wrapper must still log errors once.
@@ -136,10 +155,8 @@ def git_ignored(paths: Iterable[str], repo: Path) -> dict[str, bool]:
 def assert_engine_backend(eng: object, backend: str) -> None:
     """Fail loudly if the built engine is not the requested backend.
 
-    libgit2 can silently degrade: when pygit2 imports but a repo fails to
-    open, RepoAwareLibgit2Evaluator is still returned with fewer opened repos
-    (ignore_engine.py, RepoAwareLibgit2Evaluator.__init__). Nothing falls back
-    to python there, so the open-repo check is what catches it.
+    Every backend is served by the one native matcher now, so the check is that
+    the factory really returned ``RustIgnoreMatcher`` and not some other object.
     """
     spec = BACKEND_SPECS[require_known_backend(backend)]
     expected = expected_evaluator_class(backend)

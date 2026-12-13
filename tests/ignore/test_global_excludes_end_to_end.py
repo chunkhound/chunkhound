@@ -1,6 +1,7 @@
 """core.excludesFile end to end: real git config, real files, real discovery.
 
-tests/unit/test_global_gitignore.py mocks the git-config lookup. These tests
+tests/unit/test_global_gitignore.py (deleted in Phase 6) used to mock the
+git-config lookup. These tests
 point GIT_CONFIG_GLOBAL and HOME at a real gitconfig and check what ChunkHound
 does with it today.
 
@@ -256,7 +257,7 @@ def test_realtime_admission_of_core_excludes_files_per_backend(
     raises=AssertionError,
     reason=(
         "git ignores x.glob and scratch/a.py via core.excludesFile, but python "
-        "realtime admits both: the python engine (build_repo_aware_ignore_engine, "
+        "mode realtime admits both: python mode (build_repo_aware_ignore_engine, "
         "realtime_path_filter.py) has no global-excludes source"
     ),
 )
