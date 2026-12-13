@@ -2701,7 +2701,7 @@ class IndexingCoordinator(BaseService):
         if not exclude_patterns:
             exclude_patterns = []
 
-        # Prepare IgnoreEngine parameters (defer heavy engine build unless sequential path is taken)
+        # Prepare ignore engine parameters (defer heavy engine build unless sequential path is taken)
         engine_args: dict[str, Any] | None = None
         ignore_engine_obj: _IgnoreMatcher | None = None
         indexing_config = self._indexing_config_or_none()

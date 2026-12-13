@@ -1,14 +1,15 @@
 //! Plain-Rust ignore matcher. No PyO3 types here, so `cargo test` can run it.
 //!
-//! Emulates the two Python modes of `chunkhound/utils/ignore_engine.py`:
+//! Emulates the two modes the retired Python `chunkhound/utils/ignore_engine.py`
+//! defined, now selected by the matcher's `Backend`:
 //!
-//! - `Backend::Python` (`RepoAwareIgnoreEvaluator`): config excludes, then the
+//! - `Backend::Python` (python mode): config excludes, then the
 //!   governing `.gitignore` rules of each directory. A directory is governed by
 //!   its nearest repo (`.git` dir or file) or, outside repos, by the
 //!   workspace-root overlay when enabled. A nested repo (`.git` dir) is a strict
 //!   boundary: parent rules do not apply to it, but a parent-ignored directory
 //!   hides the repo below it. `.chignore` and `.git/info/exclude` are not read.
-//! - `Backend::Libgit2` (`RepoAwareLibgit2Evaluator`), only when `gitignore` is
+//! - `Backend::Libgit2` (libgit2 mode), only when `gitignore` is
 //!   a source: config excludes first, then the nearest repo's nested
 //!   `.gitignore`, `.git/info/exclude` and `core.excludesFile`. Paths outside a
 //!   repo get no gitignore filtering. The git index is not consulted.
