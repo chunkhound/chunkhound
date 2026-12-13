@@ -1206,7 +1206,6 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "codex-cli",
         "claude-code-cli",
         "antigravity-cli",
-        "antigravity-sdk",
     }
     catalog_ids = {row["id"] for row in rendered}
     assert set(expected_models) == catalog_ids - native_or_modeless, (

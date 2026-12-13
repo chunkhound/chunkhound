@@ -895,7 +895,9 @@ def test_role_config_does_not_propagate_structured_outputs_across_provider_switc
     assert "supports_structured_outputs" not in role_cfg
 
 
-def test_role_config_does_not_propagate_structured_outputs_across_registry_providers():
+def test_role_config_does_not_propagate_structured_outputs_across_registry_providers() -> (
+    None
+):
     """
     Registry providers in the same OpenAI-compatible family (e.g., DeepSeek and
     Grok) must NOT inherit each other's ``supports_structured_outputs`` -- the
@@ -1170,6 +1172,7 @@ def test_get_provider_config_for_role_strips_api_key_for_no_key_provider_switch(
 
 
 def test_provider_family_grouping() -> None:
+    """Verify _provider_family groups registry-based OpenAI-compatible providers together."""
     cfg = LLMConfig(
         provider="openai",
         utility_model="gpt-5-nano",
@@ -1234,15 +1237,11 @@ def test_supports_structured_outputs_not_passed_to_other_providers() -> None:
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize(
-    "provider",
-    ["antigravity-sdk", "antigravity-cli"],
-)
-def test_llm_config_antigravity_default_models(provider: str) -> None:
-    cfg = LLMConfig(provider=provider, api_key="test-key")
+def test_llm_config_antigravity_cli_default_models() -> None:
+    cfg = LLMConfig(provider="antigravity-cli")
     utility_config, synthesis_config = cfg.get_provider_configs()
 
-    assert utility_config["provider"] == provider
+    assert utility_config["provider"] == "antigravity-cli"
     assert utility_config["model"] == "gemini-3.5-flash"
-    assert synthesis_config["provider"] == provider
+    assert synthesis_config["provider"] == "antigravity-cli"
     assert synthesis_config["model"] == "gemini-3.1-pro"

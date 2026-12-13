@@ -108,32 +108,9 @@ def test_create_provider_passes_base_url_to_anthropic_provider():
     assert captured["base_url"] == "http://localhost:11434/v1"
 
 
-@pytest.mark.parametrize(
-    ("provider", "config", "target_dir"),
-    [
-        (
-            "antigravity-sdk",
-            {
-                "model": "gemini-3.5-flash",
-                "api_key": "sk-test-key",
-                "timeout": 45,
-                "max_retries": 2,
-            },
-            "/fake/workspace",
-        ),
-        (
-            "antigravity-cli",
-            {"model": "gemini-3.1-pro", "timeout": 60},
-            # The CLI runs in its own sandbox dir, so it never receives ``target_dir``.
-            None,
-        ),
-    ],
-    ids=["sdk", "cli"],
-)
-def test_llm_manager_registry_antigravity_providers(
-    provider: str, config: dict[str, Any], target_dir: str | None
-) -> None:
-    assert provider in LLMManager._providers
+def test_llm_manager_registry_antigravity_cli_provider() -> None:
+    config = {"model": "gemini-3.1-pro", "timeout": 60}
+    assert "antigravity-cli" in LLMManager._providers
 
     captured: dict[str, Any] = {}
 
@@ -142,21 +119,12 @@ def test_llm_manager_registry_antigravity_providers(
             captured.update(kwargs)
 
     manager = object.__new__(LLMManager)
-    manager._target_dir = "/fake/workspace"
-    manager._providers = {**LLMManager._providers, provider: FakeProvider}
-    manager._create_provider({"provider": provider, **config})
+    manager._providers = {**LLMManager._providers, "antigravity-cli": FakeProvider}
+    manager._create_provider({"provider": "antigravity-cli", **config})
 
     assert {key: captured[key] for key in config} == config
-    assert captured.get("target_dir") == target_dir
-
-
-def test_llm_manager_registry_antigravity_sdk_missing_dependency(monkeypatch):
-    from chunkhound.providers.llm import antigravity_llm_provider
-
-    monkeypatch.setattr(antigravity_llm_provider, "SDK_AVAILABLE", False)
-
-    with pytest.raises(RuntimeError, match="chunkhound\\[antigravity\\]"):
-        antigravity_llm_provider.AntigravityLLMProvider()
+    # The CLI runs in its own sandbox dir, so it never receives ``target_dir``.
+    assert "target_dir" not in captured
 
 
 @pytest.mark.parametrize(

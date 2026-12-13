@@ -19,12 +19,6 @@
       "authUrl": ""
     },
     {
-      "id": "antigravity-sdk",
-      "requiresModel": false,
-      "customEndpointRequiresModel": false,
-      "authUrl": ""
-    },
-    {
       "id": "api-route",
       "requiresModel": true,
       "customEndpointRequiresModel": true,

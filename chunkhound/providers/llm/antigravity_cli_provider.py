@@ -22,17 +22,16 @@ from chunkhound.providers.llm.base_cli_provider import (
 from chunkhound.utils.text_sanitization import sanitize_error_text
 from chunkhound.utils.windows_constants import get_utf8_env
 
-# 4096 is the legacy default both antigravity providers receive when a caller
-# omits an explicit limit, so it must never trigger the "ignored" warning.
+# 4096 is the legacy default the provider receives when a caller omits an
+# explicit limit, so it must never trigger the "ignored" warning.
 DEFAULT_OUTPUT_LIMIT = 4096
 
 
 def _warn_ignored_output_limit(requested: int | None, detail: str) -> None:
     """Warn when an explicit numeric output cap will be ignored.
 
-    Shared by the CLI and SDK providers: ``detail`` is the provider-specific
-    explanation, the trailing sentence is common. Kept at module level here so
-    the SDK provider can import it without pulling in the optional SDK.
+    ``detail`` is the provider-specific explanation; the trailing sentence is
+    the same for every caller.
     """
     if requested is not None and requested != DEFAULT_OUTPUT_LIMIT:
         logger.warning(f"{detail} Requested limit of {requested} is ignored.")

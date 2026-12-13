@@ -502,20 +502,6 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.antigravityCli],
   },
   {
-    id: "antigravity-sdk",
-    name: "Antigravity SDK",
-    svg: GEMINI_SVG,
-    description: "Google Antigravity SDK",
-    config: { provider: "antigravity-sdk" },
-    apiKeyPlaceholder: "<YOUR_GEMINI_API_KEY>",
-    // The SDK ships platform-specific wheels only; with no wheel for the
-    // platform, the antigravity-cli preset is the fallback.
-    setupHint:
-      "# Install into the same environment ChunkHound runs from\nuv tool install \"chunkhound[antigravity]\"",
-    group: "cloud",
-    requirements: [requirements.geminiApiKey, requirements.antigravitySdk],
-  },
-  {
     id: "gemini",
     name: "Gemini",
     svg: GEMINI_SVG,

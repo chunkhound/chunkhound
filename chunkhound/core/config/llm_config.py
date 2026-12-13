@@ -155,7 +155,6 @@ LLMProviderLiteral = Literal[
     "llmtr",
     "morse",
     "opencode-cli",
-    "antigravity-sdk",
     "antigravity-cli",
 ]
 
@@ -173,9 +172,6 @@ OPENAI_COMPATIBLE_LLM_PROVIDERS: set[str] = {"openai"} | set(
 BASE_URL_CAPABLE_LLM_PROVIDERS: set[str] = OPENAI_COMPATIBLE_LLM_PROVIDERS | {
     "anthropic"
 }
-# Providers that run agent sessions against the project workspace and so must
-# be told which directory that is (LLMManager forwards ``target_dir`` to them).
-WORKSPACE_SCOPED_LLM_PROVIDERS: set[str] = {"antigravity-sdk"}
 
 # Native providers without a baked-in default model — user must set llm.model explicitly
 NO_DEFAULT_MODEL_PROVIDERS: set[str] = {"gemini"}
@@ -212,10 +208,8 @@ CLI_PROVIDER_CHOICES = (
     "llmtr",
     "morse",
     "opencode-cli",
-    "antigravity-sdk",
     "antigravity-cli",
 )
-
 
 
 def _parse_llm_provider_arg(value: str) -> str:
@@ -1107,7 +1101,7 @@ class LLMConfig(BaseSettings):
             # OpenCode CLI: No universal default — model depends on user config.
             # User must set model in provider/model format.
             return ("", "")
-        elif provider in ("antigravity-sdk", "antigravity-cli"):
+        elif provider == "antigravity-cli":
             return ("gemini-3.5-flash", "gemini-3.1-pro")
         else:
             # Type-level exhaustiveness check — mypy will flag if a new
