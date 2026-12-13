@@ -9,6 +9,7 @@ refusal, and the distinct blocked-vs-empty error surface.
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 import urllib.error
 
@@ -451,3 +452,47 @@ def test_served_run_clears_cooldown_block() -> None:
 
     assert registry.is_healthy("bing")
     assert registry.strikes("bing") == 0
+
+
+def test_jittered_cooldown_capped_at_3600(monkeypatch) -> None:
+    # F3: the 1.2 jitter multiplier on a base 3600s cooldown must not push
+    # the installed value past the hard cap.
+    registry = b.EngineRegistry(cooldown_seconds=3600)
+    monkeypatch.setattr(random, "uniform", lambda lo, hi: 1.2)
+    registry.record("bing", EngineRun([], Verdict.REFUSED, "r", strike=True))
+    registry.record("bing", EngineRun([], Verdict.REFUSED, "r", strike=True))
+
+    elapsed = registry.recover_at("bing") - time.monotonic()
+    assert elapsed <= 3600
+    assert registry.strikes("bing") == 2
+
+
+def test_hanging_primary_times_out_and_fallback_serves_at_default_floor(
+    monkeypatch,
+) -> None:
+    # F13: the 5s default budget floor reserves a share for the fallback, so
+    # a hanging primary already fails over without monkeypatching the floor.
+    ddg = _HangingBackend()
+    bing = _FakeBackend("bing", lambda q: _served("https://b/"))
+    _install_backends(monkeypatch, ddg=ddg, bing=bing)
+
+    out = asyncio.run(_run(["q"], timeout_s=3.0))
+
+    assert [u for _, u, _ in out] == ["https://b/"]
+    assert ddg.calls == [("q", 10)]
+    assert bing.calls == [("q", 10)]
+
+
+def test_backend_valueerror_fails_over_to_next_engine(monkeypatch) -> None:
+    # F16: an arbitrary engine exception must fail over, not escape.
+    def bad(q):
+        raise ValueError("Response exceeds maximum page size of 20971520 bytes")
+
+    ddg = _FakeBackend("duckduckgo", bad)
+    bing = _FakeBackend("bing", lambda q: _served("https://b/"))
+    _install_backends(monkeypatch, ddg=ddg, bing=bing)
+
+    out = asyncio.run(_run(["q1", "q2"]))
+
+    assert [u for _, u, _ in out] == ["https://b/"]
+    assert bing.calls == [("q1", 10), ("q2", 10)]

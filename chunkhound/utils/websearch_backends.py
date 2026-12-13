@@ -134,7 +134,9 @@ class EngineRegistry:
         base = override if override is not None else self.cooldown_seconds
         seconds = min(base * 2 ** (strikes - 2), 3600)
         jittered = seconds * random.uniform(0.8, 1.2)
-        return max(1, int(jittered))
+        # The jitter may push a base 3600s cooldown past the same hard cap;
+        # the final installed value must never exceed it.
+        return max(1, min(3600, int(jittered)))
 
 
 # Process-wide health state shared by every run_engine_search call: a refused
@@ -406,16 +408,26 @@ class BingBackend:
                     status,
                     status_evidence(status),
                 )
+            rows = _parse_bing_results(body.decode())
+            if rows:
+                results.extend(rows)
+                if len(results) >= limit or len(rows) < _BING_PAGE_SIZE:
+                    break
+                if page_num >= _BING_MAX_PAGES:
+                    break
+                first += _BING_PAGE_SIZE
+                continue
             if page_num > 1:
                 break  # empty later page = end of pagination
-            html_text = body.decode()
-            if _BING_NO_CLASS.search(html_text) or (
-                _BING_NO_RESULTS_TEXT in html_text.lower()
+            sentinel = _BingEmptySentinelParser()
+            sentinel.feed(body.decode())
+            if "b_no" in sentinel.classes or (
+                _BING_NO_RESULTS_TEXT in " ".join(sentinel.text_parts).lower()
             ):
                 return EngineResponse(
                     (), Verdict.EMPTY, status, "no results sentinel (b_no)"
                 )
-            if _BING_RESULTS_CONTAINER not in html_text:
+            if not sentinel.found_container:
                 return EngineResponse(
                     (), Verdict.DRIFT, status, "b_results container missing"
                 )
@@ -450,7 +462,8 @@ def _merge_rank_major(
 
 
 # Floor on one engine's attempt budget so a large engine count can never
-# starve the first engine into instant timeouts.
+# starve the first engine into instant timeouts; each engine reserves this
+# much for every remaining fallback before taking its own share.
 _MIN_ENGINE_BUDGET_S = 5.0
 
 
@@ -507,7 +520,7 @@ async def _run_engine(
                     ),
                     timeout=remaining,
                 )
-            except (asyncio.TimeoutError, TimeoutError):
+            except (TimeoutError, TimeoutError):
                 evidences.append(f"timed out after {remaining:.0f}s")
                 transients += 1
                 break  # budget spent; more queries would only overrun too
@@ -524,6 +537,13 @@ async def _run_engine(
                 evidences.append(f"connection error: {e.reason}")
                 urlerrors += 1
                 continue
+            except Exception as e:
+                # Any other engine failure (backend bug, oversized page) is a
+                # transient signal: fail over instead of escaping the scan.
+                # asyncio.CancelledError is a BaseException and is not caught.
+                evidences.append(f"engine error: {type(e).__name__}")
+                transients += 1
+                break
             # Verdict and rows are independent: a refusal that arrives after
             # some rows is still evidence of an unhealthy engine (a "strike"),
             # even though the partial rows are kept and served.
@@ -546,7 +566,9 @@ async def _run_engine(
     # total, so an unreachable engine fails over instead of reporting [].
     had_transport_error = urlerrors > 0
     if rows:
-        return EngineRun(rows, Verdict.SERVED, evidence, strike=refusals > 0)
+        # A served run clears strikes and cooldown in the registry, so no
+        # strike flag is attached.
+        return EngineRun(rows, Verdict.SERVED, evidence)
     if refusals and (drifts or transients or had_transport_error):
         return EngineRun([], Verdict.TRANSIENT, evidence, strike=True)
     if refusals:
@@ -594,10 +616,13 @@ async def run_engine_search(
         engine_deadline: float | None = None
         if deadline is not None:
             remaining = max(0.0, deadline - loop.time())
-            budget = min(
-                remaining, max(_MIN_ENGINE_BUDGET_S, remaining / engines_remaining)
-            )
-            engine_deadline = loop.time() + budget
+            floor = _MIN_ENGINE_BUDGET_S
+            reserve = floor * (engines_remaining - 1)
+            if remaining > reserve:
+                budget = min(remaining - reserve, remaining / engines_remaining)
+            else:
+                budget = remaining / engines_remaining
+            engine_deadline = loop.time() + max(0.0, budget)
         backend = ALL_BACKENDS[engine_name]
         if progress_callback is not None and idx > 0:
             progress_callback(f"Trying {engine_name}...")
