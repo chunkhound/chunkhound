@@ -1143,16 +1143,12 @@ Engine order and failover are controlled by the `websearch` config section (or `
 }
 ```
 
-| Field | Meaning | Default |
-|---|---|---|
-| `backends` | Ordered list; first healthy serves, rest are fallbacks | `["duckduckgo","bing"]` |
-| `selection` | `priority` = listed order; `random_healthy` = shuffle among healthy only | `priority` |
-| `cooldown_seconds` | Back-off before a refused engine is retried | 900 |
+{{CONFIG_TABLE:websearch}}
 
 Every engine response is classified by per-response evidence, and that evidence is only promoted to cooldown after repetition. Three terminal outcomes a query can report:
 
 - **Blocked** — every engine refuses to serve (status 202/403/429, e.g. a challenge page or bot wall); the search raises `AllEnginesBlockedError`. Two consecutive refusals put an engine into cooldown: the first refusal records a strike, the second starts a cooldown that doubles on each further refusal (base `cooldown_seconds`, capped at 1h, ±20% jitter). A served response clears the strikes and lifts any cooldown; a refusal after some rows still returns the partial rows, with no recorded strike left behind.
-- **No results** — at least one engine reports a genuine empty signal (status 200 with zero rows, via its own sentinel: DuckDuckGo's `links_main` container, Bing's `b_no` marker); the search returns "no results", even when other engines refused. Empty evidence wins: it never strikes or resets an engine, but it decides the query.
+- **No results** — at least one engine reports a genuine empty signal (status 200 with zero rows, via its own sentinel: DuckDuckGo's `id="links"` container present with zero rows (the `no-results` class marks a genuine empty SERP), Bing's `b_no` marker); the search returns "no results", even when other engines refused. Empty evidence wins: it never strikes or resets an engine, but it decides the query.
 - **Unavailable** — no engine served and none reported empty, but at least one failed non-refusal (timeout, 5xx, connection error, layout drift, or a mixed verdict including refusals); the search raises `AllEnginesUnavailableError`.
 
 Transient failures fail over without cooldown; a layout change (drift) is reported as such. When every engine is cooling down, only the single engine that recovers soonest is probed instead of paying the full list's cost on every search. The discovery phase partitions its time budget across engines, so one hanging engine cannot starve its fallback.
