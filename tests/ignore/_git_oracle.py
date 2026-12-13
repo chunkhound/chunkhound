@@ -67,8 +67,10 @@ Open design question (not a Python bug)
   this, and git has no ``.chignore`` concept, so "matches git" does not apply. It
   stays a strict xfail until the intended behavior is decided.
 
-The cross-path suite (``test_cross_path_consistency.py``) adds the two
-``scan_files`` ↔ ``should_index`` gaps that Phase 5 closes.
+The cross-path suite (``test_cross_path_consistency.py``) covers the two
+``scan_files`` ↔ ``should_index`` layouts (``.git/info/exclude`` in libgit2 mode
+and the non-repo root-only overlay in python mode); Phase 5 rebuilt ``scan_files``
+on the matcher, so both now pass without an xfail.
 """
 
 from __future__ import annotations
