@@ -121,11 +121,11 @@ class RealtimePathFilter:
         )
 
     def excludes_directory(self, dir_path: Path) -> bool:
-        """Return whether an ignore rule excludes this directory where it sits.
+        """Return whether the walk can skip this directory and its contents.
 
         Pass the directory's path in the tree, before resolving links: a link
         under ``node_modules/`` is excluded by its place there, not by its
-        target. A directory below an excluded directory is excluded too.
+        target. Matchers without a subtree guarantee must check each file.
         Returns False when the ignore policy cannot be evaluated; each file
         under the directory is then still checked, and rejected, by
         ``should_index``. An evaluation error marks the filter degraded and
@@ -147,6 +147,11 @@ class RealtimePathFilter:
         if engine is None:  # No engine and no failure: no ignore rule applies.
             return False
         try:
+            if not hasattr(engine, "decides_subtree"):
+                # Surface evaluation errors, but a directory match alone cannot
+                # rule out a nested repository with its own ignore rules.
+                match = engine.matches(self._engine_path(path), is_dir=is_dir)
+                return not is_dir and match is not None
             in_tree = self._in_tree_under_root(path)
             if in_tree is not None:
                 if not is_dir:
