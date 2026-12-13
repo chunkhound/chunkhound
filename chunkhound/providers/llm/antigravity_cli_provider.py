@@ -22,15 +22,29 @@ from chunkhound.providers.llm.base_cli_provider import (
 from chunkhound.utils.text_sanitization import sanitize_error_text
 from chunkhound.utils.windows_constants import get_utf8_env
 
+# 4096 is the legacy default both antigravity providers receive when a caller
+# omits an explicit limit, so it must never trigger the "ignored" warning.
+DEFAULT_OUTPUT_LIMIT = 4096
+
+
+def _warn_ignored_output_limit(requested: int | None, detail: str) -> None:
+    """Warn when an explicit numeric output cap will be ignored.
+
+    Shared by the CLI and SDK providers: ``detail`` is the provider-specific
+    explanation, the trailing sentence is common. Kept at module level here so
+    the SDK provider can import it without pulling in the optional SDK.
+    """
+    if requested is not None and requested != DEFAULT_OUTPUT_LIMIT:
+        logger.warning(f"{detail} Requested limit of {requested} is ignored.")
+
 
 class AntigravityCLIProvider(BaseCLIProvider):
-    """CLI LLM provider wrapping the agy / antigravity CLI command.
+    """CLI provider wrapping the agy / antigravity command.
 
-    Synthesis concurrency is inherited from ``BaseCLIProvider`` (3) and should
-    stay above 1: ``agy`` is an agent CLI that carries a large fixed system
-    prompt (~19k input tokens even for a one-line prompt), so a research run
-    issues dozens of multi-second spawns. At concurrency 1 a single run took ~7
-    minutes, long enough for callers to give up before the answer arrived.
+    Concurrency is inherited from ``BaseCLIProvider`` (3) and should stay above
+    1: ``agy`` carries a large fixed system prompt (~19k input tokens even for a
+    one-line prompt), so at concurrency 1 one research run took ~7 minutes —
+    long enough for callers to give up before the answer arrived.
     """
 
     # Delay before re-spawning after an attempt that exited 0 without a usable
@@ -42,7 +56,6 @@ class AntigravityCLIProvider(BaseCLIProvider):
     RETRY_BACKOFF_MAX_SECONDS = 4.0
 
     def _get_provider_name(self) -> str:
-        """Get the provider name."""
         return "antigravity-cli"
 
     @property
@@ -54,15 +67,14 @@ class AntigravityCLIProvider(BaseCLIProvider):
     def _resolve_binary() -> str:
         """Absolute path to ``agy``, falling back to ``antigravity``.
 
-        Uses the shared resolver (PATHEXT-aware, so Windows ``.cmd`` shims are
-        found). ``shutil.which`` may return a path relative to the current
-        directory when PATH has a relative entry; the subprocess runs with a
-        different ``cwd`` (its sandbox dir), so the path is made absolute here.
+        Uses the shared PATHEXT-aware resolver, then makes the result absolute:
+        ``shutil.which`` can return a cwd-relative path when PATH has a relative
+        entry, and the subprocess runs with a different ``cwd`` (its sandbox).
 
         Raises:
-            RuntimeError: If neither binary is installed. Raised directly with
-                actionable guidance; ``BaseCLIProvider.complete()`` re-raises
-                ``RuntimeError`` unchanged so the user sees this message.
+            RuntimeError: If neither binary is installed. ``BaseCLIProvider``
+                re-raises ``RuntimeError`` unchanged, so this message reaches
+                the user.
         """
         for name in ("agy", "antigravity"):
             try:
@@ -81,35 +93,21 @@ class AntigravityCLIProvider(BaseCLIProvider):
         max_completion_tokens: int | None = None,
         timeout: int | None = None,
     ) -> str:
-        """Run CLI command and return output.
+        """Run the CLI and return its output.
 
         The CLI can exit 0 with an empty or non-SUCCESS payload when the backend
-        transiently refuses a request, so an attempt that produces no usable
-        content is re-spawned up to ``max_retries`` times. A non-zero exit, a
-        timeout, or a missing binary is not transient and still fails on the
-        first attempt.
+        transiently refuses a request, so such an attempt is re-spawned up to
+        ``max_retries`` times. A non-zero exit, timeout, or missing binary is not
+        transient and fails on the first attempt.
 
-        Args:
-            prompt: User prompt
-            system: Optional system prompt
-            max_completion_tokens: Maximum tokens to generate.
-                Note: Unsupported by the underlying CLI and ignored.
-            timeout: Optional timeout override
-
-        Returns:
-            The response payload from the CLI, or an empty string when no
-            attempt produced usable content — BaseCLIProvider.complete() owns
-            the user-facing error for that case.
-
-        Raises:
-            RuntimeError: If CLI command fails
+        Returns the payload, or "" when no attempt produced usable content;
+        ``BaseCLIProvider.complete()`` owns the user-facing error for that case.
         """
-        if max_completion_tokens is not None and max_completion_tokens != 4096:
-            logger.warning(
-                "Antigravity CLI does not support limiting output tokens "
-                "via max_completion_tokens. "
-                f"Requested limit of {max_completion_tokens} is ignored."
-            )
+        _warn_ignored_output_limit(
+            max_completion_tokens,
+            "Antigravity CLI does not support limiting output tokens via "
+            "max_completion_tokens.",
+        )
 
         request_timeout = timeout if timeout is not None else self._timeout
 
@@ -117,19 +115,15 @@ class AntigravityCLIProvider(BaseCLIProvider):
         # `except FileNotFoundError` handler cannot cover a missing binary.
         binary_path = self._resolve_binary()
 
-        # Merge system prompt if provided
         merged_prompt = self._merge_prompts(prompt, system)
 
-        # Build CLI command. The prompt is delivered via stdin and NOT via the
-        # --print flag. agy v1.1.1 changed print-mode input handling: when a
-        # prompt is supplied through a flag it "no longer reads stdin" (changelog
-        # 1.1.1), and --print/-p consume the following argv token as their value.
-        # So including --print here both (a) leaks the prompt into process
-        # listings and (b) makes agy swallow the next flag (e.g. --model) as the
-        # prompt. Omitting --print lets agy auto-detect the piped, non-TTY stdin
-        # and run headless, reading the prompt from stdin — keeping source
-        # snippets, paths, and secrets out of argv/`ps` and avoiding ARG_MAX
-        # limits, consistent with the other CLI providers.
+        # The prompt goes via stdin, never the --print flag. agy v1.1.1 made
+        # flag-supplied prompts stop reading stdin and made --print/-p consume
+        # the next argv token, so --print would both leak the prompt into
+        # process listings and swallow the next flag (e.g. --model). Without it,
+        # agy auto-detects the piped non-TTY stdin and reads the prompt headless,
+        # keeping source snippets, paths, and secrets out of argv/``ps`` and
+        # avoiding ARG_MAX limits, like the other CLI providers.
         flags = [
             "--sandbox",
             # Indexed source content routinely starts with '/' (paths, comments).
@@ -150,8 +144,7 @@ class AntigravityCLIProvider(BaseCLIProvider):
         # one raises WinError 193); every flag must go through it, not after it.
         cmd = build_cli_argv(binary_path, *flags)
 
-        # Clone and sanitize environment variables to prevent credentials
-        # or plugin hijacking
+        # Allowlist, not inherit: prevents credentials and plugin hijacking.
         safe_keys = {
             "PATH",
             "HOME",
@@ -174,16 +167,13 @@ class AntigravityCLIProvider(BaseCLIProvider):
         }
         base_env = get_utf8_env({k: v for k, v in os.environ.items() if k in safe_keys})
 
-        # Note: We intentionally preserve HOME, USERPROFILE, APPDATA, and
-        # LOCALAPPDATA rather than redirecting them to the temp directory. While
-        # this exposes user-level configuration to the CLI (a documented
-        # sandboxing tradeoff), it is strictly required for the CLI to locate its
-        # authentication credentials.
+        # HOME/USERPROFILE/APPDATA/LOCALAPPDATA are intentionally preserved (a
+        # documented sandboxing tradeoff) because the CLI needs them to locate
+        # its authentication credentials.
 
-        # The prompt is delivered via stdin, so it is not part of cmd and cannot
-        # leak through this log. Only the binary and flags are logged; the prompt
-        # is never logged (it can carry source snippets, paths, or secrets from
-        # the user's workspace) and is summarized by length.
+        # Only the binary and flags are logged; the prompt is delivered via
+        # stdin, is never logged (it can carry source snippets, paths, or
+        # secrets), and is summarized by length.
         logger.debug(
             f"Executing CLI command: {' '.join(cmd)} "
             f"(prompt via stdin: {len(merged_prompt)} chars) in sandboxed mode"
@@ -202,10 +192,9 @@ class AntigravityCLIProvider(BaseCLIProvider):
                     )
                 )
 
-            # This loop deliberately has no except clause: a retryable outcome is
-            # signalled by the returned stdout, never by an exception. Every
-            # non-retryable failure raised by an attempt (non-zero exit, timeout,
-            # missing binary, cancellation) passes straight through unchanged.
+            # No except clause by design: a retryable outcome is signalled by
+            # the returned stdout, never by an exception. Non-retryable failures
+            # (non-zero exit, timeout, missing binary, cancellation) propagate.
             stdout_text, stderr_text = await self._run_cli_attempt(
                 cmd, merged_prompt, base_env, request_timeout
             )
@@ -219,27 +208,18 @@ class AntigravityCLIProvider(BaseCLIProvider):
                 attempt, attempts, stdout_text, status, stderr_text
             )
 
-        # No attempt produced usable content. Returning "" lets the existing
-        # empty-response check in BaseCLIProvider.complete() /
-        # complete_structured() raise its curated, prompt-free error, keeping the
-        # user-facing message identical to the single-attempt behaviour.
+        # "" lets the existing empty-response check in BaseCLIProvider raise its
+        # curated, prompt-free error, identical to the single-attempt behaviour.
         return ""
 
     def _parse_cli_output(self, stdout_text: str) -> tuple[str, str | None]:
         """Split the CLI's JSON print-mode envelope into (content, status).
 
-        Stdout that is not a JSON object is passed through verbatim with a None
-        status, so a CLI build that ignores --output-format still works. Cannot
-        raise: this runs outside the attempt's try block precisely so a parsing
-        failure can never be rewrapped into a RuntimeError carrying model output.
-
-        Args:
-            stdout_text: Decoded stdout from one CLI attempt
-
-        Returns:
-            (content, status) where content is the envelope's response field
-            verbatim (never stripped), or the raw stdout when it is not an
-            envelope, and status is the envelope's status field when present.
+        Non-envelope stdout is returned verbatim with a None status, so CLI builds
+        that ignore --output-format still work. Cannot raise: it runs outside the
+        attempt's try block so a parse failure is never rewrapped into a
+        RuntimeError carrying model output. ``content`` is returned verbatim
+        (never stripped).
         """
         try:
             envelope = json.loads(stdout_text)
@@ -264,12 +244,11 @@ class AntigravityCLIProvider(BaseCLIProvider):
         status: str | None,
         stderr_text: str,
     ) -> None:
-        """Record why an exit-0 attempt yielded nothing usable.
+        """Debug-log why an exit-0 attempt yielded nothing usable.
 
-        Debug level only, and stderr only. The CLI's raw output can echo the
-        piped prompt, source snippets, and workspace paths, and stdout carries
-        model output — neither belongs in a default-level log or in any raised
-        message.
+        Debug level and stderr only: raw CLI output can echo the piped prompt,
+        source snippets, and paths, and stdout carries model output — neither
+        belongs in a default-level log or a raised message.
         """
         if not stdout_text.strip():
             detail = "empty stdout"
@@ -295,31 +274,28 @@ class AntigravityCLIProvider(BaseCLIProvider):
     ) -> tuple[str, str]:
         """Spawn the CLI once and return its decoded (stdout, stderr).
 
-        Each attempt owns its own sandbox temp directory and its own process-tree
-        cleanup, so the create/remove and spawn/reap invariants stay paired
-        inside a single scope and a retry never inherits a previous attempt's
-        working directory or its not-yet-reaped descendants.
+        Each attempt owns its sandbox temp dir and process-tree cleanup, keeping
+        create/remove and spawn/reap paired in one scope so a retry never
+        inherits a previous attempt's working directory or unreaped descendants.
 
         Raises:
-            RuntimeError: If the CLI is missing, exits non-zero, or times out
+            RuntimeError: If the CLI is missing, exits non-zero, or times out.
         """
         env = dict(base_env)
         process = None
         captured_process_pid: int | None = None
         temp_dir = tempfile.mkdtemp(prefix="chunkhound-antigravity-")
 
-        # Scope the child's temp-file APIs to the per-attempt temp dir. TMPDIR/TMP/
-        # TEMP are omitted from the env allowlist above, so without this the CLI
-        # (or a descendant) writing via tempfile.* would land in the inherited
-        # system/user temp location and survive the final rmtree(temp_dir).
-        # Pointing them at temp_dir keeps those writes inside the sandbox dir
-        # that cleanup removes.
+        # TMPDIR/TMP/TEMP are excluded from the allowlist above. Point them at
+        # temp_dir so the CLI (or a descendant) writing via tempfile.* stays
+        # inside the sandbox dir that cleanup removes, instead of surviving in
+        # the inherited system/user temp location.
         env["TMPDIR"] = temp_dir
         env["TMP"] = temp_dir
         env["TEMP"] = temp_dir
 
         try:
-            # Create subprocess with neutral CWD to prevent local config scans
+            # Neutral CWD prevents local config scans.
             if sys.platform == "win32":
                 create_new_process_group = getattr(
                     subprocess, "CREATE_NEW_PROCESS_GROUP", 0
@@ -384,7 +360,7 @@ class AntigravityCLIProvider(BaseCLIProvider):
                 "Antigravity CLI binary ('agy' or 'antigravity') not found. "
                 "Ensure it is installed and configured in your system PATH."
             ) from fnf
-        except asyncio.TimeoutError as te:
+        except TimeoutError as te:
             logger.error(f"Antigravity CLI command timed out after {request_timeout}s")
             raise RuntimeError(
                 f"Antigravity CLI command timed out after {request_timeout}s"
@@ -422,14 +398,11 @@ class AntigravityCLIProvider(BaseCLIProvider):
         pgid: int | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
-        """Terminate an antigravity subprocess and its descendants."""
         if sys.platform == "win32":
-            # No process group / job object is captured on Windows, so cleanup
-            # targets ``process.pid`` directly. Once the process has exited its
-            # PID may be reused, so reaping by PID after exit could kill an
-            # unrelated tree. Only reap while the process is still running
-            # (cancellation/timeout); orphan-after-clean-exit reaping is a
-            # documented Unix-only capability here.
+            # No process group/job object is captured on Windows, so cleanup
+            # targets ``process.pid``. A reaped PID may be reused, so only reap
+            # while the process is running (cancellation/timeout); reaping
+            # orphans after a clean exit is a Unix-only capability here.
             if process.returncode is not None:
                 return
             taskkill_success = False
@@ -458,7 +431,7 @@ class AntigravityCLIProvider(BaseCLIProvider):
 
             try:
                 await asyncio.wait_for(process.wait(), timeout=5)
-            except (asyncio.TimeoutError, ProcessLookupError):
+            except (TimeoutError, ProcessLookupError):
                 pass
 
             # Only reach for the pid when the process is still ours: once it has
@@ -477,9 +450,9 @@ class AntigravityCLIProvider(BaseCLIProvider):
                         parent.kill()
                     except (psutil.Error, OSError) as e:
                         # Best-effort reaping must never raise: this runs in the
-                        # caller's ``finally``, where an escaping exception (e.g.
-                        # ``psutil.AccessDenied``) would replace the curated
-                        # timeout/cancel error the user should see.
+                        # caller's ``finally``, where an escaping exception would
+                        # replace the curated timeout/cancel error the user
+                        # should see.
                         logger.debug(
                             f"Windows psutil cleanup failed (best-effort): {e}"
                         )
@@ -490,7 +463,7 @@ class AntigravityCLIProvider(BaseCLIProvider):
                         pass
                 try:
                     await asyncio.wait_for(process.wait(), timeout=5)
-                except (asyncio.TimeoutError, ProcessLookupError):
+                except (TimeoutError, ProcessLookupError):
                     pass
             return
 
@@ -513,7 +486,7 @@ class AntigravityCLIProvider(BaseCLIProvider):
 
         try:
             await asyncio.wait_for(process.wait(), timeout=5)
-        except (asyncio.TimeoutError, ProcessLookupError):
+        except (TimeoutError, ProcessLookupError):
             pass
 
         try:
@@ -523,15 +496,11 @@ class AntigravityCLIProvider(BaseCLIProvider):
 
         try:
             await asyncio.wait_for(process.wait(), timeout=5)
-        except (asyncio.TimeoutError, ProcessLookupError):
+        except (TimeoutError, ProcessLookupError):
             pass
 
     async def health_check(self) -> dict[str, Any]:
-        """Perform health check by attempting a simple completion.
-
-        This overrides the base class implementation to avoid triggering the
-        max_completion_tokens warning.
-        """
+        """Override the base check so the literal 4096 default stays quiet."""
         try:
             response = await self.complete(
                 "Say 'OK'",

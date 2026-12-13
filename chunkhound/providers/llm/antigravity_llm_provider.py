@@ -16,6 +16,9 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitIntent,
     OutputLimitMetadata,
 )
+from chunkhound.providers.llm.antigravity_cli_provider import (
+    _warn_ignored_output_limit,
+)
 from chunkhound.utils.json_extraction import (
     extract_json_from_response,
     parse_and_validate_structured_json,
@@ -32,13 +35,12 @@ _T = TypeVar("_T")
 
 
 async def _collect_thoughts(response: Any) -> str:
-    """Join the reasoning deltas of an SDK ``ChatResponse`` into one string.
+    """Join the SDK's replayable thought stream into one string.
 
-    ``ChatResponse.thoughts`` is a property returning an async iterator, not a
-    string. It replays the chunk buffer, so after ``text()`` has drained the
-    stream this never waits on the network. The result only feeds a token
-    estimate, so a failed stream yields an empty string instead of failing the
-    request (cancellation still propagates).
+    ``thoughts`` is an async-iterator property over the already-buffered chunks,
+    so draining it after ``text()`` never waits on the network. The result only
+    feeds a token estimate: a failed stream yields "" instead of failing the
+    request, while cancellation still propagates.
     """
     try:
         return "".join([delta async for delta in response.thoughts])
@@ -48,9 +50,6 @@ async def _collect_thoughts(response: Any) -> str:
 
 
 class AntigravityLLMProvider(LLMProvider):
-    """LLM provider wrapping the official google-antigravity SDK."""
-
-    # Constants
     HEALTH_CHECK_TIMEOUT = 30  # Seconds to wait for the readiness probe
     # Upper bound on Agent session teardown after a timeout/cancellation, so a
     # hung ``Agent.__aexit__`` cannot extend a request past its deadline.
@@ -67,15 +66,8 @@ class AntigravityLLMProvider(LLMProvider):
         max_retries: int = 3,
         **kwargs: Any,
     ):
-        """Initialize the Antigravity LLM provider.
-
-        Args:
-            api_key: Google API key
-            model: Model name to use
-            timeout: Request timeout in seconds
-            max_retries: Accepted so the provider factory can construct every
-                provider the same way. Unused: an SDK session has no retry loop.
-        """
+        # ``max_retries`` is accepted so every provider is constructed alike;
+        # an SDK session has no retry loop, so it is unused.
         if not SDK_AVAILABLE:
             raise RuntimeError(
                 "google-antigravity SDK is not installed. Install the optional "
@@ -120,17 +112,14 @@ class AntigravityLLMProvider(LLMProvider):
 
     @property
     def name(self) -> str:
-        """Provider name."""
         return "antigravity-sdk"
 
     @property
     def model(self) -> str:
-        """Model identifier."""
         return self._model
 
     @property
     def timeout(self) -> int:
-        """Request timeout in seconds."""
         return self._timeout
 
     @property
@@ -143,7 +132,6 @@ class AntigravityLLMProvider(LLMProvider):
         system: str | None = None,
         response_schema: Any = None,
     ) -> Any:
-        """Build the LocalAgentConfig for the SDK agent."""
         from google.antigravity import CapabilitiesConfig, LocalAgentConfig
         from google.antigravity.hooks import policy  # type: ignore
         from google.antigravity.types import BuiltinTools  # type: ignore
@@ -247,19 +235,18 @@ class AntigravityLLMProvider(LLMProvider):
     def _warn_if_output_limit_ignored(
         self, requested: int | OutputLimitIntent
     ) -> None:
-        """Warn when a caller asked for a numeric output cap this provider ignores.
+        """Warn when a numeric cap is requested, which this provider ignores.
 
-        The request goes through the shared output-limit policy like every other
-        provider. Because ``output_limit_metadata`` declares omission as
-        supported, provider-managed requests resolve to "no cap" and stay quiet.
+        Requests still go through the shared output-limit policy: because
+        ``output_limit_metadata`` declares omission supported, provider-managed
+        requests resolve to "no cap" and stay quiet.
         """
         decision = self.resolve_synthesis_output_limit(requested)
-        if decision.max_tokens is not None and decision.max_tokens != 4096:
-            logger.warning(
-                "The Antigravity SDK provider does not apply "
-                "max_completion_tokens (output length is left to the SDK). "
-                f"Requested limit of {decision.max_tokens} is ignored."
-            )
+        _warn_ignored_output_limit(
+            decision.max_tokens,
+            "The Antigravity SDK provider does not apply max_completion_tokens "
+            "(output length is left to the SDK).",
+        )
 
     async def _run_bounded(
         self,
@@ -267,18 +254,18 @@ class AntigravityLLMProvider(LLMProvider):
         request_timeout: float,
         label: str,
     ) -> _T:
-        """Run one SDK session under the request timeout with bounded teardown.
+        """Run one session under the request timeout with bounded teardown.
 
         The session is shielded so a timeout returns control immediately;
-        teardown is then bounded explicitly via ``_bounded_cancel``. ``label``
-        names the call in error messages ("call" / "structured call").
+        teardown is then bounded via ``_bounded_cancel``. ``label`` names the
+        call in errors ("call" / "structured call").
         """
         session_task = asyncio.create_task(session())
         try:
             return await asyncio.wait_for(
                 asyncio.shield(session_task), timeout=request_timeout
             )
-        except asyncio.TimeoutError as e:
+        except TimeoutError as e:
             await self._bounded_cancel(session_task)
             msg = f"Antigravity SDK {label} failed: timed out after {request_timeout}s"
             logger.error(msg)
@@ -300,13 +287,12 @@ class AntigravityLLMProvider(LLMProvider):
         system: str | None,
         completion_text: Callable[[], Awaitable[str]],
     ) -> tuple[int, int, int]:
-        """Return ``(prompt, completion, total)`` tokens for one SDK turn and
-        record them in the usage stats.
+        """Return ``(prompt, completion, total)`` tokens and record usage stats.
 
-        Prefers the usage the SDK reports. When only components are present they
-        are summed. With no usage data at all the counts are estimated from text
-        length; ``completion_text`` is awaited only on that path, so callers can
-        pass a lazy fetch that is never run when the SDK reports usage.
+        Prefers SDK-reported usage, summing components when no populated total
+        is present. With no usage at all, counts are estimated from text length;
+        ``completion_text`` is awaited only on that path, so callers can pass a
+        lazy fetch that is skipped when the SDK reports usage.
         """
         prompt_tokens = 0
         completion_tokens = 0
@@ -352,19 +338,7 @@ class AntigravityLLMProvider(LLMProvider):
         max_completion_tokens: int | OutputLimitIntent = 4096,
         timeout: int | None = None,
     ) -> LLMResponse:
-        """Generate a completion for the given prompt.
-
-        Args:
-            prompt: User prompt
-            system: Optional system message
-            max_completion_tokens: Maximum completion tokens to generate.
-                Note: Not applied by this provider and ignored. The SDK has a
-                ``max_output_tokens`` model option, but it is not wired here.
-            timeout: Optional timeout override
-
-        Returns:
-            LLMResponse with content and metadata
-        """
+        # The output cap is not applied; see ``_warn_if_output_limit_ignored``.
         self._warn_if_output_limit_ignored(max_completion_tokens)
 
         request_timeout = timeout if timeout is not None else self._timeout
@@ -407,7 +381,6 @@ class AntigravityLLMProvider(LLMProvider):
 
     @staticmethod
     def _resolve_ref(schema: Any, defs: dict[str, Any]) -> Any:
-        """Resolve a ``$ref`` against ``defs``; else return ``schema`` unchanged."""
         if isinstance(schema, dict) and "$ref" in schema:
             ref_name = schema["$ref"].split("/")[-1]
             if ref_name in defs:
@@ -417,12 +390,11 @@ class AntigravityLLMProvider(LLMProvider):
     def _merge_all_of(
         self, schema: dict[str, Any], defs: dict[str, Any]
     ) -> dict[str, Any]:
-        """Merge an ``allOf`` schema into a single object schema (intersection).
+        """Merge an ``allOf`` schema into one intersection object schema.
 
-        Combines ``properties`` and ``required`` from each (ref-resolved)
-        subschema plus the parent schema's own object-level keywords. If any
-        merged subschema forbids ``additionalProperties``, the result does too.
-        Nested ``allOf`` chains are flattened recursively.
+        Combines ``properties``/``required`` from each (ref-resolved) subschema
+        and the parent, flattening nested ``allOf`` recursively;
+        ``additionalProperties: false`` wins if any subschema sets it.
         """
         merged: dict[str, Any] = {
             "type": "object",
@@ -459,16 +431,12 @@ class AntigravityLLMProvider(LLMProvider):
     def _cleanup_root_schema(self, schema: Any, defs: dict[str, Any]) -> Any:
         """Return the root schema the optional-null cleanup reads.
 
-        ``$ref``-resolves the root and, when a root ``allOf`` is present, merges
-        it via ``_merge_all_of`` (union of ``properties`` and ``required``) —
-        the same shape ``_compile_schema_to_pydantic`` hands the SDK. Without
-        this, ``_drop_optional_none`` sees no top-level
-        ``properties``/``required`` for a bare root ``allOf`` and drops valid
-        nullable fields before the final validation runs.
-
-        Root ``anyOf``/``oneOf`` are intentionally not merged here: the compiler
-        rejects a root union schema with a ``ValueError`` before any SDK call,
-        so they never reach this cleanup path.
+        Resolves the root ``$ref`` and, for a root ``allOf``, merges it the same
+        way ``_compile_schema_to_pydantic`` does — otherwise
+        ``_drop_optional_none`` sees no top-level ``properties``/``required`` for
+        a bare root ``allOf`` and drops valid nullable fields before validation.
+        Root ``anyOf``/``oneOf`` never reach here: the compiler rejects them
+        with a ``ValueError`` before any SDK call.
         """
         resolved = self._resolve_ref(schema, defs)
         if isinstance(resolved, dict) and "allOf" in resolved:
@@ -481,28 +449,18 @@ class AntigravityLLMProvider(LLMProvider):
         name: str = "DynamicResponseModel",
         defs: dict[str, Any] | None = None,
     ) -> Any:
-        """Dynamically compile a JSON Schema into a Pydantic model class.
+        """Compile a JSON Schema subset into a Pydantic model via ``create_model``.
 
-        Uses ``create_model`` under the hood.
+        Supports nested ``object``/``array``, ``enum``, primitives, ``$ref`` at
+        the root and in properties/items, and ``allOf`` (shallow intersection).
 
-        Supported subset (covers every schema ChunkHound passes to
-        ``complete_structured`` today): nested ``object``/``array`` schemas,
-        ``enum``, primitive types, ``$ref`` resolution at the root and inside
-        ``properties``/array ``items``, and ``allOf`` (merged as a shallow
-        intersection).
-
-        Unsupported / rejected (not exercised by any current caller): (a) a root
-        ``anyOf``/``oneOf`` (union) schema raises ``ValueError`` — the SDK's
-        ``response_schema`` requires a single model class, not a ``typing.Union``,
-        so this fails closed with a clear error rather than a cryptic SDK
-        config-build failure; (b) scalar ``anyOf``/``oneOf`` declared at the
-        property level is not compiled to a ``Union`` (falls back to ``Any``);
-        (c) ``allOf`` subschemas are shallow-merged (conflicting per-property
-        constraints are last-wins rather than deeply intersected); and (d) a
-        nullable primitive type-array (``{"type": ["string", "null"]}``) is not
-        narrowed — the compiled field falls back to ``Any`` rather than
-        ``str | None`` (the value is still enforced by the final JSON Schema
-        validation against the original schema in ``complete_structured``).
+        Where noted below this falls back instead of failing: property-level
+        ``anyOf``/``oneOf`` and nullable type-arrays compile to ``Any`` (the
+        final JSON Schema validation still enforces them), and conflicting
+        ``allOf`` constraints are last-wins. A root union schema raises
+        ``ValueError`` because the SDK's ``response_schema`` requires a single
+        model class, not ``typing.Union`` — failing closed with a clear error
+        rather than a cryptic SDK config-build failure.
         """
         from typing import Any, Literal
 
@@ -523,18 +481,16 @@ class AntigravityLLMProvider(LLMProvider):
         if defs is None:
             defs = schema.get("$defs", {})
 
-        # Resolve a root-level $ref before reading properties/composition, so a
-        # schema shaped as {"$ref": "#/$defs/Model", "$defs": {...}} (a common
-        # Pydantic model_json_schema() output) compiles to the referenced model
-        # instead of an empty one.
+        # Resolve a root $ref first so the common Pydantic model_json_schema()
+        # shape ({"$ref": "#/$defs/Model", "$defs": {...}}) compiles to the
+        # referenced model instead of an empty one.
         if isinstance(schema, dict) and "$ref" in schema:
             schema = self._resolve_ref(schema, defs)
             if not isinstance(schema, dict):
                 return schema
 
-        # Handle composition logic.
-        # allOf is an intersection (must satisfy ALL subschemas): merge them
-        # into a single object schema and compile that.
+        # allOf is an intersection (satisfy ALL subschemas): merge into one
+        # object schema and compile that.
         if "allOf" in schema:
             return self._compile_schema_to_pydantic(
                 self._merge_all_of(schema, defs), name=name, defs=defs
@@ -563,7 +519,6 @@ class AntigravityLLMProvider(LLMProvider):
             if not isinstance(prop, dict):
                 continue
 
-            # Resolve reference if it exists
             if "$ref" in prop:
                 ref = prop["$ref"]
                 ref_name = ref.split("/")[-1]
@@ -573,17 +528,14 @@ class AntigravityLLMProvider(LLMProvider):
             prop_type = prop.get("type")
             python_type: Any = Any
 
-            # Handle enum first
             if "enum" in prop and isinstance(prop["enum"], list):
                 python_type = Literal[tuple(prop["enum"])]
 
-            # Handle object
             elif prop_type == "object":
                 python_type = self._compile_schema_to_pydantic(
                     prop, name=f"{name}_{field_name}", defs=defs
                 )
 
-            # Handle array
             elif prop_type == "array":
                 items = prop.get("items")
                 if isinstance(items, dict):
@@ -611,18 +563,15 @@ class AntigravityLLMProvider(LLMProvider):
                 else:
                     python_type = list
 
-            # Handle primitive types
             elif isinstance(prop_type, str) and prop_type in type_mapping:
                 python_type = type_mapping[prop_type]
 
             description = prop.get("description", "")
 
-            # Collect field arguments
             field_kwargs: dict[str, Any] = {}
             if description:
                 field_kwargs["description"] = description
 
-            # Numeric bounds
             if "minimum" in prop:
                 field_kwargs["ge"] = prop["minimum"]
             if "maximum" in prop:
@@ -632,7 +581,6 @@ class AntigravityLLMProvider(LLMProvider):
             if "exclusiveMaximum" in prop:
                 field_kwargs["lt"] = prop["exclusiveMaximum"]
 
-            # Length/Size bounds
             if "minLength" in prop:
                 field_kwargs["min_length"] = prop["minLength"]
             elif "minItems" in prop:
@@ -643,7 +591,6 @@ class AntigravityLLMProvider(LLMProvider):
             elif "maxItems" in prop:
                 field_kwargs["max_length"] = prop["maxItems"]
 
-            # Regex pattern
             if "pattern" in prop:
                 field_kwargs["pattern"] = prop["pattern"]
 
@@ -669,25 +616,13 @@ class AntigravityLLMProvider(LLMProvider):
         max_completion_tokens: int | OutputLimitIntent = 4096,
         timeout: int | None = None,
     ) -> dict[str, Any]:
-        """Generate a structured JSON completion conforming to the given schema.
-
-        Args:
-            prompt: User prompt
-            json_schema: JSON Schema definition for structured output
-            system: Optional system message
-            max_completion_tokens: Maximum completion tokens to generate.
-                Note: Not applied by this provider and ignored. The SDK has a
-                ``max_output_tokens`` model option, but it is not wired here.
-            timeout: Optional timeout override
-
-        Returns:
-            Parsed JSON object conforming to schema
-        """
+        """Compile ``json_schema`` to a Pydantic model for the SDK, then validate
+        the payload against the original schema. The output cap is not applied;
+        see ``_warn_if_output_limit_ignored``."""
         self._warn_if_output_limit_ignored(max_completion_tokens)
 
         request_timeout = timeout if timeout is not None else self._timeout
 
-        # Compile JSON schema to Pydantic model class
         pydantic_schema = self._compile_schema_to_pydantic(json_schema)
         config = self._build_agent_config(
             system=system, response_schema=pydantic_schema
@@ -714,12 +649,10 @@ class AntigravityLLMProvider(LLMProvider):
                     logger.warning(
                         f"structured_output() failed: {e}. Falling back to text."
                     )
-                # Fetch the model's text output lazily and at most once. The
-                # structured-success path never consumes it, so awaiting it
-                # eagerly could let a slow or hung ``res.text()`` time out an
-                # already-valid structured result. Only the text fallbacks below
-                # (and the token estimate when there is no structured result)
-                # read it.
+                # Lazy, at-most-once text fetch: the structured-success path
+                # never consumes it, and awaiting ``res.text()`` eagerly could
+                # time out an already-valid result. Only the text fallbacks and
+                # the no-structured-result token estimate read it.
                 _text_cache: dict[str, str] = {}
 
                 async def _get_text_content() -> str:
@@ -731,9 +664,9 @@ class AntigravityLLMProvider(LLMProvider):
                     return _text_cache["value"]
 
                 async def _completion_text() -> str:
-                    # A valid structured result is the completion, so count
-                    # that: waiting on ``res.text()`` (which can hang) just to
-                    # estimate tokens would discard a good result on timeout.
+                    # A valid structured result is the completion; waiting on
+                    # ``res.text()`` (which can hang) to estimate tokens would
+                    # discard a good result on timeout.
                     if structured_val is not None:
                         return json.dumps(structured_val, default=str)
                     return await _get_text_content() + await _collect_thoughts(res)
@@ -741,16 +674,11 @@ class AntigravityLLMProvider(LLMProvider):
                 await self._token_usage(agent, prompt, system, _completion_text)
 
                 # Drop None only for OPTIONAL keys, so an optional field
-                # validates as "absent" instead of failing on null, while
-                # a required field that legitimately holds null is kept
-                # (dropping it would fail the original schema's `required`).
-                # Recurses into nested objects and object arrays, deciding
-                # required-ness from each level's schema. Ambiguous shapes
-                # (anyOf/oneOf/allOf, or a non-object subschema) are left
-                # untouched to avoid dropping a field a composition branch
-                # requires. Applied uniformly to every return shape below
-                # (raw dict, pydantic model, plain object, and text
-                # fallback) so the same payload validates consistently.
+                # validates as absent while a required field may legitimately
+                # hold null. Recurses into nested objects/object arrays using
+                # each level's schema; ambiguous shapes (anyOf/oneOf/allOf,
+                # non-object subschemas) are left untouched. Applied to every
+                # return shape below so the same payload validates consistently.
                 defs = json_schema.get("$defs", {})
 
                 def _object_schema(schema: Any) -> dict[str, Any] | None:
@@ -764,11 +692,10 @@ class AntigravityLLMProvider(LLMProvider):
                     return None
 
                 def _schema_permits_null(schema: Any) -> bool:
-                    # True only when the (ref-resolved) property schema
-                    # affirmatively allows null, so an explicit null on an
-                    # optional field is preserved instead of dropped. Returns
-                    # False for unknown/non-nullable schemas, keeping the
-                    # drop-the-unfilled-null workaround for those.
+                    # True only when the (ref-resolved) schema affirmatively
+                    # allows null, preserving an explicit null on an optional
+                    # field; unknown/non-nullable schemas return False so the
+                    # drop-the-unfilled-null workaround still applies.
                     resolved = (
                         self._resolve_ref(schema, defs)
                         if schema is not None
@@ -838,18 +765,13 @@ class AntigravityLLMProvider(LLMProvider):
                             cleaned[k] = v
                     return cleaned
 
-                # Merge a root ``allOf`` so _drop_optional_none can read
-                # properties/required from the branch — matching what
-                # _compile_schema_to_pydantic hands the SDK. See
-                # ``_cleanup_root_schema`` for why anyOf/oneOf are excluded.
+                # Same root allOf merge as the compiler, so _drop_optional_none
+                # sees the branch's properties/required.
                 root_schema = self._cleanup_root_schema(json_schema, defs)
 
                 def _validate_text(text: str) -> dict[str, Any]:
-                    # Normalize optional-null the same way as the
-                    # structured-object branches: parse the model text,
-                    # drop optional None keys, then validate. Fall back to
-                    # strict validation if the text is not a JSON object we
-                    # can clean.
+                    # Apply the same optional-null normalization; fall back to
+                    # strict validation when the text is not a cleanable object.
                     try:
                         parsed = json.loads(extract_json_from_response(text))
                     except (ValueError, TypeError):
@@ -867,8 +789,7 @@ class AntigravityLLMProvider(LLMProvider):
                     result_dict = None
 
                     if isinstance(result, dict):
-                        # The real SDK returns a raw dict (json.loads of the
-                        # model JSON), so this is the production path.
+                        # Production path: the real SDK returns a raw dict.
                         result_dict = _drop_optional_none(result, root_schema)
                     elif hasattr(result, "model_dump"):
                         result_dict = _drop_optional_none(
@@ -963,11 +884,9 @@ class AntigravityLLMProvider(LLMProvider):
             raise
 
     def estimate_tokens(self, text: str) -> int:
-        """Estimate token count for text."""
         return len(text) // 4
 
     async def health_check(self) -> dict[str, Any]:
-        """Perform health check."""
         try:
             response = await self.complete(
                 "ping",
@@ -988,7 +907,6 @@ class AntigravityLLMProvider(LLMProvider):
             }
 
     def get_usage_stats(self) -> dict[str, Any]:
-        """Get usage statistics."""
         return {
             "requests_made": self._requests_made,
             "total_tokens": self._tokens_used,
@@ -997,5 +915,4 @@ class AntigravityLLMProvider(LLMProvider):
         }
 
     def get_synthesis_concurrency(self) -> int:
-        """Get recommended concurrency for parallel synthesis operations."""
         return 5

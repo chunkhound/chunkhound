@@ -895,9 +895,7 @@ def test_role_config_does_not_propagate_structured_outputs_across_provider_switc
     assert "supports_structured_outputs" not in role_cfg
 
 
-def test_role_config_does_not_propagate_structured_outputs_across_registry_providers() -> (
-    None
-):
+def test_role_config_does_not_propagate_structured_outputs_across_registry_providers():
     """
     Registry providers in the same OpenAI-compatible family (e.g., DeepSeek and
     Grok) must NOT inherit each other's ``supports_structured_outputs`` -- the
@@ -1104,6 +1102,7 @@ def test_get_provider_config_for_role_unknown_role_raises() -> None:
         # ("ollama", {}),  # ollama removed — use openai with local base_url
         ("claude-code-cli", {}),
         ("codex-cli", {}),
+        ("antigravity-cli", {}),
         (
             "opencode-cli",
             {
@@ -1171,7 +1170,6 @@ def test_get_provider_config_for_role_strips_api_key_for_no_key_provider_switch(
 
 
 def test_provider_family_grouping() -> None:
-    """Verify _provider_family groups registry-based OpenAI-compatible providers together."""
     cfg = LLMConfig(
         provider="openai",
         utility_model="gpt-5-nano",
@@ -1236,24 +1234,15 @@ def test_supports_structured_outputs_not_passed_to_other_providers() -> None:
     monkeypatch.undo()
 
 
-def test_llm_config_antigravity_providers():
-    # Test SDK provider initialization and defaults
-    cfg_sdk = LLMConfig(
-        provider="antigravity-sdk",
-        api_key="test-key",
-    )
-    util_sdk, synth_sdk = cfg_sdk.get_provider_configs()
-    assert util_sdk["provider"] == "antigravity-sdk"
-    assert util_sdk["model"] == "gemini-3.5-flash"
-    assert synth_sdk["provider"] == "antigravity-sdk"
-    assert synth_sdk["model"] == "gemini-3.1-pro"
+@pytest.mark.parametrize(
+    "provider",
+    ["antigravity-sdk", "antigravity-cli"],
+)
+def test_llm_config_antigravity_default_models(provider: str) -> None:
+    cfg = LLMConfig(provider=provider, api_key="test-key")
+    utility_config, synthesis_config = cfg.get_provider_configs()
 
-    # Test CLI provider initialization (no API key required) and defaults
-    cfg_cli = LLMConfig(
-        provider="antigravity-cli",
-    )
-    util_cli, synth_cli = cfg_cli.get_provider_configs()
-    assert util_cli["provider"] == "antigravity-cli"
-    assert util_cli["model"] == "gemini-3.5-flash"
-    assert synth_cli["provider"] == "antigravity-cli"
-    assert synth_cli["model"] == "gemini-3.1-pro"
+    assert utility_config["provider"] == provider
+    assert utility_config["model"] == "gemini-3.5-flash"
+    assert synthesis_config["provider"] == provider
+    assert synthesis_config["model"] == "gemini-3.1-pro"
