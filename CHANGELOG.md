@@ -69,6 +69,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **`chunkhound.__description__` removed.** Its value duplicated the module docstring / `pyproject.toml` `project.description` (the single source), and the attribute had no runtime consumer. Read the module docstring or `importlib.metadata` if you need the description.
 - **`chunkhound index` no longer accepts the MCP server flags.** `--transport`, `--host`, `--port`, `--auth-token`, `--cors`, `--stdio`, and `--show-setup` were accepted by `index` but ignored, because only `chunkhound mcp` starts a server. They now fail with `unrecognized arguments`. If a script passed them to `index`, remove them there, or run `chunkhound mcp` with the same flags to start the server.
 
+### Known Issues
+- **Documented ignore-matching divergences between the batch and real-time paths.** These are pre-existing bugs in the Python ignore engine, recorded as strict, named xfail tests during the Rust ignore-matcher migration (Phase 3); the native matcher already matches `git check-ignore` on all of them, and they are fixed when the Python engine is removed. Until then: the libgit2 backend does not honor a `!keep.log` re-include after a nested `.gitignore` exclude; batch discovery keeps files under a global `core.excludesFile` directory pattern (e.g. `scratch/`); Python real-time watching has no `core.excludesFile` source; git-backed batch discovery keeps a tracked-but-ignored file; and libgit2 reports a submodule's inner directory as ignored. The native `scan_files` walker also does not yet read `.git/info/exclude` or apply the non-repo root-only gitignore overlay. See `tests/ignore/` for the exact cases.
+- **`.chignore` is not applied by any backend.** The design says python mode honors `.chignore`, but neither the Python engine nor the native matcher reads it. This is an open design question, not a Python-engine bug that removing the engine would fix; it stays recorded as a strict xfail until the intended behavior is decided.
+
 
 ## [6.2.0] - 2026-11-23
 
