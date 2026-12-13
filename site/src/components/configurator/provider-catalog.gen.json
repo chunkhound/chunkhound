@@ -61,6 +61,12 @@
       "authUrl": "https://console.x.ai/team/default/api-keys"
     },
     {
+      "id": "infer",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://infer.flow7.org/app#/keys"
+    },
+    {
       "id": "llmtr",
       "requiresModel": true,
       "customEndpointRequiresModel": true,

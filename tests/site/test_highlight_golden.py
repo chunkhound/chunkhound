@@ -36,13 +36,13 @@ const modes = {
 };
 // Generated assignments keep the corpus complete without hand-picked slots:
 // the catalog is the single source of truth. Each embedding slot walks the LLM
-// catalog as the shard index moves. With 18 shells, eight consecutive offsets
-// span 25 residues, so every (embedding, LLM) pair is exercised for a catalog
-// of up to 25 LLMs. Growing beyond that needs another offset — the `seen`
+// catalog as the shard index moves. With 18 shells, nine consecutive offsets
+// span 26 residues, so every (embedding, LLM) pair is exercised for a catalog
+// of up to 26 LLMs. Growing beyond that needs another offset — the `seen`
 // guard below and the Python pair-coverage test fail loudly.
 const embeddingIds = embeddingProviders.map(provider => provider.id);
 const llmIds = llmProviders.map(provider => provider.id);
-const VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7];
+const VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 function assignmentsFor(variant, shardIndex) {
   const assigned = {};
   embeddingIds.forEach((id, slot) => {
@@ -167,6 +167,7 @@ def test_highlight_corpus_covers_every_embedding_llm_pair() -> None:
         "teamorouter",
         "llmtr",
         "morse",
+        "infer",
     }
     assert llms == llm_catalog, (
         "golden corpus LLM set diverged from the catalog: "

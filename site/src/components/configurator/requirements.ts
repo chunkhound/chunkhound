@@ -5,6 +5,7 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  INFER_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -288,5 +289,11 @@ export const requirements = {
     label: "Morse API key",
     provider: "morse",
     svg: MORSE_SVG,
+  }),
+  inferApiKey: apiKeyRequirement({
+    id: "infer-api-key",
+    label: "Infer API key",
+    provider: "infer",
+    svg: INFER_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

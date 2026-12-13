@@ -153,6 +153,7 @@ LLMProviderLiteral = Literal[
     "teamorouter",
     "llmtr",
     "morse",
+    "infer",
     "opencode-cli",
 ]
 
@@ -205,6 +206,7 @@ CLI_PROVIDER_CHOICES = (
     "teamorouter",
     "llmtr",
     "morse",
+    "infer",
     "opencode-cli",
 )
 

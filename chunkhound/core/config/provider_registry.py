@@ -237,4 +237,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://trymorse.ai/inference/docs",
         auth_url="https://console.trymorse.ai",
     ),
+    "infer": OpenAICompatibleSpec(
+        name="infer",
+        default_base_url="https://infer.flow7.org/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://infer.flow7.org/docs",
+        auth_url="https://infer.flow7.org/app#/keys",
+    ),
 }
