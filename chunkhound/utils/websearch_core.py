@@ -54,6 +54,7 @@ def _http_request(
     data: dict[str, str] | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = 30.0,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[int, bytes]:
     """Issue one engine request via curl_cffi and return (status, body).
 
@@ -61,6 +62,14 @@ def _http_request(
     (urllib's native TLS is the guaranteed-bot fingerprint). No impersonate
     profile is used: the probe showed the default profile is what returns a
     real 200 SERP.
+
+    ``allow_redirects=False`` keeps 3xx statuses visible so the caller's
+    transient-3xx classification can run (curl_cffi follows redirects by
+    default, which would collapse a 302 into the final 200).
+
+    ``cancel_event`` aborts an in-flight body read: ``_read_bounded_curl``
+    raises URLError on the next chunk once it is set, and the ``finally``
+    below still closes the response.
     """
     from curl_cffi import requests as creq
     from curl_cffi.requests.exceptions import RequestException
@@ -74,8 +83,9 @@ def _http_request(
             headers=headers,
             timeout=timeout,
             stream=True,
+            allow_redirects=False,
         )
-        return resp.status_code, _read_bounded_curl(resp)
+        return resp.status_code, _read_bounded_curl(resp, cancel_event=cancel_event)
     except RequestException as e:
         # Surface curl_cffi network failures (timeout, DNS, connection reset,
         # SSL) as URLError so _run_engine's per-query recovery applies.
@@ -88,18 +98,28 @@ def _http_request(
                 resp.close()
 
 
-def _read_bounded_curl(resp: Any, max_bytes: int | None = None) -> bytes:
+def _read_bounded_curl(
+    resp: Any,
+    max_bytes: int | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> bytes:
     """Stream a curl_cffi response body up to ``max_bytes``.
 
     Mirror of ``_read_bounded`` for materialized urllib responses: iterates
     in fixed-size chunks so an oversized response is caught before it is
     fully buffered. ``max_bytes`` resolves at call time so this helper can
     live above the ``_MAX_PAGE_BYTES`` constant definition.
+
+    ``cancel_event`` is checked once per chunk; when set it aborts with
+    URLError (the caller's ``finally`` still closes the response).
     """
     cap = _MAX_PAGE_BYTES if max_bytes is None else max_bytes
     chunks: list[bytes] = []
     total = 0
     for chunk in resp.iter_content(65536):
+        if cancel_event is not None and cancel_event.is_set():
+            raise urllib.error.URLError("cancelled")
         total += len(chunk)
         if total > cap:
             raise ValueError(f"Response exceeds maximum page size of {cap} bytes")
