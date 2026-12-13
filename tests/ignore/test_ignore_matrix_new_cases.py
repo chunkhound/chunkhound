@@ -508,3 +508,28 @@ async def test_git_repo_batch_honors_configured_user_exclude(
     repo = _init_repo(tmp_path)
     rels = await _batch_files(tmp_path, repo, backend, exclude=("**/vendored/**",))
     assert rels == ["pkg/own.py"]
+
+
+@pytest.mark.asyncio
+async def test_git_repo_batch_honors_runtime_exclude_patterns(
+    tmp_path: Path, backend: str, clean_environment: None
+) -> None:
+    """The call-time ``exclude_patterns`` argument applies to git-listed files too.
+
+    Regression: git-backed discovery filtered the ``git ls-files`` listing with
+    the config-derived excludes only, so an exclude passed at call time and
+    absent from config was honored by the plain walk but silently dropped inside
+    a git repo. Both portions of the tree must apply the same list.
+    """
+    repo = _init_repo(tmp_path)
+    write_file(repo, "pkg/vendored/v.py")
+    write_file(repo, "pkg/own.py")
+    rels = await batch_relpaths(
+        repo,
+        tmp_path,
+        backend,
+        include=("**/*.py",),
+        patterns=("**/*.py",),
+        exclude_patterns=("**/vendored/**",),
+    )
+    assert rels == ["pkg/own.py"]

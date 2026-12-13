@@ -3150,6 +3150,16 @@ class IndexingCoordinator(BaseService):
         tot_pathspecs = 0
         tot_capped = False
 
+        # The caller's runtime excludes apply to the git-listed files too. One
+        # list feeds both the git listing and the non-repo walk below, so a
+        # pattern the caller passed cannot be honored on one portion of the tree
+        # and silently dropped on the other. (Git-backed discovery previously saw
+        # the config-derived excludes only; Phase 6 fix.)
+        git_excludes = list(effective_excludes)
+        for _pat in exclude_patterns_local:
+            if _pat not in git_excludes:
+                git_excludes.append(_pat)
+
         # For each repo, list files via Git, restricted to the subtree being indexed
         for rr in repo_roots:
             try:
@@ -3175,7 +3185,7 @@ class IndexingCoordinator(BaseService):
                     rr,
                     start_dir=start_for_repo,
                     include_patterns=patterns,
-                    config_excludes=effective_excludes,
+                    config_excludes=git_excludes,
                     filter_root=directory,
                 )
                 logger.debug(
