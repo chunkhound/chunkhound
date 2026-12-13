@@ -625,6 +625,8 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | TeamoRouter | `teamorouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly | Must be set explicitly | TeamoRouter API. Registry providers require explicit `model`. |
 | LLMTR | `llmtr` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | LLMTR API. Registry providers require explicit `model`. |
 | Morse | `morse` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Morse API. Registry providers require explicit `model`. |
+| Infer by Flow7 | `infer` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Infer API; the model ID suffix picks the route (`:low-cost`, `:balanced`, `:stable` or `:official`). Registry providers require explicit `model`. |
+| airub | `airub` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | airub API. Registry providers require explicit `model`. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.

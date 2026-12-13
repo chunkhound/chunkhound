@@ -1011,7 +1011,7 @@ class UniversalParser:
                 return ChunkType.CLASS
             elif kind == "enum" or "enum" in node_type:
                 return ChunkType.ENUM
-            elif kind == "interface" or "interface" in node_type:
+            elif kind in {"interface", "protocol"} or "interface" in node_type:
                 return ChunkType.INTERFACE
             elif kind == "trait" or "trait" in node_type:
                 return ChunkType.TRAIT

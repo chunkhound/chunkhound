@@ -164,11 +164,8 @@ class SwiftMapping(BaseMapping):
             if name_node:
                 type_name = self.get_node_text(name_node, source).strip()
 
-                # Add prefix for protocols
-                if node.type == "protocol_declaration":
-                    type_name = f"protocol {type_name}"
                 # For class_declaration, check the keyword child to determine actual type
-                elif node.type == "class_declaration":
+                if node.type == "class_declaration":
                     # Only add prefix for actors (to distinguish from classes)
                     # Other types (struct, enum, class) don't get prefixes in symbol names
                     for child in node.children:
