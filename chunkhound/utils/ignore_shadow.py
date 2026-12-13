@@ -11,7 +11,9 @@ This module is development-only:
   paths onto the native matcher; this hook is deleted before that switchover
   merges (the design explicitly rejects keeping it as a release escape hatch).
 * It is inert unless the environment variable ``CHUNKHOUND_IGNORE_SHADOW`` is
-  set to a truthy value, so importing it costs nothing at runtime.
+  set to a truthy value: importing the module costs nothing at runtime, and
+  :func:`compare_tree` refuses to run (raises ``RuntimeError``) while the flag
+  is off.
 
 Usage::
 
@@ -26,9 +28,13 @@ import os
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from loguru import logger
+
+if TYPE_CHECKING:
+    from chunkhound.utils.ignore_engine import RepoAwareIgnoreEvaluator
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
 #: Environment variable that turns the shadow comparison on.
 SHADOW_ENV = "CHUNKHOUND_IGNORE_SHADOW"
@@ -97,7 +103,7 @@ def _python_engine(
     config_exclude: list[str],
     backend: str,
     workspace_root_only_gitignore: bool | None,
-) -> Any:
+) -> RepoAwareIgnoreEvaluator:
     from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
 
     return build_repo_aware_ignore_engine(
@@ -117,7 +123,7 @@ def _rust_engine(
     config_exclude: list[str],
     backend: str,
     workspace_root_only_gitignore: bool | None,
-) -> Any:
+) -> RustIgnoreMatcher:
     from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
     # The native matcher speaks the two Python mode names, not the test names.
@@ -148,7 +154,16 @@ def compare_tree(
     lists one :class:`Disagreement` per path where the two implementations
     differ, which is what a developer reads to decide whether the difference is
     a Rust bug to fix or a known Python bug to document.
+
+    Raises :class:`RuntimeError` unless ``CHUNKHOUND_IGNORE_SHADOW`` is truthy.
+    This is the module's one entry point, so the flag genuinely gates the hook
+    instead of being decorative.
     """
+    if not shadow_enabled():
+        raise RuntimeError(
+            f"{SHADOW_ENV} is not set to a truthy value; the shadow comparison "
+            f"is off. Set {SHADOW_ENV}=1 to enable it."
+        )
     root = Path(root).resolve()
     src = list(sources)
     cfg = list(config_exclude)

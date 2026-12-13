@@ -52,13 +52,20 @@ of them. Each entry names the xfail that records it.
   (``test_global_excludes_end_to_end.py``: ``..._drops_scratch_dir_like_git``).
 - Python realtime has no ``core.excludesFile`` source, so it admits files git
   ignores (``test_global_excludes_end_to_end.py``: ``..._core_excludes_files...``).
-- ``.chignore`` is not applied by either Python backend even though the design
-  says python mode honors it (``test_ignore_matrix_new_cases.py``:
-  ``test_chignore_wiki_claim_python_honors_it``).
 - Git-repo batch discovery keeps a tracked-but-ignored file
   (``test_ignore_matrix_new_cases.py``: ``..._batch_discovery_drops_it``).
 - libgit2 reports a submodule's inner directory as ignored
   (``test_ignore_matrix_new_cases.py``: ``..._submodule_directory_...``).
+
+Open design question (not a Python bug)
+---------------------------------------
+
+- ``.chignore`` is not applied by any backend, though the design says python mode
+  honors it (``test_ignore_matrix_new_cases.py``:
+  ``test_chignore_wiki_claim_python_honors_it``). The native matcher ignores it
+  too (``src/ignore_matcher/py.rs``), so removing the Python engine does not close
+  this, and git has no ``.chignore`` concept, so "matches git" does not apply. It
+  stays a strict xfail until the intended behavior is decided.
 
 The cross-path suite (``test_cross_path_consistency.py``) adds the two
 ``scan_files`` ↔ ``should_index`` gaps that Phase 5 closes.
