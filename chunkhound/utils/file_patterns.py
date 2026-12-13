@@ -489,16 +489,9 @@ def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
 
     if not isinstance(ignore_engine, RustIgnoreMatcher):
         return None
-    return {
-        "sources": list(ignore_engine.sources),
-        "gitignore_backend": ignore_engine.backend,
-        "workspace_root_only_gitignore": (
-            ignore_engine.workspace_root_only_gitignore
-        ),
-        # Hand the matcher the engine's own config excludes, so scan_files and
-        # the engine it is paired with filter through identical rules.
-        "exclude_patterns": list(ignore_engine.config_exclude),
-    }
+    # One definition, on the matcher itself, so scan_files' signature and the
+    # wrapper cannot drift.
+    return ignore_engine.scan_kwargs()
 
 
 def walk_directory_tree(
@@ -576,6 +569,7 @@ def walk_directory_tree(
             # inputs (sources, backend, overlay, and the engine's config
             # excludes); the legacy walk takes the gitignore-transformed list.
             _native_args = _native_scan_args(ignore_engine)
+            _native = _native_args is not None
             _scan_kwargs: dict[str, object] = (
                 dict(_native_args)
                 if _native_args is not None
@@ -604,7 +598,7 @@ def walk_directory_tree(
             # A native matcher already understands repo nesting (a nested repo is a
             # strict rule boundary), so it needs no boundary re-scan.
             if (
-                _native_args is None
+                not _native
                 and ignore_engine is not None
                 and hasattr(ignore_engine, "repo_roots")
             ):

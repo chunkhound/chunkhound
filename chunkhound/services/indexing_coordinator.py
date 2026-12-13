@@ -423,15 +423,14 @@ class IndexingCoordinator(BaseService):
 
         One lookup for every engine the discovery paths build, so a native
         backend cannot reach one path (serial, git, parallel worker) and be
-        dropped by another.
+        dropped by another. ``IndexingConfig.workspace_gitignore_nonrepo`` is a
+        non-optional ``bool`` defaulting to ``True``; with no config object at
+        all, mirror that default rather than inventing a different one.
         """
         idx = self._indexing_config_or_none()
         if idx is None:
-            return "python", False
-        return (
-            getattr(idx, "gitignore_backend", "python"),
-            bool(getattr(idx, "workspace_gitignore_nonrepo", False)),
-        )
+            return "python", True
+        return idx.gitignore_backend, idx.workspace_gitignore_nonrepo
 
     def _determine_db_batch_size(self, pending_inserts: list[Chunk]) -> int:
         """Compute an insert batch size using env/config or dynamic memory heuristics.
@@ -3206,20 +3205,7 @@ class IndexingCoordinator(BaseService):
                 # Build a repo-aware engine so we can control whether the workspace (non-repo)
                 # side honors the CH root .gitignore (root-only) or ignores it entirely.
                 indexing_config = self._indexing_config_or_none()
-                try:
-                    wr_only = (
-                        bool(
-                            getattr(
-                                indexing_config,
-                                "workspace_gitignore_nonrepo",
-                                False,
-                            )
-                        )
-                        if indexing_config is not None
-                        else False
-                    )
-                except Exception:
-                    wr_only = False
+                _git_backend, wr_only = self._ignore_backend_and_overlay()
                 # Simple overlay prefixes (directory-only) parsed from root .gitignore (best-effort)
                 overlay_prefixes: list[str] = []
                 if wr_only:
@@ -3240,7 +3226,6 @@ class IndexingCoordinator(BaseService):
                     except Exception:
                         overlay_prefixes = []
                 # Reuse same sources selection; engine respects config overlay flag
-                _git_backend, _ = self._ignore_backend_and_overlay()
                 local_engine = self._get_or_build_ignore_engine(
                     root=directory,
                     sources=(

@@ -404,6 +404,44 @@ async def test_parallel_walk_uses_requested_backend(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.asyncio
+async def test_parallel_and_serial_discovery_agree(
+    tmp_path: Path, backend: str
+) -> None:
+    """Parallel discovery makes the same decisions as the serial walk.
+
+    Phase 5 hands the parallel workers the configured backend and the non-repo
+    overlay flag. Before it, ``walk_subtree_worker`` hard-coded ``"python"`` and
+    overlay ``False``, so on a non-repo root ``.gitignore`` the serial walk
+    dropped ``secret/a.py`` and the parallel walk kept it -- a real
+    parallel-vs-serial disagreement for the python-mode backends. This test is
+    the guard for that behavior change: it fails on the pre-Phase-5 wiring for
+    ``python`` and ``rust``.
+    """
+    root = tmp_path / backend
+    root.mkdir()
+    write_file(root, ".gitignore", "secret/\n")
+    write_file(root, "secret/a.py")
+    write_file(root, "pub/b.py")
+    for i in range(6):
+        write_file(root, f"d{i}/f.py")
+
+    serial = await batch_relpaths(
+        root, tmp_path, backend, include=("**/*.py",), parallel_discovery=False
+    )
+    parallel = await batch_relpaths(
+        root, tmp_path, backend, include=("**/*.py",), parallel_discovery=True
+    )
+
+    assert parallel == serial, {
+        "only_serial": sorted(set(serial) - set(parallel)),
+        "only_parallel": sorted(set(parallel) - set(serial)),
+    }
+    if backend in ("python", "rust"):
+        # Python mode applies the workspace-root-only overlay on both paths.
+        assert "secret/a.py" not in serial
+
+
 @pytest.mark.parametrize("backend", _backends.RUST_BACKENDS)
 def test_repo_aware_engine_from_roots_builds_native_matcher(
     tmp_path: Path, backend: str
@@ -437,7 +475,8 @@ def test_repo_aware_engine_from_roots_builds_native_matcher(
     assert isinstance(eng, RustIgnoreMatcher), (
         f"from_roots returned {type(eng).__name__} for backend {backend!r}"
     )
-    assert eng.matches(repo / "a.log", is_dir=False) is not None
+    ignored = eng.matches(repo / "a.log", is_dir=False)
+    assert ignored is not None and ignored.matched
     assert eng.matches(repo / "keep.py", is_dir=False) is None
 
 

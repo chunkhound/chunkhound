@@ -579,6 +579,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         if !git_init(root) {
+            eprintln!("skipping native_backend_scan_applies_repo_gitignore: git not found");
             return;
         }
         fs::write(root.join(".gitignore"), "*.log\n").unwrap();
@@ -610,6 +611,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         if !git_init(root) {
+            eprintln!("skipping libgit2_backend_scan_reads_info_exclude: git not found");
             return;
         }
         fs::create_dir_all(root.join(".git/info")).unwrap();
