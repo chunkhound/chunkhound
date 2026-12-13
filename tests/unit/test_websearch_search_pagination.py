@@ -243,7 +243,25 @@ def test_search_empty_page_with_container_is_empty_never_refused(
         "_fetch",
         lambda params: (
             200,
-            '<html><body><div id="links_main"></div></body></html>',
+            '<html><body><div id="links" class="results">'
+            '<div class="no-results__message">No results found</div>'
+            "</div></body></html>",
+        ),
+    )
+    out = ws_mod.search("cats", limit=10)
+    assert out.verdict.value == "empty"
+    assert out.rows == ()
+
+
+def test_search_empty_page_with_container_only_is_empty(monkeypatch) -> None:
+    # A 0-row page 1 with the results container but no no-results sentinel is
+    # still a genuine empty SERP (zero rows inside the container = empty).
+    monkeypatch.setattr(
+        ws_mod,
+        "_fetch",
+        lambda params: (
+            200,
+            '<html><body><div id="links" class="results"></div></body></html>',
         ),
     )
     out = ws_mod.search("cats", limit=10)

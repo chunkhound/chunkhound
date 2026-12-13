@@ -1333,9 +1333,11 @@ async def fetch_pages(
             tasks.clear()
 
 
-# DDG's HTML endpoint wraps organic results in this container; its presence
-# on a 0-row page 1 distinguishes a genuine empty SERP from a layout drift.
-_DDG_RESULTS_CONTAINER = 'id="links_main"'
+# DDG's HTML endpoint wraps organic results in this container and emits a
+# no-results sentinel on an empty SERP; either present on a 0-row page 1
+# distinguishes a genuine empty result page from a layout drift.
+_DDG_RESULTS_CONTAINER = 'id="links"'
+_DDG_EMPTY_SENTINEL = 'class="no-results'
 
 
 def search(
@@ -1348,9 +1350,9 @@ def search(
     """Run one query against DDG HTML and classify the response.
 
     Verdict rules: parsed rows -> SERVED; non-200 -> ``verdict_from_status``;
-    page 1 with 0 rows and the ``links_main`` container -> EMPTY; page 1 with
-    0 rows and no container -> DRIFT. An empty page after page 1 is the
-    normal end of pagination, not a signal.
+    page 1 with 0 rows and the no-results sentinel or the ``links`` container
+    -> EMPTY; page 1 with 0 rows and neither -> DRIFT. An empty page after
+    page 1 is the normal end of pagination, not a signal.
     """
     results: list[tuple[str, str, str]] = []
     params: dict[str, str] = {"q": query, "b": ""}  # b = submit button name
@@ -1370,11 +1372,16 @@ def search(
                 return _status_response(results, status)
             if page_num > 1:
                 break  # empty later page = end of pagination
-            if _DDG_RESULTS_CONTAINER in page:
+            if _DDG_EMPTY_SENTINEL in page or _DDG_RESULTS_CONTAINER in page:
                 return EngineResponse(
-                    (), Verdict.EMPTY, status, "links_main present, 0 rows"
+                    (),
+                    Verdict.EMPTY,
+                    status,
+                    "no-results sentinel or results container present, 0 rows",
                 )
-            return EngineResponse((), Verdict.DRIFT, status, "links_main missing")
+            return EngineResponse(
+                (), Verdict.DRIFT, status, "no empty signal; layout drift"
+            )
         results.extend(rp.results)
         if len(results) >= limit:
             break
