@@ -5,7 +5,7 @@ import json
 import os
 import signal
 import sys
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -115,6 +115,52 @@ async def test_cli_complete_success(mock_subprocess):
 
 
 @pytest.mark.asyncio
+async def test_cli_env_keeps_system_and_network_keys_but_strips_secrets(
+    mock_subprocess,
+):
+    """Windows yields upper-case env keys, so the allowlist must name them in
+    upper case. Proxy/CA/XDG vars are forwarded because agy is a Go binary that
+    reads them; credentials and Node/Python-only CA vars must stay out."""
+    _install_cli_process(mock_subprocess, stdout=b"ok")
+
+    forwarded = {
+        "SYSTEMROOT": r"C:\Windows",
+        "SYSTEMDRIVE": "C:",
+        "COMSPEC": r"C:\Windows\System32\cmd.exe",
+        "HTTPS_PROXY": "http://proxy.example:8080",
+        "NO_PROXY": "localhost,127.0.0.1",
+        "SSL_CERT_FILE": "/etc/ssl/corp.pem",
+        "AGY_CA_CERTS": "/etc/ssl/agy.pem",
+        "XDG_CONFIG_HOME": "/home/user/.config",
+    }
+    with patch.dict(
+        os.environ,
+        {
+            **forwarded,
+            "NODE_EXTRA_CA_CERTS": "/etc/ssl/node.pem",
+            "REQUESTS_CA_BUNDLE": "/etc/ssl/requests.pem",
+            "GOOGLE_APPLICATION_CREDENTIALS": "/secret.json",
+            "CHUNKHOUND_SECRET": "nope",
+            "PATH": "/usr/bin",
+        },
+        clear=True,
+    ):
+        provider = AntigravityCLIProvider(model="gemini-3.5-flash")
+        await provider.complete("hi")
+
+    env_passed = mock_subprocess.call_args.kwargs["env"]
+    for key, value in forwarded.items():
+        assert env_passed.get(key) == value, key
+    for key in (
+        "NODE_EXTRA_CA_CERTS",
+        "REQUESTS_CA_BUNDLE",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "CHUNKHOUND_SECRET",
+    ):
+        assert key not in env_passed, key
+
+
+@pytest.mark.asyncio
 async def test_cli_prompt_sent_via_stdin_not_argv(mock_subprocess):
     """The prompt and merged system instructions must travel over stdin, never
     argv — otherwise workspace snippets, paths, and secrets leak into `ps`. agy
@@ -171,9 +217,9 @@ async def test_cli_temp_dir_removed_on_abort(mock_subprocess, trigger):
             # forces the kill branch in the finally block).
             process.communicate.side_effect = asyncio.CancelledError()
             with (
-                patch.object(
-                    provider,
-                    "_kill_process_tree",
+                patch(
+                    "chunkhound.providers.llm.antigravity_cli_provider."
+                    "terminate_cli_process",
                     AsyncMock(side_effect=asyncio.CancelledError()),
                 ),
                 pytest.raises(asyncio.CancelledError),
@@ -236,7 +282,7 @@ async def test_cli_debug_log_redacts_prompt(mock_subprocess):
             0,
             json.dumps({"status": "ERROR", "response": "quota exhausted"}).encode(),
             b"",
-            None,
+            "Antigravity CLI reported status 'ERROR'",
             id="non-success-envelope",
         ),
     ],
@@ -271,15 +317,16 @@ async def test_cli_failure_is_never_an_answer(
     assert "api_key" not in message
     assert "quota exhausted" not in message
 
-    if expected_message is None:
-        return
     assert message == expected_message
-    # Only the sanitized stderr detail is available, at debug level.
-    logged = " ".join(
-        str(call.args[0]) for call in mock_debug.call_args_list if call.args
-    )
-    assert "api_key=[REDACTED]" in logged
-    assert "secret_1234567890" not in logged
+    # Terminal failures are not re-spawned: one attempt, one curated error.
+    mock_subprocess.assert_called_once()
+    if stderr:
+        # Only the sanitized stderr detail is available, at debug level.
+        logged = " ".join(
+            str(call.args[0]) for call in mock_debug.call_args_list if call.args
+        )
+        assert "api_key=[REDACTED]" in logged
+        assert "secret_1234567890" not in logged
 
 
 @pytest.mark.asyncio
@@ -374,58 +421,6 @@ async def test_cli_binary_path_is_absolute_because_the_run_uses_another_cwd(
     assert mock_subprocess.call_args.args[0] == os.path.abspath("relative-bin/agy")
 
 
-@pytest.mark.asyncio
-async def test_cli_windows_cleanup_never_masks_primary_error():
-    """On Windows, best-effort process reaping must never raise: it runs in the
-    caller's ``finally``, so an escaping psutil error (e.g. AccessDenied) would
-    replace the curated timeout/cancel error. ``_kill_process_tree`` must swallow
-    it. Runs on any OS by forcing the win32 branch."""
-    import types
-
-    provider = AntigravityCLIProvider(model="gemini-3.5-flash")
-
-    process = AsyncMock()
-    process.pid = 12345
-    process.returncode = None  # still running -> Windows branch does not early-return
-    process.wait = AsyncMock(return_value=0)
-
-    class _FakeError(Exception):
-        pass
-
-    class _FakeAccessDeniedError(_FakeError):
-        pass
-
-    class _FakeNoSuchProcessError(_FakeError):
-        pass
-
-    fake_psutil = types.ModuleType("psutil")
-    fake_psutil.Error = _FakeError
-    fake_psutil.AccessDenied = _FakeAccessDeniedError
-    fake_psutil.NoSuchProcess = _FakeNoSuchProcessError
-
-    def _raise_access_denied(_pid):
-        raise _FakeAccessDeniedError("denied")
-
-    fake_psutil.Process = _raise_access_denied
-
-    taskkill_result = MagicMock()
-    taskkill_result.returncode = 1  # taskkill fails -> psutil fallback runs
-    taskkill_result.stderr = b"access denied"
-
-    with (
-        patch(
-            "chunkhound.providers.llm.antigravity_cli_provider.sys.platform",
-            "win32",
-        ),
-        patch("shutil.which", return_value="taskkill"),
-        patch("subprocess.run", return_value=taskkill_result),
-        patch.dict(sys.modules, {"psutil": fake_psutil}),
-    ):
-        # Must return without raising despite the psutil AccessDenied during
-        # the best-effort fallback reap.
-        await provider._kill_process_tree(process)
-
-
 def _output_limit_provider(mock_subprocess):
     """Build a CLI provider and install its transport mock.
 
@@ -475,41 +470,33 @@ async def test_provider_managed_output_request_logs_no_limit_warning(mock_subpro
 
 
 @pytest.mark.asyncio
-async def test_cli_windows_cleanup_leaves_the_pid_alone_once_process_is_reaped():
-    """After taskkill fails and the process is then reaped, its pid may already
-    belong to an unrelated process, so the psutil fallback must not touch it."""
-    import types
+async def test_output_limit_warning_is_emitted_once_per_instance(mock_subprocess):
+    """Research calls pass numeric caps repeatedly; warn once, not per call."""
+    provider, logger_path = _output_limit_provider(mock_subprocess)
 
+    with patch(logger_path) as mock_warn:
+        await provider.complete("first", max_completion_tokens=512)
+        await provider.complete("second", max_completion_tokens=256)
+
+    mock_warn.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_old_agy_flag_error_hints_version(mock_subprocess):
+    """An old agy rejects the flags and exits 2; the error must point at the
+    version floor without echoing the CLI diagnostic."""
     provider = AntigravityCLIProvider(model="gemini-3.5-flash")
+    _install_cli_process(
+        mock_subprocess,
+        returncode=2,
+        stderr=b"Error: unknown flag: --disable-slash-commands",
+    )
 
-    process = AsyncMock()
-    process.pid = 12345
-    process.returncode = None
+    with pytest.raises(RuntimeError) as excinfo:
+        await provider.complete("hi")
 
-    def _exit_while_waiting():
-        process.returncode = 0
-        return 0
-
-    process.wait = AsyncMock(side_effect=_exit_while_waiting)
-
-    psutil_pids: list[int] = []
-    fake_psutil = types.ModuleType("psutil")
-    fake_psutil.Error = Exception
-    fake_psutil.Process = lambda pid: psutil_pids.append(pid)
-
-    taskkill_result = MagicMock()
-    taskkill_result.returncode = 1  # taskkill fails -> the psutil fallback is eligible
-    taskkill_result.stderr = b""
-
-    with (
-        patch(
-            "chunkhound.providers.llm.antigravity_cli_provider.sys.platform",
-            "win32",
-        ),
-        patch("shutil.which", return_value="taskkill"),
-        patch("subprocess.run", return_value=taskkill_result),
-        patch.dict(sys.modules, {"psutil": fake_psutil}),
-    ):
-        await provider._kill_process_tree(process)
-
-    assert psutil_pids == []
+    message = str(excinfo.value)
+    assert "exit code 2" in message
+    assert "1.1.9" in message
+    assert "agy update" in message
+    assert "unknown flag" not in message

@@ -2,7 +2,6 @@ import asyncio
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -18,23 +17,10 @@ from chunkhound.providers.llm.base_cli_provider import (
     BaseCLIProvider,
     build_cli_argv,
     resolve_cli_binary,
+    terminate_cli_process,
 )
 from chunkhound.utils.text_sanitization import sanitize_error_text
 from chunkhound.utils.windows_constants import get_utf8_env
-
-# 4096 is the legacy default the provider receives when a caller omits an
-# explicit limit, so it must never trigger the "ignored" warning.
-DEFAULT_OUTPUT_LIMIT = 4096
-
-
-def _warn_ignored_output_limit(requested: int | None, detail: str) -> None:
-    """Warn when an explicit numeric output cap will be ignored.
-
-    ``detail`` is the provider-specific explanation; the trailing sentence is
-    the same for every caller.
-    """
-    if requested is not None and requested != DEFAULT_OUTPUT_LIMIT:
-        logger.warning(f"{detail} Requested limit of {requested} is ignored.")
 
 
 class AntigravityCLIProvider(BaseCLIProvider):
@@ -47,10 +33,10 @@ class AntigravityCLIProvider(BaseCLIProvider):
     """
 
     # Delay before re-spawning after an attempt that exited 0 without a usable
-    # payload. Shaped like the repo's only other async retry delay
-    # (utils/fetchurl.py), with a lower cap because these are local subprocess
-    # spawns. Deterministic delay keeps the retry path cheap and reproducible to
-    # test.
+    # payload. Shaped like one of the repo's async retry delays
+    # (e.g. utils/fetchurl.py), with a lower cap because these are local
+    # subprocess spawns. Deterministic delay keeps the retry path cheap and
+    # reproducible to test.
     RETRY_BACKOFF_BASE_SECONDS = 0.5
     RETRY_BACKOFF_MAX_SECONDS = 4.0
 
@@ -94,15 +80,19 @@ class AntigravityCLIProvider(BaseCLIProvider):
     ) -> str:
         """Run the CLI and return its output.
 
-        The CLI can exit 0 with an empty or non-SUCCESS payload when the backend
-        transiently refuses a request, so such an attempt is re-spawned up to
-        ``max_retries`` times. A non-zero exit, timeout, or missing binary is not
-        transient and fails on the first attempt.
+        The CLI can exit 0 with an empty payload when the backend transiently
+        refuses a request, so such an attempt is re-spawned up to ``max_retries``
+        times. A non-SUCCESS JSON envelope status is a definitive failure and is
+        raised immediately; a non-zero exit, timeout, or missing binary also
+        fails on the first attempt.
+
+        A timeout applies to each attempt, so the worst case is
+        ``max_retries * timeout`` plus backoff.
 
         Returns the payload, or "" when no attempt produced usable content;
         ``BaseCLIProvider.complete()`` owns the user-facing error for that case.
         """
-        _warn_ignored_output_limit(
+        self._warn_ignored_output_limit(
             max_completion_tokens,
             "Antigravity CLI does not support limiting output tokens via "
             "max_completion_tokens.",
@@ -144,6 +134,8 @@ class AntigravityCLIProvider(BaseCLIProvider):
         cmd = build_cli_argv(binary_path, *flags)
 
         # Allowlist, not inherit: prevents credentials and plugin hijacking.
+        # Windows yields upper-case keys from os.environ (CPython upper-cases
+        # them), so the system keys must be upper-case here too.
         safe_keys = {
             "PATH",
             "HOME",
@@ -156,13 +148,30 @@ class AntigravityCLIProvider(BaseCLIProvider):
             "LC_ALL",
             "LC_CTYPE",
             "LC_MESSAGES",
-            "SystemRoot",
-            "SystemDrive",
-            "ComSpec",
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "COMSPEC",
             "PATHEXT",
             "WINDIR",
             "APPDATA",
             "LOCALAPPDATA",
+            # agy is a Go binary: it needs the standard proxy/CA variables
+            # (incl. AGY_CA_CERTS) to reach corporate networks. Lower-case
+            # spellings matter on POSIX; Node/Python-only CA variables stay out.
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+            "all_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "AGY_CA_CERTS",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
         }
         base_env = get_utf8_env({k: v for k, v in os.environ.items() if k in safe_keys})
 
@@ -198,9 +207,14 @@ class AntigravityCLIProvider(BaseCLIProvider):
                 cmd, merged_prompt, base_env, request_timeout
             )
             content, status = self._parse_cli_output(stdout_text)
-            if content.strip() and (
-                status is None or status.strip().upper() == "SUCCESS"
-            ):
+            if status is not None and status.strip().upper() != "SUCCESS":
+                # A JSON envelope status is authoritative: retrying a quota,
+                # auth, or other terminal failure only multiplies the wait.
+                raise RuntimeError(
+                    "Antigravity CLI reported status "
+                    f"{sanitize_error_text(status)[:80]!r}"
+                )
+            if content.strip():
                 return content
 
             self._log_unusable_attempt(
@@ -344,12 +358,23 @@ class AntigravityCLIProvider(BaseCLIProvider):
                     logger.debug(
                         f"Antigravity CLI stderr: {sanitize_error_text(raw_err)}"
                     )
-                logger.error(
-                    f"Antigravity CLI command failed (exit code {process.returncode})"
+                hint = ""
+                if any(
+                    marker in raw_err.lower()
+                    for marker in self.UNSUPPORTED_FLAG_MARKERS
+                ):
+                    hint = (
+                        "Antigravity CLI 1.1.9 or newer is required; "
+                        "run `agy update`."
+                    )
+                message = (
+                    f"Antigravity CLI command failed "
+                    f"(exit code {process.returncode})"
                 )
-                raise RuntimeError(
-                    f"Antigravity CLI command failed (exit code {process.returncode})"
-                )
+                if hint:
+                    message = f"{message}. {hint}"
+                logger.error(message)
+                raise RuntimeError(message)
 
             return stdout.decode("utf-8", errors="ignore"), stderr_text
 
@@ -379,8 +404,10 @@ class AntigravityCLIProvider(BaseCLIProvider):
                 # ``ProcessLookupError`` is swallowed, so this is a no-op.
                 if process is not None:
                     await asyncio.shield(
-                        self._kill_process_tree(
-                            process, pgid=captured_process_pid, env=env
+                        terminate_cli_process(
+                            process,
+                            pgid=captured_process_pid,
+                            reap_orphans_after_exit=True,
                         )
                     )
             finally:
@@ -389,114 +416,6 @@ class AntigravityCLIProvider(BaseCLIProvider):
                 # temp working directory is never leaked. rmtree with ignore_errors=True
                 # is synchronous and cannot itself raise.
                 shutil.rmtree(temp_dir, ignore_errors=True)
-
-    async def _kill_process_tree(
-        self,
-        process: asyncio.subprocess.Process,
-        *,
-        pgid: int | None = None,
-        env: dict[str, str] | None = None,
-    ) -> None:
-        if sys.platform == "win32":
-            # No process group/job object is captured on Windows, so cleanup
-            # targets ``process.pid``. A reaped PID may be reused, so only reap
-            # while the process is running (cancellation/timeout); reaping
-            # orphans after a clean exit is a Unix-only capability here.
-            if process.returncode is not None:
-                return
-            taskkill_success = False
-            try:
-                taskkill_path = shutil.which("taskkill") or "taskkill"
-                res = await asyncio.to_thread(
-                    subprocess.run,
-                    [taskkill_path, "/T", "/PID", str(process.pid), "/F"],
-                    capture_output=True,
-                    check=False,
-                    timeout=10,
-                    env=env,
-                )
-                if res.returncode != 0:
-                    logger.warning(
-                        "Windows taskkill exited with code "
-                        f"{res.returncode}: "
-                        f"{res.stderr.decode('utf-8', errors='ignore')}"
-                    )
-                else:
-                    taskkill_success = True
-            except (FileNotFoundError, subprocess.SubprocessError, OSError) as e:
-                logger.debug(
-                    f"Windows taskkill failed during Antigravity CLI cleanup: {e}"
-                )
-
-            try:
-                await asyncio.wait_for(process.wait(), timeout=5)
-            except (TimeoutError, ProcessLookupError):
-                pass
-
-            # Only reach for the pid when the process is still ours: once it has
-            # exited and been reaped the pid can belong to an unrelated process.
-            if not taskkill_success and process.returncode is None:
-                try:
-                    import psutil
-
-                    try:
-                        parent = psutil.Process(process.pid)
-                        for child in parent.children(recursive=True):
-                            try:
-                                child.kill()
-                            except (psutil.Error, OSError):
-                                pass
-                        parent.kill()
-                    except (psutil.Error, OSError) as e:
-                        # Best-effort reaping must never raise: this runs in the
-                        # caller's ``finally``, where an escaping exception would
-                        # replace the curated timeout/cancel error the user
-                        # should see.
-                        logger.debug(
-                            f"Windows psutil cleanup failed (best-effort): {e}"
-                        )
-                except ImportError:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                try:
-                    await asyncio.wait_for(process.wait(), timeout=5)
-                except (TimeoutError, ProcessLookupError):
-                    pass
-            return
-
-        process_group_id = pgid if pgid is not None else process.pid
-        if isinstance(process_group_id, (int, float)) and process_group_id <= 1:
-            logger.warning(
-                f"Invalid process group ID for termination: {process_group_id}. "
-                "Skipping group kill."
-            )
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-            return
-
-        try:
-            os.killpg(process_group_id, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-
-        try:
-            await asyncio.wait_for(process.wait(), timeout=5)
-        except (TimeoutError, ProcessLookupError):
-            pass
-
-        try:
-            os.killpg(process_group_id, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-
-        try:
-            await asyncio.wait_for(process.wait(), timeout=5)
-        except (TimeoutError, ProcessLookupError):
-            pass
 
     async def health_check(self) -> dict[str, Any]:
         """Override the base check so the literal 4096 default stays quiet."""

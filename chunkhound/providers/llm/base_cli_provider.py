@@ -12,6 +12,7 @@ import ctypes
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from abc import abstractmethod
@@ -28,6 +29,11 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitIntent,
 )
 from chunkhound.utils.json_extraction import parse_and_validate_structured_json
+
+# ``complete`` defaults to this legacy value when a caller omits an output
+# limit. Providers that cannot honour a numeric cap treat it as "unspecified"
+# so the default request does not trigger an "ignored" warning.
+LEGACY_DEFAULT_OUTPUT_LIMIT = 4096
 
 # cmd operators that split a command when the token is not quoted.
 # ``~`` is not one of them: 8.3 short paths use it and must stay unquoted.
@@ -206,15 +212,36 @@ def kill_windows_process_tree(pid: int) -> bool:
         return False
 
 
-async def terminate_cli_process(process: asyncio.subprocess.Process) -> None:
-    """Kill a CLI subprocess, including the Windows process tree when needed.
+async def terminate_cli_process(
+    process: asyncio.subprocess.Process,
+    *,
+    pgid: int | None = None,
+    reap_orphans_after_exit: bool = False,
+) -> None:
+    """Terminate a CLI subprocess and, when known, its process group/tree.
 
-    When the child is ``cmd.exe`` wrapping a ``.cmd`` shim, ``process.kill()``
-    only stops cmd and can leave Node/CLI grandchildren running.
+    Args:
+        process: The subprocess returned by ``create_subprocess_exec``.
+        pgid: Unix process-group id captured at spawn. Callers that spawned with
+            ``start_new_session=True`` pass ``process.pid``; without a captured
+            group only the direct child can be killed.
+        reap_orphans_after_exit: On Unix, also signal the group after the leader
+            has already been reaped, so background descendants from a clean exit
+            are stopped. Windows cannot safely target a reaped pid, so this is a
+            no-op there.
+
+    Notes:
+        On Unix a pgid stays reserved while any group member is alive, so it
+        cannot be recycled onto an unrelated group while orphans remain. Once the
+        group is empty the signal raises ``ProcessLookupError``, which is
+        swallowed. ``communicate()`` reaps the leader, so the window between that
+        and this call is a single event-loop hop.
     """
-    if process.returncode is not None:
-        return
-    if sys.platform == "win32" and process.pid:
+    if sys.platform == "win32":
+        # A reaped pid may belong to an unrelated process, so only reap while
+        # the child is still running (cancellation/timeout path).
+        if process.returncode is not None:
+            return
         taskkill_ok = await asyncio.to_thread(kill_windows_process_tree, process.pid)
         if not taskkill_ok:
             try:
@@ -226,11 +253,55 @@ async def terminate_cli_process(process: asyncio.subprocess.Process) -> None:
         except TimeoutError:
             pass
         return
+
+    if process.returncode is not None and (
+        pgid is None or not reap_orphans_after_exit
+    ):
+        return
+
+    if pgid is None:
+        # No captured group (caller did not start a new session): target only
+        # the direct child.
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(process.wait(), timeout=5)
+        except (TimeoutError, ProcessLookupError):
+            pass
+        return
+
+    if pgid <= 1:
+        logger.warning(
+            f"Invalid process group ID for termination: {pgid}. "
+            "Skipping group kill."
+        )
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        return
+
     try:
-        process.kill()
-    except ProcessLookupError:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
         pass
-    await process.wait()
+
+    try:
+        await asyncio.wait_for(process.wait(), timeout=5)
+    except (TimeoutError, ProcessLookupError):
+        pass
+
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+    try:
+        await asyncio.wait_for(process.wait(), timeout=5)
+    except (TimeoutError, ProcessLookupError):
+        pass
 
 
 class BaseCLIProvider(LLMProvider):
@@ -273,6 +344,7 @@ class BaseCLIProvider(LLMProvider):
         self._model = model
         self._timeout = timeout
         self._max_retries = max_retries
+        self._ignored_output_limit_warned = False
 
         # Usage tracking (estimates since CLIs don't return token counts)
         self._requests_made = 0
@@ -491,6 +563,22 @@ class BaseCLIProvider(LLMProvider):
         Most models use ~4 characters per token.
         """
         return estimate_tokens_llm(text)
+
+    def _warn_ignored_output_limit(
+        self, requested: int | None, detail: str
+    ) -> None:
+        """Warn once per instance when an explicit numeric cap is ignored.
+
+        ``detail`` is the provider-specific explanation; the trailing sentence is
+        the same for every caller. ``LEGACY_DEFAULT_OUTPUT_LIMIT`` means the
+        caller omitted a limit, so it never warns.
+        """
+        if requested is None or requested == LEGACY_DEFAULT_OUTPUT_LIMIT:
+            return
+        if self._ignored_output_limit_warned:
+            return
+        self._ignored_output_limit_warned = True
+        logger.warning(f"{detail} Requested limit of {requested} is ignored.")
 
     async def health_check(self) -> dict[str, Any]:
         """Perform health check by attempting a simple completion.
