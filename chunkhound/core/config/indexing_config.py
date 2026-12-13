@@ -427,11 +427,13 @@ class IndexingConfig(BaseModel):
         if force_reindex := os.getenv("CHUNKHOUND_INDEXING__FORCE_REINDEX"):
             config["force_reindex"] = force_reindex.lower() in ("true", "1", "yes")
 
-        # Handle comma-separated include/exclude patterns
+        # Handle comma-separated include/exclude patterns. Drop the spaces
+        # around each item: a leading space is part of a gitignore pattern, so
+        # "a, b" would otherwise yield " b", which never matches.
         if include := os.getenv("CHUNKHOUND_INDEXING__INCLUDE"):
-            config["include"] = include.split(",")
+            config["include"] = [p.strip() for p in include.split(",") if p.strip()]
         if exclude := os.getenv("CHUNKHOUND_INDEXING__EXCLUDE"):
-            config["exclude"] = exclude.split(",")
+            config["exclude"] = [p.strip() for p in exclude.split(",") if p.strip()]
 
         # Per-file timeout (seconds)
         if per_file_timeout := os.getenv(
