@@ -435,18 +435,6 @@ def _bing_serp_html(count: int) -> bytes:
     return f'<div id="b_results">{rows}</div>'.encode()
 
 
-def test_bing_keeps_earlier_rows_on_later_page_refusal(monkeypatch) -> None:
-    responses = [(200, _bing_serp_html(10)), (429, b"rate limited")]
-    monkeypatch.setattr(b, "_http_request", lambda *a, **k: responses.pop(0))
-
-    resp = b.BingBackend().search("q", limit=20)
-
-    assert len(resp.rows) == 10
-    assert resp.rows[0][1] == "https://example.com/r0"
-    assert resp.verdict is Verdict.REFUSED
-    assert resp.status == 429
-
-
 def test_served_run_clears_cooldown_block() -> None:
     registry = b.EngineRegistry(cooldown_seconds=3600)
     registry.record(

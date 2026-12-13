@@ -18,7 +18,6 @@ import html
 import html.parser
 import itertools
 import random
-import re
 import threading
 import time
 import urllib.error
@@ -50,10 +49,6 @@ _BING_MAX_PAGES = 5
 
 _UA = "Mozilla/5.0"
 
-# Class-attribute match for Bing's soft-empty marker; plain substring
-# matching would also hit JS config keys like "b_nobody".
-_BING_NO_CLASS = re.compile(r'class="[^"]*\bb_no\b')
-_BING_RESULTS_CONTAINER = 'id="b_results"'
 _BING_NO_RESULTS_TEXT = "there are no results"
 
 
@@ -269,6 +264,59 @@ def _parse_bing_results(html_text: str) -> list[tuple[str, str, str]]:
     return parser.results
 
 
+class _BingEmptySentinelParser(html.parser.HTMLParser):
+    """Collect visible text and element classes inside the #b_results subtree.
+
+    Bing's soft-empty markers (``b_no`` class, "there are no results" text)
+    only count when they appear in the rendered results container. The old
+    whole-body scan misread JS config strings (script contents, challenge
+    URLs) as genuine emptiness; this parser skips script/style subtrees and
+    scopes collection to the ``#b_results`` subtree.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found_container = False
+        self.text_parts: list[str] = []
+        self.classes: set[str] = set()
+        self._in_container = False
+        self._depth = 0
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("script", "style"):
+            self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        d: dict[str, str | None] = dict(attrs)
+        if not self._in_container:
+            if d.get("id") == "b_results":
+                self._in_container = True
+                self.found_container = True
+            return
+        self._depth += 1
+        cls = d.get("class")
+        if cls:
+            self.classes.update(cls.split())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style"):
+            if self._skip_depth:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth or not self._in_container:
+            return
+        if self._depth > 0:
+            self._depth -= 1
+        else:
+            self._in_container = False  # the container element itself closed
+
+    def handle_data(self, data: str) -> None:
+        if self._in_container and not self._skip_depth:
+            self.text_parts.append(data)
+
+
 class DuckDuckGoBackend:
     """DuckDuckGo HTML endpoint, via the shared curl_cffi transport."""
 
@@ -302,14 +350,16 @@ class BingBackend:
     ) -> EngineResponse:
         """Fetch and classify Bing SERP pages until limit or pagination end.
 
-        Verdict rules, per page and in order: parsed rows -> SERVED;
-        non-200 -> ``verdict_from_status``; 0 rows with the soft-empty
-        sentinel (``b_no`` class or "There are no results for") -> EMPTY;
-        0 rows with the ``b_results`` container missing -> DRIFT; 0 rows
-        with the container but no sentinel -> DRIFT. An empty page after
-        page 1 is the normal end of pagination, not a signal. The poison
-        strings in Bing's own JS config (challenge URLs etc.) are never
-        consulted — only the results container and sentinel decide.
+        Verdict rules, per page and in order: non-200 -> ``verdict_from_status``
+        (checked before parsing, so the verdict stays truthful even when a
+        refusal page carries result-shaped markup); parsed rows -> SERVED;
+        0 rows with the soft-empty sentinel (``b_no`` class or "There are no
+        results for") inside ``#b_results`` -> EMPTY; 0 rows with the
+        ``b_results`` container missing -> DRIFT; 0 rows with the container
+        but no sentinel -> DRIFT. An empty page after page 1 is the normal
+        end of pagination, not a signal. The poison strings in Bing's own
+        JS config (challenge URLs etc.) are never consulted — only the
+        results container and sentinel decide.
         """
         results: list[tuple[str, str, str]] = []
         first = 1
@@ -319,32 +369,34 @@ class BingBackend:
             page_num += 1
             if progress_callback:
                 progress_callback(f"Fetching page {page_num}...")
-            status, body = _http_request(
-                "get",
-                BING_SEARCH_URL,
-                params={
-                    "q": query,
-                    "count": str(_BING_PAGE_SIZE),
-                    "first": str(first),
-                    # Bias toward English results; class-based parsing is
-                    # locale-independent either way.
-                    "setlang": "en",
-                    "cc": "US",
-                },
-                headers={
-                    "User-Agent": _UA,
-                    "Accept-Language": "en-US,en;q=0.9",
-                },
-            )
-            rows = _parse_bing_results(body.decode())
-            if rows:
-                results.extend(rows)
-                if len(results) >= limit or len(rows) < _BING_PAGE_SIZE:
-                    break
-                if page_num >= _BING_MAX_PAGES:
-                    break
-                first += _BING_PAGE_SIZE
-                continue
+            try:
+                status, body = _http_request(
+                    "get",
+                    BING_SEARCH_URL,
+                    params={
+                        "q": query,
+                        "count": str(_BING_PAGE_SIZE),
+                        "first": str(first),
+                        # Bias toward English results; class-based parsing is
+                        # locale-independent either way.
+                        "setlang": "en",
+                        "cc": "US",
+                    },
+                    headers={
+                        "User-Agent": _UA,
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
+                    cancel_event=cancel_event,
+                )
+            except (urllib.error.URLError, TimeoutError):
+                # Mid-scan transport failure: keep whatever rows already
+                # parsed and let the orchestrator fail over.
+                return EngineResponse(
+                    tuple(results[:limit]),
+                    Verdict.TRANSIENT,
+                    status,
+                    "fetch error mid-scan",
+                )
             if status != 200:
                 # Keep rows accumulated from earlier pages: partial results
                 # are better than dropping everything on a later-page refusal.

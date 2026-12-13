@@ -139,7 +139,16 @@ def test_parse_ignores_attribution_anchor_before_h2() -> None:
 def _install_http(monkeypatch, responses):
     calls: list[dict[str, object]] = []
 
-    def fake_http(method, url, *, params=None, data=None, headers=None, timeout=30.0):
+    def fake_http(
+        method,
+        url,
+        *,
+        params=None,
+        data=None,
+        headers=None,
+        timeout=30.0,
+        cancel_event=None,
+    ):
         calls.append(
             {"method": method, "url": url, "params": params, "headers": headers}
         )
@@ -230,3 +239,87 @@ def test_bing_accept_language_header_sent(monkeypatch) -> None:
     calls = _install_http(monkeypatch, [(200, _serp().encode())])[0]
     b.BingBackend().search("q", limit=10)
     assert calls[0]["headers"]["Accept-Language"].startswith("en-US")
+
+
+def test_bing_429_page_with_rows_is_refused_not_served(monkeypatch) -> None:
+    # F4: status is checked before parsing, so a 429 page carrying result
+    # markup is REFUSED (not served) with earlier rows preserved.
+    page1 = _serp(*[_result_li(f"T{i}", f"https://p1-{i}/", "d") for i in range(10)])
+    rowed = _serp(_result_li("X", "https://x/", "s"))
+    _install_http(monkeypatch, [(200, page1.encode()), (429, rowed.encode())])
+
+    out = b.BingBackend().search("q", limit=20)
+
+    assert out.verdict is Verdict.REFUSED
+    assert out.status == 429
+    assert len(out.rows) == 10
+    assert out.rows[0][1] == "https://p1-0/"
+
+
+def test_bing_script_only_marker_is_not_empty_sentinel(monkeypatch) -> None:
+    # F12: a marker that appears only in a <script> block must never be read
+    # as a genuine empty SERP -- no b_results container means DRIFT.
+    page = (
+        b'<html><head><script>var message="there are no results";</script>'
+        b"</head><body></body></html>"
+    )
+    _install_http(monkeypatch, [(200, page)])
+
+    out = b.BingBackend().search("q", limit=10)
+
+    assert out.verdict is not Verdict.EMPTY
+    assert out.verdict is Verdict.DRIFT
+
+
+def test_bing_script_marker_inside_results_container_is_not_empty(
+    monkeypatch,
+) -> None:
+    # F12: script content is excluded even inside #b_results.
+    page = b'<ol id="b_results"><script>var m="there are no results";</script></ol>'
+    _install_http(monkeypatch, [(200, page)])
+
+    out = b.BingBackend().search("q", limit=10)
+
+    assert out.verdict is not Verdict.EMPTY
+
+
+def test_bing_visible_text_marker_inside_results_container_is_empty(
+    monkeypatch,
+) -> None:
+    # F12: the marker counts only as visible text inside #b_results.
+    page = b'<ol id="b_results"><li>There are no results for q.</li></ol>'
+    _install_http(monkeypatch, [(200, page)])
+
+    out = b.BingBackend().search("q", limit=10)
+
+    assert out.verdict is Verdict.EMPTY
+
+
+def test_bing_fetch_error_mid_scan_keeps_earlier_rows(monkeypatch) -> None:
+    # F10a: a mid-scan URLError is contained; earlier rows survive as a
+    # transient response.
+    page1 = _serp(*[_result_li(f"T{i}", f"https://p1-{i}/", "d") for i in range(10)])
+
+    def flaky(
+        method,
+        url,
+        *,
+        params=None,
+        data=None,
+        headers=None,
+        timeout=30.0,
+        cancel_event=None,
+    ):
+        if params["first"] != "1":
+            import urllib.error
+
+            raise urllib.error.URLError("connection reset")
+        return 200, page1.encode()
+
+    monkeypatch.setattr(b, "_http_request", flaky)
+
+    out = b.BingBackend().search("q", limit=20)
+
+    assert out.verdict is Verdict.TRANSIENT
+    assert out.evidence == "fetch error mid-scan"
+    assert len(out.rows) == 10
