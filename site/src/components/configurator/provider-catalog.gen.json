@@ -7,6 +7,12 @@
       "authUrl": "https://aigrow.gg/dashboard/api"
     },
     {
+      "id": "airub",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://airub.ru/cabinet/keys"
+    },
+    {
       "id": "anthropic",
       "requiresModel": false,
       "customEndpointRequiresModel": false,
