@@ -180,7 +180,12 @@ def test_basic_constant_extraction(parse_constants, language, code, expected_nam
 def test_python_upper_snake_case_valid(parse_constants, code, should_extract):
     """Test Python UPPER_SNAKE_CASE constant detection (valid patterns)."""
     constants = parse_constants(code, Language.PYTHON)
-    assert len(constants) > 0, f"Expected constant from '{code}' but got none"
+    names = {c["name"] for c in constants}
+    expected = code.split("=")[0].strip()
+    assert names, f"Expected constant from '{code}' but got none"
+    assert expected in names, (
+        f"Expected constant '{expected}' from '{code}', got: {sorted(names)}"
+    )
 
 
 @pytest.mark.parametrize(
