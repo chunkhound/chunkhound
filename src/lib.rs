@@ -24,9 +24,20 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Matcher inputs for `scan_files`: what the native `IgnoreMatcher` needs beyond
+/// the walk's own include/skip lists. Grouped so `scan_files_impl` stays within
+/// clippy's argument limit without an `allow`.
+struct MatcherInputs {
+    sources: Option<Vec<String>>,
+    gitignore_backend: Option<String>,
+    workspace_root_only_gitignore: Option<bool>,
+}
+
 #[pyfunction]
+// PyO3 maps one Python parameter to one Rust argument, so this boundary function
+// cannot group them into a struct without changing the Python signature.
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, chignore_file=None, gitignore_backend=None, workspace_root_only_gitignore=None))]
+#[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None))]
 fn scan_files(
     py: Python<'_>,
     root: String,
@@ -36,10 +47,14 @@ fn scan_files(
     exact_names: Option<Vec<String>>,
     include_all: bool,
     sources: Option<Vec<String>>,
-    chignore_file: Option<String>,
     gitignore_backend: Option<String>,
     workspace_root_only_gitignore: Option<bool>,
 ) -> PyResult<Vec<String>> {
+    let inputs = MatcherInputs {
+        sources,
+        gitignore_backend,
+        workspace_root_only_gitignore,
+    };
     py.allow_threads(|| {
         scan_files_impl(
             root,
@@ -48,10 +63,7 @@ fn scan_files(
             exclude_patterns,
             exact_names,
             include_all,
-            sources,
-            chignore_file,
-            gitignore_backend,
-            workspace_root_only_gitignore,
+            inputs,
         )
     })
     .map_err(Into::into)
@@ -60,7 +72,6 @@ fn scan_files(
 /// Core file-discovery logic, decoupled from the PyO3/GIL boundary so it can be
 /// unit-tested directly -- this crate's `extension-module` PyO3 feature means a
 /// standalone `cargo test` binary can't construct a real `Python<'_>` token.
-#[allow(clippy::too_many_arguments)]
 fn scan_files_impl(
     root: String,
     extensions: Vec<String>,
@@ -68,10 +79,7 @@ fn scan_files_impl(
     exclude_patterns: Option<Vec<String>>,
     exact_names: Option<Vec<String>>,
     include_all: bool,
-    sources: Option<Vec<String>>,
-    chignore_file: Option<String>,
-    gitignore_backend: Option<String>,
-    workspace_root_only_gitignore: Option<bool>,
+    inputs: MatcherInputs,
 ) -> Result<Vec<String>, ScanError> {
     match std::fs::metadata(&root) {
         Ok(m) if m.is_dir() => {}
@@ -108,10 +116,6 @@ fn scan_files_impl(
             .collect::<HashSet<String>>(),
     );
 
-    // `.chignore` is accepted for signature parity with the Python engine and is
-    // intentionally unused: the native matcher does not apply it in any mode
-    // (see src/ignore_matcher/matcher.rs and the Phase 1 doc correction).
-    let _ = chignore_file;
     let config_exclude = exclude_patterns.unwrap_or_default();
 
     // Phase 5: when a native backend is named, discovery filters through the
@@ -120,17 +124,21 @@ fn scan_files_impl(
     // no native mode, so they keep the legacy `git_ignore` walk and a released
     // build still carries a single ignore implementation until the Phase 5-6
     // switchover flips the default.
-    let matcher: Option<Arc<IgnoreMatcher>> = gitignore_backend
+    let matcher: Option<Arc<IgnoreMatcher>> = inputs
+        .gitignore_backend
         .as_deref()
         .and_then(Backend::parse)
         .map(|backend| {
-            let sources = sources.unwrap_or_else(|| vec!["gitignore".to_string()]);
+            let sources = inputs
+                .sources
+                .clone()
+                .unwrap_or_else(|| vec!["gitignore".to_string()]);
             Arc::new(IgnoreMatcher::new(
                 Path::new(&root),
                 &sources,
                 &config_exclude,
                 backend,
-                workspace_root_only_gitignore,
+                inputs.workspace_root_only_gitignore,
             ))
         });
 
@@ -300,6 +308,24 @@ mod tests {
             .collect()
     }
 
+    /// No native backend named: the legacy walk (what production uses today).
+    fn no_inputs() -> MatcherInputs {
+        MatcherInputs {
+            sources: None,
+            gitignore_backend: None,
+            workspace_root_only_gitignore: None,
+        }
+    }
+
+    /// A native matcher backend, so `scan_files` filters through `IgnoreMatcher`.
+    fn inputs(backend: Option<&str>) -> MatcherInputs {
+        MatcherInputs {
+            sources: Some(vec!["gitignore".to_string()]),
+            gitignore_backend: backend.map(str::to_string),
+            workspace_root_only_gitignore: None,
+        }
+    }
+
     #[test]
     fn test_include_all_matches_unknown_and_extensionless_files() {
         let tmp = tempfile::tempdir().unwrap();
@@ -314,10 +340,7 @@ mod tests {
             None,
             None,
             true,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         )
         .unwrap();
 
@@ -346,10 +369,7 @@ mod tests {
             None,
             None,
             true,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         )
         .unwrap();
 
@@ -375,10 +395,7 @@ mod tests {
             Some(vec!["excluded.dat".to_string()]),
             None,
             true,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         )
         .unwrap();
 
@@ -404,10 +421,7 @@ mod tests {
             None,
             None,
             false,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         )
         .unwrap();
 
@@ -445,10 +459,7 @@ mod tests {
             None,
             None,
             false,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         );
 
         // Restore permissions before asserting so tempdir cleanup always succeeds,
@@ -491,10 +502,7 @@ mod tests {
             None,
             None,
             false,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         );
 
         fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -521,10 +529,7 @@ mod tests {
             None,
             None,
             false,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         );
 
         assert!(
@@ -545,10 +550,7 @@ mod tests {
             None,
             None,
             false,
-            None,
-            None,
-            None,
-            None,
+            no_inputs(),
         );
 
         assert!(
@@ -558,20 +560,27 @@ mod tests {
         );
     }
 
-    fn git_init(root: &Path) {
-        let status = std::process::Command::new("git")
+    fn git_init(root: &Path) -> bool {
+        // Returns false when `git` is not on PATH, so the caller can skip rather
+        // than fail: these tests need a real repository, and a CI image without
+        // git would otherwise break `cargo test`.
+        match std::process::Command::new("git")
             .args(["init", "--quiet"])
             .arg(root)
-            .status()
-            .expect("run git init");
-        assert!(status.success());
+            .output()
+        {
+            Ok(out) => out.status.success(),
+            Err(_) => false,
+        }
     }
 
     #[test]
     fn native_backend_scan_applies_repo_gitignore() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        git_init(root);
+        if !git_init(root) {
+            return;
+        }
         fs::write(root.join(".gitignore"), "*.log\n").unwrap();
         create_file(&tmp, "a.log");
         create_file(&tmp, "keep.py");
@@ -583,10 +592,7 @@ mod tests {
             None,
             None,
             false,
-            Some(vec!["gitignore".to_string()]),
-            None,
-            Some("python".to_string()),
-            None,
+            inputs(Some("python")),
         )
         .unwrap();
 
@@ -603,7 +609,9 @@ mod tests {
     fn libgit2_backend_scan_reads_info_exclude() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        git_init(root);
+        if !git_init(root) {
+            return;
+        }
         fs::create_dir_all(root.join(".git/info")).unwrap();
         fs::write(root.join(".git/info/exclude"), "sec/\n").unwrap();
         fs::create_dir_all(root.join("sec")).unwrap();
@@ -617,10 +625,7 @@ mod tests {
             None,
             None,
             false,
-            Some(vec!["gitignore".to_string()]),
-            None,
-            Some("libgit2".to_string()),
-            None,
+            inputs(Some("libgit2")),
         )
         .unwrap();
 
@@ -648,10 +653,7 @@ mod tests {
             None,
             None,
             false,
-            Some(vec!["gitignore".to_string()]),
-            None,
-            Some("python".to_string()),
-            None,
+            inputs(Some("python")),
         )
         .unwrap();
 

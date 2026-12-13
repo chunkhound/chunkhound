@@ -897,9 +897,9 @@ async def _check_ignores(args: argparse.Namespace, config: Config) -> None:
                 sources,
                 chf,
                 cfg_ex,
-                backend=getattr(config.indexing, "gitignore_backend", "python"),
-                workspace_root_only_gitignore=bool(
-                    getattr(config.indexing, "workspace_gitignore_nonrepo", False)
+                backend=config.indexing.gitignore_backend,
+                workspace_root_only_gitignore=(
+                    config.indexing.workspace_gitignore_nonrepo
                 ),
             )
             return bool(eng.matches(file_path, is_dir=False))

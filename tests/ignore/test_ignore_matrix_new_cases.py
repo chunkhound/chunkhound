@@ -404,6 +404,43 @@ async def test_parallel_walk_uses_requested_backend(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("backend", _backends.RUST_BACKENDS)
+def test_repo_aware_engine_from_roots_builds_native_matcher(
+    tmp_path: Path, backend: str
+) -> None:
+    """The parallel worker's factory returns the matcher, not the Python engine.
+
+    ``build_repo_aware_ignore_engine_from_roots`` is what ``walk_subtree_worker``
+    calls when it has precomputed repo roots. If it fell back to the Python
+    engine, a parallel walk with a native backend would silently use the other
+    implementation while its serial counterpart used the matcher.
+    """
+    from chunkhound.utils.ignore_engine import (
+        build_repo_aware_ignore_engine_from_roots,
+    )
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+    repo = _init_repo(tmp_path)
+    write_file(repo, ".gitignore", "*.log\n")
+    write_file(repo, "a.log")
+    write_file(repo, "keep.py")
+
+    eng = build_repo_aware_ignore_engine_from_roots(
+        root=repo,
+        repo_roots=[repo],
+        sources=["gitignore"],
+        chignore_file=".chignore",
+        config_exclude=[],
+        backend=backend,
+    )
+
+    assert isinstance(eng, RustIgnoreMatcher), (
+        f"from_roots returned {type(eng).__name__} for backend {backend!r}"
+    )
+    assert eng.matches(repo / "a.log", is_dir=False) is not None
+    assert eng.matches(repo / "keep.py", is_dir=False) is None
+
+
 @pytest.mark.asyncio
 async def test_git_repo_batch_enumerates_with_git_ls_files(
     tmp_path: Path, backend: str, clean_environment: None
