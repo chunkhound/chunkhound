@@ -476,6 +476,32 @@ def scan_directory_files(
     return files
 
 
+def _native_scan_args(ignore_engine: object | None) -> dict[str, object]:
+    """Matcher inputs that put native ``scan_files`` on the same engine.
+
+    Only a native ``RustIgnoreMatcher`` carries them, so the batch walk passes
+    them to ``scan_files`` exactly when the configured backend is native and the
+    walker's own engine is that matcher (Phase 5). The Python-engine backends
+    keep ``scan_files``' legacy gitignore walk, since the default engine stays
+    Python until the Phase 5-6 switchover.
+    """
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+    if isinstance(ignore_engine, RustIgnoreMatcher):
+        return {
+            "sources": list(ignore_engine.sources),
+            "chignore_file": ignore_engine.chignore_file,
+            "gitignore_backend": ignore_engine.backend,
+            "workspace_root_only_gitignore": (
+                ignore_engine.workspace_root_only_gitignore
+            ),
+            # Hand the matcher the engine's own config excludes, so scan_files
+            # and the engine it is paired with filter through identical rules.
+            "exclude_patterns": list(ignore_engine.config_exclude),
+        }
+    return {}
+
+
 def walk_directory_tree(
     start_path: Path,
     root_directory: Path,
@@ -547,15 +573,22 @@ def walk_directory_tree(
                 if exclude_patterns
                 else None
             )
+            _native_args = _native_scan_args(ignore_engine)
+            _scan_kwargs: dict[str, object] = {
+                "skip_dirs": list(HEAVY_DIRS),
+                "exclude_patterns": _gitignore_excludes,
+                "exact_names": (
+                    None if _include_all else (list(_names) if _names else None)
+                ),
+                "include_all": _include_all,
+            }
+            # Native matcher inputs override the legacy ones (and add the
+            # sources/backend/overlay the matcher needs).
+            _scan_kwargs.update(_native_args)
             _raw = _rust_scan_files(
                 str(start_path),
                 [] if _include_all else [ext.lstrip(".") for ext in _exts],
-                skip_dirs=list(HEAVY_DIRS),
-                exclude_patterns=_gitignore_excludes,
-                exact_names=(
-                    None if _include_all else (list(_names) if _names else None)
-                ),
-                include_all=_include_all,
+                **_scan_kwargs,
             )
             _log.debug(
                 "[RUST_SCANNER] scan_files root=%s include_all=%s "
@@ -565,7 +598,13 @@ def walk_directory_tree(
             # Rust's native gitignore can exclude nested git repos that appear in the
             # parent .gitignore. Detect such repos via the ignore engine's repo_roots
             # and re-scan each from its own root (parent gitignore won't apply there).
-            if ignore_engine is not None and hasattr(ignore_engine, "repo_roots"):
+            # A native matcher already understands repo nesting (a nested repo is a
+            # strict rule boundary), so it needs no boundary re-scan.
+            if (
+                not _native_args
+                and ignore_engine is not None
+                and hasattr(ignore_engine, "repo_roots")
+            ):
                 _raw = list(_raw)
                 _raw_set: set[str] = set(_raw)
                 _start_str = str(start_path.resolve())

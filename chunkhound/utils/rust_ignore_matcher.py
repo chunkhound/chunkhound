@@ -27,6 +27,10 @@ class RustIgnoreMatcher:
     ) -> None:
         self.root = Path(root).resolve()
         self.backend = backend
+        self.sources = tuple(sources)
+        self.chignore_file = chignore_file
+        self.config_exclude = tuple(config_exclude)
+        self.workspace_root_only_gitignore = workspace_root_only_gitignore
         self._native = _NativeIgnoreMatcher(
             str(self.root),
             list(sources),

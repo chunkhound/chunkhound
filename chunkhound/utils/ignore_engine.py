@@ -802,11 +802,28 @@ def build_repo_aware_ignore_engine_from_roots(
     config_exclude: Iterable[str] | None = None,
     backend: str = "python",
     workspace_root_only_gitignore: bool | None = None,
-) -> RepoAwareIgnoreEvaluator:
+) -> RepoAwareIgnoreEvaluator | RepoAwareLibgit2Evaluator | "RustIgnoreMatcher":
     """Build a repo-aware evaluator from a precomputed list of repo roots.
 
     Avoids re-scanning the entire workspace per worker when running in parallel.
     """
+    # Native backends build the shared Rust matcher, exactly as
+    # build_repo_aware_ignore_engine does -- so a parallel worker's engine is the
+    # same implementation the serial path uses. The matcher detects repo roots
+    # itself, so the precomputed list is unused in that branch.
+    native_mode = native_backend_mode(backend)
+    if native_mode is not None:
+        from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+        return RustIgnoreMatcher(
+            root,
+            sources=sources,
+            chignore_file=chignore_file,
+            config_exclude=list(config_exclude or []),
+            backend=native_mode,
+            workspace_root_only_gitignore=workspace_root_only_gitignore,
+        )
+
     if backend == "libgit2":
         eng = _try_build_libgit2_repo_aware(
             root, repo_roots, sources, chignore_file, config_exclude
