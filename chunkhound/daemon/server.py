@@ -16,6 +16,7 @@ import os
 import secrets
 import sys
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,8 +30,8 @@ from .discovery import DaemonDiscovery
 from .process import pid_alive
 
 _DEFAULT_SHUTDOWN_DELAY = 0.0
-# How often a serving daemon verifies its lock file and registry entry still
-# exist. The lock is the only way a proxy finds the daemon (it carries the
+# How often a serving daemon checks its lock file and registry entry.
+# The lock is the only way a proxy finds the daemon (it carries the
 # auth token); without it every new proxy starts a second daemon.
 _PUBLICATION_CHECK_INTERVAL = 5.0
 
@@ -60,6 +61,7 @@ class ChunkHoundDaemon(MCPServerBase):
         self._initialization_complete = asyncio.Event()
         self._pid_poll_task: asyncio.Task | None = None
         self._publication_task: asyncio.Task[None] | None = None
+        self._publication_warnings: dict[str, str] = {}
         self._delayed_shutdown_task: asyncio.Task[None] | None = None
         self._client_manager = ClientManager(on_empty=self._on_all_clients_gone)
         # True only after we successfully bound the socket and published our lock.
@@ -229,43 +231,91 @@ class ChunkHoundDaemon(MCPServerBase):
         task.add_done_callback(self._clear_delayed_shutdown_task)
 
     async def _watch_publication(self) -> None:
-        """Re-publish the lock and registry entry if they vanish while serving."""
+        """Repair missing or stale publication records while serving."""
         while True:
             await asyncio.sleep(_PUBLICATION_CHECK_INTERVAL)
-            try:
-                self._republish_if_missing()
-            except Exception as e:
-                self.debug_log(f"Publication check failed (non-fatal): {e}")
+            self._republish_if_missing()
+
+    def _lock_owner(self) -> int | None:
+        lock = self._discovery.read_publication_file(self._discovery.get_lock_path())
+        owner = lock.get("pid") if lock else None
+        if isinstance(owner, int) and (owner == os.getpid() or pid_alive(owner)):
+            return owner
+        return None
+
+    def _registry_owner(self) -> int | None:
+        entry = self._discovery.read_publication_file(
+            self._discovery.get_registry_entry_path()
+        )
+        if entry is None:
+            return None
+        owner = entry.get("pid")
+        if not isinstance(owner, int):
+            return None
+        if owner == os.getpid():
+            if (
+                entry.get("socket_path") == self._socket_path
+                and entry.get("lock_path") == str(self._discovery.get_lock_path())
+                and entry.get("project_dir") == str(self._project_dir.resolve())
+            ):
+                return owner
+            return None
+        # The registry is shared across runtimes. A different PID only owns
+        # this entry if its own authoritative lock corroborates it.
+        return owner if self._discovery.validate_registry_entry(entry) else None
+
+    def _warn_publication(self, artifact: str, problem: str) -> None:
+        if self._publication_warnings.get(artifact) != problem:
+            self._publication_warnings[artifact] = problem
+            print(f"WARNING: daemon {artifact} {problem}", file=sys.stderr)
+
+    def _ensure_published(
+        self,
+        artifact: str,
+        read_owner: Callable[[], int | None],
+        publish: Callable[[], None],
+    ) -> bool:
+        operation = "read"
+        try:
+            owner = read_owner()
+            if owner is not None and owner != os.getpid():
+                self._warn_publication(
+                    artifact,
+                    f"names another live daemon (pid={owner}); not re-publishing",
+                )
+                return False
+            if owner is None:
+                operation = "write"
+                publish()
+        except Exception as error:
+            # Temporary filenames change on retries. Never log publication data.
+            detail = type(error).__name__
+            if isinstance(error, OSError) and error.errno is not None:
+                detail += f" errno={error.errno}"
+            self._warn_publication(
+                artifact, f"{operation} failed ({detail}); will retry"
+            )
+            return False
+
+        if owner is None and artifact not in self._publication_warnings:
+            self._warn_publication(artifact, "missing or invalid; re-published")
+        self._publication_warnings.pop(artifact, None)
+        return True
 
     def _republish_if_missing(self) -> None:
         pid = os.getpid()
-        lock = self._discovery.read_lock()
-        owner = lock.get("pid") if lock is not None else None
-        if owner != pid:
-            if isinstance(owner, int) and pid_alive(owner):
-                # Another live daemon holds the lock: something else is wrong.
-                # Do not fight it.
-                print(
-                    f"WARNING: daemon lock names another live daemon "
-                    f"(pid={owner}); not re-publishing (own pid={pid})",
-                    file=sys.stderr,
-                )
-                return
-            print(
-                f"WARNING: daemon lock missing while serving; re-publishing "
-                f"(pid={pid}, address={self._socket_path})",
-                file=sys.stderr,
-            )
-            self._discovery.write_lock(
+        if self._ensure_published(
+            "lock",
+            self._lock_owner,
+            lambda: self._discovery.write_lock(
                 pid, self._socket_path, auth_token=self._auth_token
+            ),
+        ):
+            self._ensure_published(
+                "registry entry",
+                self._registry_owner,
+                lambda: self._discovery.write_registry_entry(pid, self._socket_path),
             )
-        if not self._discovery.get_registry_entry_path().exists():
-            print(
-                f"WARNING: daemon registry entry missing while serving; "
-                f"re-publishing (pid={pid})",
-                file=sys.stderr,
-            )
-            self._discovery.write_registry_entry(pid, self._socket_path)
 
     def _clear_delayed_shutdown_task(self, task: asyncio.Task[None]) -> None:
         if self._delayed_shutdown_task is task:
@@ -361,6 +411,19 @@ class ChunkHoundDaemon(MCPServerBase):
     # Shutdown
     # ------------------------------------------------------------------
 
+    @staticmethod
+    async def _cancel_task(
+        task: asyncio.Task[None] | None, *, await_done: bool = False
+    ) -> None:
+        if task is None or (task.done() and not await_done):
+            return
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
     async def _graceful_shutdown(self) -> None:
         """Stop background tasks, clean up services, remove published artifacts.
 
@@ -369,12 +432,7 @@ class ChunkHoundDaemon(MCPServerBase):
         """
         # Stop the publication check first, so it can never re-publish the
         # lock after shutdown removes it below.
-        if self._publication_task is not None and not self._publication_task.done():
-            self._publication_task.cancel()
-            try:
-                await self._publication_task
-            except asyncio.CancelledError:
-                pass
+        await self._cancel_task(self._publication_task)
 
         # Close active client connections immediately so proxies get EOF and
         # exit rather than deadlocking until the daemon process fully exits.
@@ -383,24 +441,14 @@ class ChunkHoundDaemon(MCPServerBase):
         except Exception as e:
             self.debug_log(f"Client close error (non-fatal): {e}")
 
-        if self._pid_poll_task is not None and not self._pid_poll_task.done():
-            self._pid_poll_task.cancel()
-            try:
-                await self._pid_poll_task
-            except asyncio.CancelledError:
-                pass
+        await self._cancel_task(self._pid_poll_task)
 
         delayed_shutdown_task = self._delayed_shutdown_task
         if delayed_shutdown_task is not None:
-            if not delayed_shutdown_task.done():
-                delayed_shutdown_task.cancel()
             try:
-                await delayed_shutdown_task
-            except asyncio.CancelledError:
-                pass
+                await self._cancel_task(delayed_shutdown_task, await_done=True)
             finally:
-                if self._delayed_shutdown_task is delayed_shutdown_task:
-                    self._delayed_shutdown_task = None
+                self._clear_delayed_shutdown_task(delayed_shutdown_task)
 
         try:
             await asyncio.wait_for(self.cleanup(), timeout=10.0)
@@ -408,6 +456,13 @@ class ChunkHoundDaemon(MCPServerBase):
             self.debug_log(f"Cleanup error (non-fatal): {e}")
 
         if self._lock_written:
+            try:
+                if self._lock_owner() not in (None, os.getpid()):
+                    return
+            except Exception as e:
+                self.debug_log(f"Cannot verify lock ownership: {e}")
+                return
+
             try:
                 self._discovery.remove_lock()
                 self.debug_log("Removed IPC lock file")
@@ -424,7 +479,8 @@ class ChunkHoundDaemon(MCPServerBase):
                 self.debug_log("Skipping socket cleanup — TCP transport")
 
             try:
-                self._discovery.remove_registry_entry()
+                if self._registry_owner() in (None, os.getpid()):
+                    self._discovery.remove_registry_entry()
             except Exception as e:
                 self.debug_log(f"Registry cleanup failed (non-fatal): {e}")
 
