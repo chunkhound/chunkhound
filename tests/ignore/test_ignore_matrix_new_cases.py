@@ -365,6 +365,46 @@ async def test_user_exclude_subtree_pattern_walk_uses_requested_backend(
 
 
 @pytest.mark.asyncio
+async def test_parallel_walk_uses_requested_backend(tmp_path: Path) -> None:
+    """Parallel discovery builds the configured backend inside its workers.
+
+    A non-repo root ``.gitignore`` is applied by python mode (the root-only
+    overlay) and ignored by libgit2 mode, so the two native backends MUST
+    disagree on ``secret/a.py`` here. Before Phase 5 the parallel worker args
+    carried no ``backend``, so every worker silently built the Python engine and
+    both native backends returned the same list -- a builder path no other test
+    observes, because the workers run in a separate process.
+
+    Enough top-level dirs are created to clear ``min_dirs_for_parallel`` (4), so
+    this actually exercises the parallel path rather than the sequential walk.
+    """
+    out: dict[str, list[str]] = {}
+    for name in ("rust", "rust-libgit2"):
+        root = tmp_path / name
+        root.mkdir()
+        write_file(root, ".gitignore", "secret/\n")
+        write_file(root, "secret/a.py")
+        write_file(root, "pub/b.py")
+        for i in range(6):
+            write_file(root, f"d{i}/f.py")
+        out[name] = await batch_relpaths(
+            root,
+            tmp_path,
+            name,
+            include=("**/*.py",),
+            parallel_discovery=True,
+        )
+
+    assert "secret/a.py" not in out["rust"], (
+        "python-mode parallel walk must apply the non-repo root-only overlay; "
+        "if it does not, the worker fell back to the wrong backend"
+    )
+    assert "secret/a.py" in out["rust-libgit2"], (
+        "libgit2-mode parallel walk must not apply the root-only overlay"
+    )
+
+
+@pytest.mark.asyncio
 async def test_git_repo_batch_enumerates_with_git_ls_files(
     tmp_path: Path, backend: str, clean_environment: None
 ) -> None:

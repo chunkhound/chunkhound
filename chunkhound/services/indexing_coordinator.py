@@ -2541,6 +2541,28 @@ class IndexingCoordinator(BaseService):
                             ),  # deprecated; ignored
                             "cfg": list(effective_excludes),
                             "roots": roots_for_subtree,
+                            # Parallel workers must build the same engine the
+                            # serial walk builds: hand them the configured backend
+                            # and the non-repo overlay flag, so a native backend
+                            # (Phase 5) reaches the matcher in every worker
+                            # instead of silently falling back to the Python
+                            # engine (walk_subtree_worker's defaults).
+                            "backend": (
+                                getattr(
+                                    self._indexing_config_or_none(),
+                                    "gitignore_backend",
+                                    "python",
+                                )
+                                if self._indexing_config_or_none() is not None
+                                else "python"
+                            ),
+                            "workspace_nonrepo_overlay": bool(
+                                getattr(
+                                    self._indexing_config_or_none(),
+                                    "workspace_gitignore_nonrepo",
+                                    False,
+                                )
+                            ),
                         }
                     ),
                 )
@@ -2596,6 +2618,17 @@ class IndexingCoordinator(BaseService):
                 if getattr(self, "config", None)
                 and getattr(self.config, "indexing", None)
                 else "python"
+            ),
+            overlay=bool(
+                getattr(
+                    getattr(
+                        getattr(self, "config", None),
+                        "indexing",
+                        None,
+                    ),
+                    "workspace_gitignore_nonrepo",
+                    False,
+                )
             ),
         )
 
