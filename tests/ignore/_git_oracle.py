@@ -157,22 +157,13 @@ def build_backend_engine(
     sources: Iterable[str] = ("gitignore",),
     config_exclude: Iterable[str] = (),
 ) -> Any:
-    """Build the repo-aware engine for ``backend`` and verify what was built."""
+    """Build the repo-aware engine for ``backend`` and verify what was built.
+
+    Every backend goes through the production factory
+    (``build_repo_aware_ignore_engine``), so the native backends exercise the
+    same dispatch the realtime and batch paths use.
+    """
     from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
-
-    if backend in ("rust", "rust-libgit2"):
-        from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
-
-        native_backend = "libgit2" if backend == "rust-libgit2" else "python"
-        rust_eng = RustIgnoreMatcher(
-            repo,
-            sources=list(sources),
-            chignore_file=".chignore",
-            config_exclude=list(config_exclude),
-            backend=native_backend,
-        )
-        assert_engine_backend(rust_eng, backend)
-        return rust_eng
 
     eng = build_repo_aware_ignore_engine(
         repo,
