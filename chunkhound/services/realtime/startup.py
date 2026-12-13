@@ -5,9 +5,10 @@ import copy
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from loguru import logger
 
@@ -22,7 +23,12 @@ from .adapters import (
     WatchdogRealtimeAdapter,
     WatchmanRealtimeAdapter,
 )
-from .events import SimpleEventHandler, forward_to_loop, watchdog_event_filter
+from .events import (
+    SimpleEventHandler,
+    forward_to_loop,
+    watchdog_event_filter,
+    windows_notify_filter,
+)
 
 
 class RealtimeObserver(Protocol):
@@ -32,6 +38,7 @@ class RealtimeObserver(Protocol):
         self,
         event_handler: SimpleEventHandler,
         path: str,
+        *,
         recursive: bool = ...,
         event_filter: list[type] | None = ...,
     ) -> Any: ...
@@ -45,11 +52,35 @@ class RealtimeObserver(Protocol):
     def join(self, timeout: float | None = ...) -> None: ...
 
 
+@dataclass(frozen=True)
+class WatchdogBootstrap:
+    """A started watchdog observer, ready for the service to adopt."""
+
+    observer: RealtimeObserver
+    event_handler: SimpleEventHandler
+
+
 def _create_watchdog_observer() -> RealtimeObserver:
     """Import watchdog only inside the watchdog startup path."""
+    if IS_WINDOWS:
+        return _create_windows_watchdog_observer()
     from watchdog.observers import Observer
 
-    return Observer()
+    # watchdog annotates the handler as FileSystemEventHandler. SimpleEventHandler
+    # is the duck-typed handler and must stay importable without watchdog.
+    return cast(RealtimeObserver, Observer())
+
+
+def _create_windows_watchdog_observer() -> RealtimeObserver:
+    """Windows observer that does not subscribe to last-access updates.
+
+    watchdog 7.1.1 takes the mask as ``notify_filter``. One observer uses
+    that mask for every watch.
+    """
+    from watchdog.observers.read_directory_changes import WindowsApiObserver
+
+    created = WindowsApiObserver(notify_filter=windows_notify_filter())
+    return cast(RealtimeObserver, created)
 
 
 class RealtimeStartupStatusTracker:
@@ -79,7 +110,7 @@ class RealtimeStartupStatusTracker:
 
     @staticmethod
     def _utc_now() -> str:
-        return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        return datetime.now(UTC).replace(microsecond=0).isoformat()
 
     @staticmethod
     def _default_phase_snapshot() -> dict[str, Any]:
@@ -471,7 +502,7 @@ class RealtimeStartupMixin:
         if not future.done():
             try:
                 await asyncio.wait_for(future, timeout=1.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except (TimeoutError, asyncio.CancelledError):
                 pass
             except Exception as error:
                 logger.debug(
@@ -490,23 +521,32 @@ class RealtimeStartupMixin:
         # normalization differences (e.g. macOS /var ↔ /private/var, Windows
         # 8.3 short-name expansion) that can otherwise cause the caller-passed
         # `watch_path` to diverge from the already-validated provider base.
+        # Record this start before awaiting the guard, so a stop() issued while
+        # the guard runs can cancel it. Recording the task touches no watcher or
+        # monitor state.
+        start_task = asyncio.current_task()
+        self._active_start_task = start_task
         provider = getattr(getattr(self, "services", None), "provider", None)
         ensure_root = getattr(provider, "ensure_indexed_root_identity", None)
         if callable(ensure_root):
             get_base = getattr(provider, "get_base_directory", None)
-            requested_root = get_base() if callable(get_base) else watch_path
-            loop = asyncio.get_running_loop()
-            # run_in_executor only forwards positional args; lambda bridges kwargs
-            await loop.run_in_executor(
-                None,
-                lambda: ensure_root(
-                    requested_root=requested_root,
-                    allow_claim_if_missing=True,
-                ),
-            )
+            try:
+                requested_root = get_base() if callable(get_base) else watch_path
+                loop = asyncio.get_running_loop()
+                # run_in_executor only forwards positional args; lambda bridges
+                # kwargs
+                await loop.run_in_executor(
+                    None,
+                    lambda: ensure_root(
+                        requested_root=requested_root,
+                        allow_claim_if_missing=True,
+                    ),
+                )
+            except BaseException:
+                if self._active_start_task is start_task:
+                    self._active_start_task = None
+                raise
 
-        start_task = asyncio.current_task()
-        self._active_start_task = start_task
         self._start_generation += 1
         start_generation = self._start_generation
         self._start_startup_phase("realtime_start")
@@ -671,9 +711,12 @@ class RealtimeStartupMixin:
             )
             if bootstrap_result is None:
                 return
-            observer, event_handler = bootstrap_result
-            self._adopt_watchdog_monitor(observer, event_handler, watch_path)
-        except asyncio.TimeoutError:
+            self._adopt_watchdog_monitor(
+                bootstrap_result.observer,
+                bootstrap_result.event_handler,
+                watch_path,
+            )
+        except TimeoutError:
             self._watchdog_bootstrap_abort.set()
             self._fail_startup_phase(
                 "watchdog_setup",
@@ -705,7 +748,8 @@ class RealtimeStartupMixin:
                 self._watchdog_bootstrap_future = None
 
     def _handle_watchdog_bootstrap_done(
-        self, future: asyncio.Future[tuple[RealtimeObserver, SimpleEventHandler] | None]
+        self,
+        future: asyncio.Future[WatchdogBootstrap | None],
     ) -> None:
         """Drain watchdog bootstrap exceptions and reflect unexpected failures."""
         if self._watchdog_bootstrap_future is future:
@@ -727,7 +771,7 @@ class RealtimeStartupMixin:
         if bootstrap_result is None:
             return
 
-        observer, _event_handler = bootstrap_result
+        observer = bootstrap_result.observer
         if (
             self._watchdog_bootstrap_abort.is_set()
             or self._using_polling
@@ -798,8 +842,13 @@ class RealtimeStartupMixin:
         watch_path: Path,
         loop: asyncio.AbstractEventLoop,
         abort_event: threading.Event,
-    ) -> tuple[RealtimeObserver, SimpleEventHandler] | None:
+    ) -> WatchdogBootstrap | None:
         """Create and start a watchdog observer without mutating shared state."""
+
+        def on_overflow() -> None:
+            # Called on the watchdog thread; the service state lives on the loop.
+            loop.call_soon_threadsafe(self._record_inotify_overflow)
+
         event_handler = SimpleEventHandler(
             self.event_queue,
             self.config,
@@ -809,7 +858,9 @@ class RealtimeStartupMixin:
             source_event_callback=forward_to_loop(loop, self._record_source_event),
             filtered_event_callback=forward_to_loop(loop, self._record_filtered_event),
             admission_callback=self._should_admit_realtime_event,
+            events_lost_callback=on_overflow,
         )
+
         observer = _create_watchdog_observer()
 
         # Use recursive=True to ensure all directory events are captured
@@ -839,7 +890,7 @@ class RealtimeStartupMixin:
 
         if observer.is_alive():
             logger.debug(f"Started recursive filesystem monitoring for {watch_path}")
-            return observer, event_handler
+            return WatchdogBootstrap(observer, event_handler)
 
         self._stop_bootstrap_observer(observer)
         raise RuntimeError("Observer failed to start within timeout")

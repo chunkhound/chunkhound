@@ -99,7 +99,7 @@ async def authenticated_ping(
     """
     try:
         reader, writer = await asyncio.wait_for(create_client(address), timeout=timeout)
-    except (OSError, asyncio.TimeoutError, ValueError, IndexError, OverflowError):
+    except (TimeoutError, OSError, ValueError, IndexError, OverflowError):
         return False
 
     try:
@@ -118,7 +118,7 @@ async def authenticated_ping(
 
         resp = await asyncio.wait_for(read_frame(reader), timeout=timeout)
         return isinstance(resp, dict) and "result" in resp
-    except (OSError, asyncio.TimeoutError, ConnectionResetError, EOFError, ValueError):
+    except (TimeoutError, OSError, ConnectionResetError, EOFError, ValueError):
         return False
     finally:
         try:

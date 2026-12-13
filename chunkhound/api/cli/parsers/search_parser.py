@@ -4,7 +4,13 @@ import argparse
 from pathlib import Path
 from typing import Any, cast
 
-from .common_arguments import add_common_arguments, add_config_arguments, add_git_diff_arguments
+from .common_arguments import (
+    PATH_FILTER_HELP,
+    add_common_arguments,
+    add_config_arguments,
+    add_git_diff_arguments,
+)
+from .doc_metadata import add_documented_argument, set_command_docs
 
 
 def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
@@ -20,6 +26,23 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
         "search",
         help="Search indexed codebase",
         description="Perform semantic or regex search on indexed code",
+    )
+    set_command_docs(
+        search_parser,
+        examples=(
+            'chunkhound search "authentication flow"',
+            'chunkhound search --regex "def.*auth"',
+            'chunkhound search "database connection" --path-filter src/db/',
+            'chunkhound search "error handling" --page-size 5 --offset 10',
+            'chunkhound search "database migration" --commit-range main..HEAD',
+        ),
+        notes=(
+            "Pass the project directory as the positional `path` so its "
+            "`.chunkhound.json` resolves. A wrong `--db` subpath silently returns "
+            "0 results, so verify with a regex search first.",
+            "`--regex` ignores git diff flags (`--last-n`, `--commit-range`, "
+            "`--commit-hash`). For diff-scoped search, use semantic search (default).",
+        ),
     )
 
     # Required query argument
@@ -61,22 +84,28 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
     )
 
     # Search parameters (matching MCP server parameters)
-    search_parser.add_argument(
+    add_documented_argument(
+        search_parser,
         "--page-size",
         type=int,
         default=10,
         help="Number of results per page (default: 10)",
+        examples=("--page-size 5",),
     )
-    search_parser.add_argument(
+    add_documented_argument(
+        search_parser,
         "--offset",
         type=int,
         default=0,
         help="Starting offset for pagination (default: 0)",
+        examples=("--offset 10",),
     )
-    search_parser.add_argument(
+    add_documented_argument(
+        search_parser,
         "--path-filter",
         type=str,
-        help="Optional path filter (e.g., 'src/', 'tests/')",
+        help=PATH_FILTER_HELP,
+        examples=("--path-filter src/db/",),
     )
 
     # Git diff / commit-range arguments

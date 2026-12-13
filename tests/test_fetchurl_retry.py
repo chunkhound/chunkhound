@@ -8,7 +8,6 @@ branch for remaining attempts.
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
@@ -66,7 +65,7 @@ async def test_browser_death_degrades_to_urllib_on_next_attempt(tmp_path):
 
 @pytest.mark.asyncio
 async def test_timeout_does_not_downgrade_browser(tmp_path):
-    """`asyncio.TimeoutError` is retryable but NOT browser-fatal.
+    """`TimeoutError` is retryable but NOT browser-fatal.
 
     A slow page load on a live browser must retry against the same browser,
     not silently downgrade the remaining attempts to urllib. Locks the
@@ -78,7 +77,7 @@ async def test_timeout_does_not_downgrade_browser(tmp_path):
     async def fake_fetch(url, browser, **kwargs):
         calls.append(browser)
         if len(calls) == 1:
-            raise asyncio.TimeoutError()
+            raise TimeoutError()
         return (".md", "ok", {"title": None})
 
     @asynccontextmanager

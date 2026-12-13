@@ -24,7 +24,7 @@ from tests.integration.code_mapper_scope_helpers import write_scope_repo_layout
 
 def _retryable_llm_error(message: str = "boom") -> RuntimeError:
     exc = RuntimeError(f"LLM completion failed: {message}")
-    exc.__cause__ = asyncio.TimeoutError("timeout")
+    exc.__cause__ = TimeoutError("timeout")
     exc.__suppress_context__ = True
     return exc
 

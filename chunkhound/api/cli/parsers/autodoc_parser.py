@@ -9,6 +9,7 @@ from .common_arguments import (
     add_common_arguments,
     add_config_arguments,
 )
+from .doc_metadata import add_documented_argument, set_command_docs
 
 
 def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
@@ -21,6 +22,22 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "Astro documentation site with a final technical-writer cleanup pass."
         ),
     )
+    set_command_docs(
+        site_parser,
+        examples=(
+            "chunkhound autodoc map-output/ --out-dir docs-site/",
+            "chunkhound autodoc --assets-only --out-dir docs-site/",
+            "chunkhound autodoc --out-dir docs-site/ --map-out-dir map-output/ "
+            "--map-comprehensiveness high",
+        ),
+        notes=(
+            "If the `map-in` folder has no index, AutoDoc offers to run `map` first, "
+            "but only in an interactive terminal. `--map-out-dir` sets where that run "
+            "writes its maps. In scripts, run `chunkhound map` first, then pass its "
+            "output folder as `map-in`.",
+            "`--assets-only` needs a site that was already generated into `--out-dir`.",
+        ),
+    )
 
     site_parser.add_argument(
         "map_in",
@@ -29,8 +46,8 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "Directory containing Code Mapper outputs (index + topic files). "
-            "If omitted, AutoDoc can prompt to generate maps first."
+            "Folder with the Code Mapper output (an index file and topic files). "
+            "If omitted, AutoDoc offers to run `map` first (interactive terminals only)"
         ),
     )
 
@@ -38,60 +55,65 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
         "--out-dir",
         type=Path,
         required=True,
-        help=("Output directory for the generated Astro site."),
+        help="Folder where the Astro site is written",
     )
 
-    site_parser.add_argument(
+    add_documented_argument(
+        site_parser,
         "--force",
         "-f",
         action="store_true",
         help=(
-            "Allow AutoDoc to delete and re-generate `src/pages/topics` inside "
-            "--out-dir when it already exists (non-interactive runs require this)."
+            "Replace existing generated topic pages in --out-dir. If "
+            "src/pages/topics exists, required for non-interactive runs; "
+            "not needed for initial generation."
         ),
     )
 
-    site_parser.add_argument(
+    add_documented_argument(
+        site_parser,
         "--assets-only",
         action="store_true",
         help=(
-            "Update only the generated Astro assets (layout/styles/config) in "
-            "--out-dir without rewriting topic pages. Intended for iterating on "
-            "UI changes when content does not change."
+            "Refresh only the layout, styles, and config in --out-dir. Keeps the "
+            "existing topic pages"
         ),
+        examples=("--assets-only --out-dir docs-site/",),
     )
 
-    site_parser.add_argument(
+    add_documented_argument(
+        site_parser,
         "--site-title",
         type=str,
-        help="Override the generated site title.",
+        help="Replace the generated site title",
     )
 
-    site_parser.add_argument(
+    add_documented_argument(
+        site_parser,
         "--site-tagline",
         type=str,
-        help="Override the generated site tagline.",
+        help="Replace the generated site tagline",
     )
 
     site_parser.add_argument(
         "--cleanup-mode",
         choices=["llm"],
         default="llm",
-        help="Run the technical-writer cleanup pass via LLM (required).",
+        help="Cleanup pass for the generated docs (only llm is supported)",
     )
 
     site_parser.add_argument(
         "--cleanup-batch-size",
         type=int,
         default=4,
-        help="Number of topic sections to send per LLM cleanup batch.",
+        help="Topic sections sent per LLM cleanup batch (default: 4)",
     )
 
     site_parser.add_argument(
         "--cleanup-max-tokens",
         type=int,
         default=4096,
-        help="Maximum completion tokens per cleanup response.",
+        help="Maximum completion tokens per cleanup response (default: 4096)",
     )
 
     site_parser.add_argument(
@@ -99,8 +121,8 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
         type=_parse_audience,
         default="balanced",
         help=(
-            "Controls the intended audience for the generated docs (LLM cleanup only). "
-            "Accepted: 1|technical, 2|balanced, 3|end-user."
+            "Audience for the generated docs, used by the LLM cleanup only: "
+            "technical, balanced (default), or end-user. 1, 2, and 3 also work"
         ),
     )
 
@@ -131,43 +153,43 @@ def add_autodoc_subparser(subparsers: Any) -> argparse.ArgumentParser:
         action="store_const",
         const="minimal",
         dest="map_comprehensiveness",
-        help="Alias for: --map-comprehensiveness minimal",
+        help="Same as --map-comprehensiveness minimal",
     )
     map_level_group.add_argument(
         "--map-low",
         action="store_const",
         const="low",
         dest="map_comprehensiveness",
-        help="Alias for: --map-comprehensiveness low",
+        help="Same as --map-comprehensiveness low",
     )
     map_level_group.add_argument(
         "--map-medium",
         action="store_const",
         const="medium",
         dest="map_comprehensiveness",
-        help="Alias for: --map-comprehensiveness medium",
+        help="Same as --map-comprehensiveness medium",
     )
     map_level_group.add_argument(
         "--map-high",
         action="store_const",
         const="high",
         dest="map_comprehensiveness",
-        help="Alias for: --map-comprehensiveness high",
+        help="Same as --map-comprehensiveness high",
     )
     map_level_group.add_argument(
         "--map-ultra",
         action="store_const",
         const="ultra",
         dest="map_comprehensiveness",
-        help="Alias for: --map-comprehensiveness ultra",
+        help="Same as --map-comprehensiveness ultra",
     )
     map_level_group.add_argument(
         "--map-comprehensiveness",
         choices=["minimal", "low", "medium", "high", "ultra"],
         dest="map_comprehensiveness",
         help=(
-            "When AutoDoc offers to run Code Mapper automatically, controls the "
-            "mapping depth. If omitted, AutoDoc will prompt (TTY only)."
+            "Mapping depth for the maps that AutoDoc runs for you. If omitted, "
+            "AutoDoc asks (interactive terminals only)"
         ),
     )
 

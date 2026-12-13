@@ -223,7 +223,7 @@ async def terminate_cli_process(process: asyncio.subprocess.Process) -> None:
                 pass
         try:
             await asyncio.wait_for(process.wait(), timeout=5)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         return
     try:

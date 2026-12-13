@@ -550,7 +550,7 @@ class TestClaudeCodeCLIProvider:
         )
         mock_process = AsyncMock()
         mock_process.returncode = None
-        mock_process.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
+        mock_process.communicate = AsyncMock(side_effect=TimeoutError())
         mock_process.kill = MagicMock()
         mock_process.wait = AsyncMock()
         mock_subprocess.return_value = mock_process
@@ -571,7 +571,7 @@ class TestClaudeCodeCLIProvider:
         )
         mock_process = AsyncMock()
         mock_process.returncode = None
-        mock_process.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
+        mock_process.communicate = AsyncMock(side_effect=TimeoutError())
         mock_process.kill = MagicMock(side_effect=ProcessLookupError())
         mock_process.wait = AsyncMock()
         mock_subprocess.return_value = mock_process
@@ -878,7 +878,7 @@ class TestClaudeCodeCLIProvider:
         # Mock process that terminates before we can kill it
         mock_process = AsyncMock()
         mock_process.returncode = 0  # Process already terminated
-        mock_process.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
+        mock_process.communicate = AsyncMock(side_effect=TimeoutError())
         mock_process.kill = MagicMock()
         mock_process.wait = AsyncMock()
         mock_subprocess.return_value = mock_process

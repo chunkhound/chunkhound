@@ -2,7 +2,7 @@
 
 import statistics
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from .batch_metrics import BatchMetricsCollector, BatchTiming
@@ -54,7 +54,7 @@ class PerformanceDiagnostics:
         """Convert to JSON-serializable dict with version and timestamp."""
         return {
             "version": "1.0",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "summary": {
                 "total_batches": self.total_batches,
                 "total_chunks": self.total_chunks,

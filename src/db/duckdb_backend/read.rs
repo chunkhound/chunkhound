@@ -22,8 +22,7 @@ use crate::types::DbFileEntry;
 const FILE_STATE_SELECT: &str =
     "SELECT id, path, EXTRACT(EPOCH FROM modified_time::TIMESTAMPTZ), size, content_hash FROM files";
 
-pub(super) fn read_file_states(backend: &DuckDbHnswBackend) -> Result<Vec<DbFileEntry>, DbError> {
-    let db_path = Path::new(&backend.config.db_path);
+pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbError> {
     // Recover any crashed compaction swap *before* reading, mirroring
     // `open()`'s own recovery step (mod.rs). This function opens its own raw
     // connection rather than going through `open()`, so without this call a
@@ -33,11 +32,13 @@ pub(super) fn read_file_states(backend: &DuckDbHnswBackend) -> Result<Vec<DbFile
     // previously indexed file was deleted. Idempotent: by the time the store
     // thread's own `open()` runs later in this same run, the intent file is
     // already gone and this is a no-op there.
+    DuckDbHnswBackend::preflight_index_formats(db_path)?;
     let recovered = DuckDbHnswBackend::recover_swap_intent(db_path)?;
     DuckDbHnswBackend::discard_incomplete_compact_if_phase1(recovered, db_path);
     if !db_path.exists() {
         return Ok(Vec::new());
     }
+    // The caller's lease must outlive this connection.
     let conn = Connection::open(db_path)?;
     let mut stmt = conn.prepare(FILE_STATE_SELECT)?;
     let rows = stmt

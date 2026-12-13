@@ -4,6 +4,7 @@ import argparse
 from typing import Any, cast
 
 from .common_arguments import add_common_arguments, add_config_arguments
+from .doc_metadata import add_documented_argument, set_command_docs
 
 
 def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
@@ -25,51 +26,77 @@ def add_calibrate_subparser(subparsers: Any) -> argparse.ArgumentParser:
         ),
     )
 
-    # Note: --model and --provider are added via add_config_arguments(["embedding"])
+    set_command_docs(
+        calibrate_parser,
+        examples=(
+            "chunkhound calibrate",
+            "chunkhound calibrate --embedding-batch-sizes 64 128 256 512",
+            "chunkhound calibrate --output-format json --output-file calibration.json",
+        ),
+        notes=(
+            "`calibrate` runs real embedding and reranking requests, so it needs a "
+            "configured provider. The configuration page explains how to set one up.",
+        ),
+    )
 
     # Batch size ranges to test
-    calibrate_parser.add_argument(
+    add_documented_argument(
+        calibrate_parser,
         "--embedding-batch-sizes",
         nargs="+",
         type=int,
         default=[32, 64, 128, 256, 512],
-        help="Batch sizes to test for embeddings (default: 32 64 128 256 512)",
+        help=(
+            "Embedding batch sizes to test, as a list of numbers "
+            "(default: 32 64 128 256 512)"
+        ),
+        examples=("--embedding-batch-sizes 64 128 256 512",),
     )
 
-    calibrate_parser.add_argument(
+    add_documented_argument(
+        calibrate_parser,
         "--reranking-batch-sizes",
         nargs="+",
         type=int,
         default=[32, 64, 96, 128],
-        help="Batch sizes to test for reranking (default: 32 64 96 128)",
+        help=(
+            "Reranking batch sizes to test, as a list of numbers "
+            "(default: 32 64 96 128)"
+        ),
     )
 
     # Test parameters
-    calibrate_parser.add_argument(
+    add_documented_argument(
+        calibrate_parser,
         "--test-document-count",
         type=int,
         default=500,
-        help="Number of test documents to process (default: 500)",
+        help="Number of test documents to process in each run (default: 500)",
     )
 
-    calibrate_parser.add_argument(
+    add_documented_argument(
+        calibrate_parser,
         "--num-test-runs",
         type=int,
         default=5,
-        help="Number of measurement runs per batch size (default: 5)",
+        help="Number of timed runs for each batch size (default: 5)",
     )
 
     # Output format
-    calibrate_parser.add_argument(
+    add_documented_argument(
+        calibrate_parser,
         "--output-format",
         choices=["text", "json"],
         default="text",
-        help="Output format for results (default: text)",
+        help="Format for the results (default: text)",
+        examples=("--output-format json",),
     )
 
-    calibrate_parser.add_argument(
+    add_documented_argument(
+        calibrate_parser,
         "--output-file",
-        help="Write results to file (JSON format recommended for config generation)",
+        help="Write JSON results to this file. Only used with --output-format json",
+        examples=("--output-file calibration.json",),
     )
 
     # Add common arguments

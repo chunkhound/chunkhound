@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from .common_arguments import add_common_arguments, add_config_arguments
+from .doc_metadata import add_documented_argument, set_command_docs
 
 
 def validate_batch_sizes(
@@ -124,6 +125,22 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
             "generating embeddings for semantic search."
         ),
     )
+    set_command_docs(
+        run_parser,
+        examples=(
+            "chunkhound index",
+            "chunkhound index /path/to/project",
+            "chunkhound index --simulate",
+            "chunkhound index --simulate --json",
+            "chunkhound index --check-ignores --vs git",
+        ),
+        notes=(
+            "`--simulate` lists the files that would be indexed without indexing them. "
+            "It uses an in-memory database when the parent of the configured database "
+            "path does not exist. Otherwise, it may create that parent directory and "
+            "initialize the database on disk.",
+        ),
+    )
 
     # Optional positional argument with default to current directory
     run_parser.add_argument(
@@ -131,97 +148,116 @@ def add_run_subparser(subparsers: Any) -> argparse.ArgumentParser:
         nargs="?",
         type=Path,
         default=Path("."),
-        help="Directory path to index (default: current directory)",
+        help="Project directory to index (default: current directory)",
     )
 
     # Add common arguments
     add_common_arguments(run_parser)
 
     # Add config-specific arguments
-    add_config_arguments(run_parser, ["database", "embedding", "indexing", "mcp"])
+    add_config_arguments(run_parser, ["database", "embedding", "indexing"])
 
     # Simulate mode as a flag to preserve backward-compatible positional path usage
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--simulate",
         action="store_true",
-        help="Dry-run discovery; prints sorted relative file list",
+        help=("Dry run: list the files that would be indexed, without indexing them"),
+        examples=("--simulate",),
     )
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--json",
         action="store_true",
-        help="With --simulate or --check-ignores: output JSON",
+        help="Print --simulate or --check-ignores results as JSON",
+        examples=("--simulate --json",),
     )
-    run_parser.add_argument(
-        "--all-discovered",
-        action="store_true",
-        help="With --simulate: show discovered files before change-detection pruning",
-    )
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--show-sizes",
         action="store_true",
-        help="With --simulate: include file sizes in text output",
+        help="With --simulate: include file sizes in the text output",
     )
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--sort",
         choices=["path", "size", "size_desc"],
         default="path",
-        help="With --simulate: sort output by path or size (desc for largest first)",
+        help=(
+            "With --simulate: sort by path (default), by size, or by size "
+            "descending (largest first)"
+        ),
+        examples=("--sort size_desc",),
     )
 
     # Debug ignores: print ignore context for troubleshooting without breaking JSON output
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--debug-ignores",
         action="store_true",
         help=(
-            "With --simulate: print CH root, active ignore sources, and first 10 "
-            "default excludes to stderr for troubleshooting"
+            "With --simulate: print the root directory, the active ignore sources, "
+            "and the first 10 default excludes to stderr"
         ),
     )
 
     # Ignore decision diffing against external sentinels (initially: Git)
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--check-ignores",
         action="store_true",
-        help="Compare ChunkHound ignore decisions vs a sentinel (use --vs git)",
+        help=(
+            "Compare ChunkHound's ignore decisions with git's, and report the files "
+            "where they differ"
+        ),
+        examples=("--check-ignores --vs git",),
     )
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--vs",
         choices=["git"],
         default="git",
-        help="Sentinel to compare against for --check-ignores (default: git)",
+        help="Tool to compare with, for --check-ignores (default: git)",
     )
 
     # Startup profiling (timings for discovery, cleanup, change-scan)
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--profile-startup",
         action="store_true",
         help=(
-            "Emit startup phase timings (discovery/cleanup/change-scan) as JSON to stderr; "
-            "minimal overhead when enabled"
+            "Print timings for discovery, cleanup, and the change scan to stderr "
+            "as JSON"
         ),
     )
 
     # Discovery backend (A/B experiments): default remains python
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--discovery-backend",
         choices=["auto", "python", "git", "git_only"],
         default=None,
-        help="Override discovery backend for this run: auto|python|git|git_only",
+        help=(
+            "How to find files for this run: auto, python, git, or git_only "
+            "(overrides the configured backend)"
+        ),
     )
 
     # Performance diagnostics
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--perf-diagnostics",
         action="store_true",
-        help="Collect and analyze per-batch timing metrics during embedding generation",
+        help="Record timing for each embedding batch and write an analysis report",
     )
-    run_parser.add_argument(
+    add_documented_argument(
+        run_parser,
         "--perf-output",
         type=Path,
         default=None,
         help=(
-            "Output path for performance diagnostics JSON "
-            "(default: <db_dir>/perf_diagnostics_<timestamp>.json)"
+            "Path for the performance report JSON "
+            "(default: next to the database, with a timestamp)"
         ),
     )
 

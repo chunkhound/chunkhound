@@ -20,7 +20,7 @@ _WINDOWS_STDIN_READ_CHUNK_SIZE = 65536
 _WINDOWS_PIPE_CLOSED_ERRORS = {6, 38, 109}  # invalid handle, EOF, broken pipe
 
 
-async def iter_stdin_lines() -> AsyncGenerator[bytes, None]:
+async def iter_stdin_lines() -> AsyncGenerator[bytes]:
     """Yield raw lines (including trailing \\n) from stdin until EOF."""
     if sys.platform == "win32":
         async for line in _iter_stdin_lines_windows():
@@ -38,7 +38,7 @@ def is_object_frame(frame: Any) -> bool:
     return isinstance(frame, dict)
 
 
-async def iter_json_frames() -> AsyncGenerator[dict[str, Any], None]:
+async def iter_json_frames() -> AsyncGenerator[dict[str, Any]]:
     """Yield JSON-object frames from stdin until EOF.
 
     Undecodable lines and non-object JSON (e.g. batch arrays) are skipped; this
@@ -149,7 +149,7 @@ async def write_json_frame(frame: dict[str, Any]) -> None:
 
 
 def make_stdin_frame_reader(
-    frames: AsyncGenerator[dict[str, Any], None],
+    frames: AsyncGenerator[dict[str, Any]],
 ) -> Callable[[], Awaitable[dict[str, Any] | None]]:
     """Adapt an iter_json_frames() generator to a read_frame() callable."""
 

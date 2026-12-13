@@ -383,7 +383,17 @@ async def run_rust_indexing_phase(
             embed_task=embed_task,
             compact_db_file=compact_db_file,
         )
-    progress_cb = progress_bridge
+
+    def progress_cb(phase: str, current: int, total: int, chunks: int = 0) -> None:
+        """Drive the progress bars before recording the database heartbeat.
+
+        Always passed, so a run holding the database has a heartbeat even with
+        no progress display. Takes write-data's four arguments:
+        Rust discards callback errors, so a wrong arity would go unseen.
+        """
+        if progress_bridge is not None:
+            progress_bridge(phase, current, total, chunks)
+        db.note_rust_pipeline_progress(phase)
 
     # Close Python-side DuckDB BEFORE the Rust pipeline starts.
     #
@@ -399,13 +409,14 @@ async def run_rust_indexing_phase(
     # Safe to close here: the parse_batch_callback's
     # ProcessPoolExecutor (whose fork'd children inherit
     # whatever DuckDB state is live at fork time) is a lazy,
-    # process-wide singleton (see pipeline_bridge._get_parse_pool)
-    # — it's created only once, on the first call from Rust's
-    # parse phase, which starts only after this call returns on
-    # this very first run. Every later run reuses the
-    # already-created workers, so no new fork ever happens after
-    # this point — there's nothing later to inherit a live
-    # connection. Must use the provider's full disconnect(),
+    # process-wide singleton (see pipeline_bridge._leased_parse_pool)
+    # — it's created only from a call in Rust's parse phase, which
+    # starts only after this call returns. A run that starts within
+    # the pool's idle window reuses the existing workers; after an
+    # idle shutdown (pipeline_bridge._leased_parse_pool) the next
+    # run's parse phase creates a new pool, again only after this
+    # release, so a new worker never inherits a live connection.
+    # Must use the provider's full disconnect(),
     # not just closing _connection_manager.connection: the
     # SerialExecutor holds its own separate thread-local DuckDB
     # connection (created lazily on its worker thread), which a

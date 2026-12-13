@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import http.client
-import importlib.abc
 import importlib.resources
 import io
 import json
@@ -12,7 +11,6 @@ import re
 import shutil
 import socket
 import stat
-import sys
 import tarfile
 import tempfile
 import time
@@ -23,6 +21,7 @@ import zipfile
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib.resources.abc import Traversable
 from pathlib import Path, PurePosixPath
 from platform import machine as current_machine
 from platform import system as current_system
@@ -32,6 +31,7 @@ from typing import Literal, cast
 # the isolated build environment, where chunkhound.core's package __init__ (and its
 # runtime-only parser dependencies) are unavailable.
 from chunkhound.utils.cache_paths import platform_cache_root
+from chunkhound.utils.python_command import python_module_command
 
 if os.name == "nt":
     import msvcrt
@@ -201,7 +201,7 @@ def _normalize_platform_key(
     return normalized_system, normalized_machine
 
 
-def _resource(relative_path: PurePosixPath) -> importlib.abc.Traversable:
+def _resource(relative_path: PurePosixPath) -> Traversable:
     return importlib.resources.files(_RUNTIME_PACKAGE).joinpath(*relative_path.parts)
 
 
@@ -580,7 +580,7 @@ def build_watchman_runtime_command_prefix(
     """Build the ChunkHound-owned command prefix for the resolved runtime."""
 
     if runtime.launch_mode == _PYTHON_BRIDGE_LAUNCH_MODE:
-        return [sys.executable, "-m", "chunkhound.watchman_runtime.bridge"]
+        return python_module_command("chunkhound.watchman_runtime.bridge")
     if runtime.launch_mode == _NATIVE_BINARY_LAUNCH_MODE:
         return [str(binary_path)]
     raise ValueError(f"Unsupported Watchman runtime launch mode: {runtime.launch_mode}")
@@ -1032,7 +1032,7 @@ def _ensure_downloaded_source_archive(source: WatchmanRuntimeSource) -> Path:
     return archive_path
 
 
-def _iter_ar_members(archive_path: Path) -> Generator[tuple[str, bytes], None, None]:
+def _iter_ar_members(archive_path: Path) -> Generator[tuple[str, bytes]]:
     payload = archive_path.read_bytes()
     if not payload.startswith(_AR_GLOBAL_HEADER):
         raise RuntimeError(f"Unsupported ar archive header: {archive_path}")
@@ -1343,7 +1343,7 @@ def _release_runtime_lock(handle: io.BufferedRandom) -> None:
 @contextmanager
 def _locked_runtime_hydration_root(
     destination_root: Path,
-) -> Generator[None, None, None]:
+) -> Generator[None]:
     lock_path = destination_root.with_name(f"{destination_root.name}.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:

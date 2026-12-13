@@ -7,6 +7,7 @@ import os
 import queue
 import stat
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -145,12 +146,7 @@ def test_build_watchman_runtime_command_prefix_uses_current_interpreter_for_brid
 ) -> None:
     runtime = replace(resolve_packaged_watchman_runtime(), launch_mode="python_bridge")
     binary_path = Path("/tmp/watchman")
-    monkeypatch.setattr(
-        watchman_runtime_loader_module.sys,
-        "executable",
-        "/tmp/chunkhound-python",
-        raising=False,
-    )
+    monkeypatch.setattr(sys, "executable", "/tmp/chunkhound-python")
 
     command = build_watchman_runtime_command_prefix(
         runtime=runtime,
@@ -159,6 +155,7 @@ def test_build_watchman_runtime_command_prefix_uses_current_interpreter_for_brid
 
     assert command == [
         "/tmp/chunkhound-python",
+        "-P",
         "-m",
         "chunkhound.watchman_runtime.bridge",
     ]
@@ -1217,6 +1214,5 @@ def test_materialize_watchman_binary_rewrites_corrupt_payload(tmp_path: Path) ->
 
     assert repaired_path == binary_path
     assert (
-        hashlib.sha256(repaired_path.read_bytes()).hexdigest()
-        == runtime.source_digest
+        hashlib.sha256(repaired_path.read_bytes()).hexdigest() == runtime.source_digest
     )

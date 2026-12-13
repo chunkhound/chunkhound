@@ -51,6 +51,11 @@ def test_normalize_has_comment_with_license(normalize_chunks):
 def test_normalize_no_media_queries(normalize_chunks):
     # normalize.css has no @media — verify parser doesn't create spurious ones
     block_chunks = [c for c in normalize_chunks if c.chunk_type == ChunkType.BLOCK]
+    # Anchor: a real selector must be extracted, so the negative check below
+    # cannot pass merely because nothing meaningful was parsed
+    assert any("body" in (c.symbol or "") for c in block_chunks), (
+        f"normalize.css 'body' rule not extracted; got: {[c.symbol for c in block_chunks]}"
+    )
     media_chunks = [c for c in block_chunks if "@media" in (c.symbol or "")]
     assert len(media_chunks) == 0, (
         f"normalize.css has no @media but parser found: {[c.symbol for c in media_chunks]}"

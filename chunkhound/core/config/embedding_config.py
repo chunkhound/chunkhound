@@ -9,16 +9,19 @@ variables, config files, CLI arguments) across MCP server and indexing flows.
 import argparse
 import os
 import re
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing_extensions import Self
 
 from chunkhound.core.constants import OPENAI_DEFAULT_MODEL, VOYAGE_DEFAULT_MODEL
 from chunkhound.core.utils.openai_utils import (
     is_azure_openai_endpoint,
     is_official_openai_endpoint,
+)
+from chunkhound.core.utils.rerank_url import (
+    RERANK_BASE_URL_REQUIRED,
+    normalize_rerank_url,
 )
 from chunkhound.core.utils.voyageai_utils import is_official_voyageai_endpoint
 
@@ -29,8 +32,8 @@ RERANK_MODEL_REQUIRED = (
     "rerank_model is required when using rerank_format='cohere' or 'voyage'. "
     "Either provide rerank_model or use rerank_format='tei'."
 )
-RERANK_BASE_URL_REQUIRED = (
-    "rerank_model or rerank_format requires base_url or explicit rerank_url"
+RERANK_FORMAT_VOYAGE_UNSUPPORTED = (
+    "rerank_format='voyage' is only supported by provider='voyageai'"
 )
 
 
@@ -82,20 +85,23 @@ def validate_rerank_configuration(
     if provider == "voyageai" and not rerank_url:
         return
 
+    # Voyage format is only supported by the VoyageAI provider
+    if rerank_format == "voyage" and provider != "voyageai":
+        raise ValueError(RERANK_FORMAT_VOYAGE_UNSUPPORTED)
+
     # Cohere and Voyage-native formats both require an explicit rerank_model
     if rerank_format in ("cohere", "voyage") and not rerank_model:
         raise ValueError(RERANK_MODEL_REQUIRED)
 
-    # If using reranking (model set or TEI format with URL), validate URL config
+    # If using reranking (model set or TEI format with URL), validate URL config.
+    # An inactive rerank_url is tolerated so switching reranking off never blocks
+    # config load (see CHANGELOG: "An unused rerank_url no longer blocks"); the
+    # factory forwards it; the provider drops an unresolvable relative path.
     is_using_reranking = rerank_model or (rerank_format == "tei" and rerank_url)
 
-    if is_using_reranking:
-        # For relative URLs, we need base_url
-        if (
-            rerank_url
-            and not rerank_url.startswith(("http://", "https://"))
-            and not base_url
-        ):
+    if is_using_reranking and rerank_url:
+        normalized = normalize_rerank_url(rerank_url)
+        if not normalized.startswith(("http://", "https://")) and not base_url:
             raise ValueError(RERANK_BASE_URL_REQUIRED)
 
 
@@ -138,7 +144,13 @@ class EmbeddingConfig(BaseSettings):
     )
 
     base_url: str | None = Field(
-        default=None, description="Base URL for the embedding API"
+        default=None, description="Base URL for the embedding API",
+        json_schema_extra={
+            "docs": (
+                "Custom embedding endpoint. Required for self-hosted OpenAI-compatible "
+                "embeddings."
+            )
+        },
     )
     ssl_verify: bool = Field(
         default=True,
@@ -146,16 +158,31 @@ class EmbeddingConfig(BaseSettings):
             "Verify TLS certificates for embedding requests sent via explicit "
             "custom endpoints. Ignored when base_url is not set."
         ),
+        json_schema_extra={
+            "docs": (
+                "Verify TLS certificates for requests sent to `base_url`. Ignored when "
+                "`base_url` is unset."
+            )
+        },
     )
 
     # Azure OpenAI Configuration
     api_version: str | None = Field(
-        default=None, description="Azure OpenAI API version (e.g., '2024-02-01')"
+        default=None, description="Azure OpenAI API version (e.g., '2024-02-01')",
+        json_schema_extra={
+            "docs": (
+                "Azure OpenAI API version: `YYYY-MM-DD` or "
+                "`YYYY-MM-DD-<suffix>` (e.g. `2024-02-01-preview`)"
+            )
+        },
     )
 
     azure_endpoint: str | None = Field(
         default=None,
         description="Azure OpenAI endpoint URL (e.g., 'https://myresource.openai.azure.com')",
+        json_schema_extra={
+            "docs": "Azure OpenAI endpoint (mutually exclusive with `base_url`)"
+        },
     )
 
     azure_deployment: str | None = Field(
@@ -174,6 +201,12 @@ class EmbeddingConfig(BaseSettings):
             "as-is for separate services. Relative paths combined "
             "with base_url for same-server reranking."
         ),
+        json_schema_extra={
+            "docs": (
+                "Separate rerank endpoint URL (optional when reranking is served from "
+                "`base_url`)"
+            )
+        },
     )
     rerank_ssl_verify: bool | None = Field(
         default=None,
@@ -212,8 +245,8 @@ class EmbeddingConfig(BaseSettings):
         ),
     )
 
-    # Internal settings - not exposed to users
-    batch_size: int = Field(default=100, description="Internal batch size")
+    # Advanced tuning settings (user-settable)
+    batch_size: int = Field(default=100, description="Texts per embedding batch")
     rerank_batch_size: int | None = Field(
         default=None,
         description=(
@@ -221,11 +254,14 @@ class EmbeddingConfig(BaseSettings):
             "(overrides model defaults, bounded by model caps)"
         ),
     )
-    timeout: int = Field(default=30, description="Internal timeout")
-    max_retries: int = Field(default=3, description="Internal max retries")
+    timeout: int = Field(default=30, description="Request timeout in seconds")
+    max_retries: int = Field(default=3, description="Max retry attempts on failure")
     max_concurrent_batches: int | None = Field(
         default=None,
-        description="Internal concurrency (auto-detected from provider if not set)",
+        description=(
+            "Max concurrent embedding batches "
+            "(auto-detected from provider if not set)"
+        ),
     )
 
     @field_validator("rerank_batch_size")
@@ -280,6 +316,13 @@ class EmbeddingConfig(BaseSettings):
 
         return typo_fixes.get(v, v)
 
+    @field_validator("rerank_model")
+    def normalize_rerank_model(cls, v: str | None) -> str | None:  # noqa: N805
+        """Treat empty or whitespace-only as unset so provider defaults apply."""
+        if v is None:
+            return None
+        return v.strip() or None
+
     @field_validator("base_url")
     def validate_base_url(cls, v: str | None) -> str | None:  # noqa: N805
         """Validate and normalize base URL."""
@@ -318,6 +361,8 @@ class EmbeddingConfig(BaseSettings):
             rerank_url=self.rerank_url,
             base_url=self.base_url,
         )
+        if self.rerank_url and (self.rerank_model or self.rerank_format == "tei"):
+            self.rerank_url = normalize_rerank_url(self.rerank_url)
         return self
 
     @model_validator(mode="after")
@@ -395,8 +440,10 @@ class EmbeddingConfig(BaseSettings):
         if self.azure_deployment:
             base_config["azure_deployment"] = self.azure_deployment
 
-        # Add rerank configuration if available
-        if self.rerank_model:
+        # Add rerank configuration if available.
+        # normalize_rerank_model maps empty and whitespace-only to None, so
+        # an unset model stays absent and the provider default applies.
+        if self.rerank_model is not None:
             base_config["rerank_model"] = self.rerank_model
         base_config["rerank_url"] = self.rerank_url
         base_config["rerank_format"] = self.rerank_format
@@ -499,7 +546,7 @@ class EmbeddingConfig(BaseSettings):
         parser.add_argument(
             "--model",
             "--embedding-model",
-            help="Embedding model (default: text-embedding-3-small)",
+            help="Embedding model (default: per provider)",
         )
 
         parser.add_argument(

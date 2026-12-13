@@ -6,6 +6,7 @@ from typing import Any, cast
 from chunkhound.utils.websearch_core import WEBSEARCH_LIMIT_MAX
 
 from .common_arguments import add_common_arguments, add_config_arguments
+from .doc_metadata import add_documented_argument, set_command_docs
 
 
 def _limit_type(raw: str) -> int:
@@ -27,23 +28,42 @@ def add_websearch_subparser(subparsers: Any) -> argparse.ArgumentParser:
         help="Search the web via DuckDuckGo",
         description="Search DuckDuckGo and print results.",
     )
+    set_command_docs(
+        p,
+        examples=(
+            'chunkhound websearch "OAuth refresh token rotation best practices"',
+            'chunkhound websearch "Rust 2025 edition new features" --limit 50',
+        ),
+        notes=(
+            "`websearch` needs an embedding provider, an LLM provider, and a reranker. "
+            "See [Web Search](/docs/configuration/#web-search) for setup.",
+        ),
+    )
 
-    p.add_argument("query", help="Search query")
     p.add_argument(
+        "query",
+        help="Search query: natural language or keywords",
+    )
+    add_documented_argument(
+        p,
         "--limit",
         type=_limit_type,
         default=30,
         metavar="N",
-        help=f"Max results to return (1-{WEBSEARCH_LIMIT_MAX}, default: 30)",
+        help=(
+            f"Maximum number of results to fetch (1 to {WEBSEARCH_LIMIT_MAX}, "
+            "default: 30)"
+        ),
+        examples=("--limit 50",),
     )
-    p.add_argument(
+    add_documented_argument(
+        p,
         "--previous-query",
         default=None,
         metavar="Q",
         help=(
-            "Prior query for single-hop chaining: steers expansion toward "
-            "new dimensions and frames synthesis in the prior topic's "
-            "context."
+            "Earlier query in the same research topic. Steers the search toward new "
+            "angles and frames the answer in that topic"
         ),
     )
 

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::DuckDbHnswBackend;
+use super::{DuckDbHnswBackend, SWAP_INTENT_SUFFIX};
 use crate::error::DbError;
 
 /// Which `.swap_intent` phase `recover_swap_intent` applied.
@@ -92,7 +92,7 @@ impl DuckDbHnswBackend {
     /// cannot drift. Errors are propagated so a failed rename cannot be
     /// followed by deleting the last remaining copy.
     pub(super) fn recover_swap_intent(db_path: &Path) -> Result<RecoveredSwap, DbError> {
-        let intent_path = PathBuf::from(format!("{}.swap_intent", db_path.display()));
+        let intent_path = PathBuf::from(format!("{}{SWAP_INTENT_SUFFIX}", db_path.display()));
         if !intent_path.exists() {
             return Ok(RecoveredSwap::None);
         }
@@ -198,6 +198,7 @@ impl DuckDbHnswBackend {
 mod crash_recovery_tests {
     use duckdb::Connection;
 
+    use super::super::test_support::snapshot_files;
     use super::*;
     use crate::db::DbBackend;
 
@@ -355,10 +356,9 @@ mod crash_recovery_tests {
     }
 
     #[test]
-    fn phase2_intent_removes_old_file() {
-        // Already-swapped leftover: compact→db rename finished, .old and
-        // intent were not cleaned up. Recovery must keep the live DB and
-        // drop the sidecar files.
+    fn phase2_open_refuses_corrupt_old_without_changing_files() {
+        // Even after a completed swap, an unreadable .old has unknown format
+        // compatibility. Refuse before deleting any candidate or intent.
         let tmp = tempfile::tempdir().expect("tempdir");
         let db_path = tmp.path().join("t.duckdb");
         let old_path = tmp.path().join("t.duckdb.old");
@@ -375,15 +375,24 @@ mod crash_recovery_tests {
 
         std::fs::write(&old_path, "stale backup marker").expect("write old");
         std::fs::write(&intent_path, "phase2").expect("write intent");
+        let before = snapshot_files(tmp.path());
 
         let mut backend = DuckDbHnswBackend::new(super::super::test_support::config(
             db_path.to_string_lossy().into_owned(),
         ));
-        backend.open().expect("open");
-        backend.close().expect("close");
-
-        assert!(!intent_path.exists());
-        assert!(!old_path.exists());
+        let message = backend
+            .open()
+            .expect_err("corrupt candidate must block recovery")
+            .to_string();
+        assert!(
+            message.contains("format compatibility is unknown"),
+            "{message}"
+        );
+        assert!(message.contains("Preserve the database"), "{message}");
+        assert!(
+            snapshot_files(tmp.path()) == before,
+            "refusal changed recovery files"
+        );
     }
 
     #[test]
@@ -694,21 +703,19 @@ mod crash_recovery_tests {
     }
 
     #[test]
-    fn phase1_open_deletes_incomplete_compact_beside_restored_live() {
+    fn phase1_open_discards_unreadable_partial_compact_beside_healthy_live() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db_path = tmp.path().join("t.duckdb");
-        let old_path = tmp.path().join("t.duckdb.old");
         let compact_path = tmp.path().join("t.duckdb.compact");
         let intent_path = tmp.path().join("t.duckdb.swap_intent");
 
-        let mut old_db = DuckDbHnswBackend::new(super::super::test_support::config(
-            old_path.to_string_lossy().into_owned(),
+        let mut live = DuckDbHnswBackend::new(super::super::test_support::config(
+            db_path.to_string_lossy().into_owned(),
         ));
-        old_db.open().expect("open old");
-        old_db
-            .write_batch(&super::super::test_support::single_file_batch("seed.py"))
-            .expect("write old");
-        old_db.close().expect("close old");
+        live.open().expect("open live");
+        live.write_batch(&super::super::test_support::single_file_batch("seed.py"))
+            .expect("write live");
+        live.close().expect("close live");
 
         std::fs::write(&compact_path, "incomplete compact").expect("write compact");
         std::fs::write(&intent_path, "phase1").expect("write intent");
@@ -716,13 +723,39 @@ mod crash_recovery_tests {
         let mut backend = DuckDbHnswBackend::new(super::super::test_support::config(
             db_path.to_string_lossy().into_owned(),
         ));
-        backend.open().expect("open");
+        backend.open().expect("crash mid-compaction must self-heal");
         backend.close().expect("close");
 
+        assert!(!compact_path.exists(), "partial compact must be dropped");
+        assert!(!intent_path.exists());
+    }
+
+    #[test]
+    fn unreadable_compact_without_phase1_intent_still_blocks_open() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("t.duckdb");
+        let compact_path = tmp.path().join("t.duckdb.compact");
+
+        let mut live = DuckDbHnswBackend::new(super::super::test_support::config(
+            db_path.to_string_lossy().into_owned(),
+        ));
+        live.open().expect("open live");
+        live.close().expect("close live");
+        std::fs::write(&compact_path, "unknown bytes").expect("write compact");
+        let before = snapshot_files(tmp.path());
+
+        let mut backend = DuckDbHnswBackend::new(super::super::test_support::config(
+            db_path.to_string_lossy().into_owned(),
+        ));
+        let message = backend
+            .open()
+            .expect_err("unknown candidate must block")
+            .to_string();
         assert!(
-            !compact_path.exists(),
-            "open() must drop leftover phase1 .compact, not only the in-process fallback"
+            message.contains("format compatibility is unknown"),
+            "{message}"
         );
+        assert_eq!(snapshot_files(tmp.path()), before);
     }
 
     #[test]

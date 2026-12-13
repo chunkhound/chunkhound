@@ -325,7 +325,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process = AsyncMock()
             mock_process.pid = 4321
-            mock_process.communicate.side_effect = asyncio.TimeoutError()
+            mock_process.communicate.side_effect = TimeoutError()
             mock_process.wait = AsyncMock()
             mock_process.kill = MagicMock()
             mock_process.returncode = None
@@ -368,7 +368,7 @@ class TestOpenCodeCLIProvider:
 
             async def timeout_after_pid_change(*_args, **_kwargs):
                 mock_process.pid = 9999
-                raise asyncio.TimeoutError()
+                raise TimeoutError()
 
             mock_process.communicate.side_effect = timeout_after_pid_change
             mock_process.wait = AsyncMock()
@@ -403,7 +403,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process = AsyncMock()
             mock_process.pid = 4321
-            mock_process.communicate.side_effect = asyncio.TimeoutError()
+            mock_process.communicate.side_effect = TimeoutError()
 
             async def wait_and_mark_parent_exit():
                 mock_process.returncode = 0
@@ -508,7 +508,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process = AsyncMock()
             mock_process.pid = 2468
-            mock_process.communicate.side_effect = asyncio.TimeoutError()
+            mock_process.communicate.side_effect = TimeoutError()
             mock_process.wait = AsyncMock()
             mock_process.kill = MagicMock()
             mock_process.returncode = None
@@ -540,7 +540,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process = AsyncMock()
             mock_process.pid = 4321
-            mock_process.communicate.side_effect = asyncio.TimeoutError()
+            mock_process.communicate.side_effect = TimeoutError()
             mock_process.wait = AsyncMock()
             mock_process.kill = MagicMock()
             mock_process.returncode = None
@@ -569,7 +569,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process = AsyncMock()
             mock_process.pid = 4321
-            mock_process.communicate.side_effect = asyncio.TimeoutError()
+            mock_process.communicate.side_effect = TimeoutError()
             mock_process.wait = AsyncMock()
             mock_process.returncode = None
             mock_process.kill = MagicMock()
@@ -593,7 +593,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process = AsyncMock()
             mock_process.pid = 4321
-            mock_process.communicate.side_effect = asyncio.TimeoutError()
+            mock_process.communicate.side_effect = TimeoutError()
             mock_process.wait = AsyncMock()
             mock_process.returncode = None
             mock_process.kill = MagicMock()
@@ -1333,7 +1333,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process_timeout = AsyncMock()
             mock_process_timeout.pid = 4321
-            mock_process_timeout.communicate.side_effect = asyncio.TimeoutError()
+            mock_process_timeout.communicate.side_effect = TimeoutError()
             mock_process_timeout.wait = AsyncMock()
             mock_process_timeout.kill = MagicMock()
             mock_process_timeout.returncode = None
@@ -1413,7 +1413,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process_timeout = AsyncMock()
             mock_process_timeout.pid = 4321
-            mock_process_timeout.communicate.side_effect = asyncio.TimeoutError()
+            mock_process_timeout.communicate.side_effect = TimeoutError()
             mock_process_timeout.wait = AsyncMock()
             mock_process_timeout.kill = MagicMock()
             mock_process_timeout.returncode = None
@@ -1454,7 +1454,7 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process_timeout = AsyncMock()
             mock_process_timeout.pid = 4321
-            mock_process_timeout.communicate.side_effect = asyncio.TimeoutError()
+            mock_process_timeout.communicate.side_effect = TimeoutError()
             mock_process_timeout.wait = AsyncMock()
             mock_process_timeout.kill = MagicMock()
             mock_process_timeout.returncode = None
@@ -1502,14 +1502,14 @@ class TestOpenCodeCLIProvider:
         ):
             mock_process_timeout = AsyncMock()
             mock_process_timeout.pid = 4321
-            mock_process_timeout.communicate.side_effect = asyncio.TimeoutError()
+            mock_process_timeout.communicate.side_effect = TimeoutError()
             mock_process_timeout.wait = AsyncMock()
             mock_process_timeout.kill = MagicMock()
             mock_process_timeout.returncode = None
 
             mock_process_fallback = AsyncMock()
             mock_process_fallback.pid = 8765
-            mock_process_fallback.communicate.side_effect = asyncio.TimeoutError()
+            mock_process_fallback.communicate.side_effect = TimeoutError()
             mock_process_fallback.wait = AsyncMock()
             mock_process_fallback.kill = MagicMock()
             mock_process_fallback.returncode = None

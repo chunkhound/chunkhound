@@ -12,6 +12,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 _EXPLICIT_DB_SUFFIXES = {".db", ".duckdb"}
+_CHUNKS_DB_FILENAME = "chunks.db"
+_LEGACY_DB_FILENAME = "db"
 
 
 class DatabaseConfig(BaseModel):
@@ -49,6 +51,9 @@ class DatabaseConfig(BaseModel):
         default=None,
         ge=0.0,
         description="Maximum database size in MB before indexing is stopped (None = no limit)",
+        json_schema_extra={
+            "docs": "Max DB size in MB before indexing stops (CLI flag uses GB)"
+        },
     )
 
     # Read-only mode. The --read-only flag is registered only on the mcp
@@ -75,6 +80,15 @@ class DatabaseConfig(BaseModel):
         "30 = compact when the DB is ~30% larger than live data. "
         "0 = compact whenever any overhead exists, None = never auto-compact. "
         "Does not disable the fixed compaction boundaries in chunkhound index.",
+        json_schema_extra={
+            "docs": (
+                "Background/auto-compaction trigger: file-size overhead above the "
+                "provider's estimated live DB size (%). 30 = compact when the DB is "
+                "~30% larger than live data. 0 = always, null = never. This does not "
+                "disable the fixed `chunkhound index` compaction boundaries. CLI: "
+                "`--fragmentation-threshold-pct`."
+            )
+        },
     )
 
     # Serial executor operation timeout (execute_sync waits only)
@@ -91,6 +105,18 @@ class DatabaseConfig(BaseModel):
             "Env: CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS or legacy "
             "CHUNKHOUND_DB_EXECUTE_TIMEOUT. CLI: --db-execute-timeout."
         ),
+        json_schema_extra={
+            "docs": (
+                "Timeout for **synchronous** serial DB executor waits (`execute_sync` "
+                "/ `_execute_in_db_thread_sync`) in seconds. `null` = built-in "
+                "defaults (30s normal ops, 660s compaction). When set, replaces both "
+                "defaults for every sync operation including compaction, HNSW rebuild, "
+                "and queries. Does **not** apply to async dispatch (`execute_async`), "
+                "which remains unbounded. CLI: `--db-execute-timeout`. Env: "
+                "`CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS` (or legacy "
+                "`CHUNKHOUND_DB_EXECUTE_TIMEOUT`)."
+            )
+        },
     )
 
     @field_validator("path")
@@ -114,7 +140,10 @@ class DatabaseConfig(BaseModel):
         Returns the final path used by the provider, including all
         provider-specific transformations:
         - DuckDB: path/chunks.db for directory paths, explicit .db/.duckdb
-          files and existing legacy files directly, or :memory: for in-memory
+          files and existing legacy files directly, or :memory: for in-memory.
+          A directory without chunks.db that is the parent of an existing
+          index (`--db .chunkhound`) resolves to that index: the legacy
+          flat file path/db, or the default layout's path/db/chunks.db
         - LanceDB: path/lancedb.lancedb/ (directory with .lancedb suffix)
 
         This is the authoritative source for database location checks.
@@ -137,6 +166,16 @@ class DatabaseConfig(BaseModel):
         if self.provider == "duckdb" and not is_memory:
             if self.path.exists() and self.path.is_file():
                 return self.path
+            # `path` may be the parent of an existing index (for example
+            # `--db .chunkhound` when the index lives under `.chunkhound/db`).
+            # Prefer `path/chunks.db`; otherwise use the legacy flat file
+            # `path/db` or the default layout's `path/db/chunks.db`.
+            if self.path.is_dir() and not (self.path / _CHUNKS_DB_FILENAME).exists():
+                nested = self.path / _LEGACY_DB_FILENAME
+                if nested.is_file():
+                    return nested
+                if (nested / _CHUNKS_DB_FILENAME).is_file():
+                    return nested / _CHUNKS_DB_FILENAME
             # Path ends with a known DB extension (.db / .duckdb) — treat as an explicit
             # database file rather than a directory layout. Create the parent and return as-is.
             if self.path.suffix.lower() in _EXPLICIT_DB_SUFFIXES:
@@ -149,7 +188,7 @@ class DatabaseConfig(BaseModel):
             self.path.mkdir(parents=True, exist_ok=True)
 
         if self.provider == "duckdb":
-            return self.path if is_memory else self.path / "chunks.db"
+            return self.path if is_memory else self.path / _CHUNKS_DB_FILENAME
         elif self.provider == "lancedb":
             # LanceDB adds .lancedb suffix to prevent naming collisions
             # and clarify storage structure (see lancedb_provider.py:111-113)
@@ -171,7 +210,10 @@ class DatabaseConfig(BaseModel):
             "--db",
             "--database-path",
             type=Path,
-            help="Database file path (default: from config file or .chunkhound.db)",
+            help=(
+                "Database directory path (default: from config or the project-local "
+                "`.chunkhound/db`; DuckDB stores `chunks.db` inside it)"
+            ),
             required=required_path,
         )
 

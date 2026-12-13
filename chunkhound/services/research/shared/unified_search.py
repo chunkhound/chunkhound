@@ -12,6 +12,7 @@ the algorithm outlined in the deep research specification.
 """
 
 import asyncio
+import inspect
 import re
 from time import perf_counter
 from typing import Any
@@ -124,6 +125,8 @@ class UnifiedSearch:
 
         # Step 2: Multi-hop semantic search with reranking (optionally with query
         # expansion)
+        # A blank sub-query has no embedding; drop it rather than failing the run.
+        expanded_queries = [q for q in (expanded_queries or []) if q and q.strip()]
         if QUERY_EXPANSION_ENABLED and expanded_queries:
             # Use provided expanded queries (expansion events emitted by caller)
             logger.debug("Step 2a: Using expanded queries for diverse semantic search")
@@ -147,7 +150,7 @@ class UnifiedSearch:
 
             page_size = self._config.initial_page_size if self._config else 30
             bulk_search = getattr(search_service, "search_semantic_many", None)
-            if asyncio.iscoroutinefunction(bulk_search):
+            if inspect.iscoroutinefunction(bulk_search):
                 # This is one shared source scan for all expanded queries. A
                 # failure here is a terminal source failure (for example, an
                 # invalid git revision or a failed transient stream), not an

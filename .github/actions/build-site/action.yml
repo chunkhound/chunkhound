@@ -1,0 +1,74 @@
+name: Build documentation site
+description: >-
+  Provision the Node and Python toolchains, optionally resolve the docs version,
+  then optionally validate and build the Astro site. Shared by ci.yml's site jobs
+  and publish-site.yml's deploy build so all produce site/dist from one definition.
+inputs:
+  github-token:
+    description: Token for the build-time contributor receipt (raises the API rate limit)
+    required: true
+  node-version:
+    description: Node.js version
+    required: false
+    default: "22"
+  python-version:
+    description: Python version for the language-catalog and config generators
+    required: false
+    default: "3.14"
+  resolve-version:
+    description: >-
+      Resolve CHUNKHOUND_DOCS_VERSION into GITHUB_ENV (needs fetch-depth: 0). Off
+      when the caller already has the version, e.g. from site-build's job output.
+    required: false
+    default: "true"
+  check:
+    description: >-
+      Run `astro check` and the readme-positioning check before building. Off for
+      the artifact-producing build so the check runs once per CI run instead of in
+      both site-build and site-build-validation.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: npm
+        cache-dependency-path: site/package-lock.json
+    # Writes CHUNKHOUND_DOCS_VERSION into GITHUB_ENV for the rest of the job.
+    - name: Resolve docs version
+      if: inputs.resolve-version == 'true'
+      shell: bash
+      run: bash scripts/resolve_docs_version.sh
+    # Language-catalog extraction at build time shells out to Python (uv), so
+    # the build needs the same toolchain the site test jobs use.
+    - uses: ./.github/actions/ci-python-setup
+      with:
+        python-version: ${{ inputs.python-version }}
+        build-rust-extension: "false"
+    - name: Install site dependencies
+      shell: bash
+      run: npm ci --prefix site
+    # `npm run check` runs `precheck` (sync contributors, generate the language
+    # catalog) then `astro check`, validating generated and hand-written sources.
+    - name: Validate site sources
+      if: inputs.check == 'true'
+      shell: bash
+      run: npm run check --prefix site
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+    - name: Check readme positioning
+      if: inputs.check == 'true'
+      shell: bash
+      run: npm --prefix site run sync:readme-positioning -- --check
+    - name: Build site
+      shell: bash
+      run: npm run build --prefix site
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+    # Pages must not run Jekyll over the built output. Created here so every
+    # caller's dist carries it instead of each workflow repeating the step.
+    - name: Create .nojekyll sentinel
+      shell: bash
+      run: touch site/dist/.nojekyll

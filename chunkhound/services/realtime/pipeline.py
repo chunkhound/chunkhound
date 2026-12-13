@@ -365,37 +365,85 @@ class RealtimePipelineMixin:
         )
         self._emit_status_update()
         return True
+
+    def _should_drop_retry(self, mutation: RealtimeMutation) -> bool:
+        if not self._owns_pending_mutation(mutation):
+            self._debug(
+                "dropped superseded realtime retry "
+                f"operation={mutation.operation} path={mutation.path} "
+                f"source_generation={mutation.source_generation}"
+            )
+            return True
+        if mutation.operation == "delete" and self._delete_mutation_is_stale(mutation):
+            self._debug(
+                "dropped stale realtime delete retry "
+                f"path={mutation.path} source_generation="
+                f"{mutation.source_generation}"
+            )
+            self._release_pending_mutation(mutation)
+            self._emit_status_update()
+            return True
+        return False
+
     async def _retry_mutation_after_delay(
-        self, mutation: RealtimeMutation, delay_seconds: float
+        self,
+        mutation: RealtimeMutation,
+        delay_seconds: float,
+        *,
+        wait_for_release: bool = False,
     ) -> None:
+        """Retry after the delay, optionally waiting for the database owner.
+
+        The owner clears its hold flag in finally, so the wait ends on release.
+        """
         try:
             await asyncio.sleep(delay_seconds)
-            if not self._owns_pending_mutation(mutation):
-                self._debug(
-                    "dropped superseded realtime retry "
-                    f"operation={mutation.operation} path={mutation.path} "
-                    f"source_generation={mutation.source_generation}"
-                )
-                return
-            if mutation.operation == "delete" and self._delete_mutation_is_stale(mutation):
-                self._debug(
-                    "dropped stale realtime delete retry "
-                    f"path={mutation.path} source_generation="
-                    f"{mutation.source_generation}"
-                )
-                self._release_pending_mutation(mutation)
-                self._emit_status_update()
-                return
-            await self._enqueue_mutation(mutation, register=False)
-        except asyncio.CancelledError:
-            self._release_pending_mutation(mutation)
-            raise
-        except Exception:
+            while not self._should_drop_retry(mutation):
+                if not wait_for_release or not self._database_held_by_owner():
+                    await self._enqueue_mutation(mutation, register=False)
+                    return
+                await asyncio.sleep(self._HELD_DB_RETRY_DELAY_SECONDS)
+        except (asyncio.CancelledError, Exception):
             self._release_pending_mutation(mutation)
             raise
 
-    def _schedule_compaction_retry(self, mutation: RealtimeMutation) -> bool:
+    def _database_held_by_owner(self) -> bool:
+        """True while a Rust run or a compaction in this process holds the DB."""
+        provider = self.services.provider
+        return bool(
+            provider.is_rust_pipeline_in_progress()
+            or provider.is_compaction_in_progress()
+        )
+
+    def _schedule_compaction_retry(
+        self, mutation: RealtimeMutation, op_desc: str | None = None
+    ) -> bool:
         """Retry realtime work later when compaction temporarily owns the DB."""
+        if self._database_held_by_owner():
+            parked_mutation = self._build_mutation(
+                mutation.operation,
+                mutation.path,
+                retry_count=mutation.retry_count,
+                source_generation=mutation.source_generation,
+                first_queued_at=mutation.first_queued_at,
+            )
+            if not self._register_pending_mutation(parked_mutation):
+                return True
+            self._start_transient_task(
+                self._retry_mutation_after_delay(
+                    parked_mutation, 0, wait_for_release=True
+                )
+            )
+            message = (
+                "Waiting for the Rust run or compaction to release the database "
+                f"for realtime {op_desc or mutation.operation} on {mutation.path}"
+            )
+            if op_desc is not None:
+                log_if_not_mcp("info", message)
+            self._debug(message)
+            self._emit_status_update()
+            return True
+
         if mutation.retry_count >= self._MAX_RETRY_BUDGET:
             return False
 
@@ -416,6 +464,13 @@ class RealtimePipelineMixin:
         self._start_transient_task(
             self._retry_mutation_after_delay(retry_mutation, delay_seconds)
         )
+        if op_desc is not None:
+            log_if_not_mcp(
+                "info",
+                f"Retrying realtime {op_desc} for {mutation.path} "
+                f"— database temporarily unavailable "
+                f"(attempt {retry_mutation.retry_count}/{self._MAX_RETRY_BUDGET})",
+            )
         self._debug(
             "scheduled compaction-busy retry "
             f"operation={retry_mutation.operation} path={retry_mutation.path} "
@@ -437,18 +492,7 @@ class RealtimePipelineMixin:
         Returns False if the retry budget is exhausted — error is recorded,
         caller should handle the failure path.
         """
-        if self._schedule_compaction_retry(mutation):
-            log_if_not_mcp(
-                "info",
-                f"Retrying realtime {op_desc} for {mutation.path} "
-                f"— database temporarily unavailable "
-                f"(attempt {mutation.retry_count + 1}/"
-                f"{self._MAX_RETRY_BUDGET})",
-            )
-            self._debug(
-                f"retrying {op_desc} — database temporarily unavailable "
-                f"path={mutation.path} attempt={mutation.retry_count + 1}"
-            )
+        if self._schedule_compaction_retry(mutation, op_desc):
             return True
         error = DatabaseTemporarilyUnavailableError(
             "Database temporarily unavailable — retry budget exhausted"
@@ -669,6 +713,30 @@ class RealtimePipelineMixin:
             return
 
         self._event_queue_overflow_current_burst_dropped += 1
+
+    def _record_inotify_overflow(self) -> None:
+        """Resync after watchdog delivers EventsLostEvent.
+
+        Runs on the loop. watchdog 7.1.1 emits one event per scheduled watch
+        after it rebuilds that watch, so the count is deliveries, not kernel
+        overflow records. Startup schedules one recursive watch. Changes lost
+        before the rebuild are found by the scan.
+        """
+        # An inotify thread can outlive the observer join in _stop_observer.
+        if self._stopping or self._service_state in {"stopping", "stopped"}:
+            return
+        self._inotify_overflow_count += 1
+        self._inotify_overflow_last_at = self._utc_now()
+        logger.warning("Kernel inotify queue overflowed; requesting a resync")
+        self._set_warning("kernel inotify queue overflowed; resyncing")
+        self._schedule_loss_of_sync_resync(
+            "Watchdog",
+            {
+                "backend": "watchdog",
+                "loss_of_sync_reason": "inotify_queue_overflow",
+                "overflow_count": self._inotify_overflow_count,
+            },
+        )
     def _complete_event_queue_overflow_burst(self, *, success: bool) -> None:
         if self._event_queue_overflow_state == "idle":
             return
@@ -746,6 +814,23 @@ class RealtimePipelineMixin:
             self._dispatch_resync()
         )
         return True
+    def _schedule_loss_of_sync_resync(
+        self, source: str, details: dict[str, object] | None
+    ) -> None:
+        """Request a loss-of-sync resync without blocking the caller.
+
+        Starts a transient task that awaits ``request_resync``; a failure is
+        recorded as "<source> resync request failed: <error>" instead of being
+        left as an unretrieved task exception.
+        """
+
+        async def _dispatch() -> None:
+            try:
+                await self.request_resync("realtime_loss_of_sync", details)
+            except Exception as error:
+                self._set_error(f"{source} resync request failed: {error}")
+
+        self._start_transient_task(_dispatch())
     async def _dispatch_resync(self) -> None:
         """Coalesce resync requests and run the callback on the trailing edge."""
         try:
@@ -1112,7 +1197,7 @@ class RealtimePipelineMixin:
                     event_type, file_path = await asyncio.wait_for(
                         self.event_queue.get(), timeout=1.0
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Normal timeout, continue to check if task should stop
                     continue
 
@@ -1684,20 +1769,9 @@ class RealtimePipelineMixin:
                 logger.debug("Processing loop cancelled")
                 raise
             except DatabaseTemporarilyUnavailableError:
-                if mutation is not None and self._schedule_compaction_retry(mutation):
-                    log_if_not_mcp(
-                        "info",
-                        "Retrying realtime "
-                        f"{self._status_operation(mutation.operation)} for "
-                        f"{mutation.path} — database temporarily unavailable "
-                        f"(attempt {mutation.retry_count + 1}/"
-                        f"{self._MAX_RETRY_BUDGET})",
-                    )
-                    self._debug(
-                        "retrying mutation — database temporarily unavailable "
-                        f"operation={mutation.operation} path={mutation.path} "
-                        f"attempt={mutation.retry_count + 1}"
-                    )
+                if mutation is not None and self._schedule_compaction_retry(
+                    mutation, self._status_operation(mutation.operation)
+                ):
                     continue
                 mutation_path = (
                     mutation.path if mutation is not None else Path("<unknown>")

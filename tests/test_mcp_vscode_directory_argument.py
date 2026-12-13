@@ -91,7 +91,7 @@ async def test_mcp_server_uses_positional_directory_argument():
                     stderr_bytes = await asyncio.wait_for(proc.stderr.read(), timeout=0.5)
                     stderr_text = stderr_bytes.decode()
                     print(f"stderr: {stderr_text}")
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     print("No stderr output captured")
                     pass
 

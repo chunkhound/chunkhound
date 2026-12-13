@@ -159,7 +159,7 @@ class SubprocessJsonRpcClient:
             self._process.terminate()
             try:
                 await asyncio.wait_for(self._process.wait(), timeout=2.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self._process.kill()
                 await self._process.wait()
 
@@ -208,7 +208,7 @@ class SubprocessJsonRpcClient:
                     self._process.wait(),
                     timeout=_JSON_RPC_EOF_WAIT_TIMEOUT_SECONDS,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 wait_note = f"wait_timeout={_JSON_RPC_EOF_WAIT_TIMEOUT_SECONDS:.1f}s"
             except Exception as error:
                 wait_note = f"wait_error={error!r}"
@@ -233,7 +233,7 @@ class SubprocessJsonRpcClient:
                 self._process.stderr.read(),
                 timeout=_JSON_RPC_STDERR_READ_TIMEOUT_SECONDS,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return (
                 "<stderr read timed out after "
                 f"{_JSON_RPC_STDERR_READ_TIMEOUT_SECONDS:.1f}s>"

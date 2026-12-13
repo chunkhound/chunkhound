@@ -178,7 +178,7 @@ sys.exit(asyncio.run(test()))
                     f"Expected success message, got: {stdout.decode()}"
                 )
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 proc.kill()
                 await proc.wait()
                 pytest.fail("MCP stdio server test timed out")
@@ -302,7 +302,7 @@ class TestMCPProtocolHandshake:
                     "uninitialized",
                 }
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pytest.fail("MCP stdio protocol handshake timed out")
             finally:
                 await client.close()
@@ -394,7 +394,7 @@ class TestMCPWebsearchStdio:
                     f"missing stubbed ANSWER in response: {full_text!r}"
                 )
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pytest.fail("MCP websearch stdio roundtrip timed out")
             finally:
                 await client.close()
@@ -488,7 +488,7 @@ class TestMCPHttpTransport:
 
         try:
             await asyncio.wait_for(proc.wait(), timeout=5.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             proc.kill()
             await proc.wait()
 
@@ -717,7 +717,7 @@ class TestMCPHttpTransport:
                 stdout, stderr = await asyncio.wait_for(
                     proc.communicate(), timeout=30.0
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Use the full process-tree terminate, not a bare kill: if the
                 # startup-validation gate regressed and the server actually
                 # started serving, `uv run`'s real child/grandchild process
@@ -750,7 +750,7 @@ class TestMCPHttpTransport:
                 stdout, stderr = await asyncio.wait_for(
                     proc.communicate(), timeout=30.0
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Use the full process-tree terminate, not a bare kill: if the
                 # startup-validation gate regressed and the server actually
                 # started serving, `uv run`'s real child/grandchild process

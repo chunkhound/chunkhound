@@ -19,3 +19,18 @@ jobs:
     with:
       release_tag: ${{ github.event.release.tag_name }}
       source_sha: ${{ github.sha }}
+
+  # Republish the docs only for a stable release. Prerelease GitHub Releases
+  # (betas/RCs) are filtered by the flag; the automatic alpha (ci.yml) and the
+  # RC/beta tag flow (release-rc.yml) never call this workflow.
+  docs:
+    needs: release
+    if: github.event.release.prerelease == false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish-site.yml
+    with:
+      source_sha: ${{ github.sha }}
+      release_tag: ${{ github.event.release.tag_name }}

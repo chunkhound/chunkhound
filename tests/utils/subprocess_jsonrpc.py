@@ -162,7 +162,7 @@ class SubprocessJsonRpcClient:
             # Wait for response with timeout
             try:
                 response = await asyncio.wait_for(response_future, timeout=timeout)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Clean up pending request
                 self._pending_requests.pop(request_id, None)
                 raise JsonRpcTimeoutError(
@@ -249,7 +249,7 @@ class SubprocessJsonRpcClient:
             self._process.terminate()
             try:
                 await asyncio.wait_for(self._process.wait(), timeout=2.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("Subprocess didn't terminate, killing it")
                 self._process.kill()
                 await self._process.wait()
@@ -263,7 +263,7 @@ class SubprocessJsonRpcClient:
         if self._reader_task is not None:
             try:
                 await asyncio.wait_for(self._reader_task, timeout=2.0)
-            except (asyncio.TimeoutError, Exception):
+            except (TimeoutError, Exception):
                 # Fallback: forcibly cancel if it didn't drain in time.
                 self._reader_task.cancel()
                 try:

@@ -16,7 +16,6 @@ contract for every failure class ``fetchurl_impl`` handles.
 
 from __future__ import annotations
 
-import asyncio
 import ssl
 import urllib.error
 from types import SimpleNamespace
@@ -65,9 +64,7 @@ async def test_fetchurl_mcp_call_returns_source_boxed_markdown(tmp_path):
 @pytest.mark.parametrize(
     "raised, expected_fragment",
     [
-        pytest.param(
-            asyncio.TimeoutError(), "fetchurl timed out", id="asyncio_timeout"
-        ),
+        pytest.param(TimeoutError(), "fetchurl timed out", id="timeout"),
         pytest.param(
             FetchUrlError("blocked host"),
             "fetchurl failed: blocked host",
