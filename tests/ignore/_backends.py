@@ -24,30 +24,14 @@ class BackendSpec(NamedTuple):
     verify: Callable[[Any], None] | None = None  # extra per-backend check
 
 
-def _verify_libgit2_repos_open(eng: Any) -> None:
-    """libgit2 can silently degrade: a repo that fails to open is dropped.
-
-    Nothing falls back to python there, so the open-repo check catches it.
-    """
-    opened = set(eng._repos)  # private: which pygit2 repos actually opened
-    assert opened == set(eng.repo_roots), (
-        f"libgit2 opened {len(opened)} of {len(eng.repo_roots)} repo(s); "
-        "the engine would silently ignore nothing for the rest"
-    )
-
-
-# Single source of truth for backend names.
-# "rust" / "rust-libgit2" build the native IgnoreMatcher (Phase 2, dead at
-# runtime) in python / libgit2 mode. Their evaluator_name is "RustIgnoreMatcher"
-# (the wrapper in chunkhound.utils.rust_ignore_matcher), not an ignore_engine class.
+# Single source of truth for backend names. After the Phase 6 cutover both
+# names build the one native matcher: the name selects the matcher's *mode*
+# (python-mode or libgit2-mode rules), not an implementation. ``libgit2`` no
+# longer needs pygit2 -- the matcher reimplements libgit2's rule set in Rust.
 BACKEND_SPECS: dict[str, BackendSpec] = {
-    "python": BackendSpec("RepoAwareIgnoreEvaluator"),
-    "libgit2": BackendSpec("RepoAwareLibgit2Evaluator", _verify_libgit2_repos_open),
-    "rust": BackendSpec("RustIgnoreMatcher"),
-    "rust-libgit2": BackendSpec("RustIgnoreMatcher"),
+    "python": BackendSpec("RustIgnoreMatcher"),
+    "libgit2": BackendSpec("RustIgnoreMatcher"),
 }
-
-RUST_BACKENDS: tuple[str, ...] = ("rust", "rust-libgit2")
 
 # Fixture parameter list, derived from the mapping.
 IGNORE_BACKENDS: tuple[str, ...] = tuple(BACKEND_SPECS)
@@ -69,55 +53,19 @@ def require_known_backend(name: str) -> str:
 
 def expected_evaluator_class(name: str) -> type:
     """Resolve the evaluator class a backend must build (lazy import)."""
-    spec_name = BACKEND_SPECS[require_known_backend(name)].evaluator_name
-    if name in RUST_BACKENDS:
-        from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+    require_known_backend(name)
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
-        return RustIgnoreMatcher
-    from chunkhound.utils import ignore_engine
-
-    cls: type = getattr(ignore_engine, spec_name)
-    return cls
-
-
-# Phase that wired the Rust matcher into the remaining pipelines. Phase 4 put
-# the realtime path on the matcher; Phase 5 rebuilt ``scan_files`` on the matcher
-# (native backends only, so the default engine is still Python) and rewired the
-# batch walk onto it. No batch-pipeline test is skipped for a Rust backend now;
-# the list below is empty and ``skip_unless_production_backend`` only skips a
-# test that a later gap re-adds to it.
-RUST_PIPELINE_PHASE = "Phase 5 (batch pipeline)"
-
-# Test-function names that still run a batch pipeline whose output the Rust
-# matcher cannot serve. Empty after Phase 5; keep it explicit so a future gap is
-# recorded by name and cannot be silently skipped.
-RUST_PIPELINE_SKIP_TESTS: frozenset[str] = frozenset()
-
-
-def skip_unless_production_backend(backend: str, test_name: str) -> None:
-    """Skip a Rust value only for a batch-pipeline test on the tracked list.
-
-    Phase 5 wired the batch pipeline (``scan_files`` rebuilt on the matcher, the
-    batch walk paired with the same matcher), so no test is tracked and every
-    Rust value runs. The list and this helper stay so a future gap is recorded by
-    adding the test name here -- the skip then names the phase it belongs to.
-    """
-    if backend not in RUST_BACKENDS:
-        return
-    if test_name in RUST_PIPELINE_SKIP_TESTS:
-        pytest.skip(
-            f"Rust matcher is not wired into the batch pipeline until "
-            f"{RUST_PIPELINE_PHASE}; matcher-level and realtime tests cover it"
-        )
+    return RustIgnoreMatcher
 
 
 def skip_if_backend_unavailable(name: str) -> None:
+    """No backend has an external runtime dependency after the Phase 6 cutover.
+
+    ``libgit2`` used to skip without pygit2; the native matcher reimplements the
+    libgit2 rule set in Rust, so the backend is always available.
+    """
     require_known_backend(name)
-    if name == "libgit2":
-        try:
-            import pygit2  # noqa: F401
-        except Exception:
-            pytest.skip("pygit2 not available (libgit2 backend)")
 
 
 @pytest.fixture(params=IGNORE_BACKENDS)

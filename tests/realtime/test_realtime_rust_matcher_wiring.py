@@ -25,18 +25,20 @@ from chunkhound.services.realtime_path_filter import (
     RealtimePathFilter,
     RealtimePathFilterSettings,
 )
-from chunkhound.utils.ignore_engine import (
-    RepoAwareIgnoreEvaluator,
-    build_repo_aware_ignore_engine,
-)
+from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
 from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
-from tests.ignore._backends import RUST_BACKENDS
+from tests.ignore import _backends
 from tests.ignore._git_isolation import git_config_home
 from tests.ignore._git_oracle import git_ignored, run_git, write_file
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 
-_NATIVE_MODES = {"rust": "python", "rust-libgit2": "libgit2"}
+# Shared backend fixture (tests/ignore/_backends.py) so this suite parametrizes
+# over the same names as the ignore matrix.
+backend = _backends.backend
+
+# Backend name -> the matcher mode it selects, since the Phase 6 cutover.
+_BACKEND_MODES = {"python": "python", "libgit2": "libgit2"}
 
 
 @pytest.fixture(autouse=True)
@@ -65,34 +67,28 @@ def _filter(root: Path, backend: str) -> RealtimePathFilter:
     return RealtimePathFilter(config=None, root_path=root, settings=_settings(backend))
 
 
-def test_factory_builds_native_matcher_for_native_backends(tmp_path: Path) -> None:
-    """``build_repo_aware_ignore_engine`` dispatches native names to the matcher."""
+def test_factory_builds_the_native_matcher_for_every_backend(tmp_path: Path) -> None:
+    """``build_repo_aware_ignore_engine`` returns the matcher for every name.
+
+    The backend name selects the matcher's *mode* (python-mode or libgit2-mode
+    rules), not an implementation -- there is no second engine to dispatch to
+    since the Phase 6 cutover.
+    """
     root = _init_repo(tmp_path / "repo")
     write_file(root, ".gitignore", "*.log\n")
 
-    for backend, mode in _NATIVE_MODES.items():
+    for backend_name, mode in _BACKEND_MODES.items():
         eng = build_repo_aware_ignore_engine(
-            root, sources=["gitignore"], backend=backend
+            root, sources=["gitignore"], backend=backend_name
         )
-        assert type(eng) is RustIgnoreMatcher, backend
-        assert eng.backend == mode, backend
-
-    # The production names still build the Python engine in this phase.
-    assert (
-        type(
-            build_repo_aware_ignore_engine(
-                root, sources=["gitignore"], backend="python"
-            )
-        )
-        is RepoAwareIgnoreEvaluator
-    )
+        assert type(eng) is RustIgnoreMatcher, backend_name
+        assert eng.backend == mode, backend_name
 
 
-@pytest.mark.parametrize("backend", RUST_BACKENDS)
 def test_realtime_filter_builds_and_uses_the_native_matcher(
     tmp_path: Path, backend: str
 ) -> None:
-    """The realtime filter's ignore engine is the native matcher, not Python."""
+    """The realtime filter's ignore engine is the native matcher."""
     root = _init_repo(tmp_path / "repo")
     write_file(root, ".gitignore", "build/\n")
 
@@ -100,18 +96,17 @@ def test_realtime_filter_builds_and_uses_the_native_matcher(
     assert path_filter.should_index(root / "keep.py") is True
 
     assert type(path_filter._engine) is RustIgnoreMatcher
-    assert path_filter._engine.backend == _NATIVE_MODES[backend]  # type: ignore[union-attr]
+    assert path_filter._engine.backend == _BACKEND_MODES[backend]  # type: ignore[union-attr]
 
 
-@pytest.mark.parametrize("backend", RUST_BACKENDS)
-def test_realtime_matcher_admission_matches_git_and_python(
+def test_realtime_matcher_admission_matches_git(
     tmp_path: Path, backend: str
 ) -> None:
-    """On layouts the Python engine already handles, Rust agrees with it and git.
+    """Every backend's realtime admission matches ``git check-ignore``.
 
     A re-included file, a directory pattern and a nested ``.gitignore`` — the
-    behavior the realtime parity tests guard. Rust (both modes) and Python must
-    classify every path the same way, and both must match ``git check-ignore``.
+    layout the realtime parity tests guard. Both modes run the one matcher, so
+    each backend is judged on its own against git rather than against the other.
     """
     root = _init_repo(tmp_path / "repo")
     write_file(root, ".gitignore", "*.log\n!keep.log\nbuild/\n")
@@ -128,13 +123,11 @@ def test_realtime_matcher_admission_matches_git_and_python(
         write_file(root, rel)
 
     oracle = git_ignored(rels, root)
-    rust = _filter(root, backend)
-    python = _filter(root, "python")
+    path_filter = _filter(root, backend)
 
-    mismatches: dict[str, tuple[bool, bool, bool]] = {}
+    mismatches: dict[str, tuple[bool, bool]] = {}
     for rel in rels:
-        admitted = rust.should_index(root / rel)
-        py_admitted = python.should_index(root / rel)
-        if admitted != (not oracle[rel]) or admitted != py_admitted:
-            mismatches[rel] = (admitted, py_admitted, oracle[rel])
+        admitted = path_filter.should_index(root / rel)
+        if admitted != (not oracle[rel]):
+            mismatches[rel] = (admitted, oracle[rel])
     assert mismatches == {}

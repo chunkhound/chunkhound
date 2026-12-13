@@ -37,35 +37,33 @@ Git is the oracle: decisions come from `git check-ignore --no-index`.
 Engines are built through build_repo_aware_ignore_engine, so each ``backend``
 (see conftest.py) is exercised the same way production builds it.
 
-Documented Python-bug exceptions (Phase 3)
-------------------------------------------
+Remaining documented divergences
+-------------------------------
 
-These are divergences where the *Python* engine (not the Rust matcher) is wrong.
-They stay as strict, named xfails with the corrected expectation until the
-Python engine is deleted in Phase 6; the Rust matcher already matches git on all
-of them. Each entry names the xfail that records it.
+Every entry here is a divergence that the Phase 6 cutover did **not** close, and
+each is recorded by a strict, named xfail that points at it. The two divergences
+the cutover did close (the libgit2 ``!keep.log`` re-include and the libgit2
+submodule-directory false positive) are gone from this list and from the tests
+that recorded them.
 
-- libgit2 re-includes: ``!keep.log`` after a nested ``.gitignore`` exclude is not
-  honored (``test_git_parity_nested.py::test_libgit2_nested_keep_log_known_gap``).
 - Global ``core.excludesFile`` directory patterns: batch flattens ``scratch/`` to
   ``**/scratch/`` and keeps files under it
   (``test_global_excludes_end_to_end.py``: ``..._drops_scratch_dir_like_git``).
-- Python realtime has no ``core.excludesFile`` source, so it admits files git
-  ignores (``test_global_excludes_end_to_end.py``: ``..._core_excludes_files...``).
+- Python-mode realtime has no ``core.excludesFile`` source (only the libgit2
+  rules read it), so it admits files git ignores
+  (``test_global_excludes_end_to_end.py``: ``..._core_excludes_files...``).
 - Git-repo batch discovery keeps a tracked-but-ignored file
   (``test_ignore_matrix_new_cases.py``: ``..._batch_discovery_drops_it``).
-- libgit2 reports a submodule's inner directory as ignored
-  (``test_ignore_matrix_new_cases.py``: ``..._submodule_directory_...``).
 
-Open design question (not a Python bug)
----------------------------------------
+``.chignore`` is not a divergence and no longer an open question
+--------------------------------------------------------------
 
-- ``.chignore`` is not applied by any backend, though the design says python mode
-  honors it (``test_ignore_matrix_new_cases.py``:
-  ``test_chignore_wiki_claim_python_honors_it``). The native matcher ignores it
-  too (``src/ignore_matcher/py.rs``), so removing the Python engine does not close
-  this, and git has no ``.chignore`` concept, so "matches git" does not apply. It
-  stays a strict xfail until the intended behavior is decided.
+``.chignore`` is not applied by any backend. The design page used to claim
+python mode honored it; that claim was false (the code path was removed before
+Phase 1) and has been **dropped** from the design rather than implemented —
+decided during Phase 6. git has no ``.chignore`` concept, so "matches git" does
+not apply and there is nothing to xfail: the tests assert the documented
+behavior (not applied) directly.
 
 The cross-path suite (``test_cross_path_consistency.py``) covers the two
 ``scan_files`` ↔ ``should_index`` layouts (``.git/info/exclude`` in libgit2 mode

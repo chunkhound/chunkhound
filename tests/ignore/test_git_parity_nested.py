@@ -23,13 +23,9 @@ from tests.ignore._git_oracle import (
 
 KEEP_LOG = "sub/keep.log"
 
-# Known libgit2 disagreement: root '*.log' is not re-included by sub/.gitignore
-# '!keep.log' in the libgit2 backend. Only this path is isolated; every other
-# path stays strictly checked.
-LIBGIT2_KNOWN_MISMATCH = (
-    "libgit2 re-ignores sub/keep.log: root '*.log' is not "
-    "re-included by sub/.gitignore '!keep.log' (git says not ignored)"
-)
+# The libgit2 ``!keep.log`` re-include disagreement used to be isolated as a
+# strict xfail here. The native matcher honors the re-include in both modes and
+# matches git, so the path is now checked strictly with every other path.
 
 
 def _build_nested_repo(tmp_path: Path) -> tuple[Path, list[str]]:
@@ -71,10 +67,9 @@ async def test_git_parity_nested_negation_and_anchoring(
 ) -> None:
     repo, rels = nested_repo
     # Unmarked: fails loudly if the requested backend is not the engine built.
+    # No path is carved out any more: the libgit2 ``!keep.log`` gap that used to
+    # exclude KEEP_LOG here was closed by the native matcher (Phase 6).
     build_backend_engine(repo, backend)
-    if backend == "libgit2":
-        # The known mismatch is isolated in test_libgit2_nested_keep_log_known_gap.
-        rels = [r for r in rels if r != KEEP_LOG]
 
     gmap = git_ignored(rels, repo)
     emap = engine_ignored(rels, repo, backend)
@@ -83,19 +78,16 @@ async def test_git_parity_nested_negation_and_anchoring(
 
 
 @pytest.mark.asyncio
-async def test_libgit2_nested_keep_log_known_gap(
-    nested_repo: tuple[Path, list[str]], backend: str, request: pytest.FixtureRequest
+async def test_nested_keep_log_reinclude_is_honored(
+    nested_repo: tuple[Path, list[str]], backend: str
 ) -> None:
-    if backend != "libgit2":
-        pytest.skip("known gap is libgit2-only")
+    """A ``!keep.log`` re-include in a nested .gitignore is honored in both modes.
+
+    The Python libgit2 engine dropped it (a recorded Phase 1 gap); the native
+    matcher honors it and matches git in both modes, so the gap is closed and
+    there is no longer a backend where this disagrees.
+    """
     repo, _ = nested_repo
-    # Unmarked: the engine must really be libgit2 before the gap is checked.
+    # The engine must really be the requested backend before the comparison.
     build_backend_engine(repo, backend)
-    # Only the comparison below is expected to fail. The marker is applied
-    # here, after setup and backend verification, so those still fail loudly.
-    request.applymarker(
-        pytest.mark.xfail(
-            strict=True, raises=AssertionError, reason=LIBGIT2_KNOWN_MISMATCH
-        )
-    )
     assert engine_ignored([KEEP_LOG], repo, backend) == git_ignored([KEEP_LOG], repo)
