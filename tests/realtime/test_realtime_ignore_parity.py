@@ -128,8 +128,9 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(
 
     # Non-repo datasets file must be excluded. libgit2 does not apply the
     # workspace overlay here: its evaluator returns None when repo_roots is empty
-    # and no overlay runs, so the file is admitted.
-    if backend == "libgit2":
+    # and no overlay runs, so the file is admitted. The native libgit2 mode
+    # (rust-libgit2) behaves the same way.
+    if backend in ("libgit2", "rust-libgit2"):
         request.applymarker(
             pytest.mark.xfail(
                 strict=True,
