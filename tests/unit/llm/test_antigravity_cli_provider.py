@@ -339,10 +339,11 @@ async def test_cli_returns_envelope_response_verbatim(mock_subprocess):
 @pytest.mark.asyncio
 async def test_cli_binary_fallback(mock_subprocess):
     _install_cli_process(mock_subprocess, stdout=b"Hello from fallback CLI!")
+    fallback_path = "/usr/local/bin/antigravity"
 
     with patch(
         "shutil.which",
-        side_effect={"agy": None, "antigravity": "/usr/local/bin/antigravity"}.get,
+        side_effect={"agy": None, "antigravity": fallback_path}.get,
     ):
         provider = AntigravityCLIProvider(model="gemini-3.5-flash")
         result = await provider.complete("CLI prompt")
@@ -350,7 +351,9 @@ async def test_cli_binary_fallback(mock_subprocess):
     assert isinstance(result, LLMResponse)
     assert result.content == "Hello from fallback CLI!"
     mock_subprocess.assert_called_once()
-    assert mock_subprocess.call_args.args[0] == "/usr/local/bin/antigravity"
+    # The provider makes the resolved path absolute (see the next test), and on
+    # Windows that also normalizes the POSIX-looking stub to a drive path.
+    assert mock_subprocess.call_args.args[0] == os.path.abspath(fallback_path)
 
 
 @pytest.mark.asyncio
