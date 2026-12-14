@@ -61,7 +61,6 @@ async def test_walk_directory_tree_prunes_wildcard_dir_segments(tmp_path: Path):
         patterns=include,
         exclude_patterns=exclude,
         parent_gitignores={},
-        use_inode_ordering=False,
     )
 
     rels = sorted([f.relative_to(tmp_path).as_posix() for f in files])

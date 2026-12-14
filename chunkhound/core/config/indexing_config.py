@@ -253,9 +253,13 @@ class IndexingConfig(BaseModel):
     # Root-level file name for ChunkHound-specific ignores (gitwildmatch syntax)
     chignore_file: str = Field(default=".chignore")
 
-    # Backend for .gitignore evaluation when repo-aware engine is used
-    # - "python": use pathspec-based evaluator (default)
-    # - "libgit2": use libgit2/pygit2 for native ignore decisions (optional)
+    # Which ignore ruleset to evaluate with. Both names are served by the one
+    # native Rust matcher since the ignore-engine cutover; the name selects the
+    # ruleset, not an implementation.
+    # - "python": python-mode rules — nested .gitignore, root-only gitignore for
+    #   non-repo trees (default)
+    # - "libgit2": libgit2-mode rules — config excludes first, nearest-repo
+    #   rules, .git/info/exclude, core.excludesFile (no longer needs pygit2)
     gitignore_backend: str = Field(
         default="python", description="Backend for gitignore evaluation: python|libgit2"
     )

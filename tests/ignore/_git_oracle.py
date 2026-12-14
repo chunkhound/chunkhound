@@ -16,8 +16,9 @@ stays (see the `_fnmatch_to_gitignore` row).
                                        engine), so its table test stays with it.
                                        NOTE: no parity test can substitute for
                                        it. tests/test_rust_scanner.py::
-                                       test_exclude_patterns_parity compares two
-                                       runs that both call the same transform, so
+                                       test_walk_applies_exclude_patterns_like_a_direct_scan
+                                       compares two runs that both call the same
+                                       transform, so
                                        a wrong transform is equally wrong on both
                                        sides and the comparison still passes;
                                        parity catches divergence, not shared

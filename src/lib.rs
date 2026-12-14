@@ -118,12 +118,12 @@ fn scan_files_impl(
 
     let config_exclude = exclude_patterns.unwrap_or_default();
 
-    // Phase 5: when a native backend is named, discovery filters through the
-    // shared `IgnoreMatcher` -- the same engine the realtime path builds and the
-    // batch walk pairs it with. The production `python`/`libgit2` backends name
-    // no native mode, so they keep the legacy `git_ignore` walk and a released
-    // build still carries a single ignore implementation until the Phase 5-6
-    // switchover flips the default.
+    // The matcher is the one ignore implementation. The Python side always
+    // passes a backend name it recognises (`python` / `libgit2` select a mode of
+    // the same matcher), so discovery filters through the shared `IgnoreMatcher`
+    // -- the same engine the realtime path builds and the batch walk pairs it
+    // with. The legacy `git_ignore` walk survives only for a caller that passes
+    // no recognised backend name.
     let matcher: Option<Arc<IgnoreMatcher>> = inputs
         .gitignore_backend
         .as_deref()

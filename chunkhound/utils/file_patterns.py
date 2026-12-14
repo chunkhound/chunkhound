@@ -11,7 +11,6 @@
 """
 
 import logging
-import os
 import re
 from fnmatch import fnmatch, translate
 from functools import lru_cache
@@ -485,7 +484,6 @@ def walk_directory_tree(
     patterns: list[str],
     exclude_patterns: list[str],
     parent_gitignores: dict[Path, list[str]],
-    use_inode_ordering: bool = False,
     ignore_engine: object | None = None,
     max_files: int | None = None,
 ) -> tuple[list[Path], dict[Path, list[str]]]:
@@ -503,7 +501,6 @@ def walk_directory_tree(
         patterns: File patterns to include
         exclude_patterns: Patterns to exclude
         parent_gitignores: Pre-loaded gitignore patterns from parent directories
-        use_inode_ordering: Sort directories by inode for disk locality
 
     Returns:
         Tuple of (list of file paths found, updated gitignore_patterns dict)
@@ -541,7 +538,6 @@ def walk_directory_tree(
     # caller that passes no engine (or a non-native object) keeps the
     # gitignore-transformed list.
     _native_args = _native_scan_args(ignore_engine)
-    _native = _native_args is not None
     _scan_kwargs: dict[str, object] = (
         dict(_native_args)
         if _native_args is not None
@@ -564,44 +560,6 @@ def walk_directory_tree(
         "exts=%s names=%s files=%d",
         start_path, _scan_include_all, sorted(_exts), sorted(_names), len(_raw),
     )
-    # Rust's native gitignore can exclude nested git repos that appear in the
-    # parent .gitignore. Detect such repos via the ignore engine's repo_roots
-    # and re-scan each from its own root (parent gitignore won't apply there).
-    # A native matcher already understands repo nesting (a nested repo is a
-    # strict rule boundary), so it needs no boundary re-scan.
-    if (
-        not _native
-        and ignore_engine is not None
-        and hasattr(ignore_engine, "repo_roots")
-    ):
-        _raw = list(_raw)
-        _raw_set: set[str] = set(_raw)
-        _start_str = str(start_path.resolve())
-        for _nr in getattr(ignore_engine, "repo_roots", []):
-            _nr_str = str(_nr)  # already resolved by the engine
-            if _nr_str == _start_str:
-                continue
-            if not _nr_str.startswith(_start_str + os.sep):
-                continue
-            if not any(p.startswith(_nr_str + os.sep) for p in _raw):
-                _extra = _rust_scan_files(
-                    _nr_str,
-                    [] if _scan_include_all else [ext.lstrip(".") for ext in _exts],
-                    skip_dirs=_heavy_dirs_to_skip(patterns),
-                    exclude_patterns=_gitignore_excludes,
-                    exact_names=None
-                    if _scan_include_all
-                    else (list(_names) if _names else None),
-                    include_all=_scan_include_all,
-                )
-                _log.debug(
-                    "[RUST_SCANNER] nested-repo boundary re-scan: root=%s files=%d",
-                    _nr_str, len(_extra),
-                )
-                for _p in _extra:
-                    if _p not in _raw_set:
-                        _raw_set.add(_p)
-                        _raw.append(_p)
     results = [Path(p) for p in _raw]
     # ignore_engine is applied as a file-level post-filter only — it does not
     # prune directory subtrees. The ignore crate's native .gitignore handling
@@ -708,7 +666,6 @@ def walk_subtree_worker(
     patterns: list[str],
     exclude_patterns: list[str],
     parent_gitignores: dict[Path, list[str]],
-    use_inode_ordering: bool = False,
     ignore_engine_args: object | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Worker function for parallel directory traversal (must be module-level for pickling).
@@ -724,7 +681,6 @@ def walk_subtree_worker(
         patterns: File patterns to include
         exclude_patterns: Patterns to exclude
         parent_gitignores: Pre-loaded gitignore patterns from parent directories
-        use_inode_ordering: Sort directories by inode for disk locality (HDD optimization)
 
     Returns:
         Tuple of (list of file paths found, list of error messages)
@@ -783,7 +739,6 @@ def walk_subtree_worker(
             patterns,
             exclude_patterns,
             parent_gitignores,
-            use_inode_ordering,
             ignore_engine=ignore_engine_obj,
         )
         return files, errors

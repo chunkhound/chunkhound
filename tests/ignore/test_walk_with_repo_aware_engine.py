@@ -26,7 +26,6 @@ def test_walk_directory_tree_with_repo_boundaries(tmp_path: Path, backend: str) 
         patterns=["**/*.txt"],
         exclude_patterns=[],
         parent_gitignores={},
-        use_inode_ordering=False,
         ignore_engine=eng,
     )
     rels = sorted([p.resolve().relative_to(root).as_posix() for p in files])
