@@ -48,7 +48,10 @@ def test_python_docs_has_stylesheet_imports(python_docs_chunks):
     assert any(
         "stylesheet" in (c.code or "").lower() or ".css" in (c.code or "").lower()
         for c in import_chunks
-    ), f"Expected stylesheet link in IMPORT chunks; got: {[c.symbol for c in import_chunks]}"
+    ), (
+        "Expected stylesheet link in IMPORT chunks; "
+        f"got: {[c.symbol for c in import_chunks]}"
+    )
 
 
 def test_python_docs_has_script_blocks(python_docs_chunks):
