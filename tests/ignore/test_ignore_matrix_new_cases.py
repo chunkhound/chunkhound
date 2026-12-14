@@ -365,6 +365,122 @@ async def test_user_exclude_subtree_pattern_walk_uses_requested_backend(
 
 
 @pytest.mark.asyncio
+async def test_parallel_walk_uses_requested_backend(tmp_path: Path) -> None:
+    """Parallel discovery builds the configured backend inside its workers.
+
+    A non-repo root ``.gitignore`` is applied by python mode (the root-only
+    overlay) and ignored by libgit2 mode, so the two native backends MUST
+    disagree on ``secret/a.py`` here. Before Phase 5 the parallel worker args
+    carried no ``backend``, so every worker silently built the Python engine and
+    both native backends returned the same list -- a builder path no other test
+    observes, because the workers run in a separate process.
+
+    Enough top-level dirs are created to clear ``min_dirs_for_parallel`` (4), so
+    this actually exercises the parallel path rather than the sequential walk.
+    """
+    out: dict[str, list[str]] = {}
+    for name in ("rust", "rust-libgit2"):
+        root = tmp_path / name
+        root.mkdir()
+        write_file(root, ".gitignore", "secret/\n")
+        write_file(root, "secret/a.py")
+        write_file(root, "pub/b.py")
+        for i in range(6):
+            write_file(root, f"d{i}/f.py")
+        out[name] = await batch_relpaths(
+            root,
+            tmp_path,
+            name,
+            include=("**/*.py",),
+            parallel_discovery=True,
+        )
+
+    assert "secret/a.py" not in out["rust"], (
+        "python-mode parallel walk must apply the non-repo root-only overlay; "
+        "if it does not, the worker fell back to the wrong backend"
+    )
+    assert "secret/a.py" in out["rust-libgit2"], (
+        "libgit2-mode parallel walk must not apply the root-only overlay"
+    )
+
+
+@pytest.mark.asyncio
+async def test_parallel_and_serial_discovery_agree(
+    tmp_path: Path, backend: str
+) -> None:
+    """Parallel discovery makes the same decisions as the serial walk.
+
+    Phase 5 hands the parallel workers the configured backend and the non-repo
+    overlay flag. Before it, ``walk_subtree_worker`` hard-coded ``"python"`` and
+    overlay ``False``, so on a non-repo root ``.gitignore`` the serial walk
+    dropped ``secret/a.py`` and the parallel walk kept it -- a real
+    parallel-vs-serial disagreement for the python-mode backends. This test is
+    the guard for that behavior change: it fails on the pre-Phase-5 wiring for
+    ``python`` and ``rust``.
+    """
+    root = tmp_path / backend
+    root.mkdir()
+    write_file(root, ".gitignore", "secret/\n")
+    write_file(root, "secret/a.py")
+    write_file(root, "pub/b.py")
+    for i in range(6):
+        write_file(root, f"d{i}/f.py")
+
+    serial = await batch_relpaths(
+        root, tmp_path, backend, include=("**/*.py",), parallel_discovery=False
+    )
+    parallel = await batch_relpaths(
+        root, tmp_path, backend, include=("**/*.py",), parallel_discovery=True
+    )
+
+    assert parallel == serial, {
+        "only_serial": sorted(set(serial) - set(parallel)),
+        "only_parallel": sorted(set(parallel) - set(serial)),
+    }
+    if backend in ("python", "rust"):
+        # Python mode applies the workspace-root-only overlay on both paths.
+        assert "secret/a.py" not in serial
+
+
+@pytest.mark.parametrize("backend", _backends.RUST_BACKENDS)
+def test_repo_aware_engine_from_roots_builds_native_matcher(
+    tmp_path: Path, backend: str
+) -> None:
+    """The parallel worker's factory returns the matcher, not the Python engine.
+
+    ``build_repo_aware_ignore_engine_from_roots`` is what ``walk_subtree_worker``
+    calls when it has precomputed repo roots. If it fell back to the Python
+    engine, a parallel walk with a native backend would silently use the other
+    implementation while its serial counterpart used the matcher.
+    """
+    from chunkhound.utils.ignore_engine import (
+        build_repo_aware_ignore_engine_from_roots,
+    )
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+    repo = _init_repo(tmp_path)
+    write_file(repo, ".gitignore", "*.log\n")
+    write_file(repo, "a.log")
+    write_file(repo, "keep.py")
+
+    eng = build_repo_aware_ignore_engine_from_roots(
+        root=repo,
+        repo_roots=[repo],
+        sources=["gitignore"],
+        chignore_file=".chignore",
+        config_exclude=[],
+        backend=backend,
+    )
+
+    assert isinstance(eng, RustIgnoreMatcher), (
+        f"from_roots returned {type(eng).__name__} for backend {backend!r}"
+    )
+    ignored = eng.matches(repo / "a.log", is_dir=False)
+    assert ignored is not None and ignored.matched
+    assert eng.matches(repo / "keep.py", is_dir=False) is None
+
+
+@pytest.mark.asyncio
 async def test_git_repo_batch_enumerates_with_git_ls_files(
     tmp_path: Path, backend: str, clean_environment: None
 ) -> None:

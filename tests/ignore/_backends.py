@@ -80,39 +80,35 @@ def expected_evaluator_class(name: str) -> type:
     return cls
 
 
-# Phase that wires the Rust matcher into batch/realtime pipelines. Rust values
-# skip only the pipeline tests listed below, with this reason.
-RUST_PIPELINE_PHASE = "Phase 4-5 (realtime and batch pipelines)"
+# Phase that wired the Rust matcher into the remaining pipelines. Phase 4 put
+# the realtime path on the matcher; Phase 5 rebuilt ``scan_files`` on the matcher
+# (native backends only, so the default engine is still Python) and rewired the
+# batch walk onto it. No batch-pipeline test is skipped for a Rust backend now;
+# the list below is empty and ``skip_unless_production_backend`` only skips a
+# test that a later gap re-adds to it.
+RUST_PIPELINE_PHASE = "Phase 5 (batch pipeline)"
 
-# Test-function names that run a batch or realtime pipeline. Keep this list
-# explicit so a new pipeline test cannot be silently skipped.
-RUST_PIPELINE_SKIP_TESTS: frozenset[str] = frozenset(
-    {
-        "test_batch_and_realtime_agree_on_every_file",
-        "test_info_exclude_per_side_behavior",
-        "test_batch_in_plain_dir_does_not_apply_core_excludes",
-        "test_user_exclude_subtree_pattern_walk_uses_requested_backend",
-        "test_realtime_admission_of_core_excludes_files_per_backend",
-    }
-)
+# Test-function names that still run a batch pipeline whose output the Rust
+# matcher cannot serve. Empty after Phase 5; keep it explicit so a future gap is
+# recorded by name and cannot be silently skipped.
+RUST_PIPELINE_SKIP_TESTS: frozenset[str] = frozenset()
 
 
 def skip_unless_production_backend(backend: str, test_name: str) -> None:
-    """Skip a Rust value only for a pipeline test on the tracked list.
+    """Skip a Rust value only for a batch-pipeline test on the tracked list.
 
-    Any other test that reaches this with a Rust value fails loudly.
+    Phase 5 wired the batch pipeline (``scan_files`` rebuilt on the matcher, the
+    batch walk paired with the same matcher), so no test is tracked and every
+    Rust value runs. The list and this helper stay so a future gap is recorded by
+    adding the test name here -- the skip then names the phase it belongs to.
     """
     if backend not in RUST_BACKENDS:
         return
-    if test_name not in RUST_PIPELINE_SKIP_TESTS:
-        raise AssertionError(
-            f"{test_name} runs a pipeline with backend {backend!r} but is not in "
-            "RUST_PIPELINE_SKIP_TESTS (tests/ignore/_backends.py)"
+    if test_name in RUST_PIPELINE_SKIP_TESTS:
+        pytest.skip(
+            f"Rust matcher is not wired into the batch pipeline until "
+            f"{RUST_PIPELINE_PHASE}; matcher-level and realtime tests cover it"
         )
-    pytest.skip(
-        f"Rust matcher is not wired into batch/realtime pipelines until "
-        f"{RUST_PIPELINE_PHASE}; matcher-level tests cover it"
-    )
 
 
 def skip_if_backend_unavailable(name: str) -> None:

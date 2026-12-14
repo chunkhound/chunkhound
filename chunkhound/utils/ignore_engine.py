@@ -7,6 +7,7 @@ import shutil
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -16,6 +17,9 @@ from chunkhound.utils.gitignore_rules import (
     _spec_rules,
     _SpecRules,
 )
+
+if TYPE_CHECKING:
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
 try:
     from pathspec import PathSpec
@@ -610,6 +614,46 @@ class RepoAwareIgnoreEvaluator:
         return self._workspace_engine.matches(path, is_dir)
 
 
+# Test/development backend names that select the native Rust matcher instead of
+# the Python engine (Phase 4 of the Rust ignore-matcher migration). They map
+# onto the matcher's two modes; the production names "python"/"libgit2" keep
+# building the Python engine until it is deleted (Phase 6), so merging this
+# phase alone changes nothing for users.
+NATIVE_BACKEND_MODES: dict[str, str] = {"rust": "python", "rust-libgit2": "libgit2"}
+
+
+def native_backend_mode(backend: str) -> str | None:
+    """Return the native matcher mode ``backend`` selects, or None for Python.
+
+    ``"rust"`` selects python-mode semantics, ``"rust-libgit2"`` libgit2-mode
+    semantics. Any other name (including the production ``"python"`` and
+    ``"libgit2"``) returns None and builds the Python engine.
+    """
+    return NATIVE_BACKEND_MODES.get(backend)
+
+
+def _build_native_matcher(
+    root: Path,
+    sources: Iterable[str] | None,
+    chignore_file: str,
+    config_exclude: Iterable[str] | None,
+    native_mode: str,
+    workspace_root_only_gitignore: bool | None,
+) -> RustIgnoreMatcher:
+    """Build the shared native matcher. Both factories construct it here, so the
+    two paths cannot drift apart."""
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+    return RustIgnoreMatcher(
+        root,
+        sources=list(sources) if sources is not None else ["gitignore"],
+        chignore_file=chignore_file,
+        config_exclude=list(config_exclude or []),
+        backend=native_mode,
+        workspace_root_only_gitignore=workspace_root_only_gitignore,
+    )
+
+
 def build_repo_aware_ignore_engine(
     root: Path,
     sources: list[str],
@@ -617,7 +661,21 @@ def build_repo_aware_ignore_engine(
     config_exclude: Iterable[str] | None = None,
     backend: str = "python",
     workspace_root_only_gitignore: bool | None = None,
-) -> RepoAwareIgnoreEvaluator:
+) -> RepoAwareIgnoreEvaluator | RepoAwareLibgit2Evaluator | RustIgnoreMatcher:
+    # Native backend names build the shared Rust matcher (one implementation of
+    # the ignore semantics), so the realtime path and batch walk that call this
+    # factory use it whenever the requested backend is native.
+    native_mode = native_backend_mode(backend)
+    if native_mode is not None:
+        return _build_native_matcher(
+            root,
+            sources,
+            chignore_file,
+            config_exclude,
+            native_mode,
+            workspace_root_only_gitignore,
+        )
+
     pre_spec = _compile_gitwildmatch(config_exclude or []) if (config_exclude) else None
 
     if workspace_root_only_gitignore is not None:
@@ -764,11 +822,26 @@ def build_repo_aware_ignore_engine_from_roots(
     config_exclude: Iterable[str] | None = None,
     backend: str = "python",
     workspace_root_only_gitignore: bool | None = None,
-) -> RepoAwareIgnoreEvaluator:
+) -> RepoAwareIgnoreEvaluator | RepoAwareLibgit2Evaluator | RustIgnoreMatcher:
     """Build a repo-aware evaluator from a precomputed list of repo roots.
 
     Avoids re-scanning the entire workspace per worker when running in parallel.
     """
+    # Native backends build the shared Rust matcher, exactly as
+    # build_repo_aware_ignore_engine does -- so a parallel worker's engine is the
+    # same implementation the serial path uses. The matcher detects repo roots
+    # itself, so the precomputed list is unused in that branch.
+    native_mode = native_backend_mode(backend)
+    if native_mode is not None:
+        return _build_native_matcher(
+            root,
+            sources,
+            chignore_file,
+            config_exclude,
+            native_mode,
+            workspace_root_only_gitignore,
+        )
+
     if backend == "libgit2":
         eng = _try_build_libgit2_repo_aware(
             root, repo_roots, sources, chignore_file, config_exclude
