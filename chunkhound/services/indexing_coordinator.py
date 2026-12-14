@@ -418,6 +418,20 @@ class IndexingCoordinator(BaseService):
             return None
         return getattr(config, "indexing", None)
 
+    def _ignore_backend_and_overlay(self) -> tuple[str, bool]:
+        """The configured gitignore backend and non-repo overlay flag.
+
+        One lookup for every engine the discovery paths build, so a native
+        backend cannot reach one path (serial, git, parallel worker) and be
+        dropped by another. ``IndexingConfig.workspace_gitignore_nonrepo`` is a
+        non-optional ``bool`` defaulting to ``True``; with no config object at
+        all, mirror that default rather than inventing a different one.
+        """
+        idx = self._indexing_config_or_none()
+        if idx is None:
+            return "python", True
+        return idx.gitignore_backend, idx.workspace_gitignore_nonrepo
+
     def _determine_db_batch_size(self, pending_inserts: list[Chunk]) -> int:
         """Compute an insert batch size using env/config or dynamic memory heuristics.
 
@@ -2513,6 +2527,7 @@ class IndexingCoordinator(BaseService):
                 except Exception:
                     roots_for_subtree = precomputed_roots
 
+                _worker_backend, _worker_overlay = self._ignore_backend_and_overlay()
                 fut = loop.run_in_executor(
                     executor,
                     walk_subtree_worker,
@@ -2541,6 +2556,14 @@ class IndexingCoordinator(BaseService):
                             ),  # deprecated; ignored
                             "cfg": list(effective_excludes),
                             "roots": roots_for_subtree,
+                            # Parallel workers must build the same engine the
+                            # serial walk builds: hand them the configured backend
+                            # and the non-repo overlay flag, so a native backend
+                            # (Phase 5) reaches the matcher in every worker
+                            # instead of silently falling back to the Python
+                            # engine (walk_subtree_worker's defaults).
+                            "backend": _worker_backend,
+                            "workspace_nonrepo_overlay": _worker_overlay,
                         }
                     ),
                 )
@@ -2576,6 +2599,7 @@ class IndexingCoordinator(BaseService):
         # Scan files in the root directory itself (not in subdirs) using helper
         root_gitignore_patterns = parent_gitignores.get(directory, [])
         # Build or reuse local repo-aware engine for the root directory scan
+        _root_backend, _root_overlay = self._ignore_backend_and_overlay()
         local_engine = self._get_or_build_ignore_engine(
             root=directory,
             sources=(
@@ -2591,12 +2615,8 @@ class IndexingCoordinator(BaseService):
                 else ".chignore"
             ),  # deprecated; ignored
             cfg=list(effective_excludes),
-            backend=(
-                getattr(self.config.indexing, "gitignore_backend", "python")
-                if getattr(self, "config", None)
-                and getattr(self.config, "indexing", None)
-                else "python"
-            ),
+            backend=_root_backend,
+            overlay=_root_overlay,
         )
 
         root_files = scan_directory_files(
@@ -3185,20 +3205,7 @@ class IndexingCoordinator(BaseService):
                 # Build a repo-aware engine so we can control whether the workspace (non-repo)
                 # side honors the CH root .gitignore (root-only) or ignores it entirely.
                 indexing_config = self._indexing_config_or_none()
-                try:
-                    wr_only = (
-                        bool(
-                            getattr(
-                                indexing_config,
-                                "workspace_gitignore_nonrepo",
-                                False,
-                            )
-                        )
-                        if indexing_config is not None
-                        else False
-                    )
-                except Exception:
-                    wr_only = False
+                _git_backend, wr_only = self._ignore_backend_and_overlay()
                 # Simple overlay prefixes (directory-only) parsed from root .gitignore (best-effort)
                 overlay_prefixes: list[str] = []
                 if wr_only:
@@ -3232,11 +3239,7 @@ class IndexingCoordinator(BaseService):
                         else ".chignore"
                     ),
                     cfg=list(effective_excludes),
-                    backend=(
-                        getattr(indexing_config, "gitignore_backend", "python")
-                        if indexing_config is not None
-                        else "python"
-                    ),
+                    backend=_git_backend,
                     overlay=wr_only,
                 )
                 non_repo_files, _ = _walk(

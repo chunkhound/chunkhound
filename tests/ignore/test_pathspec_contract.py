@@ -67,14 +67,16 @@ def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -
 
     Under pathspec 1.x such a line once stopped all directory pruning: the
     walks entered node_modules, while each file in it was still excluded.
+    So once did a name containing the letters of pathspec's ``ps_d`` group
+    (crops_data.log), on any pathspec version.
     """
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
     (root / ".gitignore").write_text(
-        "Thumbs.db\n*.log\nnode_modules/\n", encoding="utf-8"
+        "Thumbs.db\n*.log\ncrops_data.log\nnode_modules/\n", encoding="utf-8"
     )
     engine = build_repo_aware_ignore_engine(
-        root, ["gitignore"], ".chignore", ["**/dist/**"]
+        root, ["gitignore"], ".chignore", ["**/dist/**", "crops_data.log"]
     )
 
     assert engine.matches(root / "node_modules", is_dir=True) is not None

@@ -177,10 +177,16 @@ class TestObjCCategories:
 """
         chunks = parse_objc(content)
 
-        # Categories might be captured as CLASS or BLOCK
-        relevant_chunks = [c for c in chunks if c.chunk_type in (ChunkType.CLASS, ChunkType.BLOCK)]
-
-        assert len(relevant_chunks) > 0, "Should capture category interface"
+        # The category interface is captured as a CLASS chunk whose code
+        # carries the category name 'Utilities' from the @interface line.
+        category_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "Utilities" in c.code
+        ]
+        assert category_chunks, (
+            "Category name 'Utilities' not captured in a CLASS chunk; "
+            f"chunks were: {[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
 
     def test_captures_category_implementation(self):
         """Test that category implementations are captured."""
@@ -394,6 +400,16 @@ class TestObjCPropertySynthesis:
         # Should parse without errors
         assert len(chunks) > 0, "Should parse file with @synthesize"
 
+        synth = [c for c in chunks if "@synthesize name = _name;" in c.code]
+        assert synth, f"@synthesize not captured; chunks: {[c.code for c in chunks]}"
+        assert synth[0].chunk_type == ChunkType.PROPERTY
+        assert synth[0].metadata["directive"] == "synthesize"
+        assert synth[0].metadata["properties"] == ["name"]
+        age = [c for c in chunks if c.metadata.get("properties") == ["age"]]
+        assert age, f"second @synthesize lost; chunks: {[c.symbol for c in chunks]}"
+        assert age[0].symbol == "@synthesize age"
+        assert age[0].code == "@synthesize age = _age;"
+
     def test_captures_dynamic_properties(self):
         """Test that @dynamic directives are parsed."""
         content = """
@@ -430,6 +446,12 @@ class TestObjCPropertySynthesis:
         # Should parse without errors
         assert len(chunks) > 0, "Should parse file with @dynamic"
 
+        dyn = [c for c in chunks if "@dynamic dynamicProperty;" in c.code]
+        assert dyn, f"@dynamic not captured; chunks: {[c.code for c in chunks]}"
+        assert dyn[0].chunk_type == ChunkType.PROPERTY
+        assert dyn[0].metadata["directive"] == "dynamic"
+        assert dyn[0].metadata["properties"] == ["dynamicProperty"]
+
 
 class TestObjCInstanceVariables:
     """Test parsing of instance variable (ivar) declarations."""
@@ -455,8 +477,16 @@ class TestObjCInstanceVariables:
 """
         chunks = parse_objc(content)
 
-        # Should capture interface with ivars
-        assert len(chunks) > 0, "Should parse interface with ivars"
+        # The interface body, including its private ivar, must survive in the
+        # CLASS chunk for the interface.
+        interface_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "_privateName" in c.code
+        ]
+        assert interface_chunks, (
+            "Private ivar '_privateName' not captured in a CLASS chunk; "
+            f"chunks were: {[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
 
     def test_captures_ivars_in_implementation(self):
         """Test that instance variables in implementation extension are parsed."""
@@ -482,6 +512,12 @@ class TestObjCInstanceVariables:
 
         # Should parse implementation with ivars
         assert len(chunks) > 0, "Should parse implementation with ivars"
+
+        ivars = [c for c in chunks if "NSString *_internalState;" in c.code]
+        assert ivars, f"ivars not captured; chunks: {[c.code for c in chunks]}"
+        assert ivars[0].chunk_type == ChunkType.FIELD
+        assert ivars[0].metadata["ivars"] == ["_internalState", "_counter"]
+        assert "NSInteger _counter;" in ivars[0].code
 
 
 class TestObjCClassExtensions:

@@ -81,6 +81,7 @@ IndexingPipeline = _native_module.IndexingPipeline
 PipelineReport = _native_module.PipelineReport
 ParseCallConfig = _native_module.ParseCallConfig
 AnalyticsRecorder = _native_module.AnalyticsRecorder
+IgnoreMatcher = _native_module.IgnoreMatcher
 DatabaseLease = _native_module.DatabaseLease
 InstallLease = _native_module.InstallLease
 acquire_database_lease = _native_module.acquire_database_lease

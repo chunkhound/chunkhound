@@ -5,6 +5,8 @@ import {
   TEAMOROUTER_SVG,
   LLMTR_SVG,
   MORSE_SVG,
+  INFER_SVG,
+  AIRUB_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -175,6 +177,12 @@ export const requirements = {
     url: "https://aistudio.google.com/api-keys",
     svg: GEMINI_SVG,
   }),
+  antigravityCli: {
+    id: "antigravity-cli",
+    label: "Antigravity CLI 1.1.9+ (signed in)",
+    url: "https://antigravity.google/docs/cli/install",
+    svg: GEMINI_SVG,
+  },
   deepseekApiKey: apiKeyRequirement({
     id: "deepseek-api-key",
     label: "DeepSeek API key",
@@ -288,5 +296,17 @@ export const requirements = {
     label: "Morse API key",
     provider: "morse",
     svg: MORSE_SVG,
+  }),
+  inferApiKey: apiKeyRequirement({
+    id: "infer-api-key",
+    label: "Infer API key",
+    provider: "infer",
+    svg: INFER_SVG,
+  }),
+  airubApiKey: apiKeyRequirement({
+    id: "airub-api-key",
+    label: "airub API key",
+    provider: "airub",
+    svg: AIRUB_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

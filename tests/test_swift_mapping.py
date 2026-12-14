@@ -4,6 +4,7 @@ import pytest
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
+from tests.helpers.mapping_helpers import assert_chunk_contains, find_chunk
 
 
 def parse_swift(content: str):
@@ -58,7 +59,7 @@ struct Point {
             assert struct_chunks[0].metadata.get("value_type") is True, "Struct should be marked as value type"
 
     def test_captures_protocol_declaration(self):
-        """Test that protocol declarations are captured."""
+        """Test that a protocol is an INTERFACE chunk named by the protocol alone."""
         content = """
 protocol Drawable {
     func draw()
@@ -66,12 +67,10 @@ protocol Drawable {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        assert len(chunks) > 0, "Should capture protocol"
-        # Protocol should be prefixed
-        has_protocol = any("Drawable" in s for s in symbols)
-        assert has_protocol, f"Expected 'Drawable' in symbols, got: {sorted(symbols)}"
+        assert_chunk_contains(
+            chunks, "protocol Drawable", ChunkType.INTERFACE, "Drawable"
+        )
 
     def test_captures_enum_declaration(self):
         """Test that enum declarations are captured."""
@@ -198,12 +197,12 @@ class ResourceManager {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find deinit method (if captured as separate chunk)
-        # Note: deinit may be part of class chunk depending on tree-sitter
-        has_deinit = "deinit" in symbols or any("deinit" in c.code for c in chunks)
-        assert len(chunks) > 0, "Should capture class with deinit"
+        # The class is captured as a CLASS chunk whose code carries the deinit body
+        class_chunk = find_chunk(chunks, ChunkType.CLASS, "ResourceManager")
+        assert "deinit" in class_chunk.code, (
+            f"deinit body not captured; code was: {class_chunk.code!r}"
+        )
 
     def test_captures_subscript(self):
         """Test that subscript declarations are captured."""
@@ -227,11 +226,12 @@ struct Matrix {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find subscript or at least capture the Matrix struct
-        has_subscript = any("subscript" in s.lower() for s in symbols) or any("subscript" in c.code for c in chunks)
-        assert len(chunks) > 0, "Should capture Matrix with subscript"
+        # The struct is captured as a CLASS chunk whose code carries the subscript
+        class_chunk = find_chunk(chunks, ChunkType.CLASS, "Matrix")
+        assert "subscript" in class_chunk.code, (
+            f"subscript not captured; code was: {class_chunk.code!r}"
+        )
 
     def test_captures_function_with_generics(self):
         """Test that generic functions are captured with generic parameters."""
@@ -427,22 +427,27 @@ class TestSwiftAsyncAwait:
         """Test that async functions are captured with async metadata."""
         content = """
 class DataManager {
-    async func fetchData() -> Data {
+    func fetchData() async -> Data {
         // Simulated async operation
         return Data()
+    }
+}
+
+class Scheduler {
+    func schedule() {
+        DispatchQueue.main.async { print("tick") }
     }
 }
 """
         chunks = parse_swift(content)
 
-        # Find async function
         func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
-        async_funcs = [c for c in func_chunks if c.metadata and c.metadata.get("async") is True]
+        async_flags = {c.symbol: c.metadata.get("async") for c in func_chunks}
 
-        # Should find at least one async function
-        if func_chunks:
-            # At minimum, should capture the function
-            assert len(func_chunks) > 0, "Should find async function"
+        # Only a function declared `async` is flagged, not one that calls `.async`
+        assert async_flags == {"fetchData": True, "schedule": None}, (
+            f"Expected async=True on fetchData only, got: {async_flags}"
+        )
 
     def test_throwing_function_metadata(self):
         """Test that throwing functions are captured with throws metadata."""
@@ -468,7 +473,7 @@ func processFile() throws {
         """Test that async throws functions are captured correctly."""
         content = """
 class NetworkClient {
-    async func request() async throws -> Response {
+    func request() async throws -> Response {
         // Async operation that can throw
         return Response()
     }
@@ -476,9 +481,15 @@ class NetworkClient {
 """
         chunks = parse_swift(content)
 
-        # Should capture the function
+        # Should capture the function with both effects
         func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
-        assert len(func_chunks) > 0, "Should find async throws function"
+        assert [c.symbol for c in func_chunks] == ["request"], (
+            f"Expected one FUNCTION chunk named 'request', got: {func_chunks}"
+        )
+        metadata = func_chunks[0].metadata
+        assert metadata.get("async") is True and metadata.get("throws") is True, (
+            f"Expected async=True and throws=True, got: {metadata}"
+        )
 
 
 class TestSwiftGenerics:
@@ -659,11 +670,13 @@ class Shape: Drawable {
 
         # Find Shape class
         shape_chunks = [c for c in chunks if "Shape" in c.symbol and c.chunk_type == ChunkType.CLASS]
-        if shape_chunks and shape_chunks[0].metadata:
-            # Check for protocol conformance
-            conforms_to = shape_chunks[0].metadata.get("conforms_to", [])
-            if conforms_to:
-                assert "Drawable" in conforms_to, "Should capture Drawable protocol conformance"
+        assert shape_chunks, "No CLASS chunk captured for 'class Shape'"
+        metadata = shape_chunks[0].metadata
+        # Drawable is declared as a protocol in this file, so it is not a superclass
+        assert metadata.get("conforms_to") == ["Drawable"], (
+            f"Expected conforms_to == ['Drawable'], got: {metadata}"
+        )
+        assert "inherits" not in metadata, f"Drawable is not a superclass: {metadata}"
 
     def test_class_inheritance_metadata(self):
         """Test that class inheritance is extracted in metadata."""
@@ -680,11 +693,55 @@ class DerivedClass: BaseClass {
 
         # Find DerivedClass
         derived_chunks = [c for c in chunks if "DerivedClass" in c.symbol and c.chunk_type == ChunkType.CLASS]
-        if derived_chunks and derived_chunks[0].metadata:
-            # Check for inheritance
-            inherits = derived_chunks[0].metadata.get("inherits", [])
-            if inherits:
-                assert "BaseClass" in inherits, "Should capture BaseClass inheritance"
+        assert derived_chunks, "No CLASS chunk captured for 'class DerivedClass'"
+        metadata = derived_chunks[0].metadata
+        assert metadata.get("inherits") == ["BaseClass"], (
+            f"Expected inherits == ['BaseClass'], got: {metadata}"
+        )
+        assert "conforms_to" not in metadata, f"BaseClass is not a protocol: {metadata}"
+
+    @pytest.mark.parametrize(
+        "declaration, symbol, expected",
+        [
+            # Neither type is declared in the file: the first is recorded as the
+            # superclass, and a later entry can only be a protocol
+            (
+                "class Shape: Base, Drawable {}",
+                "Shape",
+                {"inherits": ["Base"], "conforms_to": ["Drawable"]},
+            ),
+            # Generic and qualified types are recorded as written
+            (
+                "class Box: Foo<Int>, Module.Proto {}",
+                "Box",
+                {"inherits": ["Foo<Int>"], "conforms_to": ["Module.Proto"]},
+            ),
+            (
+                "struct Point: Equatable, Hashable {}",
+                "Point",
+                {"conforms_to": ["Equatable", "Hashable"]},
+            ),
+            (
+                "protocol Sized: Measurable, Module.Proto {}",
+                "Sized",
+                {"inherits": ["Measurable", "Module.Proto"]},
+            ),
+        ],
+        ids=["class", "generic_and_qualified", "struct", "protocol"],
+    )
+    def test_inheritance_clause_metadata(self, declaration, symbol, expected):
+        """Test that each listed type is recorded under the key for its role."""
+        chunks = parse_swift(declaration)
+
+        matching = [c for c in chunks if c.symbol == symbol]
+        assert matching, (
+            f"Expected a chunk named {symbol!r}, got: {sorted(c.symbol for c in chunks)}"
+        )
+        metadata = matching[0].metadata
+        relations = {
+            key: metadata[key] for key in ("inherits", "conforms_to") if key in metadata
+        }
+        assert relations == expected
 
     def test_failable_initializer_metadata(self):
         """Test that failable initializers have metadata."""
@@ -756,8 +813,8 @@ func identity<T>(value: T) -> T {
         has_identity = any("identity" in s for s in symbols)
         assert has_identity, f"Expected 'identity' in symbols, got: {sorted(symbols)}"
 
-    def test_protocol_symbols_prefix(self):
-        """Test that protocol symbols include 'protocol' prefix."""
+    def test_protocol_symbol_has_no_keyword_prefix(self):
+        """Test that a protocol's symbol is its name, without the 'protocol' keyword."""
         content = """
 protocol Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool
@@ -766,9 +823,7 @@ protocol Equatable {
         chunks = parse_swift(content)
         symbols = {c.symbol for c in chunks}
 
-        # Protocol should be identifiable
-        has_equatable = any("Equatable" in s for s in symbols)
-        assert has_equatable, f"Expected 'Equatable' in symbols, got: {sorted(symbols)}"
+        assert "Equatable" in symbols, f"Expected 'Equatable' in symbols, got: {sorted(symbols)}"
 
     def test_actor_symbols_prefix(self):
         """Test that actor symbols include 'actor' prefix."""
@@ -809,8 +864,12 @@ extension Int: Printable {
         assert any(c.metadata.get("kind") == "extension" for c in extension_chunks), (
             f"Expected a CLASS chunk with kind='extension', got: {symbols}"
         )
-        assert any(c.symbol == "extension Int" for c in extension_chunks), (
-            f"Expected a CLASS chunk named 'extension Int', got: {symbols}"
+        named = [c for c in extension_chunks if c.symbol == "extension Int: Printable"]
+        assert named, (
+            f"Expected a CLASS chunk named 'extension Int: Printable', got: {symbols}"
+        )
+        assert named[0].metadata.get("adds_conformance") == ["Printable"], (
+            f"Expected adds_conformance == ['Printable'], got: {named[0].metadata}"
         )
 
 
@@ -827,8 +886,16 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with line comments"
+        # QUIRK (#593): the parser absorbs the leading line comment into the
+        # enclosing class chunk's code; there is no separate COMMENT chunk.
+        class_chunks = [
+            c for c in chunks
+            if c.chunk_type == ChunkType.CLASS and "This is a comment" in c.code
+        ]
+        assert class_chunks, (
+            "Line comment text not captured in the CLASS chunk; "
+            f"chunks were: {[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
 
     def test_captures_block_comments(self):
         """Test that block comments (/* */) are captured."""
@@ -1197,29 +1264,28 @@ actor Counter {
 """
         chunks = parse_swift(content)
 
-        # Should extract multiple types of chunks
-        assert len(chunks) > 0, "Should extract chunks from realistic module"
+        # Each named construct must be its own chunk carrying its declaration text
+        assert_chunk_contains(
+            chunks, "class NetworkClient", ChunkType.CLASS, "NetworkClient"
+        )
 
-        # Check for NetworkClient class
-        has_client = any("NetworkClient" in c.code for c in chunks)
-        assert has_client, "Should find NetworkClient class"
+        # Swift maps a protocol to a FUNCTION chunk whose symbol keeps the
+        # "protocol " keyword (tracked in #630). Match on the declaration text
+        # alone: pinning the chunk type or the symbol here would make a fix to
+        # either of them fail this test.
+        protocol_chunks = [c for c in chunks if "protocol DataFetcher" in c.code]
+        assert len(protocol_chunks) == 1, (
+            "Expected exactly one chunk carrying the DataFetcher protocol, got: "
+            f"{sorted((str(c.chunk_type), c.symbol) for c in chunks)}"
+        )
+        assert "func fetch" in protocol_chunks[0].code, (
+            f"DataFetcher requirements not captured; "
+            f"code was: {protocol_chunks[0].code!r}"
+        )
 
-        # Check for protocol
-        has_protocol = any("DataFetcher" in c.code or "protocol" in c.code.lower() for c in chunks)
-        assert has_protocol, "Should find protocol declaration"
-
-        # Check for enum
-        has_enum = any("NetworkError" in c.code or "Result" in c.code for c in chunks)
-        assert has_enum, "Should find enum declaration"
-
-        # Check for actor
-        has_actor = any("Counter" in c.code and "actor" in c.code for c in chunks)
-        assert has_actor, "Should find actor declaration"
-
-        # Check for extension
-        has_extension = any("extension" in c.code.lower() and "URL" in c.code for c in chunks)
-        assert has_extension, "Should find extension"
-
-        # Verify multiple chunk types are present
-        chunk_types = {c.chunk_type for c in chunks}
-        assert len(chunk_types) >= 1, f"Should have multiple chunk types, got: {chunk_types}"
+        assert_chunk_contains(
+            chunks, "enum NetworkError", ChunkType.CLASS, "NetworkError"
+        )
+        assert_chunk_contains(chunks, "enum Result", ChunkType.CLASS, "Result")
+        assert_chunk_contains(chunks, "actor Counter", ChunkType.CLASS, "actor Counter")
+        assert_chunk_contains(chunks, "extension URL", ChunkType.CLASS, "extension URL")

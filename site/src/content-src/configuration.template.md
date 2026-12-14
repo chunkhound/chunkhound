@@ -549,6 +549,42 @@ DuckDB file instead. An existing regular file is also kept as a direct database
 path for older installations. If no path is configured, the default is
 `<project-root>/.chunkhound/db/chunks.db`.
 
+#### WAL provisioning and recovery
+
+DuckDB keeps committed writes that are not yet checkpointed in a WAL sidecar
+next to the database (`chunks.db.wal`), and an interrupted compaction can leave
+recovery files beside it (`chunks.db.old`, `chunks.db.compact`,
+`chunks.db.compact_new`, `chunks.db.compact_backup`, each with its own `.wal`).
+Before replaying, renaming, or removing any of them, ChunkHound inspects each
+file read-only. Attaching an uninspectable WAL could corrupt or discard
+committed data, so ChunkHound refuses to open the index instead of guessing.
+
+Two refusals appear in practice:
+
+- **WAL is present but local DuckDB VSS support could not be loaded or
+  configured.** Some WALs can only be replayed with DuckDB's VSS extension
+  loaded (for example a WAL written while an HNSW index was being created).
+  This is the common failure on air-gapped or offline machines where the
+  extension is not installed. ChunkHound refuses rather than discard the WAL.
+- **Cannot safely inspect index; format compatibility is unknown.** Some
+  healthy WALs need a writable replay and cannot be inspected read-only.
+  Reopening the database writable does not bypass this check.
+
+To recover:
+
+1. Preserve the database and every sidecar (`*.wal`, `*.old`, `*.compact*`,
+   `*.swap_intent`). Copy them aside before trying anything.
+2. Make a compatible VSS extension available to DuckDB, then retry. With
+   network access, `INSTALL vss` from any DuckDB session (for example the
+   `duckdb` CLI) installs it. Offline, copy a compatible `vss` extension into
+   DuckDB's extension directory, or install it from a local file with
+   `INSTALL vss FROM '<path>'`. The next ChunkHound open replays the WAL and
+   checkpoints it.
+3. If the WAL still cannot be replayed, restore a known-good complete index
+   (for example a backup of `chunks.db` without the WAL) or rebuild the index
+   with `chunkhound index`.
+
+
 > **Gotchas:**
 > - Prefer passing the project directory as a positional argument
 >   (`chunkhound search "query" /path/to/project`) so its `.chunkhound.json`
@@ -609,6 +645,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Gemini | `gemini` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly via `CHUNKHOUND_LLM_MODEL` or `llm.model` (configurator defaults to `gemini-3.5-flash`) | Must be set explicitly via `CHUNKHOUND_LLM_MODEL` or `llm.model` (configurator defaults to `gemini-3.5-flash`) | Google Gemini API. Migration: `CHUNKHOUND_GEMINI_MODEL` was removed in v4.x — rename to `CHUNKHOUND_LLM_MODEL`. |
 | Grok | `grok` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `grok-4.3`) | Must be set explicitly (configurator defaults to `grok-4.3`) | xAI API. Registry providers require explicit `model`. |
 | DeepSeek | `deepseek` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v4-flash`) | Must be set explicitly (configurator defaults to `deepseek-v4-flash`) | DeepSeek API. Registry providers require explicit `model`. |
+| Antigravity CLI | `antigravity-cli` | -- | `gemini-3.5-flash` | `gemini-3.1-pro` | Uses the local agy / antigravity CLI command; requires agy 1.1.9+ |
 | OpenRouter | `openrouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | OpenRouter API. Registry providers require explicit `model`. |
 | Vercel AI Gateway | `vercel` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Vercel AI Gateway API. Registry providers require explicit `model`. |
 | OrcaRouter | `orcarouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.7-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.7-flash`) | OrcaRouter API. Registry providers require explicit `model`. |
@@ -624,6 +661,11 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | TeamoRouter | `teamorouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly | Must be set explicitly | TeamoRouter API. Registry providers require explicit `model`. |
 | LLMTR | `llmtr` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | LLMTR API. Registry providers require explicit `model`. |
 | Morse | `morse` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Morse API. Registry providers require explicit `model`. |
+| Infer by Flow7 | `infer` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Infer API; the model ID suffix picks the route (`:low-cost`, `:balanced`, `:stable` or `:official`). Registry providers require explicit `model`. |
+| airub | `airub` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | airub API. Registry providers require explicit `model`. |
+
+> [!NOTE]
+> **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
 
 `"model"` is a convenience shorthand that sets both `utility_model` and `synthesis_model` to the same value. To use different models per role, set `utility_model` and `synthesis_model` explicitly.
 

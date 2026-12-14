@@ -1,6 +1,6 @@
 name: Publish site
 
-# Builds the documentation site and deploys it to GitHub Pages.
+# Builds and validates the documentation site before deploying it to GitHub Pages.
 #
 # The only caller is release.yml, after a STABLE GitHub Release is published, so
 # the docs republish alongside a real release and never for a prerelease. The
@@ -46,7 +46,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
@@ -58,8 +58,16 @@ jobs:
         with:
           github-token: ${{ github.token }}
           check: "true"
-      # Upload the Pages artifact straight from the build job: deploy-pages reads
-      # it from this run, so there is no site-dist round-trip to the deploy job.
+      # The site test suite imports Python code backed by the native extension.
+      - uses: ./.github/actions/build-rust-extension
+      - name: Install Chromium for site browser contracts
+        run: npm exec --prefix site -- playwright install --with-deps chromium
+      - name: Validate the site build before publishing
+        env:
+          CHUNKHOUND_USE_EXISTING_SITE_DIST: "1"
+          CHUNKHOUND_REQUIRE_SITE: "1"
+        run: uv run --no-sync pytest tests/site -v
+      # Deploy Pages from the same site/dist that passed the contracts.
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
