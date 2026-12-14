@@ -459,21 +459,40 @@ def detect_repo_roots(
 
 
 # ``gitignore_backend`` value -> native matcher mode. After the Phase 6 cutover
-#: every backend name is served by the native matcher; the two mode names survive
+#: every backend name is served by the native matcher; the mode names survive
 #: because ``gitignore_backend`` is user-visible and keeps its meaning, which is
 #: now *semantics only* (python-mode vs libgit2-mode rules), not implementation.
-NATIVE_BACKEND_MODES: dict[str, str] = {"python": "python", "libgit2": "libgit2"}
+#: ``rust`` / ``rust-libgit2`` are the migration's pre-cutover names for the same
+#: two modes; they stay as aliases because the setting reaches users (CI
+#: publishes untagged alphas, and the name is settable through the config file
+#: and ``CHUNKHOUND_INDEXING__GITIGNORE_BACKEND``), so dropping them would move a
+#: ``rust-libgit2`` user to python-mode rules without a word — losing
+#: ``core.excludesFile`` and ``.git/info/exclude``.
+NATIVE_BACKEND_MODES: dict[str, str] = {
+    "python": "python",
+    "libgit2": "libgit2",
+    "rust": "python",
+    "rust-libgit2": "libgit2",
+}
 
 
 def native_backend_mode(backend: str) -> str:
     """Return the matcher mode ``backend`` selects.
 
-    ``"libgit2"`` selects libgit2-mode semantics; any other value — including the
-    default ``"python"`` and an unrecognised string — selects python-mode
-    semantics, matching the pre-cutover leniency that never rejected a backend
-    name.
+    ``"libgit2"`` (and its pre-cutover alias ``"rust-libgit2"``) selects
+    libgit2-mode semantics; ``"python"``, the alias ``"rust"`` and the default
+    select python-mode semantics. An unrecognised name is never rejected — the
+    pre-cutover code did not reject one either — but it is no longer silent: it
+    is warned about and served python-mode rules.
     """
-    return NATIVE_BACKEND_MODES.get(backend, "python")
+    mode = NATIVE_BACKEND_MODES.get(backend)
+    if mode is None:
+        logger.warning(
+            f"Unknown gitignore_backend {backend!r}; serving python-mode rules. "
+            f"Expected one of {sorted(NATIVE_BACKEND_MODES)}."
+        )
+        return "python"
+    return mode
 
 
 def _build_native_matcher(
