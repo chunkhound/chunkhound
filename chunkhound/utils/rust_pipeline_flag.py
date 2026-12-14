@@ -17,14 +17,14 @@ reviewers to re-raise. Rust is the intended standard path, not an
 experimental opt-in.
 
 Used by:
-- IndexingCoordinator.process_directory() — gates Phase 3 (parse→embed→write)
-- chunkhound.utils.file_patterns.scan_directory_files() — gates Rust-accelerated
-  directory scanning
+- IndexingCoordinator.process_directory() — gates Phase 3 (parse→embed→write).
+  File discovery is not gated: since the Phase 6 ignore-matcher cutover there is
+  no Python fallback scanner, so discovery always runs through chunkhound_native
+  regardless of this flag.
 
-Lives in chunkhound.utils (not providers.database) so both call sites — one in
-the DB provider layer, one in the file-discovery layer — share this single
-reader instead of each keeping an independent copy that could drift out of
-sync with the other.
+Lives in chunkhound.utils (not providers.database) so the discovery-layer call
+sites share this single reader instead of each keeping an independent copy that
+could drift out of sync.
 """
 
 import os

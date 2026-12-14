@@ -1,10 +1,9 @@
 """Nested .gitignore parity tests.
 
 Checks that each ``backend`` matches ``git check-ignore`` for .gitignore files
-in subdirectories, including negation and anchored patterns.
-
-The libgit2 disagreement on ``sub/keep.log`` is the only strict xfail. Setup,
-backend verification and every other path are normal assertions.
+in subdirectories, including negation and anchored patterns. Setup, backend
+verification and every path are normal assertions: the libgit2 ``!keep.log``
+re-include that used to be a strict xfail is now checked strictly (see below).
 """
 
 from __future__ import annotations
