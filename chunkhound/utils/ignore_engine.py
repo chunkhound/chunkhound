@@ -506,10 +506,13 @@ def build_repo_aware_ignore_engine(
     backend: str = "python",
     workspace_root_only_gitignore: bool | None = None,
 ) -> RustIgnoreMatcher:
-    # One implementation: every backend name is served by the shared native
-    # matcher. ``backend`` now selects only the matcher's *mode* (python-mode or
-    # libgit2-mode rules); the Python engine this factory used to return for
-    # "python" / "libgit2" was deleted in the Phase 6 cutover.
+    """Build the repo-aware native matcher for ``root``.
+
+    One implementation: every backend name is served by the shared native
+    matcher. ``backend`` selects only the matcher's *mode* (python-mode or
+    libgit2-mode rules); the Python engine this factory used to return for
+    ``"python"`` / ``"libgit2"`` was deleted in the Phase 6 cutover.
+    """
     return _build_native_matcher(
         root,
         sources,
