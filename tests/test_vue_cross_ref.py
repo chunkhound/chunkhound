@@ -628,7 +628,9 @@ class TestVueParserIntegration:
             if c.metadata and "script_references" in c.metadata
         ]
 
-        assert len(chunks_with_refs) > 0, "Should have template chunks with script references"
+        assert len(chunks_with_refs) > 0, (
+            "Should have template chunks with script references"
+        )
 
         # Should reference 'message' from script
         all_refs = set()
@@ -658,7 +660,9 @@ class TestVueParserIntegration:
             if c.metadata and "script_references" in c.metadata
         ]
 
-        assert len(chunks_with_refs) > 0, "Should have template chunks with composable references"
+        assert len(chunks_with_refs) > 0, (
+            "Should have template chunks with composable references"
+        )
 
         # Should reference composable variables
         all_refs = set()
