@@ -355,9 +355,14 @@ const array = ref([])
             if c.metadata and ('loop_iterable' in c.metadata or 'loop_variable' in c.metadata)
         ]
 
-        # Should have extracted loop information
-        # May be merged, so just verify parsing succeeded
-        assert len(chunks) > 0
+        # v-for loops must be captured with their iteration context
+        assert loop_chunks, (
+            f"No chunks carry loop metadata; got: "
+            f"{[(c.symbol, c.metadata) for c in chunks]}"
+        )
+        assert any(
+            (c.metadata or {}).get("loop_iterable") == "items" for c in loop_chunks
+        ), f"'items' iterable not captured; got: {[c.metadata for c in loop_chunks]}"
 
     def test_event_handlers(self, parser):
         """Test @event and v-on: event handler extraction."""

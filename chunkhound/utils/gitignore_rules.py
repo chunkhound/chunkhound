@@ -109,7 +109,10 @@ def _exact_regex(pathspec_regex: str, source: str) -> re.Pattern[str]:
         if exact.endswith(tail):
             exact = exact[: -len(tail)] + "$"
             break
-    if "ps_d" in exact:
+    compiled = re.compile(exact)
+    # Asked of the compiled regex, not its text: a literal name such as
+    # crops_data.log spells the letters ps_d without being the group.
+    if "ps_d" in compiled.groupindex:
         import pathspec as installed_pathspec
 
         version = getattr(installed_pathspec, "__version__", "?")
@@ -117,7 +120,7 @@ def _exact_regex(pathspec_regex: str, source: str) -> re.Pattern[str]:
             f"pathspec {version} compiled {source!r} to an unexpected regex "
             f"{pathspec_regex!r}"
         )
-    return re.compile(exact)
+    return compiled
 
 
 def _build_spec_rules(spec: PathSpec, dir_only: Sequence[bool] | None) -> _SpecRules:
