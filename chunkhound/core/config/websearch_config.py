@@ -70,9 +70,10 @@ class WebSearchConfig(BaseSettings):
     cooldown_seconds: int = Field(
         default=_DEFAULT_COOLDOWN_SECONDS,
         ge=0,
+        le=3600,
         description=(
             "Seconds a refused engine stays out of rotation before it is "
-            "retried (per process)."
+            "retried (per process); capped at 3600."
         ),
     )
 
@@ -143,11 +144,8 @@ class WebSearchConfig(BaseSettings):
             config["selection"] = selection.strip().lower()
 
         if cooldown := os.getenv("CHUNKHOUND_WEBSEARCH_COOLDOWN_SECONDS"):
-            # Keep the raw string; final WebSearchConfig validation coerces it.
-            # Eager int() here would let an invalid env value raise before
-            # CLI/file overrides (higher precedence) can replace it. Deferred
-            # coercion is the intentional pattern; eager sibling coercion is
-            # out of scope.
+            # Keep the raw string; validation coerces it, so a higher-precedence
+            # CLI/file value can override an invalid env value.
             config["cooldown_seconds"] = cooldown
 
         return config

@@ -11,7 +11,7 @@ ChunkHound is configured through a JSON file, environment variables, and CLI fla
 
 ChunkHound is a local-first runtime: the CLI, the local database, indexing, and the research pipeline run on your machine. Acquisition, indexing, and research stay local by default. Two boundaries are explicit:
 
-- **Web research always egresses.** `websearch` contacts DuckDuckGo for discovery and fetches the source websites; `fetchurl` contacts the target site. That traffic goes out from your machine and is inherent to web research.
+- **Web research always egresses.** `websearch` contacts its configured search engines (DuckDuckGo and Bing by default) for discovery and fetches the source websites; `fetchurl` contacts the target site. That traffic goes out from your machine and is inherent to web research.
 - **Remote providers receive relevant content.** If you configure remote embedding, reranking, or LLM providers, the content needed for those requests crosses that provider boundary. Local OpenAI-compatible endpoints (Ollama, vLLM) keep the entire workflow on your hardware.
 
 Choose local providers for fully local operation; there is no mandatory hosted ChunkHound service either way.
@@ -1187,6 +1187,8 @@ Engine order and failover are controlled by the `websearch` config section (or `
 
 {{CONFIG_TABLE:websearch}}
 
+Engine requests use curl_cffi, which trusts its bundled certificate bundle by default. Behind a TLS-inspecting corporate proxy, set `CURL_CA_BUNDLE` (or `SSL_CERT_FILE`) to your organization's CA bundle so engine TLS verification succeeds.
+
 Every engine response is classified by per-response evidence, and that evidence is only promoted to cooldown after repetition. Three terminal outcomes a query can report:
 
 - **Blocked** — every engine refuses to serve (status 202/403/429, e.g. a challenge page or bot wall); the search raises `AllEnginesBlockedError`. Two consecutive refusals put an engine into cooldown: the first refusal records a strike, the second starts a cooldown that doubles on each further refusal (base `cooldown_seconds`, capped at 1h, ±20% jitter). A served response clears the strikes and lifts any cooldown; a refusal after some rows still returns the partial rows, with no recorded strike left behind.
@@ -1195,7 +1197,7 @@ Every engine response is classified by per-response evidence, and that evidence 
 
 Transient failures fail over without cooldown; a layout change (drift) is reported as such. When every engine is cooling down, only the single engine that recovers soonest is probed instead of paying the full list's cost on every search. The discovery phase partitions its time budget across engines, so one hanging engine cannot starve its fallback.
 
-Web research is inherently external: `websearch` contacts DuckDuckGo and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM) keep processing local.
+Web research is inherently external: `websearch` contacts its configured search engines (DuckDuckGo and Bing by default) and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM) keep processing local.
 
 ### Requirements
 

@@ -35,7 +35,6 @@ from chunkhound.services.research.shared.validation import (
     validate_research_prerequisites,
 )
 from chunkhound.services.vector_cache import VectorCache
-from chunkhound.utils.websearch_backends import AllEnginesError
 
 # Response size limits (tokens)
 MAX_RESPONSE_TOKENS = 20000
@@ -970,6 +969,8 @@ async def websearch_impl(
 
     limit = clamp_limit(limit)
     timeout_s = websearch_timeout()
+
+    from chunkhound.utils.websearch_backends import AllEnginesError
 
     try:
         research_result, warnings = await run_websearch(

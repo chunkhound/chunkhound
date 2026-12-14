@@ -25,7 +25,8 @@ class WebSearchTimeoutError(TimeoutError):
 
 
 def websearch_discovery_timeout(total: float) -> float:
-    """Cap time spent on query expansion + DDG so it cannot consume research."""
+    """Cap time spent on query expansion + engine search so it cannot
+    consume research."""
     return min(_DISCOVERY_TIMEOUT_CAP_SECONDS, max(0.0, total / 4.0))
 
 
@@ -90,7 +91,7 @@ async def run_websearch(
 ) -> tuple[dict[str, Any], list[str]]:
     """Expand, search, fetch, and research under one response deadline.
 
-    Discovery (expansion + DuckDuckGo) is capped at a quarter of the total,
+    Discovery (expansion + engine search) is capped at a quarter of the total,
     at most 60s. Fetch overlaps research under whatever time remains. Research
     and the page stream run in one child task awaited with asyncio.wait:
     wait_for and asyncio.timeout wait for the cancelled work's cleanup, which
