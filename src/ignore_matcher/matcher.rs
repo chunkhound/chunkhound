@@ -366,12 +366,28 @@ impl IgnoreMatcher {
         (self.root.clone(), false)
     }
 
-    /// Absolute path with symlinks resolved, as Python's `Path.resolve()` does.
-    /// A missing tail is kept: the nearest existing ancestor is canonicalized and
-    /// the missing components are re-appended, so deleted paths are still matched.
+    /// The path ignore rules are evaluated on: where it sits under the root.
+    ///
+    /// A file reached through a symlink or junction inside the tree is matched
+    /// by its location in the tree, as Git matches it, so `node_modules/` still
+    /// excludes a linked package. Resolving first would match the link's target
+    /// instead, which lies outside the tree, where no root-relative rule
+    /// applies. A path that is not lexically under the root (already resolved,
+    /// or spelled differently) is resolved as before. `root` is canonicalised,
+    /// so a path given under a root spelled through a link lands here too, and
+    /// a link below the root is then matched at its target.
+    ///
+    /// Mirrors Python's `_in_tree_path`, which the Python engine evaluated every
+    /// ignore rule on before the Phase 6 cutover.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        let abs = resolve_physical(path)?;
-        abs.starts_with(&self.root).then_some(abs)
+        // `lexical_abspath` collapses `..` lexically, as Git does; that differs
+        // from `resolve_physical` when the `..` follows a link.
+        let lexical = lexical_abspath(path)?;
+        if lexical.starts_with(&self.root) {
+            return Some(lexical);
+        }
+        let physical = resolve_physical(path)?;
+        physical.starts_with(&self.root).then_some(physical)
     }
 }
 
@@ -646,6 +662,32 @@ fn decode_drop_invalid(bytes: &[u8]) -> String {
         out.push_str(chunk.valid());
     }
     out
+}
+
+/// Collapse `.` and `..` lexically, without following symlinks, like Python's
+/// `os.path.abspath`.
+///
+/// This is what keeps a path's in-tree spelling when a component of it is a
+/// link: `resolve_physical` would follow the link out of the tree, while Git
+/// (and the Python engine) match such a path at its in-tree location.
+fn lexical_abspath(path: &Path) -> Option<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name),
+        }
+    }
+    Some(out)
 }
 
 /// Resolve symlinks and parent components in filesystem order, like
@@ -1093,18 +1135,31 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn symlink_then_parent_resolves_in_filesystem_order() {
+    fn symlink_keeps_in_tree_spelling_and_dotdot_collapses_lexically() {
         use std::os::unix::fs::symlink;
 
         let t = tempfile::tempdir().expect("tmp");
         let r = t.path();
         git_init(r);
-        write(r, ".gitignore", "/target/secret.log\n");
+        write(r, ".gitignore", "/target/secret.log\n/link/keep\n");
         write(r, "target/child/keep", "x");
         write(r, "target/secret.log", "x");
         symlink(r.join("target/child"), r.join("link")).expect("symlink");
         let mx = m(r, Backend::Python, &[], &["gitignore"]);
-        assert!(mx.matches(&r.join("link/../secret.log"), false));
+
+        // `..` collapses LEXICALLY, as `os.path.abspath` and git do: this is
+        // root/secret.log, which no rule covers, so it is not ignored. Both the
+        // pre-cutover Python engine and `git check-ignore` agree (rc 1), while
+        // `Path.resolve()` would give target/secret.log, which IS ignored.
+        assert!(!mx.matches(&r.join("link/../secret.log"), false));
+        assert!(mx.matches(&r.join("target/secret.log"), false));
+
+        // A path reached through the link is matched at its location IN the
+        // tree, as git matches it, so a rule written against that spelling
+        // applies. Resolving the link away first would yield target/child/keep,
+        // which `/link/keep` does not match.
+        assert!(mx.matches(&r.join("link/keep"), false));
+        assert!(!mx.matches(&r.join("target/child/keep"), false));
     }
 
     #[test]
