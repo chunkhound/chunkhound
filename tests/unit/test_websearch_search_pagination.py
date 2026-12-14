@@ -19,7 +19,8 @@ import pytest
 from loguru import logger
 
 from chunkhound.core.config.websearch_config import WebSearchConfig
-from chunkhound.utils import websearch_backends as b, websearch_core as ws_mod
+from chunkhound.utils import websearch_backends as b
+from chunkhound.utils import websearch_core as ws_mod
 from chunkhound.utils.websearch_backends import AllEnginesUnavailableError
 from chunkhound.utils.websearch_verdict import EngineResponse, Verdict
 
@@ -79,7 +80,9 @@ def _install_fetch_sequence(monkeypatch, pages: list[str]) -> list[dict[str, str
     calls: list[dict[str, str]] = []
     it = iter(pages)
 
-    def fake_fetch(params: dict[str, str]) -> tuple[int, str]:
+    def fake_fetch(
+        params: dict[str, str], *, cancel_event: threading.Event | None = None
+    ) -> tuple[int, str]:
         calls.append(dict(params))
         try:
             return 200, next(it)
@@ -187,7 +190,14 @@ def test_fetch_posts_form_to_ddg_html_endpoint(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
     def fake_http_request(
-        method, url, *, params=None, data=None, headers=None, timeout=30.0
+        method,
+        url,
+        *,
+        params=None,
+        data=None,
+        headers=None,
+        timeout=30.0,
+        cancel_event=None,
     ):
         captured["method"] = method
         captured["url"] = url
@@ -213,7 +223,14 @@ def test_fetch_forwards_params_verbatim(monkeypatch, bad_params) -> None:
     captured: dict[str, object] = {}
 
     def fake_http_request(
-        method, url, *, params=None, data=None, headers=None, timeout=30.0
+        method,
+        url,
+        *,
+        params=None,
+        data=None,
+        headers=None,
+        timeout=30.0,
+        cancel_event=None,
     ):
         captured["data"] = data
         return 200, b"ok"
@@ -241,7 +258,7 @@ def test_search_empty_page_with_container_is_empty_never_refused(
     monkeypatch.setattr(
         ws_mod,
         "_fetch",
-        lambda params: (
+        lambda params, *, cancel_event=None: (
             200,
             '<html><body><div id="links" class="results">'
             '<div class="no-results__message">No results found</div>'
@@ -253,25 +270,27 @@ def test_search_empty_page_with_container_is_empty_never_refused(
     assert out.rows == ()
 
 
-def test_search_empty_page_with_container_only_is_empty(monkeypatch) -> None:
-    # A 0-row page 1 with the results container but no no-results sentinel is
-    # still a genuine empty SERP (zero rows inside the container = empty).
+def test_search_empty_page_with_container_only_is_drift(monkeypatch) -> None:
+    # A 0-row page 1 with the results container but no no-results sentinel
+    # is layout drift, not a genuine empty SERP.
     monkeypatch.setattr(
         ws_mod,
         "_fetch",
-        lambda params: (
+        lambda params, *, cancel_event=None: (
             200,
             '<html><body><div id="links" class="results"></div></body></html>',
         ),
     )
     out = ws_mod.search("cats", limit=10)
-    assert out.verdict.value == "empty"
+    assert out.verdict.value == "drift"
     assert out.rows == ()
 
 
 def test_search_empty_page_without_container_is_drift(monkeypatch) -> None:
     monkeypatch.setattr(
-        ws_mod, "_fetch", lambda params: (200, "<html><body></body></html>")
+        ws_mod,
+        "_fetch",
+        lambda params, *, cancel_event=None: (200, "<html><body></body></html>"),
     )
     out = ws_mod.search("cats", limit=10)
     assert out.verdict.value == "drift"
@@ -279,7 +298,9 @@ def test_search_empty_page_without_container_is_drift(monkeypatch) -> None:
 
 def test_search_non_200_status_maps_to_verdict(monkeypatch) -> None:
     monkeypatch.setattr(
-        ws_mod, "_fetch", lambda params: (202, "<html>challenge</html>")
+        ws_mod,
+        "_fetch",
+        lambda params, *, cancel_event=None: (202, "<html>challenge</html>"),
     )
     out = ws_mod.search("cats", limit=10)
     assert out.verdict.value == "refused"
@@ -572,7 +593,9 @@ def test_search_multi_cancellation_stops_pagination_and_later_queries(
         next_params={"q": "q1", "s": "20"},
     )
 
-    def blocking_fetch(params: dict[str, str]) -> str:
+    def blocking_fetch(
+        params: dict[str, str], *, cancel_event: threading.Event | None = None
+    ) -> str:
         calls.append(dict(params))
         fetch_started.set()
         if not release_fetch.wait(timeout=2):

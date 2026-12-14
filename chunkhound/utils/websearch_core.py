@@ -46,6 +46,20 @@ _MAX_FETCH_CONCURRENCY = 5
 WEBSEARCH_LIMIT_MAX = 100
 
 
+def _resolve_ca_bundle() -> str | None:
+    """Return a system CA bundle honoring standard env overrides, else None.
+
+    curl_cffi defaults to its bundled certifi bundle; corporate TLS-inspecting
+    proxies need the OS trust store. CURL_CA_BUNDLE / SSL_CERT_FILE are the
+    documented overrides, so honor them before falling back to the default.
+    """
+    for var in ("CURL_CA_BUNDLE", "SSL_CERT_FILE"):
+        path = os.environ.get(var)
+        if path:
+            return path
+    return None
+
+
 def _http_request(
     method: str,
     url: str,
@@ -76,6 +90,10 @@ def _http_request(
 
     resp = None
     try:
+        opt: dict[str, object] = {}
+        ca_bundle = _resolve_ca_bundle()
+        if ca_bundle is not None:
+            opt["verify"] = ca_bundle
         resp = getattr(creq, method.lower())(
             url,
             params=params,
@@ -84,12 +102,20 @@ def _http_request(
             timeout=timeout,
             stream=True,
             allow_redirects=False,
+            **opt,
         )
         return resp.status_code, _read_bounded_curl(resp, cancel_event=cancel_event)
     except RequestException as e:
         # Surface curl_cffi network failures (timeout, DNS, connection reset,
         # SSL) as URLError so _run_engine's per-query recovery applies.
-        raise urllib.error.URLError(e) from e
+        cert = getattr(creq.exceptions, "CertificateVerifyError", ())
+        hint = ""
+        if isinstance(e, cert):
+            hint = (
+                " (certificate verify failed; set CURL_CA_BUNDLE or "
+                "SSL_CERT_FILE)"
+            )
+        raise urllib.error.URLError(f"{e}{hint}") from e
     finally:
         # Always close the response; swallow teardown errors so they never
         # mask the in-flight URLError/ValueError (mid-stream reset risk).
@@ -107,7 +133,7 @@ def _read_bounded_curl(
     """Stream a curl_cffi response body up to ``max_bytes``.
 
     Mirror of ``_read_bounded`` for materialized urllib responses: iterates
-    in fixed-size chunks so an oversized response is caught before it is
+    in bounded chunks so an oversized response is caught before it is
     fully buffered. ``max_bytes`` resolves at call time so this helper can
     live above the ``_MAX_PAGE_BYTES`` constant definition.
 
@@ -117,7 +143,9 @@ def _read_bounded_curl(
     cap = _MAX_PAGE_BYTES if max_bytes is None else max_bytes
     chunks: list[bytes] = []
     total = 0
-    for chunk in resp.iter_content(65536):
+    # iter_content has no chunk-size control in curl_cffi (chunk_size is
+    # ignored); our bounded-total check below enforces the cap.
+    for chunk in resp.iter_content():
         if cancel_event is not None and cancel_event.is_set():
             raise urllib.error.URLError("cancelled")
         total += len(chunk)
@@ -720,7 +748,9 @@ async def _await_with_page_limit[T](
         await asyncio.gather(limit, return_exceptions=True)
 
 
-def _fetch(params: dict[str, str]) -> tuple[int, str]:
+def _fetch(
+    params: dict[str, str], *, cancel_event: threading.Event | None = None
+) -> tuple[int, str]:
     """POST one query page to the DDG HTML endpoint; return (status, body).
 
     Non-200 statuses pass through untouched: classification is the caller's
@@ -731,6 +761,7 @@ def _fetch(params: dict[str, str]) -> tuple[int, str]:
         "https://html.duckduckgo.com/html/",
         data=params,
         headers={"User-Agent": "Mozilla/5.0"},
+        cancel_event=cancel_event,
     )
     return status, body.decode()
 
@@ -1333,10 +1364,9 @@ async def fetch_pages(
             tasks.clear()
 
 
-# DDG's HTML endpoint wraps organic results in this container and emits a
-# no-results sentinel on an empty SERP; either present on a 0-row page 1
-# distinguishes a genuine empty result page from a layout drift.
-_DDG_RESULTS_CONTAINER = 'id="links"'
+# DDG's HTML endpoint emits a no-results sentinel on an empty SERP; its
+# presence on a 0-row page 1 distinguishes a genuine empty result page from
+# a layout drift.
 _DDG_EMPTY_SENTINEL = 'class="no-results'
 
 
@@ -1350,9 +1380,9 @@ def search(
     """Run one query against DDG HTML and classify the response.
 
     Verdict rules: parsed rows -> SERVED; non-200 -> ``verdict_from_status``;
-    page 1 with 0 rows and the no-results sentinel or the ``links`` container
-    -> EMPTY; page 1 with 0 rows and neither -> DRIFT. An empty page after
-    page 1 is the normal end of pagination, not a signal.
+    page 1 with 0 rows and the no-results sentinel -> EMPTY; page 1 with 0
+    rows and no sentinel -> DRIFT. An empty page after page 1 is the normal
+    end of pagination, not a signal.
     """
     results: list[tuple[str, str, str]] = []
     params: dict[str, str] = {"q": query, "b": ""}  # b = submit button name
@@ -1362,7 +1392,7 @@ def search(
         page_num += 1
         if progress_callback:
             progress_callback(f"Fetching page {page_num}...")
-        status, page = _fetch(params)
+        status, page = _fetch(params, cancel_event=cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             break
         rp = _ResultParser()
@@ -1372,15 +1402,15 @@ def search(
                 return _status_response(results, status)
             if page_num > 1:
                 break  # empty later page = end of pagination
-            if _DDG_EMPTY_SENTINEL in page or _DDG_RESULTS_CONTAINER in page:
+            if _DDG_EMPTY_SENTINEL in page:
                 return EngineResponse(
                     (),
                     Verdict.EMPTY,
                     status,
-                    "no-results sentinel or results container present, 0 rows",
+                    "no-results sentinel present, 0 rows",
                 )
             return EngineResponse(
-                (), Verdict.DRIFT, status, "no empty signal; layout drift"
+                (), Verdict.DRIFT, status, "missing no-results sentinel; layout drift"
             )
         results.extend(rp.results)
         if len(results) >= limit:
