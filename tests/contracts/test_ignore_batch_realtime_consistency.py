@@ -110,28 +110,19 @@ def _layout_nonrepo_gitignore(root: Path) -> None:
 # (layout name, builder, gap). gap is None or (backends, reason, paths): the
 # named backends disagree with batch on exactly ``paths``. Those paths are
 # isolated into their own strict xfail; every other file is compared without any
-# xfail. ``backends`` is the exact set, because a pygit2-only divergence does not
-# carry to the native ``rust-libgit2`` twin (which matches git here).
+# xfail. After the Phase 6 cutover ``python`` and ``libgit2`` are the two modes
+# of the one matcher, so a gap names the mode it belongs to.
 LAYOUTS = [
-    (
-        "nested_gitignore",
-        _layout_nested_gitignore,
-        (
-            frozenset({"libgit2"}),
-            "libgit2 realtime drops src/keep.log (re-included by "
-            "'!keep.log'); batch admits it",
-            {"src/keep.log"},
-        ),
-    ),
+    ("nested_gitignore", _layout_nested_gitignore, None),
     ("char_class", _layout_char_class, None),
     ("gitignored_worktree", _layout_gitignored_worktree, None),
     (
         "info_exclude",
         _layout_info_exclude,
         (
-            frozenset({"python", "rust"}),
+            frozenset({"python"}),
             "python-mode realtime admits sec/a.py (python mode does not read "
-            ".git/info/exclude; ignore_engine.py), but batch excludes it "
+            ".git/info/exclude), but batch excludes it "
             "(git ls-files --exclude-standard)",
             {"sec/a.py"},
         ),
@@ -272,9 +263,6 @@ async def test_batch_and_realtime_agree_on_every_file(
     Batch uses the same backend, so each backend is checked against its own
     batch result.
     """
-    _backends.skip_unless_production_backend(
-        backend, "test_batch_and_realtime_agree_on_every_file"
-    )
     root = tmp_path / "repo"
     root.mkdir()
     builder(root)
@@ -300,7 +288,7 @@ async def test_known_batch_realtime_gap_paths(
     backend: str,
     name: str,
     builder: Callable[[Path], None],
-    gap: tuple[str, str, set[str]],
+    gap: tuple[str, str, set[str]] | None,
 ) -> None:
     """Only the documented disagreeing paths are strict xfail.
 
@@ -308,6 +296,7 @@ async def test_known_batch_realtime_gap_paths(
     assertions. The xfail marker is applied only immediately before the gap-path
     comparison, so setup errors and unexpected disagreements still fail.
     """
+    assert gap is not None  # this test is only parametrized over layouts with a gap
     gap_backends, reason, known = gap
     if backend not in gap_backends:
         pytest.skip(f"known gap is {sorted(gap_backends)}-only")
@@ -332,13 +321,9 @@ async def test_info_exclude_per_side_behavior(tmp_path: Path, backend: str) -> N
 
     Batch in a git repo goes through git ls-files --exclude-standard (git_only),
     so it drops sec/a.py for every backend. Realtime drops sec/a.py in libgit2
-    mode (``libgit2`` and its native twin ``rust-libgit2``) because those read
-    info/exclude, and admits it in python mode (``python`` and ``rust``), which
-    never reads info/exclude.
+    mode (``libgit2``, the libgit2-mode rules) because those read info/exclude,
+    and admits it in python mode (``python``), which never reads info/exclude.
     """
-    _backends.skip_unless_production_backend(
-        backend, "test_info_exclude_per_side_behavior"
-    )
     root = tmp_path / "repo"
     root.mkdir()
     _layout_info_exclude(root)

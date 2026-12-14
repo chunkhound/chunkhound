@@ -1,9 +1,9 @@
 """Thin Python wrapper over the native ``IgnoreMatcher``.
 
-Phase 4 put the realtime path on this engine and Phase 5 put the batch walk on
-it (for native backends); the default ``python`` / ``libgit2`` names still build
-the Python engine until the Phase 5-6 switchover. It satisfies the
-``_IgnoreMatcher`` protocol used by ``IndexingCoordinator``.
+Every ``gitignore_backend`` name is served by this one engine after the Phase 6
+cutover; the backend name selects the matcher's *mode* (python-mode or
+libgit2-mode rules), not an implementation. It satisfies the ``_IgnoreMatcher``
+protocol used by ``IndexingCoordinator``.
 """
 
 from __future__ import annotations
@@ -57,13 +57,18 @@ class RustIgnoreMatcher:
         }
 
     def matches(self, path: Path, is_dir: bool = False) -> MatchInfo | None:
-        """Mirror ``RepoAwareIgnoreEvaluator.matches``.
+        """Return a MatchInfo when ``path`` is ignored, else None.
 
-        Returns a MatchInfo when ignored, else None.
+        The same ``matches(path, is_dir)`` contract the retired Python
+        evaluators exposed.
         """
         if self._native.matches(str(path), is_dir):
             return MatchInfo(matched=True)
         return None
+
+    def excludes_workspace_subtree(self, directory: Path) -> bool:
+        """Whether fixed workspace rules exclude this directory and all children."""
+        return bool(self._native.excludes_workspace_subtree(str(directory)))
 
     def should_index(self, path: Path) -> bool:
         return bool(self._native.should_index(str(path)))

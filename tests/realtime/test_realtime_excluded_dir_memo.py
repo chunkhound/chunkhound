@@ -1,13 +1,4 @@
-"""A burst of events under an excluded directory matches each directory once.
-
-Every file event under node_modules/ used to run the full ignore match for the
-file itself, repeating the match that already excludes its directory: about
-0.43 ms per event, 20 s for one junction to a real node_modules tree.
-
-The kept directory decisions must never change an answer: where the policy
-depends on more than the path (a link the engine resolves, a nested repository
-with its own rules, rules libgit2 rereads), each path is still asked.
-"""
+"""Only fixed workspace exclusions can skip repeated realtime matching."""
 
 from __future__ import annotations
 
@@ -31,12 +22,18 @@ def _count_matches(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     def counting_engine(*args, **kwargs):
         engine = build(*args, **kwargs)
         matches = engine.matches
+        subtree = engine.excludes_workspace_subtree
 
         def counting(path: Path, is_dir: bool):
             calls.append(path)
             return matches(path, is_dir)
 
+        def counting_subtree(directory: Path) -> bool:
+            calls.append(directory)
+            return subtree(directory)
+
         monkeypatch.setattr(engine, "matches", counting)
+        monkeypatch.setattr(engine, "excludes_workspace_subtree", counting_subtree)
         return engine
 
     monkeypatch.setattr(
@@ -73,6 +70,7 @@ def test_files_under_an_excluded_directory_skip_per_file_matching(
     # At most one match per directory the burst touches; per file would be 200.
     directories = {p.parent for p in burst} | {p.parent.parent for p in burst}
     assert 0 < len(calls) <= len(directories | {root / "node_modules"}), len(calls)
+    assert set(calls).isdisjoint(burst)
 
     assert path_filter.should_index(root / "src" / "app.js")
 
@@ -107,38 +105,33 @@ def _link_directory(link: Path, target: Path) -> None:
 
 
 def test_an_exclusion_decided_through_a_link_is_not_kept(tmp_path: Path) -> None:
-    """alias/ sits in no repository, so the engine judges it by resolving it.
-
-    While it links to repo/ignored/ it is excluded. Once a real directory
-    replaces the link, it and its files are admitted, as the engine admits
-    them when asked directly.
-    """
+    """A repository-relative exclude stops applying when the link is replaced."""
     root = tmp_path / "workspace"
     (root / "repo" / ".git").mkdir(parents=True)
     (root / "repo" / "ignored").mkdir()
     alias = root / "alias"
-    _link_directory(alias, root / "repo" / "ignored")
+    _link_directory(alias, root / "repo")
+    ignored = alias / "ignored"
     cfg = _config(tmp_path, root, include=["**/*.py"], exclude=["/ignored/"])
     path_filter = RealtimePathFilter(config=cfg, root_path=root)
 
-    assert path_filter.excludes_directory(alias)
-    assert not path_filter.should_index(alias / "app.py")
+    assert path_filter.excludes_directory(ignored)
+    assert not path_filter.should_index(ignored / "app.py")
 
     if sys.platform == "win32":
         alias.rmdir()  # Removes the junction, not its target.
     else:
         alias.unlink()
-    alias.mkdir()
-    (alias / "app.py").write_text("A = 1\n", encoding="utf-8")
+    ignored.mkdir(parents=True)
+    (ignored / "app.py").write_text("A = 1\n", encoding="utf-8")
 
-    assert not path_filter.excludes_directory(alias)
-    assert path_filter.should_index(alias / "app.py")
+    assert not path_filter.excludes_directory(ignored)
+    assert path_filter.should_index(ignored / "app.py")
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 def test_libgit2_backend_sees_a_removed_ignore_rule(tmp_path: Path) -> None:
     """libgit2 rereads .gitignore, so a directory decision must not outlive it."""
-    pytest.importorskip("pygit2")
     root = tmp_path / "repo"
     (root / "foo").mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(root)], check=True)

@@ -1,14 +1,15 @@
 //! Plain-Rust ignore matcher. No PyO3 types here, so `cargo test` can run it.
 //!
-//! Emulates the two Python modes of `chunkhound/utils/ignore_engine.py`:
+//! Emulates the two modes the retired Python `chunkhound/utils/ignore_engine.py`
+//! defined, now selected by the matcher's `Backend`:
 //!
-//! - `Backend::Python` (`RepoAwareIgnoreEvaluator`): config excludes, then the
+//! - `Backend::Python` (python mode): config excludes, then the
 //!   governing `.gitignore` rules of each directory. A directory is governed by
 //!   its nearest repo (`.git` dir or file) or, outside repos, by the
 //!   workspace-root overlay when enabled. A nested repo (`.git` dir) is a strict
 //!   boundary: parent rules do not apply to it, but a parent-ignored directory
 //!   hides the repo below it. `.chignore` and `.git/info/exclude` are not read.
-//! - `Backend::Libgit2` (`RepoAwareLibgit2Evaluator`), only when `gitignore` is
+//! - `Backend::Libgit2` (libgit2 mode), only when `gitignore` is
 //!   a source: config excludes first, then the nearest repo's nested
 //!   `.gitignore`, `.git/info/exclude` and `core.excludesFile`. Paths outside a
 //!   repo get no gitignore filtering. The git index is not consulted.
@@ -17,14 +18,14 @@
 //! (the Python libgit2 mode does this; the Python repo mode is handled as a
 //! documented divergence, see `tests/ignore/test_ignore_matrix_new_cases.py`).
 //!
-//! Decisions for one path follow git: a directory that is ignored hides
-//! everything below it; inside one scope the deepest `.gitignore` wins, and
-//! within a file the last matching line wins.
+//! A directory match lets a walk prune the entire subtree. A repo-local rule
+//! cannot do that when a nested repo can admit files under its own rules.
+//! Inside one scope the deepest `.gitignore` wins, then the last matching line.
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, RwLock};
@@ -51,6 +52,11 @@ const NONREPO_ENV: &str = "CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO";
 
 pub struct IgnoreMatcher {
     root: PathBuf,
+    /// The root as the caller spelled it, lexically absolutised. A caller may
+    /// spell it through a symlink (on macOS `/var` is a symlink to
+    /// `/private/var`), so a path under this spelling is respelled onto `root`
+    /// rather than resolved away. See `resolve`.
+    root_given: PathBuf,
     use_gitignore: bool,
     libgit2: bool,
     /// Config excludes as given. Compiled per base directory (see `config_for`).
@@ -136,6 +142,7 @@ impl IgnoreMatcher {
         global_excludes: Option<PathBuf>,
         auto_repo_excludes: bool,
     ) -> Self {
+        let root_given = lexical_abspath(root).unwrap_or_else(|| root.to_path_buf());
         let root = canonical_or_self(root);
         let use_gitignore = uses_gitignore(sources);
         let libgit2 = backend == Backend::Libgit2 && use_gitignore;
@@ -145,11 +152,12 @@ impl IgnoreMatcher {
         } else {
             workspace_root_only.unwrap_or_else(|| {
                 nonrepo_env_override(std::env::var(NONREPO_ENV).ok().as_deref()).unwrap_or(false)
-                    || !has_repo_below(&root, &config_patterns)
+                    || !has_repo_below(&root, build_patterns(&root, &config_patterns).as_ref())
             })
         };
         Self {
             root,
+            root_given,
             use_gitignore,
             libgit2,
             config_patterns,
@@ -168,7 +176,8 @@ impl IgnoreMatcher {
         let Some(abs) = self.resolve(path) else {
             return false;
         };
-        if self.config_hides(&abs, is_dir) {
+        // Workspace excludes reach through every repository boundary.
+        if self.hit_config_base(&self.root, &abs, is_dir) {
             return true;
         }
 
@@ -176,6 +185,18 @@ impl IgnoreMatcher {
             return false;
         };
         let (scope, scope_is_repo) = self.scope_of(parent);
+
+        // Only look for nested repositories when a scope-local rule would
+        // otherwise prune a directory. Files always use their own scope.
+        let can_prune = || !is_dir || !has_repo_below(&abs, self.config_for(&self.root).as_deref());
+        if !self.libgit2
+            && scope_is_repo
+            && scope != self.root
+            && self.hit_config_base(&scope, &abs, is_dir)
+            && can_prune()
+        {
+            return true;
+        }
 
         // An ignored ancestor hides the path. Python repo mode walks every
         // ancestor (a parent rule reaches a nested repo below an ignored dir);
@@ -190,14 +211,21 @@ impl IgnoreMatcher {
             }
             let (dir_scope, dir_is_repo) = self.scope_of(dir.parent().unwrap_or(&self.root));
             if self.ignored_under(&dir_scope, dir_is_repo, &dir, true) {
-                return true;
+                return !self.libgit2 || can_prune();
             }
         }
 
         if is_dir && abs.join(".git").is_dir() {
             return false;
         }
-        self.ignored_under(&scope, scope_is_repo, &abs, is_dir)
+        self.ignored_under(&scope, scope_is_repo, &abs, is_dir) && (!self.libgit2 || can_prune())
+    }
+
+    /// Only lexical workspace exclusions survive rule edits, link changes
+    /// and new repository boundaries for the lifetime of this matcher.
+    pub fn excludes_workspace_subtree(&self, directory: &Path) -> bool {
+        self.in_tree_path(directory)
+            .is_some_and(|abs| self.hit_config_base(&self.root, &abs, true))
     }
 
     /// Admission check for batch/realtime callers: the complement of `matches`
@@ -277,40 +305,20 @@ impl IgnoreMatcher {
         found
     }
 
-    /// Config excludes. Matched against the workspace-root-relative path first
-    /// (Python prunes with this spec, so it also reaches nested repos under an
-    /// excluded tree). Python repo mode then matches again relative to the
-    /// governing repo root; libgit2 mode uses only the workspace root.
-    fn config_hides(&self, abs: &Path, is_dir: bool) -> bool {
-        if self.config_patterns.is_empty() {
-            return false;
-        }
-        if self.hit_config_base(&self.root, abs, is_dir) {
-            return true;
-        }
-        if self.libgit2 {
-            return false;
-        }
-        let Some(parent) = abs.parent() else {
-            return false;
-        };
-        let (scope, scope_is_repo) = self.scope_of(parent);
-        scope_is_repo && scope != self.root && self.hit_config_base(&scope, abs, is_dir)
-    }
-
     fn hit_config_base(&self, base: &Path, abs: &Path, is_dir: bool) -> bool {
         let Some(cfg) = self.config_for(base) else {
             return false;
         };
         match abs.strip_prefix(base) {
-            Ok(rel) if !rel.as_os_str().is_empty() => {
-                cfg.matched_path_or_any_parents(rel, is_dir).is_ignore()
-            }
+            Ok(rel) if !rel.as_os_str().is_empty() => config_excludes(&cfg, rel, is_dir),
             _ => false,
         }
     }
 
     fn config_for(&self, base: &Path) -> Option<Arc<Gitignore>> {
+        if self.config_patterns.is_empty() {
+            return None;
+        }
         if let Ok(cache) = self.config.read() {
             if let Some(hit) = cache.get(base) {
                 return hit.clone();
@@ -365,12 +373,44 @@ impl IgnoreMatcher {
         (self.root.clone(), false)
     }
 
-    /// Absolute path with symlinks resolved, as Python's `Path.resolve()` does.
-    /// A missing tail is kept: the nearest existing ancestor is canonicalized and
-    /// the missing components are re-appended, so deleted paths are still matched.
+    /// The path ignore rules are evaluated on: where it sits under the root.
+    ///
+    /// A file reached through a symlink or junction inside the tree is matched
+    /// by its location in the tree, as Git matches it, so `node_modules/` still
+    /// excludes a linked package. Resolving first would match the link's target
+    /// instead, which lies outside the tree, where no root-relative rule
+    /// applies. A path that is not lexically under the root (already resolved,
+    /// or spelled differently) is resolved as before. `root` is canonicalised,
+    /// so a path given under a root spelled through a link is respelled under
+    /// `root` and keeps its in-tree form, rather than being resolved away.
+    ///
+    /// Prefix comparison follows the host's path rules: case-folded on Windows
+    /// (as Python's `PureWindowsPath.relative_to` did, which the pre-cutover
+    /// engine used) and exact elsewhere.
+    ///
+    /// Mirrors Python's `_in_tree_path`, which the Python engine evaluated every
+    /// ignore rule on before the Phase 6 cutover.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        let abs = resolve_physical(path)?;
-        abs.starts_with(&self.root).then_some(abs)
+        if let Some(abs) = self.in_tree_path(path) {
+            return Some(abs);
+        }
+        let physical = resolve_physical(path)?;
+        path_strip_prefix(&physical, &self.root).map(|rel| respell(&self.root, &rel))
+    }
+
+    fn in_tree_path(&self, path: &Path) -> Option<PathBuf> {
+        // `lexical_abspath` collapses `..` lexically, as Git does; that differs
+        // from `resolve_physical` when the `..` follows a link.
+        let lexical = lexical_abspath(path)?;
+        // Respell the in-tree prefix onto the canonical `root`, keeping the
+        // tail's own spelling, so the prefix checks downstream (against `root`
+        // and the repo scope) line up even when the caller, or a junction path,
+        // spelled the root in a different case. On a case-sensitive host the
+        // comparison is exact, so this is the identity.
+        if let Some(rel) = path_strip_prefix(&lexical, &self.root) {
+            return Some(respell(&self.root, &rel));
+        }
+        path_strip_prefix(&lexical, &self.root_given).map(|rel| respell(&self.root, &rel))
     }
 }
 
@@ -589,9 +629,21 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
         return None;
     }
     let mut b = GitignoreBuilder::new(root);
+    let has_negations = patterns.iter().any(|p| p.starts_with('!'));
     for p in patterns {
         if let Err(err) = b.add_line(None, p) {
             log::debug!("ignore: skipping config exclude {p:?}: {err}");
+            continue;
+        }
+        // A contents glob such as **/node_modules/** also permits pruning
+        // the directory itself unless config can re-include a descendant.
+        if !has_negations && !p.starts_with('#') {
+            if let Some(dir) = p.strip_suffix("/**") {
+                let anchored = format!("/{}/", dir.trim_start_matches('/'));
+                if let Err(err) = b.add_line(None, &anchored) {
+                    log::debug!("ignore: skipping directory glob {anchored:?}: {err}");
+                }
+            }
         }
     }
     match b.build() {
@@ -604,10 +656,17 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
     }
 }
 
-/// True if any directory under `root` (root included) holds `.git`. Config
-/// excluded subtrees are skipped, as the Python repo walk does.
-fn has_repo_below(root: &Path, patterns: &[String]) -> bool {
-    let config = build_patterns(root, patterns);
+fn config_excludes(cfg: &Gitignore, path: &Path, is_dir: bool) -> bool {
+    // A config negation can admit a child even when its parent matches.
+    (!is_dir || cfg.num_whitelists() == 0)
+        && cfg.matched_path_or_any_parents(path, is_dir).is_ignore()
+}
+
+/// Search real directories at or below `root`, pruning only workspace excludes.
+fn has_repo_below(root: &Path, config: Option<&Gitignore>) -> bool {
+    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
     if root.join(".git").exists() {
         return true;
     }
@@ -624,10 +683,8 @@ fn has_repo_below(root: &Path, patterns: &[String]) -> bool {
                 continue;
             }
             let child = entry.path();
-            if let (Some(cfg), Ok(rel)) = (config.as_ref(), child.strip_prefix(root)) {
-                if cfg.matched_path_or_any_parents(rel, true).is_ignore() {
-                    continue;
-                }
+            if config.is_some_and(|cfg| config_excludes(cfg, &child, true)) {
+                continue;
             }
             if child.join(".git").exists() {
                 return true;
@@ -645,6 +702,95 @@ fn decode_drop_invalid(bytes: &[u8]) -> String {
         out.push_str(chunk.valid());
     }
     out
+}
+
+/// Whether path prefix comparison is case-insensitive on this host. Windows is,
+/// and the pre-cutover Python engine compared case-insensitively there because
+/// `PureWindowsPath.relative_to` does.
+const CASE_INSENSITIVE_PATHS: bool = cfg!(windows);
+
+/// Compare two path components the way the host filesystem does: case-folded
+/// when `case_insensitive`, exact otherwise. ASCII folding covers drive letters
+/// and the segments git and the callers spell; Windows' full upcase table is not
+/// reproduced.
+fn component_eq(a: &OsStr, b: &OsStr, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// `Path::starts_with`, with the case rules selectable so both branches are
+/// testable on one host.
+fn path_starts_with_ci(path: &Path, prefix: &Path, case_insensitive: bool) -> bool {
+    let mut path_components = path.components();
+    for prefix_component in prefix.components() {
+        match path_components.next() {
+            Some(c)
+                if component_eq(
+                    c.as_os_str(),
+                    prefix_component.as_os_str(),
+                    case_insensitive,
+                ) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `Path::strip_prefix`, with the case rules selectable.
+fn path_strip_prefix_ci(path: &Path, prefix: &Path, case_insensitive: bool) -> Option<PathBuf> {
+    if !path_starts_with_ci(path, prefix, case_insensitive) {
+        return None;
+    }
+    let mut components = path.components();
+    for _ in prefix.components() {
+        components.next();
+    }
+    Some(components.as_path().to_path_buf())
+}
+
+/// `Path::strip_prefix` under the host's case rules.
+fn path_strip_prefix(path: &Path, prefix: &Path) -> Option<PathBuf> {
+    path_strip_prefix_ci(path, prefix, CASE_INSENSITIVE_PATHS)
+}
+
+/// Join a stripped remainder back onto `root`, keeping `root` itself when the
+/// remainder is empty (`Path::join("")` would add a trailing separator).
+fn respell(root: &Path, rel: &Path) -> PathBuf {
+    if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    }
+}
+
+/// Collapse `.` and `..` lexically, without following symlinks, like Python's
+/// `os.path.abspath`.
+///
+/// This is what keeps a path's in-tree spelling when a component of it is a
+/// link: `resolve_physical` would follow the link out of the tree, while Git
+/// (and the Python engine) match such a path at its in-tree location.
+fn lexical_abspath(path: &Path) -> Option<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name),
+        }
+    }
+    Some(out)
 }
 
 /// Resolve symlinks and parent components in filesystem order, like
@@ -1092,18 +1238,64 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn symlink_then_parent_resolves_in_filesystem_order() {
+    fn symlink_keeps_in_tree_spelling_and_dotdot_collapses_lexically() {
         use std::os::unix::fs::symlink;
 
         let t = tempfile::tempdir().expect("tmp");
         let r = t.path();
         git_init(r);
-        write(r, ".gitignore", "/target/secret.log\n");
+        write(r, ".gitignore", "/target/secret.log\n/link/keep\n");
         write(r, "target/child/keep", "x");
         write(r, "target/secret.log", "x");
         symlink(r.join("target/child"), r.join("link")).expect("symlink");
         let mx = m(r, Backend::Python, &[], &["gitignore"]);
-        assert!(mx.matches(&r.join("link/../secret.log"), false));
+
+        // `..` collapses LEXICALLY, as `os.path.abspath` and git do: this is
+        // root/secret.log, which no rule covers, so it is not ignored. Both the
+        // pre-cutover Python engine and `git check-ignore` agree (rc 1), while
+        // `Path.resolve()` would give target/secret.log, which IS ignored.
+        assert!(!mx.matches(&r.join("link/../secret.log"), false));
+        assert!(mx.matches(&r.join("target/secret.log"), false));
+
+        // A path reached through the link is matched at its location IN the
+        // tree, as git matches it, so a rule written against that spelling
+        // applies. Resolving the link away first would yield target/child/keep,
+        // which `/link/keep` does not match.
+        assert!(mx.matches(&r.join("link/keep"), false));
+        assert!(!mx.matches(&r.join("target/child/keep"), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_spelled_through_a_symlink_keeps_the_in_tree_view() {
+        use std::os::unix::fs::symlink;
+
+        // Mirrors macOS, where the temporary directory is spelled through
+        // /var -> /private/var: the caller's root spelling contains a symlink
+        // while the matcher canonicalises the root internally. Without the
+        // respelling in `resolve`, the lexical in-tree check misses and the path
+        // is resolved physically, losing the in-tree view this migration
+        // restored.
+        let t = tempfile::tempdir().expect("tmp");
+        let real = t.path().join("real");
+        fs::create_dir(&real).expect("real");
+        let root_via_link = t.path().join("rootlink");
+        symlink(&real, &root_via_link).expect("root symlink");
+
+        git_init(&real);
+        write(&real, ".gitignore", "/link/keep\n/target/secret.log\n");
+        write(&real, "target/child/keep", "x");
+        write(&real, "target/secret.log", "x");
+        symlink(real.join("target/child"), real.join("link")).expect("inner symlink");
+
+        // The engine is built with the root spelled through the link, which is
+        // what a caller that never resolved its target directory passes.
+        let mx = m(&root_via_link, Backend::Python, &[], &["gitignore"]);
+
+        // A rule written against the link's in-tree spelling applies behind it.
+        assert!(mx.matches(&root_via_link.join("link/keep"), false));
+        // And `..` still collapses lexically, as git and the Python engine do.
+        assert!(!mx.matches(&root_via_link.join("link/../secret.log"), false));
     }
 
     #[test]
@@ -1223,5 +1415,101 @@ mod tests {
         write(other.path(), "x.log", "x");
         let mx = m(r, Backend::Python, &["*.log"], &["gitignore", "config"]);
         assert!(!mx.matches(&other.path().join("x.log"), false));
+    }
+
+    #[test]
+    fn path_prefix_helpers_follow_the_case_flag() {
+        // Both branches are exercised on one host: the flag is what Windows
+        // sets, and what the pre-cutover Python engine did through
+        // `PureWindowsPath.relative_to`.
+        let path = Path::new("/Root/Dir/keep.txt");
+        let prefix = Path::new("/root/dir");
+
+        // Case-sensitive (Unix): the flipped spelling is a different path.
+        assert!(!path_starts_with_ci(path, prefix, false));
+        assert_eq!(path_strip_prefix_ci(path, prefix, false), None);
+
+        // Case-insensitive (Windows): the flipped spelling still prefixes, and
+        // the remainder keeps the caller's spelling of the tail.
+        assert!(path_starts_with_ci(path, prefix, true));
+        assert_eq!(
+            path_strip_prefix_ci(path, prefix, true),
+            Some(PathBuf::from("keep.txt"))
+        );
+
+        // The comparison is component-aligned, not a raw string prefix: `dir`
+        // must not prefix `dirx`.
+        assert!(!path_starts_with_ci(
+            Path::new("/root/dirx"),
+            Path::new("/root/dir"),
+            true
+        ));
+    }
+
+    /// The same spelling with every ASCII letter's case flipped, so a caller on
+    /// a case-insensitive host can name the root in a different case than it is
+    /// stored on disk. ASCII-only on purpose: the prefix comparison folds ASCII
+    /// case, so a Unicode case change could make the spelling unmatchable rather
+    /// than differently-cased.
+    #[cfg(windows)]
+    fn flip_ascii_case(path: &Path) -> PathBuf {
+        let flipped: String = path
+            .to_string_lossy()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        PathBuf::from(flipped)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn matches_through_a_case_flipped_root_spelling() {
+        // Windows is case-insensitive, so a caller (or a junction path) may
+        // spell the root in a different case than on disk. The component-wise
+        // `strip_prefix` used to drop such a path and resolve it physically,
+        // losing the in-tree view; Python's `PureWindowsPath.relative_to` did
+        // not, and this mirrors it.
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path().join("root");
+        fs::create_dir_all(&r).expect("root");
+        git_init(&r);
+        write(&r, ".gitignore", "/link/keep\n");
+
+        // `link` is a junction to a directory OUTSIDE the tree, so resolving this
+        // path physically leaves the root, where no root-relative rule applies
+        // and `resolve` returns nothing. That is what makes the assertion below
+        // fail if the case-folded prefix check is removed: with a plain in-tree
+        // directory (or an in-tree link) the physical fallback lands back inside
+        // the root and the rule matches anyway, so the test passed either way.
+        let outside = t.path().join("outside");
+        fs::create_dir_all(&outside).expect("outside");
+        fs::write(outside.join("keep"), "x").expect("write");
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(r.join("link"))
+            .arg(&outside)
+            .status()
+            .expect("run mklink");
+        assert!(status.success(), "mklink /J link -> outside");
+
+        let mx = m(&r, Backend::Python, &[], &["gitignore"]);
+        // Only the root prefix's case is flipped; the tail keeps its spelling so
+        // the rule still matches once the prefix is recognised.
+        let flipped_root = flip_ascii_case(&r);
+        assert_ne!(
+            flipped_root, r,
+            "the flipped spelling must differ from the on-disk one, or the test \
+             proves nothing"
+        );
+        let flipped = flipped_root.join("link").join("keep");
+        assert!(mx.matches(&flipped, false));
     }
 }

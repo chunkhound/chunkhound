@@ -135,7 +135,7 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(
             pytest.mark.xfail(
                 strict=True,
                 raises=AssertionError,
-                reason="libgit2 admits non-repo datasets/data.json: evaluator "
+                reason="libgit2 admits non-repo datasets/data.json: libgit2 mode "
                 "returns None with empty repo_roots and no workspace overlay runs",
             )
         )
@@ -264,10 +264,6 @@ def test_realtime_path_filter_logs_ignore_match_failure_once(
         def matches(self, file_path: Path, *, is_dir: bool) -> bool:
             del file_path, is_dir
             raise RuntimeError("match boom")
-
-        def decides_subtree(self, directory: Path) -> bool:
-            del directory
-            return False
 
     warning_messages: list[str] = []
     monkeypatch.setattr(
