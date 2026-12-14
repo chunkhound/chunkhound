@@ -87,18 +87,21 @@ def test_bootstrap_extracts_root_block(bootstrap_chunks):
     assert len(root_chunks) > 0, (
         f"No ':root' rule found; symbols sample: {[c.symbol for c in block_chunks[:30]]}"
     )
+    assert any("--bs-" in (c.code or "") for c in root_chunks)
 
 
 def test_bootstrap_has_media_queries(bootstrap_chunks):
     block_chunks = [c for c in bootstrap_chunks if c.chunk_type == ChunkType.BLOCK]
     media_chunks = [c for c in block_chunks if "@media" in (c.symbol or "")]
     assert len(media_chunks) > 0, "Expected @media blocks from Bootstrap responsive CSS"
+    assert any("min-width" in (c.symbol or "") for c in media_chunks)
 
 
 def test_bootstrap_has_keyframes(bootstrap_chunks):
     block_chunks = [c for c in bootstrap_chunks if c.chunk_type == ChunkType.BLOCK]
     keyframe_chunks = [c for c in block_chunks if "@keyframes" in (c.symbol or "")]
     assert len(keyframe_chunks) > 0, "Bootstrap has spinner animations via @keyframes"
+    assert any("spinner" in (c.symbol or "") for c in keyframe_chunks)
 
 
 def test_bootstrap_extracts_many_rules(bootstrap_chunks):
