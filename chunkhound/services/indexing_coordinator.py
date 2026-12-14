@@ -3251,7 +3251,6 @@ class IndexingCoordinator(BaseService):
                     patterns,
                     exclude_patterns_local,
                     parent_gitignores,
-                    False,
                     ignore_engine=local_engine,
                 )
 
