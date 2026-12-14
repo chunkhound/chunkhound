@@ -25,7 +25,7 @@
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, RwLock};
@@ -381,28 +381,32 @@ impl IgnoreMatcher {
     /// instead, which lies outside the tree, where no root-relative rule
     /// applies. A path that is not lexically under the root (already resolved,
     /// or spelled differently) is resolved as before. `root` is canonicalised,
-    /// so a path given under a root spelled through a link lands here too, and
-    /// a link below the root is then matched at its target.
+    /// so a path given under a root spelled through a link is respelled under
+    /// `root` and keeps its in-tree form, rather than being resolved away.
+    ///
+    /// Prefix comparison follows the host's path rules: case-folded on Windows
+    /// (as Python's `PureWindowsPath.relative_to` did, which the pre-cutover
+    /// engine used) and exact elsewhere.
     ///
     /// Mirrors Python's `_in_tree_path`, which the Python engine evaluated every
     /// ignore rule on before the Phase 6 cutover.
-    ///
-    /// A caller may spell the root through a symlink (on macOS `/var` is a
-    /// symlink to `/private/var`), in which case a lexical path cannot match the
-    /// canonical `root` directly; such a path is respelled under `root` so its
-    /// in-tree form survives, rather than being resolved away.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         // `lexical_abspath` collapses `..` lexically, as Git does; that differs
         // from `resolve_physical` when the `..` follows a link.
         let lexical = lexical_abspath(path)?;
-        if lexical.starts_with(&self.root) {
-            return Some(lexical);
+        // Respell the in-tree prefix onto the canonical `root`, keeping the
+        // tail's own spelling, so the prefix checks downstream (against `root`
+        // and the repo scope) line up even when the caller, or a junction path,
+        // spelled the root in a different case. On a case-sensitive host the
+        // comparison is exact, so this is the identity.
+        if let Some(rel) = path_strip_prefix(&lexical, &self.root) {
+            return Some(respell(&self.root, &rel));
         }
-        if let Ok(rel) = lexical.strip_prefix(&self.root_given) {
-            return Some(self.root.join(rel));
+        if let Some(rel) = path_strip_prefix(&lexical, &self.root_given) {
+            return Some(respell(&self.root, &rel));
         }
         let physical = resolve_physical(path)?;
-        physical.starts_with(&self.root).then_some(physical)
+        path_strip_prefix(&physical, &self.root).map(|rel| respell(&self.root, &rel))
     }
 }
 
@@ -677,6 +681,69 @@ fn decode_drop_invalid(bytes: &[u8]) -> String {
         out.push_str(chunk.valid());
     }
     out
+}
+
+/// Whether path prefix comparison is case-insensitive on this host. Windows is,
+/// and the pre-cutover Python engine compared case-insensitively there because
+/// `PureWindowsPath.relative_to` does.
+const CASE_INSENSITIVE_PATHS: bool = cfg!(windows);
+
+/// Compare two path components the way the host filesystem does: case-folded
+/// when `case_insensitive`, exact otherwise. ASCII folding covers drive letters
+/// and the segments git and the callers spell; Windows' full upcase table is not
+/// reproduced.
+fn component_eq(a: &OsStr, b: &OsStr, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// `Path::starts_with`, with the case rules selectable so both branches are
+/// testable on one host.
+fn path_starts_with_ci(path: &Path, prefix: &Path, case_insensitive: bool) -> bool {
+    let mut path_components = path.components();
+    for prefix_component in prefix.components() {
+        match path_components.next() {
+            Some(c)
+                if component_eq(
+                    c.as_os_str(),
+                    prefix_component.as_os_str(),
+                    case_insensitive,
+                ) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `Path::strip_prefix`, with the case rules selectable.
+fn path_strip_prefix_ci(path: &Path, prefix: &Path, case_insensitive: bool) -> Option<PathBuf> {
+    if !path_starts_with_ci(path, prefix, case_insensitive) {
+        return None;
+    }
+    let mut components = path.components();
+    for _ in prefix.components() {
+        components.next();
+    }
+    Some(components.as_path().to_path_buf())
+}
+
+/// `Path::strip_prefix` under the host's case rules.
+fn path_strip_prefix(path: &Path, prefix: &Path) -> Option<PathBuf> {
+    path_strip_prefix_ci(path, prefix, CASE_INSENSITIVE_PATHS)
+}
+
+/// Join a stripped remainder back onto `root`, keeping `root` itself when the
+/// remainder is empty (`Path::join("")` would add a trailing separator).
+fn respell(root: &Path, rel: &Path) -> PathBuf {
+    if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    }
 }
 
 /// Collapse `.` and `..` lexically, without following symlinks, like Python's
@@ -1327,5 +1394,56 @@ mod tests {
         write(other.path(), "x.log", "x");
         let mx = m(r, Backend::Python, &["*.log"], &["gitignore", "config"]);
         assert!(!mx.matches(&other.path().join("x.log"), false));
+    }
+
+    #[test]
+    fn path_prefix_helpers_follow_the_case_flag() {
+        // Both branches are exercised on one host: the flag is what Windows
+        // sets, and what the pre-cutover Python engine did through
+        // `PureWindowsPath.relative_to`.
+        let path = Path::new("/Root/Dir/keep.txt");
+        let prefix = Path::new("/root/dir");
+
+        // Case-sensitive (Unix): the flipped spelling is a different path.
+        assert!(!path_starts_with_ci(path, prefix, false));
+        assert_eq!(path_strip_prefix_ci(path, prefix, false), None);
+
+        // Case-insensitive (Windows): the flipped spelling still prefixes, and
+        // the remainder keeps the caller's spelling of the tail.
+        assert!(path_starts_with_ci(path, prefix, true));
+        assert_eq!(
+            path_strip_prefix_ci(path, prefix, true),
+            Some(PathBuf::from("keep.txt"))
+        );
+
+        // The comparison is component-aligned, not a raw string prefix: `dir`
+        // must not prefix `dirx`.
+        assert!(!path_starts_with_ci(
+            Path::new("/root/dirx"),
+            Path::new("/root/dir"),
+            true
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn matches_through_a_case_flipped_root_spelling() {
+        // Windows is case-insensitive, so a caller (or a junction path) may
+        // spell the root in a different case than on disk. The component-wise
+        // `strip_prefix` used to drop such a path and resolve it physically,
+        // losing the in-tree view; Python's `PureWindowsPath.relative_to` did
+        // not, and this mirrors it.
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(r);
+        write(r, ".gitignore", "/link/keep\n");
+        write(r, "link/keep", "x");
+
+        let mx = m(r, Backend::Python, &[], &["gitignore"]);
+        // Only the root prefix's case is flipped; the tail keeps its spelling
+        // so the rule still matches.
+        let flipped_root = r.to_string_lossy().to_uppercase();
+        let flipped = PathBuf::from(flipped_root).join("link").join("keep");
+        assert!(mx.matches(&flipped, false));
     }
 }
