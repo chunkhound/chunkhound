@@ -533,16 +533,27 @@ def walk_directory_tree(
         if exclude_patterns
         else None
     )
-    # One source for ``exclude_patterns``: a native matcher takes its own
-    # inputs (sources, backend, overlay, and the engine's config excludes); a
-    # caller that passes no engine (or a non-native object) keeps the
-    # gitignore-transformed list.
+    # ``exclude_patterns`` has one source: a native matcher contributes its own
+    # inputs (sources, backend, overlay, config excludes) AND the caller's
+    # ``exclude_patterns`` are merged in, so a pattern passed to the walk is
+    # never silently dropped just because the engine is native. A caller that
+    # passes no engine (or a non-native object) keeps the gitignore-transformed
+    # list.
     _native_args = _native_scan_args(ignore_engine)
-    _scan_kwargs: dict[str, object] = (
-        dict(_native_args)
-        if _native_args is not None
-        else {"exclude_patterns": _gitignore_excludes}
-    )
+    if _native_args is not None:
+        _native_excludes = _native_args.get("exclude_patterns")
+        _merged_excludes: list[str] = (
+            list(_native_excludes) if isinstance(_native_excludes, list) else []
+        )
+        for _p in exclude_patterns or []:
+            if _p not in _merged_excludes:
+                _merged_excludes.append(_p)
+        _scan_kwargs: dict[str, object] = {
+            **_native_args,
+            "exclude_patterns": _merged_excludes,
+        }
+    else:
+        _scan_kwargs = {"exclude_patterns": _gitignore_excludes}
     _scan_kwargs.update(
         skip_dirs=_heavy_dirs_to_skip(patterns),
         exact_names=(

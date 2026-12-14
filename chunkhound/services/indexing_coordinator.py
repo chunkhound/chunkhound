@@ -3241,7 +3241,7 @@ class IndexingCoordinator(BaseService):
                         if indexing_config is not None
                         else ".chignore"
                     ),
-                    cfg=list(effective_excludes),
+                    cfg=list(git_excludes),
                     backend=_git_backend,
                     overlay=wr_only,
                 )
