@@ -54,7 +54,7 @@ async def test_all_engines_blocked_propagates(monkeypatch) -> None:
         ),
     )
 
-    with pytest.raises(AllEnginesBlockedError, match="every engine refused"):
+    with pytest.raises(AllEnginesBlockedError, match="Blocked by"):
         await run_websearch(
             "q",
             limit=1,

@@ -68,7 +68,7 @@ class AllEnginesError(Exception):
 class AllEnginesBlockedError(AllEnginesError):
     """Every attempted engine refused to serve the search."""
 
-    _message_prefix = "Blocked by {engines}; every engine refused"
+    _message_prefix = "Blocked by {engines}"
 
 
 class AllEnginesUnavailableError(AllEnginesError):
@@ -136,7 +136,7 @@ class EngineRegistry:
         jittered = seconds * random.uniform(0.8, 1.2)
         # The jitter may push a base 3600s cooldown past the same hard cap;
         # the final installed value must never exceed it.
-        return max(1, min(3600, int(jittered)))
+        return max(0, min(3600, int(jittered)))
 
 
 # Process-wide health state shared by every run_engine_search call: a refused
@@ -180,6 +180,7 @@ class _BingResultParser(html.parser.HTMLParser):
         self._item: dict[str, str] | None = None
         self._capture: str | None = None
         self._in_h2 = False
+        self._li_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         d: dict[str, str | None] = dict(attrs)
@@ -188,6 +189,9 @@ class _BingResultParser(html.parser.HTMLParser):
             self._in_h2 = True
         elif tag == "li" and "b_algo" in cls:
             self._item = {"url": "", "title": "", "desc": ""}
+            self._li_depth = 1
+        elif tag == "li" and self._item is not None:
+            self._li_depth += 1
         elif tag == "a" and self._item is not None and self._in_h2:
             href = d.get("href") or ""
             if href and not self._item["url"]:
@@ -206,6 +210,9 @@ class _BingResultParser(html.parser.HTMLParser):
         elif tag == "p" and self._capture == "desc":
             self._capture = None
         elif tag == "li":
+            self._li_depth -= 1
+            if self._li_depth != 0:
+                return
             item = self._item
             self._item = None
             self._capture = None
@@ -227,6 +234,13 @@ class _BingResultParser(html.parser.HTMLParser):
             self._item["desc"] += data
 
 
+def _absolute_href(href: str) -> str:
+    """Absolute-ize a relative href against the Bing search origin."""
+    if href.startswith("/"):
+        return urllib.parse.urljoin(BING_SEARCH_URL, href)
+    return href
+
+
 def _decode_bing_url(href: str) -> str:
     """Decode a Bing redirect href to its real destination.
 
@@ -239,11 +253,11 @@ def _decode_bing_url(href: str) -> str:
     """
     href = html.unescape(href)
     if _BING_REDIRECT_PATH not in href:
-        return href
+        return _absolute_href(href)
     query = urllib.parse.urlsplit(href).query
     u = urllib.parse.parse_qs(query).get("u", [""])[0]
     if not u:
-        return href
+        return _absolute_href(href)
     candidates = [u]
     if u.startswith("a1"):
         candidates.append(u[2:])
@@ -257,7 +271,7 @@ def _decode_bing_url(href: str) -> str:
             continue
         if decoded.startswith(("http://", "https://")):
             return decoded
-    return href
+    return _absolute_href(href)
 
 
 def _parse_bing_results(html_text: str) -> list[tuple[str, str, str]]:
@@ -331,6 +345,7 @@ class DuckDuckGoBackend:
         progress_callback: Callable[[str], None] | None = None,
         *,
         cancel_event: threading.Event | None = None,
+        failure_callback: Callable[[str, urllib.error.URLError], None] | None = None,
     ) -> EngineResponse:
         from chunkhound.utils.websearch_core import search as ddg_search
 
@@ -349,6 +364,7 @@ class BingBackend:
         progress_callback: Callable[[str], None] | None = None,
         *,
         cancel_event: threading.Event | None = None,
+        failure_callback: Callable[[str, urllib.error.URLError], None] | None = None,
     ) -> EngineResponse:
         """Fetch and classify Bing SERP pages until limit or pagination end.
 
@@ -390,9 +406,15 @@ class BingBackend:
                     },
                     cancel_event=cancel_event,
                 )
-            except (urllib.error.URLError, TimeoutError):
+            except (urllib.error.URLError, TimeoutError) as e:
                 # Mid-scan transport failure: keep whatever rows already
-                # parsed and let the orchestrator fail over.
+                # parsed and let the orchestrator fail over. Surface the
+                # failure through the callback for parity with DDG's
+                # exception-propagation path.
+                if failure_callback is not None and isinstance(
+                    e, urllib.error.URLError
+                ):
+                    failure_callback(query, e)
                 return EngineResponse(
                     tuple(results[:limit]),
                     Verdict.TRANSIENT,
@@ -517,10 +539,11 @@ async def _run_engine(
                         limit,
                         per_query_progress,
                         cancel_event=cancel_event,
+                        failure_callback=failure_callback,
                     ),
                     timeout=remaining,
                 )
-            except (TimeoutError, TimeoutError):
+            except TimeoutError:
                 evidences.append(f"timed out after {remaining:.0f}s")
                 transients += 1
                 break  # budget spent; more queries would only overrun too
@@ -602,6 +625,8 @@ async def run_engine_search(
     mixed) raises ``AllEnginesUnavailableError``.
     """
     queries = list(dict.fromkeys(queries))  # dedupe identical strings; preserves order
+    if timeout_s is not None and timeout_s <= 0:
+        raise TimeoutError("websearch engine search deadline elapsed")
     if not queries:
         return []
     registry = registry or _REGISTRY

@@ -84,7 +84,7 @@ async def test_all_engines_blocked_raises_mcperror(monkeypatch, patched) -> None
         ),
     )
 
-    with pytest.raises(MCPError, match="every engine refused"):
+    with pytest.raises(MCPError, match="Blocked by"):
         await invoke()
 
 

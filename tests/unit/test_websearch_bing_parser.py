@@ -60,6 +60,11 @@ def test_decode_bing_url_recovers_destination() -> None:
     assert decoded == "https://www.python.org/"
 
 
+def test_decode_bing_url_relative_fallback_uses_urljoin() -> None:
+    decoded = b._decode_bing_url("/ck/a?u=")
+    assert decoded.startswith("https://www.bing.com")
+
+
 def test_decode_bing_url_non_redirect_passthrough() -> None:
     assert (
         b._decode_bing_url("https://example.com/plain") == "https://example.com/plain"
@@ -98,6 +103,21 @@ def test_parse_falls_back_to_raw_href_when_u_missing() -> None:
     html = _serp(_result_li("T", "ignored", "d", raw_href=raw))
     rows = b._parse_bing_results(html)
     assert rows[0][1] == urllib.parse.unquote(raw.replace("&amp;", "&"))
+
+
+def test_parse_result_with_nested_li_deep_links_closes_at_outer_li() -> None:
+    href = _redirect_href("https://www.python.org/")
+    html = _serp(
+        '<li class="b_algo">'
+        '<h2><a href="' + href + '">Python</a></h2>'
+        '<p class="b_lineclamp2">Official site</p>'
+        '<ul class="b_vList">'
+        '<li><a href="https://www.python.org/doc/">Docs</a></li>'
+        '<li><a href="https://www.python.org/downloads/">Downloads</a></li>'
+        "</ul></li>"
+    )
+    rows = b._parse_bing_results(html)
+    assert rows == [("Python", "https://www.python.org/", "Official site")]
 
 
 def test_parse_ignores_non_b_algo_content() -> None:

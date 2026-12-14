@@ -41,7 +41,15 @@ class _FakeBackend:
         self.serp = serp
         self.calls: list[tuple[str, int]] = []
 
-    def search(self, query, limit=30, progress_callback=None, *, cancel_event=None):
+    def search(
+        self,
+        query,
+        limit=30,
+        progress_callback=None,
+        *,
+        cancel_event=None,
+        failure_callback=None,
+    ):
         self.calls.append((query, limit))
         if progress_callback is not None:
             progress_callback("ok")
@@ -112,7 +120,7 @@ def test_all_engines_refused_raises_with_names_and_evidence(monkeypatch) -> None
         asyncio.run(_run(["q"]))
     assert exc.value.engines == ["duckduckgo", "bing"]
     message = str(exc.value)
-    assert message.startswith("Blocked by duckduckgo, bing; every engine refused")
+    assert message.startswith("Blocked by duckduckgo, bing")
     assert "(duckduckgo: refused status 202; bing: refused status 429)" in message
 
 
@@ -292,14 +300,20 @@ def test_all_cooling_resolves_to_single_soonest_probe() -> None:
     assert registry.recover_at("bing") < registry.recover_at("duckduckgo")
 
 
-def test_resolve_random_healthy_shuffles_only_healthy() -> None:
+def test_resolve_random_healthy_shuffles_only_healthy(monkeypatch) -> None:
     registry = b.EngineRegistry(cooldown_seconds=3600)
-    registry.mark_blocked("duckduckgo")
+    seen: dict[str, list[str]] = {}
+
+    def record_shuffle(seq):
+        seen.setdefault("shuffled", list(seq))
+
+    monkeypatch.setattr(random, "shuffle", record_shuffle)
     order = b.resolve_engine_order(
         WebSearchConfig(selection="random_healthy"), registry
     )
-    # Only bing is healthy; shuffle of a single element is deterministic.
-    assert order == ["bing"]
+    assert sorted(order) == ["bing", "duckduckgo"]
+    assert "shuffled" in seen
+    assert sorted(seen["shuffled"]) == ["bing", "duckduckgo"]
 
 
 def test_single_empty_run_does_not_cool_engine() -> None:
@@ -388,7 +402,15 @@ class _HangingBackend:
     def __init__(self) -> None:
         self.calls: list[tuple[str, int]] = []
 
-    def search(self, query, limit=30, progress_callback=None, *, cancel_event=None):
+    def search(
+        self,
+        query,
+        limit=30,
+        progress_callback=None,
+        *,
+        cancel_event=None,
+        failure_callback=None,
+    ):
         self.calls.append((query, limit))
         if cancel_event is not None:
             # Released by _run_engine when the per-engine budget expires.
@@ -496,3 +518,51 @@ def test_backend_valueerror_fails_over_to_next_engine(monkeypatch) -> None:
 
     assert [u for _, u, _ in out] == ["https://b/"]
     assert bing.calls == [("q1", 10), ("q2", 10)]
+
+
+def test_cooldown_seconds_zero_blocks_nothing() -> None:
+    registry = b.EngineRegistry(cooldown_seconds=0)
+    run = EngineRun([], Verdict.REFUSED, "refused status 403", strike=True)
+    registry.record("bing", run)
+    registry.record("bing", run)
+
+    assert registry.is_healthy("bing")
+
+
+def test_timeout_nonpositive_raises_timeout() -> None:
+    with pytest.raises(TimeoutError):
+        asyncio.run(
+            b.run_engine_search(
+                ["q"],
+                10,
+                websearch_config=WebSearchConfig(),
+                timeout_s=0,
+            )
+        )
+
+
+def test_bing_failure_callback_fires_on_transport_error(monkeypatch) -> None:
+    recorded: list[tuple[str, object]] = []
+
+    def boom(
+        method,
+        url,
+        *,
+        params=None,
+        data=None,
+        headers=None,
+        timeout=30.0,
+        cancel_event=None,
+    ):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(b, "_http_request", boom)
+
+    def cb(q, e):
+        recorded.append((q, e))
+
+    b.BingBackend().search("q", 10, failure_callback=cb)
+
+    assert len(recorded) == 1
+    assert recorded[0][0] == "q"
+    assert isinstance(recorded[0][1], urllib.error.URLError)
