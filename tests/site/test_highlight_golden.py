@@ -36,13 +36,13 @@ const modes = {
 };
 // Generated assignments keep the corpus complete without hand-picked slots:
 // the catalog is the single source of truth. Each embedding slot walks the LLM
-// catalog as the shard index moves. With 18 shells, ten consecutive offsets
-// span 27 residues, so every (embedding, LLM) pair is exercised for a catalog
-// of up to 27 LLMs. Growing beyond that needs another offset — the `seen`
+// catalog as the shard index moves. With 18 shells, eleven consecutive offsets
+// span 28 residues, so every (embedding, LLM) pair is exercised for a catalog
+// of up to 28 LLMs. Growing beyond that needs another offset — the `seen`
 // guard below and the Python pair-coverage test fail loudly.
 const embeddingIds = embeddingProviders.map(provider => provider.id);
 const llmIds = llmProviders.map(provider => provider.id);
-const VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 function assignmentsFor(variant, shardIndex) {
   const assigned = {};
   embeddingIds.forEach((id, slot) => {
@@ -142,6 +142,7 @@ def test_highlight_corpus_covers_every_embedding_llm_pair() -> None:
     # enforces the same set through its inline `seen` guard; drift here means
     # lost rendering paths.
     llm_catalog = {
+        "antigravity-cli",
         "anthropic",
         "claude-code-cli",
         "codex-cli",
