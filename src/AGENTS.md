@@ -124,9 +124,13 @@ re-raised, not swallowed as "empty."
 
 Known gap on that one path: `scan_files` always passes `skip_dirs=HEAVY_DIRS`
 with no anchor-awareness, so an include pattern anchored into a
-`HEAVY_DIRS`-named directory (e.g. `node_modules/**/*.ts`) does not keep that
-subtree. The deleted Python fallback decline-and-walk did keep it. Recorded in
-§5; whether `scan_files` should gain anchor-aware `skip_dirs` is open.
+`HEAVY_DIRS`-named directory does not keep that subtree. Measured with includes
+`["node_modules/**/*.ts", "**/*"]`: the file under `node_modules` was kept
+before the cutover (the old fast path declined and the Python fallback walked
+it) and is dropped now. An anchored pattern on its own returned no file from
+that subtree before the cutover either — it returned an unrelated sibling file
+instead — so only the mixed case is a change. Recorded in §5; whether
+`scan_files` should gain anchor-aware `skip_dirs` is open.
 
 1. **Writes** (`chunkhound/services/indexing_coordinator.py`,
    `resolve_rust_pipeline_decision()`): downgrades to the Python write pipeline
@@ -153,7 +157,7 @@ Call chain for reference: `IndexingCoordinator.process_directory()` →
 |---|---|---|
 | Rust pipeline is DuckDB-only | Deliberate. Previously caused a real bug (disconnected a live LanceDB provider and handed Rust a `db_path` it can't use) before the `supports_rust_pipeline` capability gate was added. | `tests/integration/test_rust_pipeline_lancedb_fallback.py` |
 | Fast scanner only covers simple glob patterns | Deliberate scope; see §4. | `chunkhound/utils/file_patterns.py` |
-| No anchor-awareness in `scan_files`' `HEAVY_DIRS` skip list | Known, **unfixed** — an include pattern anchored into a `HEAVY_DIRS`-named directory (`node_modules/**/*.ts`) does not keep that subtree, because `scan_files` always passes `skip_dirs=HEAVY_DIRS`. The Python fallback that used to decline and walk instead was deleted with the ignore engine. Whether `scan_files` should gain anchor-aware `skip_dirs` is open. | `chunkhound/utils/file_patterns.py`; §4 |
+| No anchor-awareness in `scan_files`' `HEAVY_DIRS` skip list | Known, **unfixed** — `scan_files` always passes `skip_dirs=HEAVY_DIRS`, so an include pattern anchored into a `HEAVY_DIRS`-named directory does not keep that subtree. Measured with includes `["node_modules/**/*.ts", "**/*"]`: that file was kept before the cutover (the old fast path declined to the Python fallback, which walked it) and is dropped now. The anchored pattern on its own returned no file from the subtree before the cutover either, so only the mixed case changed. Whether `scan_files` should gain anchor-aware `skip_dirs` is open. | `chunkhound/utils/file_patterns.py`; `src/lib.rs::test_include_all_still_respects_skip_dirs`; §4 |
 | DuckDB FK / `ON CONFLICT DO UPDATE` two-phase write pattern | Inherent DuckDB limitation (can't `ON CONFLICT DO UPDATE` on an FK parent row), worked around with a two-phase pre-transaction delete/insert; documented atomicity gap between the phases. | `db/duckdb_backend/write.rs` |
 | Cross-process DB reopen (open pipeline's DB in a separate process after close) | Verify current status before relying on it — the test is phrased as a hard guard, suggesting this was, or may still be, an unmet requirement. | `tests/contracts/test_reopen_after_close.py` |
 | Platform/wheel coverage (Intel macOS, musl/pre-manylinux_2_31 i.e. glibc < 2.31, no sdist, air-gapped builds) | Deliberate, documented gaps — not duplicated here. Linux wheels target glibc 2.31 (Ubuntu 20.04); the bundled Watchman runtime separately needs glibc 2.36, so older hosts default to the watchdog backend. | `.github/actions/build-native-wheel/action.yml` description; `chunkhound/watchman_runtime/platforms/linux-x86_64/manifest.json` (`min_glibc`) |
