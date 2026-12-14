@@ -52,6 +52,11 @@ const NONREPO_ENV: &str = "CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO";
 
 pub struct IgnoreMatcher {
     root: PathBuf,
+    /// The root as the caller spelled it, lexically absolutised. A caller may
+    /// spell it through a symlink (on macOS `/var` is a symlink to
+    /// `/private/var`), so a path under this spelling is respelled onto `root`
+    /// rather than resolved away. See `resolve`.
+    root_given: PathBuf,
     use_gitignore: bool,
     libgit2: bool,
     /// Config excludes as given. Compiled per base directory (see `config_for`).
@@ -137,6 +142,7 @@ impl IgnoreMatcher {
         global_excludes: Option<PathBuf>,
         auto_repo_excludes: bool,
     ) -> Self {
+        let root_given = lexical_abspath(root).unwrap_or_else(|| root.to_path_buf());
         let root = canonical_or_self(root);
         let use_gitignore = uses_gitignore(sources);
         let libgit2 = backend == Backend::Libgit2 && use_gitignore;
@@ -151,6 +157,7 @@ impl IgnoreMatcher {
         };
         Self {
             root,
+            root_given,
             use_gitignore,
             libgit2,
             config_patterns,
@@ -379,12 +386,20 @@ impl IgnoreMatcher {
     ///
     /// Mirrors Python's `_in_tree_path`, which the Python engine evaluated every
     /// ignore rule on before the Phase 6 cutover.
+    ///
+    /// A caller may spell the root through a symlink (on macOS `/var` is a
+    /// symlink to `/private/var`), in which case a lexical path cannot match the
+    /// canonical `root` directly; such a path is respelled under `root` so its
+    /// in-tree form survives, rather than being resolved away.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         // `lexical_abspath` collapses `..` lexically, as Git does; that differs
         // from `resolve_physical` when the `..` follows a link.
         let lexical = lexical_abspath(path)?;
         if lexical.starts_with(&self.root) {
             return Some(lexical);
+        }
+        if let Ok(rel) = lexical.strip_prefix(&self.root_given) {
+            return Some(self.root.join(rel));
         }
         let physical = resolve_physical(path)?;
         physical.starts_with(&self.root).then_some(physical)
@@ -1160,6 +1175,39 @@ mod tests {
         // which `/link/keep` does not match.
         assert!(mx.matches(&r.join("link/keep"), false));
         assert!(!mx.matches(&r.join("target/child/keep"), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_spelled_through_a_symlink_keeps_the_in_tree_view() {
+        use std::os::unix::fs::symlink;
+
+        // Mirrors macOS, where the temporary directory is spelled through
+        // /var -> /private/var: the caller's root spelling contains a symlink
+        // while the matcher canonicalises the root internally. Without the
+        // respelling in `resolve`, the lexical in-tree check misses and the path
+        // is resolved physically, losing the in-tree view this migration
+        // restored.
+        let t = tempfile::tempdir().expect("tmp");
+        let real = t.path().join("real");
+        fs::create_dir(&real).expect("real");
+        let root_via_link = t.path().join("rootlink");
+        symlink(&real, &root_via_link).expect("root symlink");
+
+        git_init(&real);
+        write(&real, ".gitignore", "/link/keep\n/target/secret.log\n");
+        write(&real, "target/child/keep", "x");
+        write(&real, "target/secret.log", "x");
+        symlink(real.join("target/child"), real.join("link")).expect("inner symlink");
+
+        // The engine is built with the root spelled through the link, which is
+        // what a caller that never resolved its target directory passes.
+        let mx = m(&root_via_link, Backend::Python, &[], &["gitignore"]);
+
+        // A rule written against the link's in-tree spelling applies behind it.
+        assert!(mx.matches(&root_via_link.join("link/keep"), false));
+        // And `..` still collapses lexically, as git and the Python engine do.
+        assert!(!mx.matches(&root_via_link.join("link/../secret.log"), false));
     }
 
     #[test]
