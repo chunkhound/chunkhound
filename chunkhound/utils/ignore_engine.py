@@ -1,4 +1,14 @@
-"""Ignore handling and repo-root detection with gitwildmatch semantics."""
+"""Repo-root detection and gitwildmatch helpers for the native ignore matcher.
+
+After the Phase 6 cutover the Python ignore engine (``IgnoreEngine``,
+``RepoAwareIgnoreEvaluator``, ``RepoAwareLibgit2Evaluator`` and their
+``build_ignore_engine`` factory) is gone: every ``gitignore_backend`` name is
+served by the native ``IgnoreMatcher`` (see ``rust_ignore_matcher.py``). What
+remains here is the repo-root detector (``detect_repo_roots``) used by the
+indexing coordinator and the CLI, plus the small gitwildmatch helpers the
+detector needs to prune ignored directories, and the native factory
+(``build_repo_aware_ignore_engine`` / ``..._from_roots``).
+"""
 
 from __future__ import annotations
 
@@ -7,15 +17,18 @@ import shutil
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from chunkhound.utils.gitignore_rules import (
     _spec_excludes_dir,
-    _spec_excludes_file,
     _spec_rules,
     _SpecRules,
 )
+
+if TYPE_CHECKING:
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
 try:
     from pathspec import PathSpec
@@ -48,126 +61,11 @@ def _empty_gitignore_prune_state() -> _GitignorePruneState:
     return _GitignorePruneState(patterns=(), spec=None)
 
 
-def _in_tree_path(path: Path, root: Path) -> Path:
-    """Return the path ignore rules are evaluated on: where it sits under ``root``.
-
-    A file reached through a symlink or junction inside the tree is matched by
-    its location in the tree, as Git matches it, so ``node_modules/`` still
-    excludes a linked package. Resolving first would match the link's target
-    instead, which lies outside the tree, where no root-relative rule applies.
-    A path that is not lexically under ``root`` (already resolved, or spelled
-    differently) is resolved as before. ``root`` is resolved, so a path given
-    under a root spelled through a link (``/var`` is ``/private/var`` on macOS)
-    lands here too, and a link below the root is then matched at its target.
-    A caller that receives paths in the requested spelling respells them under
-    the resolved root first, as ``RealtimePathFilter`` does.
-
-    ``os.path.abspath`` collapses ``..`` lexically, as Git does. That differs
-    from ``resolve()`` when the ``..`` follows a link.
-    """
-    in_tree = Path(os.path.abspath(path))
-    try:
-        in_tree.relative_to(root)
-        return in_tree
-    except ValueError:
-        return path.resolve()
-
-
-def _repo_locations(root: Path, repo_roots: list[Path]) -> list[tuple[Path, Path]]:
-    """Each repository as (where it sits under ``root``, its resolved root).
-
-    Nearest first: the deepest location comes first, so a nested repository
-    wins over the one around it.
-    """
-    pairs = [(_in_tree_path(rr, root), rr.resolve()) for rr in repo_roots]
-    return sorted(pairs, key=lambda pair: len(pair[0].as_posix()), reverse=True)
-
-
-def _nearest_repo(
-    path: Path,
-    root: Path,
-    locations: list[tuple[Path, Path]],
-    resolved_roots: list[Path],
-) -> tuple[Path, Path] | None:
-    """The repository holding ``path``, and ``path`` under its resolved root.
-
-    A repository is chosen by where it sits in the workspace, so one reached
-    through a link (``linked/`` to a checkout outside the workspace) still
-    holds the paths spelled through that link. The path is then mapped onto
-    the repository's resolved root, where that repository's own rules match
-    it. A path that is under no in-tree location, such as one already resolved,
-    is looked up among the resolved roots (nearest first), as before.
-    """
-    in_tree = _in_tree_path(path, root)
-    for location, resolved_root in locations:
-        if in_tree.is_relative_to(location):
-            return resolved_root, resolved_root / in_tree.relative_to(location)
-    resolved = path.resolve()
-    for resolved_root in resolved_roots:
-        if resolved.is_relative_to(resolved_root):
-            return resolved_root, resolved
-    return None
-
-
-def _repository_below(
-    directory: Path, root: Path, locations: list[tuple[Path, Path]]
-) -> bool:
-    """Whether a detected repository sits strictly below ``directory``.
-
-    Compared where each sits in the workspace, as ``_nearest_repo`` chooses
-    the repository holding a path. Such a repository's own rules govern the
-    paths in it, so no rule of the policy around ``directory`` decides its
-    whole subtree.
-    """
-    in_tree = _in_tree_path(directory, root)
-    return any(
-        location != in_tree and location.is_relative_to(in_tree)
-        for location, _resolved in locations
-    )
-
-
-class IgnoreEngine:
-    def __init__(
-        self,
-        root: Path,
-        compiled_specs: list[tuple[Path, PathSpec]],
-        spec_rules: list[_SpecRules] | None = None,
-    ):
-        self.root = root.resolve()
-        self._compiled_specs = compiled_specs
-        if spec_rules is None:
-            spec_rules = [_spec_rules(spec) for _src, spec in compiled_specs]
-        self._spec_rules = [
-            (src, rules)
-            for (src, _spec), rules in zip(compiled_specs, spec_rules, strict=True)
-        ]
-
-    def matches(self, path: Path, is_dir: bool) -> MatchInfo | None:
-        """Return a match when ``path`` is excluded.
-
-        For a directory a match means its whole subtree is excluded, so walks
-        may prune it (see ``_spec_excludes_dir``). Specs are consulted in
-        precedence order and the first that excludes the path wins.
-        """
-        # Normalize to root-relative POSIX path
-        located = _in_tree_path(path, self.root)
-        try:
-            rel = located.relative_to(self.root)
-        except Exception:
-            rel = located
-        rel_str = rel.as_posix()
-
-        decide = _spec_excludes_dir if is_dir else _spec_excludes_file
-        for src, rules in self._spec_rules:
-            if decide(rules, rel_str):
-                return MatchInfo(matched=True, source=src, pattern=None)
-        return None
-
-
 def _compile_gitwildmatch(patterns: Iterable[str]) -> PathSpec:
     if PathSpec is None or GitWildMatchPattern is None:
         raise RuntimeError(
-            "pathspec is required for IgnoreEngine; please add dependency 'pathspec'"
+            "pathspec is required for repo-root detection; please add "
+            "dependency 'pathspec'"
         )
     return PathSpec.from_lines(GitWildMatchPattern, patterns)
 
@@ -214,84 +112,6 @@ def _collect_global_gitignore_patterns() -> list[str]:
             # Make pattern match anywhere in tree
             patterns.append(f"**/{line}")
     return patterns
-
-
-def build_ignore_engine(
-    root: Path,
-    sources: list[str],
-    chignore_file: str = ".chignore",
-    config_exclude: Iterable[str] | None = None,
-) -> IgnoreEngine:
-    """Build an IgnoreEngine for the given root and sources.
-
-    Currently supports:
-    - gitignore: collects transformed .gitignore rules across the tree
-    - config: uses provided glob-like patterns (gitwildmatch semantics)
-
-    Note: Global gitignore (core.excludesFile) is NOT loaded here because the
-    IgnoreEngine cannot properly handle cross-file negations. Global patterns
-    are applied via git pathspec pushdown in IndexingCoordinator instead.
-    """
-    compiled: list[tuple[Path, PathSpec]] = []
-    rules: list[_SpecRules] = []
-    root = root.resolve()
-
-    # Always enforce config_exclude (default excludes) regardless of sources
-    if config_exclude:
-        spec = _compile_gitwildmatch(config_exclude)
-        compiled.append((root, spec))
-        rules.append(_spec_rules(spec))
-
-    for src in sources:
-        if src == "gitignore":
-            # Collect and transform .gitignore rules across the tree to
-            # root-relative patterns.
-            pre_spec = None
-            if config_exclude:
-                pre_spec = _compile_gitwildmatch(config_exclude)
-            lines = _collect_gitignore_patterns(root, pre_spec)
-            if lines:
-                spec, spec_rules = _compile_gitignore_lines(lines)
-                compiled.append((root / ".gitignore", spec))
-                rules.append(spec_rules)
-        # "chignore" source is no longer supported.
-        elif src == "config":
-            pats = list(config_exclude or [])
-            if pats:
-                spec = _compile_gitwildmatch(pats)
-                compiled.append((root, spec))
-                rules.append(_spec_rules(spec))
-
-    return IgnoreEngine(root, compiled, rules)
-
-
-def _collect_gitignore_patterns(
-    root: Path, pre_exclude_spec: PathSpec | None = None
-) -> list[_GitignoreLine]:
-    """Return root-relative gitwildmatch patterns transformed from .gitignore files.
-
-    We walk the directory tree top-down so that root patterns appear before
-    child directory patterns; last match still wins in PathSpec.
-    """
-    out: list[_GitignoreLine] = []
-    root = root.resolve()
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True):
-        dpath = Path(dirpath)
-        # Prune excluded subtrees early based on config excludes (e.g., node_modules)
-        if pre_exclude_spec is not None:
-            rel_base = "." if dpath == root else dpath.relative_to(root).as_posix()
-            # Mutate dirnames in-place to prevent descending
-            to_remove = []
-            for dn in dirnames:
-                child = dn if rel_base == "." else f"{rel_base}/{dn}"
-                if pre_exclude_spec.match_file(child) or pre_exclude_spec.match_file(
-                    child + "/"
-                ):
-                    to_remove.append(dn)
-            for dn in to_remove:
-                dirnames.remove(dn)
-        out.extend(_read_transformed_gitignore_patterns(root, dpath))
-    return out
 
 
 def _read_transformed_gitignore_patterns(
@@ -547,149 +367,6 @@ def _detect_repo_roots(
     return roots
 
 
-class RepoAwareIgnoreEvaluator:
-    """Repo-boundary aware evaluator that selects per-repo engines by path.
-
-    - For a path inside a detected repo root, use only that repo's engine.
-    - For paths outside any repo, use a workspace-scoped engine.
-    - Config excludes are compiled into each engine and used to prune during
-      .gitignore collection.
-    """
-
-    def __init__(
-        self,
-        workspace_root: Path,
-        repo_roots: list[Path],
-        sources: list[str],
-        chignore_file: str,
-        config_exclude: Iterable[str] | None = None,
-        workspace_root_only_gitignore: bool = False,
-    ) -> None:
-        self.root = workspace_root.resolve()
-        self.repo_roots = sorted(
-            [p.resolve() for p in repo_roots],
-            key=lambda p: len(p.as_posix()),
-            reverse=True,
-        )
-        self._repo_locations = _repo_locations(self.root, repo_roots)
-        self.sources = sources
-        self.chignore_file = chignore_file
-        self.config_exclude = list(config_exclude or [])
-
-        # Build per-repo engines
-        self._per_repo: dict[Path, IgnoreEngine] = {}
-        for rr in self.repo_roots:
-            self._per_repo[rr] = build_ignore_engine(
-                rr, sources, chignore_file, self.config_exclude
-            )
-        # Workspace engine for non-repo areas
-        if workspace_root_only_gitignore:
-            # Workspace (non-repo) overlay: honor .gitignore files under the root
-            # using the same collection logic as repo mode (root + nested files).
-            # This preserves Git anchoring semantics and nested inheritance even
-            # when the workspace itself is not a Git repository.
-            compiled: list[tuple[Path, PathSpec]] = []
-            rules: list[_SpecRules] = []
-            if self.config_exclude:
-                cfg_spec = _compile_gitwildmatch(self.config_exclude)
-                compiled.append((self.root, cfg_spec))
-                rules.append(_spec_rules(cfg_spec))
-            try:
-                pre = (
-                    _compile_gitwildmatch(self.config_exclude)
-                    if self.config_exclude
-                    else None
-                )
-            except Exception:
-                pre = None
-            try:
-                pats = _collect_gitignore_patterns(self.root, pre)
-            except Exception:
-                pats = []
-            if pats:
-                gi_spec, gi_rules = _compile_gitignore_lines(pats)
-                compiled.append((self.root / ".gitignore", gi_spec))
-                rules.append(gi_rules)
-            self._workspace_engine = IgnoreEngine(self.root, compiled, rules)
-        else:
-            # Default: do NOT apply workspace .gitignore at all; only config_exclude
-            compiled: list[tuple[Path, PathSpec]] = []
-            if self.config_exclude:
-                compiled.append((self.root, _compile_gitwildmatch(self.config_exclude)))
-            self._workspace_engine = IgnoreEngine(self.root, compiled)
-
-    def matches(self, path: Path, is_dir: bool) -> MatchInfo | None:
-        """Return a match when ``path`` is excluded, by the repository holding it.
-
-        For a directory a match means its whole subtree is excluded, as for
-        ``IgnoreEngine.matches``, so walks may prune it. A directory with a
-        detected repository below it is therefore never matched (see
-        ``_repository_below``); each path under it is matched on its own.
-        """
-        if is_dir and _repository_below(path, self.root, self._repo_locations):
-            return None
-        nearest = _nearest_repo(path, self.root, self._repo_locations, self.repo_roots)
-        if nearest is not None:
-            rr, in_repo = nearest
-            return self._per_repo[rr].matches(in_repo, is_dir)
-        return self._workspace_engine.matches(path, is_dir)
-
-
-def build_repo_aware_ignore_engine(
-    root: Path,
-    sources: list[str],
-    chignore_file: str = ".chignore",
-    config_exclude: Iterable[str] | None = None,
-    backend: str = "python",
-    workspace_root_only_gitignore: bool | None = None,
-) -> RepoAwareIgnoreEvaluator:
-    pre_spec = _compile_gitwildmatch(config_exclude or []) if (config_exclude) else None
-
-    if workspace_root_only_gitignore is not None:
-        prune_workspace_root_only = bool(workspace_root_only_gitignore)
-    else:
-        try:
-            prune_workspace_root_only = os.environ.get(
-                "CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO", ""
-            ).strip() not in ("", "0", "false", "no")
-        except Exception:
-            prune_workspace_root_only = False
-
-    repo_roots = _detect_repo_roots(
-        root,
-        pre_spec,
-        prune_ignored_gitfile_roots=("gitignore" in (sources or [])),
-        workspace_root_only_gitignore=prune_workspace_root_only,
-    )
-    if backend == "libgit2":
-        eng = _try_build_libgit2_repo_aware(
-            root, repo_roots, sources, chignore_file, config_exclude
-        )
-        if eng is not None:
-            return eng
-    # Determine workspace-root-only behavior.
-    # Priority:
-    # 1) Explicit parameter from config
-    # 2) If sources include gitignore and there are NO repos in the workspace,
-    #    default to True to honor a root .gitignore for non‑repo trees
-    # 3) Legacy ENV override (kept for backward compatibility)
-    if workspace_root_only_gitignore is not None:
-        wr_only = prune_workspace_root_only
-    else:
-        if ("gitignore" in (sources or [])) and (not repo_roots):
-            wr_only = True
-        else:
-            wr_only = prune_workspace_root_only
-    return RepoAwareIgnoreEvaluator(
-        root,
-        repo_roots,
-        sources,
-        chignore_file,
-        config_exclude,
-        workspace_root_only_gitignore=wr_only,
-    )
-
-
 def _transform_gitignore_line(dir_rel: str, line: str) -> list[_GitignoreLine]:
     """Transform a .gitignore pattern from a directory into root-relative patterns.
 
@@ -781,6 +458,90 @@ def detect_repo_roots(
     )
 
 
+# ``gitignore_backend`` value -> native matcher mode. After the Phase 6 cutover
+#: every backend name is served by the native matcher; the mode names survive
+#: because ``gitignore_backend`` is user-visible and keeps its meaning, which is
+#: now *semantics only* (python-mode vs libgit2-mode rules), not implementation.
+#: ``rust`` / ``rust-libgit2`` are the migration's pre-cutover names for the same
+#: two modes; they stay as aliases because the setting reaches users (CI
+#: publishes untagged alphas, and the name is settable through the config file
+#: and ``CHUNKHOUND_INDEXING__GITIGNORE_BACKEND``), so dropping them would move a
+#: ``rust-libgit2`` user to python-mode rules without a word — losing
+#: ``core.excludesFile`` and ``.git/info/exclude``.
+NATIVE_BACKEND_MODES: dict[str, str] = {
+    "python": "python",
+    "libgit2": "libgit2",
+    "rust": "python",
+    "rust-libgit2": "libgit2",
+}
+
+
+def native_backend_mode(backend: str) -> str:
+    """Return the matcher mode ``backend`` selects.
+
+    ``"libgit2"`` (and its pre-cutover alias ``"rust-libgit2"``) selects
+    libgit2-mode semantics; ``"python"``, the alias ``"rust"`` and the default
+    select python-mode semantics. An unrecognised name is never rejected — the
+    pre-cutover code did not reject one either — but it is no longer silent: it
+    is warned about and served python-mode rules.
+    """
+    mode = NATIVE_BACKEND_MODES.get(backend)
+    if mode is None:
+        logger.warning(
+            f"Unknown gitignore_backend {backend!r}; serving python-mode rules. "
+            f"Expected one of {sorted(NATIVE_BACKEND_MODES)}."
+        )
+        return "python"
+    return mode
+
+
+def _build_native_matcher(
+    root: Path,
+    sources: Iterable[str] | None,
+    chignore_file: str,
+    config_exclude: Iterable[str] | None,
+    native_mode: str,
+    workspace_root_only_gitignore: bool | None,
+) -> RustIgnoreMatcher:
+    """Build the shared native matcher. Both factories construct it here, so the
+    two paths cannot drift apart."""
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+    return RustIgnoreMatcher(
+        root,
+        sources=list(sources) if sources is not None else ["gitignore"],
+        chignore_file=chignore_file,
+        config_exclude=list(config_exclude or []),
+        backend=native_mode,
+        workspace_root_only_gitignore=workspace_root_only_gitignore,
+    )
+
+
+def build_repo_aware_ignore_engine(
+    root: Path,
+    sources: list[str],
+    chignore_file: str = ".chignore",
+    config_exclude: Iterable[str] | None = None,
+    backend: str = "python",
+    workspace_root_only_gitignore: bool | None = None,
+) -> RustIgnoreMatcher:
+    """Build the repo-aware native matcher for ``root``.
+
+    One implementation: every backend name is served by the shared native
+    matcher. ``backend`` selects only the matcher's *mode* (python-mode or
+    libgit2-mode rules); the Python engine this factory used to return for
+    ``"python"`` / ``"libgit2"`` was deleted in the Phase 6 cutover.
+    """
+    return _build_native_matcher(
+        root,
+        sources,
+        chignore_file,
+        config_exclude,
+        native_backend_mode(backend),
+        workspace_root_only_gitignore,
+    )
+
+
 def build_repo_aware_ignore_engine_from_roots(
     root: Path,
     repo_roots: list[Path],
@@ -789,182 +550,27 @@ def build_repo_aware_ignore_engine_from_roots(
     config_exclude: Iterable[str] | None = None,
     backend: str = "python",
     workspace_root_only_gitignore: bool | None = None,
-) -> RepoAwareIgnoreEvaluator:
+) -> RustIgnoreMatcher:
     """Build a repo-aware evaluator from a precomputed list of repo roots.
 
     Avoids re-scanning the entire workspace per worker when running in parallel.
     """
-    if backend == "libgit2":
-        eng = _try_build_libgit2_repo_aware(
-            root, repo_roots, sources, chignore_file, config_exclude
-        )
-        if eng is not None:
-            return eng
-    if workspace_root_only_gitignore is None:
-        try:
-            wr_only = os.environ.get(
-                "CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO", ""
-            ).strip() not in ("", "0", "false", "no")
-        except Exception:
-            wr_only = False
-    else:
-        wr_only = bool(workspace_root_only_gitignore)
-    return RepoAwareIgnoreEvaluator(
+    # Same implementation as build_repo_aware_ignore_engine, so a parallel
+    # worker's engine is the one the serial path uses. The matcher detects repo
+    # roots itself, so the precomputed list is unused (kept in the signature so
+    # the parallel worker's call site does not have to know that).
+    return _build_native_matcher(
         root,
-        repo_roots,
         sources,
         chignore_file,
         config_exclude,
-        workspace_root_only_gitignore=wr_only,
+        native_backend_mode(backend),
+        workspace_root_only_gitignore,
     )
 
 
-# --------------------------- Optional libgit2 backend ---------------------------
-class RepoAwareLibgit2Evaluator:
-    """Repo-aware evaluator using libgit2 (pygit2) for gitignore decisions.
-
-    Falls back to Python engine semantics if pygit2 isn't available or a call fails.
-    Always applies config_exclude (pathspec) first as a hard exclude layer.
-    """
-
-    def __init__(
-        self,
-        workspace_root: Path,
-        repo_roots: list[Path],
-        sources: list[str],
-        chignore_file: str,
-        config_exclude: Iterable[str] | None = None,
-    ) -> None:
-        self.root = workspace_root.resolve()
-        self.repo_roots = sorted(
-            [p.resolve() for p in repo_roots],
-            key=lambda p: len(p.as_posix()),
-            reverse=True,
-        )
-        self._repo_locations = _repo_locations(self.root, repo_roots)
-        self.sources = sources
-        self.chignore_file = chignore_file
-        self.config_exclude = list(config_exclude or [])
-
-        # Precompile config_exclude with pathspec for fast hard excludes
-        self._cfg_rules = (
-            _spec_rules(_compile_gitwildmatch(self.config_exclude))
-            if self.config_exclude
-            else None
-        )
-
-        # Open libgit2 repos
-        self._repos: dict[Path, object] = {}
-        try:
-            import pygit2  # type: ignore
-
-            self._pygit2 = pygit2
-        except Exception:
-            self._pygit2 = None
-
-        if self._pygit2 is not None:
-            for rr in self.repo_roots:
-                try:
-                    # pygit2 accepts workdir path (not .git) for Repository()
-                    self._repos[rr] = self._pygit2.Repository(str(rr))
-                except Exception:
-                    # Ignore repos we can't open; they'll be handled by cfg spec only
-                    continue
-
-    def _cfg_excluded(self, rel: str, is_dir: bool) -> bool:
-        if self._cfg_rules is None:
-            return False
-        # Same rule as IgnoreEngine.matches: a directory match means its whole
-        # subtree is excluded. libgit2 decides .gitignore with git's semantics.
-        if is_dir:
-            return _spec_excludes_dir(self._cfg_rules, rel)
-        return _spec_excludes_file(self._cfg_rules, rel)
-
-    def matches(self, path: Path, is_dir: bool) -> MatchInfo | None:
-        # A directory match prunes its whole subtree, which a repository below
-        # it does not share (see RepoAwareIgnoreEvaluator.matches).
-        if is_dir and _repository_below(path, self.root, self._repo_locations):
-            return None
-        # Hard exclude via config_exclude first
-        try:
-            rel_cfg = _in_tree_path(path, self.root).relative_to(self.root).as_posix()
-        except Exception:
-            rel_cfg = path.name
-        if self._cfg_excluded(rel_cfg, is_dir):
-            return MatchInfo(matched=True, source=self.root, pattern=None)
-
-        nearest = _nearest_repo(path, self.root, self._repo_locations, self.repo_roots)
-        if nearest is None or self._pygit2 is None:
-            return None
-        rr, in_repo = nearest
-        repo = self._repos.get(rr)
-        if repo is None:
-            return None
-
-        # Compute repo-relative path
-        try:
-            rel = in_repo.relative_to(rr).as_posix()
-        except Exception:
-            rel = path.name
-
-        # Try common pygit2 ignore API methods (varies by version)
-        try:
-            fn = getattr(repo, "is_path_ignored", None) or getattr(
-                repo, "path_is_ignored", None
-            )
-            if callable(fn):
-                ign = bool(fn(rel if not is_dir else (rel + "/")))
-                if ign:
-                    return MatchInfo(matched=True, source=rr, pattern=None)
-        except Exception:
-            return None
-        return None
-
-
-def _try_build_libgit2_repo_aware(
-    root: Path,
-    repo_roots: list[Path],
-    sources: list[str],
-    chignore_file: str,
-    config_exclude: Iterable[str] | None = None,
-) -> RepoAwareLibgit2Evaluator | None:
-    # Warn exactly once per process when we cannot honor libgit2 backend
-    global _LIBGIT2_WARNED
-    try:
-        _LIBGIT2_WARNED
-    except NameError:
-        _LIBGIT2_WARNED = False  # type: ignore[var-annotated]
-    # Only attempt when gitignore is part of sources
-    if "gitignore" not in (sources or []):
-        return None
-    try:
-        import pygit2  # noqa: F401
-    except Exception:
-        if not _LIBGIT2_WARNED and not os.environ.get("CHUNKHOUND_MCP_MODE"):
-            logger.warning(
-                "gitignore_backend=libgit2 requested but pygit2 is not "
-                "available; falling back to python backend"
-            )
-            _LIBGIT2_WARNED = True  # type: ignore[assignment]
-        return None
-    try:
-        return RepoAwareLibgit2Evaluator(
-            root, repo_roots, sources, chignore_file, config_exclude
-        )
-    except Exception:
-        if not _LIBGIT2_WARNED and not os.environ.get("CHUNKHOUND_MCP_MODE"):
-            logger.warning(
-                "gitignore_backend=libgit2 requested but initialization "
-                "failed; falling back to python backend"
-            )
-            _LIBGIT2_WARNED = True  # type: ignore[assignment]
-        return None
-
-
 __all__ = [
-    "IgnoreEngine",
     "MatchInfo",
-    "build_ignore_engine",
     "build_repo_aware_ignore_engine",
     "build_repo_aware_ignore_engine_from_roots",
     "detect_repo_roots",

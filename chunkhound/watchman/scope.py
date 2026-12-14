@@ -6,7 +6,6 @@ events keep flowing across mount boundaries.
 
 Future coarse optimizations still live outside this step:
 - repo roots from `detect_repo_roots()`
-- anchored include prefixes from `_extract_include_prefixes()`
 """
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.14.*"
 
 [[package]]
@@ -280,7 +280,6 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pygit2" },
     { name = "pylance" },
     { name = "pymupdf" },
     { name = "pyyaml" },
@@ -349,6 +348,7 @@ dev = [
     { name = "mypy" },
     { name = "nuitka" },
     { name = "pillow" },
+    { name = "pygit2" },
     { name = "pyinstaller" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -389,7 +389,6 @@ requires-dist = [
     { name = "pyarrow", specifier = ">=23.0.0,<24.0.0" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "pydantic-settings", specifier = ">=2.0.0" },
-    { name = "pygit2", specifier = ">=1.12.0" },
     { name = "pylance", specifier = ">=0.31.0" },
     { name = "pymupdf", specifier = ">=1.27.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.4.0" },
@@ -451,6 +450,7 @@ dev = [
     { name = "mypy", specifier = ">=1.16.0" },
     { name = "nuitka", specifier = ">=2.7.7" },
     { name = "pillow", specifier = ">=11" },
+    { name = "pygit2", specifier = ">=1.12.0" },
     { name = "pyinstaller", specifier = ">=6.14.1" },
     { name = "pytest", specifier = ">=8.4.0" },
     { name = "pytest-asyncio", specifier = ">=1.0.0" },

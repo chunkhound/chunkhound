@@ -1104,6 +1104,7 @@ def test_get_provider_config_for_role_unknown_role_raises() -> None:
         # ("ollama", {}),  # ollama removed — use openai with local base_url
         ("claude-code-cli", {}),
         ("codex-cli", {}),
+        ("antigravity-cli", {}),
         (
             "opencode-cli",
             {
@@ -1234,3 +1235,13 @@ def test_supports_structured_outputs_not_passed_to_other_providers() -> None:
         )
 
     monkeypatch.undo()
+
+
+def test_llm_config_antigravity_cli_default_models() -> None:
+    cfg = LLMConfig(provider="antigravity-cli")
+    utility_config, synthesis_config = cfg.get_provider_configs()
+
+    assert utility_config["provider"] == "antigravity-cli"
+    assert utility_config["model"] == "gemini-3.5-flash"
+    assert synthesis_config["provider"] == "antigravity-cli"
+    assert synthesis_config["model"] == "gemini-3.1-pro"

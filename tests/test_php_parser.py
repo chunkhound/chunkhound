@@ -256,9 +256,15 @@ def test_parse_comments(php_parser):
 
     chunks = php_parser.parse_content(code, Path("test.php"), file_id=1)
 
-    # Should have comment chunks
+    # The block comment is emitted as its own COMMENT chunk
     comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
-    assert len(comment_chunks) > 0, "No comment chunks found"
+    assert comment_chunks, (
+        f"No COMMENT chunks; got: {[(c.chunk_type, c.symbol) for c in chunks]}"
+    )
+    combined = " ".join(c.code for c in comment_chunks)
+    assert "Block comment" in combined, (
+        f"Block comment not captured; comment code: {combined!r}"
+    )
 
 
 def test_parse_namespaces(php_parser):
@@ -273,9 +279,15 @@ def test_parse_namespaces(php_parser):
 
     chunks = php_parser.parse_content(code, Path("test.php"), file_id=1)
 
-    # Should extract namespace/use statements
-    # These might be in metadata or as separate chunks
-    assert len(chunks) > 0, "No chunks extracted from namespaced code"
+    # Namespace/use statements are emitted as IMPORT chunks
+    import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+    assert import_chunks, (
+        f"No IMPORT chunk for namespaced code; got: "
+        f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+    )
+    assert any("App" in (c.symbol or "") for c in import_chunks), (
+        f"Namespace/use statement not captured; symbols: {[c.symbol for c in import_chunks]}"
+    )
 
 
 def test_comprehensive_file(php_parser, comprehensive_php):

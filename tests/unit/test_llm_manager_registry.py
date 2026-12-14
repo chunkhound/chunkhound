@@ -108,6 +108,25 @@ def test_create_provider_passes_base_url_to_anthropic_provider():
     assert captured["base_url"] == "http://localhost:11434/v1"
 
 
+def test_llm_manager_registry_antigravity_cli_provider() -> None:
+    config = {"model": "gemini-3.1-pro", "timeout": 60}
+    assert "antigravity-cli" in LLMManager._providers
+
+    captured: dict[str, Any] = {}
+
+    class FakeProvider:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    manager = object.__new__(LLMManager)
+    manager._providers = {**LLMManager._providers, "antigravity-cli": FakeProvider}
+    manager._create_provider({"provider": "antigravity-cli", **config})
+
+    assert {key: captured[key] for key in config} == config
+    # The CLI runs in its own sandbox dir, so it never receives ``target_dir``.
+    assert "target_dir" not in captured
+
+
 @pytest.mark.parametrize(
     ("configured_mode", "expected_enabled"),
     [(None, False), (False, False), (True, True)],
