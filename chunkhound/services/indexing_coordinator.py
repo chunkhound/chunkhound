@@ -3285,14 +3285,10 @@ class IndexingCoordinator(BaseService):
                                         break
                                 if skip:
                                     continue
-                            # Apply workspace overlay engine to non-repo files
-                            try:
-                                if local_engine and local_engine.matches(
-                                    fp, is_dir=False
-                                ):
-                                    continue
-                            except Exception:
-                                pass
+                            # The walk already applied ``local_engine`` (the
+                            # native matcher reached scan_files), so files it
+                            # ignores are not in ``non_repo_files``; a second
+                            # per-file check here would re-run the same matcher.
                             pruned_non_repo.append(fp)
                     except Exception:
                         pruned_non_repo.append(fp)
