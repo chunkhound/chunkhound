@@ -628,14 +628,14 @@ class TestVueParserIntegration:
             if c.metadata and "script_references" in c.metadata
         ]
 
-        if len(chunks_with_refs) > 0:
-            # Should reference 'message' from script
-            all_refs = set()
-            for chunk in chunks_with_refs:
-                if "script_references" in chunk.metadata:
-                    all_refs.update(chunk.metadata["script_references"])
+        assert len(chunks_with_refs) > 0, "Should have template chunks with script references"
 
-            assert "message" in all_refs
+        # Should reference 'message' from script
+        all_refs = set()
+        for chunk in chunks_with_refs:
+            all_refs.update(chunk.metadata["script_references"])
+
+        assert "message" in all_refs
 
     def test_parse_with_composables(self, parser):
         """Test parsing fixture with composables."""
@@ -658,14 +658,14 @@ class TestVueParserIntegration:
             if c.metadata and "script_references" in c.metadata
         ]
 
-        if len(chunks_with_refs) > 0:
-            # Should reference composable variables
-            all_refs = set()
-            for chunk in chunks_with_refs:
-                if "script_references" in chunk.metadata:
-                    all_refs.update(chunk.metadata["script_references"])
+        assert len(chunks_with_refs) > 0, "Should have template chunks with composable references"
 
-            # These come from composables
-            composable_refs = ["user", "isAuthenticated", "count"]
-            found_composable_refs = [ref for ref in composable_refs if ref in all_refs]
-            assert len(found_composable_refs) > 0, "Should find composable references"
+        # Should reference composable variables
+        all_refs = set()
+        for chunk in chunks_with_refs:
+            all_refs.update(chunk.metadata["script_references"])
+
+        # These come from composables
+        composable_refs = ["user", "isAuthenticated", "count"]
+        for ref in composable_refs:
+            assert ref in all_refs, f"Expected composable reference '{ref}' not found"
