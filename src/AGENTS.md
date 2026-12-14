@@ -107,31 +107,35 @@ This is a deliberate, settled decision, not an experimental opt-in —
 "should this default to off" in review; see the module's own docstring for the
 rationale.
 
-There are three independent, narrower fallback layers. The scanning and write
-layers are pre-run capability checks, not runtime-exception recovery:
+There are two independent, narrower fallback layers. The write layer is a
+pre-run capability check, not runtime-exception recovery:
 
-1. **Scanning** (`chunkhound/utils/file_patterns.py`): the Rust fast path
-   (`chunkhound_native.scan_files`) only handles patterns that reduce to a pure
-   extension, an exact filename, or literal path segments + `**`. It falls back
-   to the Python `os.walk`-based scanner for character classes (`[...]`), `?`
-   wildcards, non-`**` wildcard directory segments, and patterns anchored into a
-   `HEAVY_DIRS`-named directory (Rust's `scan_files` always passes
-   `skip_dirs=HEAVY_DIRS` with no anchor-awareness, which would wrongly drop
-   those subtrees). A `RuntimeError` from the Rust scanner (the fail-closed
-   empty-result case above) is deliberately re-raised, not swallowed as "empty."
-   Note: the Python fallback scanner has its own known, *unfixed*
-   anchor-pruning bug (wrongly prunes sibling directories when an anchored
-   pattern is mixed with an unanchored one) — this is a pre-existing bug in the
-   slow path, not something introduced by the Rust/fallback split.
+**Scanning has no Python fallback.** `chunkhound/utils/file_patterns.py::walk_directory_tree`
+always enumerates with `chunkhound_native.scan_files`. It used to fall back to a
+Python `os.walk`-based scanner for character classes (`[...]`), `?` wildcards,
+non-`**` wildcard directory segments, and patterns anchored into a
+`HEAVY_DIRS`-named directory; that scanner, and the anchor-pruning bug it
+carried, were deleted together with the Python ignore engine in the
+ignore-matcher cutover. Complex include patterns are now handled on the one
+path: `scan_files` is asked for `include_all` and the result is filtered by the
+existing include matcher, so there is no second walker. A `RuntimeError` from
+the Rust scanner (the fail-closed empty-result case) is still deliberately
+re-raised, not swallowed as "empty."
 
-2. **Writes** (`chunkhound/services/indexing_coordinator.py`,
+Known gap on that one path: `scan_files` always passes `skip_dirs=HEAVY_DIRS`
+with no anchor-awareness, so an include pattern anchored into a
+`HEAVY_DIRS`-named directory (e.g. `node_modules/**/*.ts`) does not keep that
+subtree. The deleted Python fallback decline-and-walk did keep it. Recorded in
+§5; whether `scan_files` should gain anchor-aware `skip_dirs` is open.
+
+1. **Writes** (`chunkhound/services/indexing_coordinator.py`,
    `resolve_rust_pipeline_decision()`): downgrades to the Python write pipeline
    when the DB provider doesn't declare `supports_rust_pipeline` (LanceDB
    doesn't — only `DuckDBProvider` does), has no `db_path`, or the DB filename
    isn't literally `chunks.db` (the Rust backend hardcodes this). Regression
    test: `tests/integration/test_rust_pipeline_lancedb_fallback.py`.
 
-3. **Embedding provider selection** (`embed/factory.rs`): OpenAI/Azure OpenAI
+2. **Embedding provider selection** (`embed/factory.rs`): OpenAI/Azure OpenAI
    and VoyageAI use native Rust adapters; unknown or unsupported provider names
    use the Python callback supplied for the run. Python always supplies both
    the native configuration and that fallback, so this is selected per-run in
@@ -149,7 +153,7 @@ Call chain for reference: `IndexingCoordinator.process_directory()` →
 |---|---|---|
 | Rust pipeline is DuckDB-only | Deliberate. Previously caused a real bug (disconnected a live LanceDB provider and handed Rust a `db_path` it can't use) before the `supports_rust_pipeline` capability gate was added. | `tests/integration/test_rust_pipeline_lancedb_fallback.py` |
 | Fast scanner only covers simple glob patterns | Deliberate scope; see §4. | `chunkhound/utils/file_patterns.py` |
-| Anchor-pruning bug in the Python fallback scanner | Known, **unfixed** — pre-existing in the slow path, not caused by the Rust split. | `chunkhound/utils/file_patterns.py` comments |
+| No anchor-awareness in `scan_files`' `HEAVY_DIRS` skip list | Known, **unfixed** — an include pattern anchored into a `HEAVY_DIRS`-named directory (`node_modules/**/*.ts`) does not keep that subtree, because `scan_files` always passes `skip_dirs=HEAVY_DIRS`. The Python fallback that used to decline and walk instead was deleted with the ignore engine. Whether `scan_files` should gain anchor-aware `skip_dirs` is open. | `chunkhound/utils/file_patterns.py`; §4 |
 | DuckDB FK / `ON CONFLICT DO UPDATE` two-phase write pattern | Inherent DuckDB limitation (can't `ON CONFLICT DO UPDATE` on an FK parent row), worked around with a two-phase pre-transaction delete/insert; documented atomicity gap between the phases. | `db/duckdb_backend/write.rs` |
 | Cross-process DB reopen (open pipeline's DB in a separate process after close) | Verify current status before relying on it — the test is phrased as a hard guard, suggesting this was, or may still be, an unmet requirement. | `tests/contracts/test_reopen_after_close.py` |
 | Platform/wheel coverage (Intel macOS, musl/pre-manylinux_2_31 i.e. glibc < 2.31, no sdist, air-gapped builds) | Deliberate, documented gaps — not duplicated here. Linux wheels target glibc 2.31 (Ubuntu 20.04); the bundled Watchman runtime separately needs glibc 2.36, so older hosts default to the watchdog backend. | `.github/actions/build-native-wheel/action.yml` description; `chunkhound/watchman_runtime/platforms/linux-x86_64/manifest.json` (`min_glibc`) |
