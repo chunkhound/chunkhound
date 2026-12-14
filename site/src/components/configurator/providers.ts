@@ -516,6 +516,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.claudeCode],
   },
   {
+    id: "antigravity-cli",
+    name: "Antigravity CLI",
+    svg: GEMINI_SVG,
+    description: "Google Antigravity CLI (agy)",
+    config: { provider: "antigravity-cli" },
+    // Older agy builds reject the --disable-slash-commands and --output-format
+    // flags ChunkHound passes and exit with code 2.
+    setupHint: "# Needs agy 1.1.9 or newer\nagy update",
+    group: "agent",
+    requirements: [requirements.antigravityCli],
+  },
+  {
     id: "gemini",
     name: "Gemini",
     svg: GEMINI_SVG,

@@ -890,7 +890,18 @@ async def _check_ignores(args: argparse.Namespace, config: Config) -> None:
             sources = config.indexing.resolve_ignore_sources()
             cfg_ex = config.indexing.get_effective_config_excludes()
             chf = config.indexing.chignore_file  # deprecated; ignored
-            eng = build_repo_aware_ignore_engine(root, sources, chf, cfg_ex)
+            # Build through the shared factory with the configured backend, so a
+            # native backend (Phase 5) exercises the same matcher the indexer uses.
+            eng = build_repo_aware_ignore_engine(
+                root,
+                sources,
+                chf,
+                cfg_ex,
+                backend=config.indexing.gitignore_backend,
+                workspace_root_only_gitignore=(
+                    config.indexing.workspace_gitignore_nonrepo
+                ),
+            )
             return bool(eng.matches(file_path, is_dir=False))
         except Exception:
             return False
