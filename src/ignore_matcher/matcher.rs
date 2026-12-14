@@ -1425,6 +1425,29 @@ mod tests {
         ));
     }
 
+    /// The same spelling with every ASCII letter's case flipped, so a caller on
+    /// a case-insensitive host can name the root in a different case than it is
+    /// stored on disk. ASCII-only on purpose: the prefix comparison folds ASCII
+    /// case, so a Unicode case change could make the spelling unmatchable rather
+    /// than differently-cased.
+    #[cfg(windows)]
+    fn flip_ascii_case(path: &Path) -> PathBuf {
+        let flipped: String = path
+            .to_string_lossy()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        PathBuf::from(flipped)
+    }
+
     #[cfg(windows)]
     #[test]
     fn matches_through_a_case_flipped_root_spelling() {
@@ -1434,16 +1457,38 @@ mod tests {
         // losing the in-tree view; Python's `PureWindowsPath.relative_to` did
         // not, and this mirrors it.
         let t = tempfile::tempdir().expect("tmp");
-        let r = t.path();
-        git_init(r);
-        write(r, ".gitignore", "/link/keep\n");
-        write(r, "link/keep", "x");
+        let r = t.path().join("root");
+        fs::create_dir_all(&r).expect("root");
+        git_init(&r);
+        write(&r, ".gitignore", "/link/keep\n");
 
-        let mx = m(r, Backend::Python, &[], &["gitignore"]);
-        // Only the root prefix's case is flipped; the tail keeps its spelling
-        // so the rule still matches.
-        let flipped_root = r.to_string_lossy().to_uppercase();
-        let flipped = PathBuf::from(flipped_root).join("link").join("keep");
+        // `link` is a junction to a directory OUTSIDE the tree, so resolving this
+        // path physically leaves the root, where no root-relative rule applies
+        // and `resolve` returns nothing. That is what makes the assertion below
+        // fail if the case-folded prefix check is removed: with a plain in-tree
+        // directory (or an in-tree link) the physical fallback lands back inside
+        // the root and the rule matches anyway, so the test passed either way.
+        let outside = t.path().join("outside");
+        fs::create_dir_all(&outside).expect("outside");
+        fs::write(outside.join("keep"), "x").expect("write");
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(r.join("link"))
+            .arg(&outside)
+            .status()
+            .expect("run mklink");
+        assert!(status.success(), "mklink /J link -> outside");
+
+        let mx = m(&r, Backend::Python, &[], &["gitignore"]);
+        // Only the root prefix's case is flipped; the tail keeps its spelling so
+        // the rule still matches once the prefix is recognised.
+        let flipped_root = flip_ascii_case(&r);
+        assert_ne!(
+            flipped_root, r,
+            "the flipped spelling must differ from the on-disk one, or the test \
+             proves nothing"
+        );
+        let flipped = flipped_root.join("link").join("keep");
         assert!(mx.matches(&flipped, false));
     }
 }
