@@ -590,8 +590,12 @@ def walk_directory_tree(
             if should_include_file(p, root_directory, patterns, _pattern_cache)
         ]
     # max_files: the retired Python walk stopped early; the native scanner has no
-    # cap, so enforce it by truncating the result (a cap, order-agnostic).
+    # cap, so enforce it by truncating the result. ``scan_files`` walks in
+    # parallel and does not sort, so sort first — otherwise the cap keeps a
+    # different subset on every run and callers like
+    # code_mapper/scope.py's max_scope_files lose reproducibility.
     if max_files is not None:
+        results.sort()
         results = results[:max_files]
     return results, parent_gitignores.copy()
 

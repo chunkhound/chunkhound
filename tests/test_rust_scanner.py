@@ -250,3 +250,28 @@ def test_native_extra_has_include_all():
         "chunkhound-native wheel is too old — missing include_all. "
         "Install a newer chunkhound-native."
     )
+
+
+@requires_rust
+def test_max_files_is_a_deterministic_sorted_prefix(tmp_path):
+    """max_files keeps a stable, sorted prefix — not an arbitrary walk slice.
+
+    scan_files walks in parallel and does not sort, so truncating the result
+    without sorting picks a subset that can differ between runs and is never the
+    natural first-N. Callers like code_mapper/scope.py's max_scope_files need a
+    reproducible result.
+    """
+    import chunkhound.utils.file_patterns as fp
+
+    for i in range(40):
+        (tmp_path / f"f{i:03d}.py").write_text("x")
+
+    def first(max_files):
+        files, _ = fp.walk_directory_tree(
+            tmp_path, tmp_path, ["**/*.py"], [], {}, max_files=max_files
+        )
+        return [p.name for p in files]
+
+    expected = ["f000.py", "f001.py", "f002.py", "f003.py", "f004.py"]
+    assert first(5) == expected, "max_files did not return the sorted prefix"
+    assert first(5) == first(5), "max_files was not deterministic"
