@@ -430,6 +430,55 @@ def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
     return ignore_engine.scan_kwargs()
 
 
+def _extract_include_prefixes(patterns: list[str]) -> set[str]:
+    """Extract anchored directory prefixes from include patterns.
+
+    Examples:
+    - "src/**/*.ts"         -> {"src"}
+    - "docs/api/**/*.md"    -> {"docs/api"}
+    - "**/*.py"             -> set()   (no anchor)
+    - "README"              -> set()   (filename pattern)
+    - "**/Makefile"         -> set()   (filename pattern)
+    """
+    prefixes: set[str] = set()
+    for pat in patterns or []:
+        p = pat
+        if p.startswith("**/"):
+            p = p[3:]
+        # No directory component or immediate wildcard -> no stable anchor
+        if not p or p.startswith("*") or ("/" not in p):
+            continue
+        segs = p.split("/")
+        acc: list[str] = []
+        for seg in segs:
+            if any(ch in seg for ch in "*?["):
+                break
+            acc.append(seg)
+        if acc:
+            prefixes.add("/".join(acc))
+    return prefixes
+
+
+def _heavy_dirs_to_skip(patterns: list[str]) -> list[str]:
+    """The ``HEAVY_DIRS`` names this scan should still prune by name.
+
+    A ``HEAVY_DIRS``-named directory is normally skipped outright, but an include
+    pattern that explicitly anchors into one is the caller asking for that
+    subtree (``node_modules/**/*.ts``), so that name is left out of the skip list
+    and the walk descends into it; the include filter keeps only the files asked
+    for. Before the Phase 6 cutover the fast path declined in that case and the
+    Python fallback walked the subtree instead (the old
+    ``_should_prune_heavy_dir`` check), so the skip list itself has to be
+    anchor-aware now that there is no fallback.
+    """
+    prefixes = _extract_include_prefixes(patterns)
+    return sorted(
+        name
+        for name in HEAVY_DIRS
+        if not any(p == name or p.startswith(name + "/") for p in prefixes)
+    )
+
+
 def walk_directory_tree(
     start_path: Path,
     root_directory: Path,
@@ -499,7 +548,7 @@ def walk_directory_tree(
         else {"exclude_patterns": _gitignore_excludes}
     )
     _scan_kwargs.update(
-        skip_dirs=list(HEAVY_DIRS),
+        skip_dirs=_heavy_dirs_to_skip(patterns),
         exact_names=(
             None if _scan_include_all else (list(_names) if _names else None)
         ),
@@ -538,7 +587,7 @@ def walk_directory_tree(
                 _extra = _rust_scan_files(
                     _nr_str,
                     [] if _scan_include_all else [ext.lstrip(".") for ext in _exts],
-                    skip_dirs=list(HEAVY_DIRS),
+                    skip_dirs=_heavy_dirs_to_skip(patterns),
                     exclude_patterns=_gitignore_excludes,
                     exact_names=None
                     if _scan_include_all

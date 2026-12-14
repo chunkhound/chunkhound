@@ -12,6 +12,43 @@ requires_rust = pytest.mark.skipif(not _RUST_AVAILABLE, reason="Rust extension n
 
 
 @requires_rust
+def test_anchored_include_keeps_a_heavy_dir_subtree(tmp_path):
+    """An include pattern anchoring into a HEAVY_DIRS name keeps that subtree.
+
+    The skip list is by name only, so it must not swallow a subtree the caller
+    explicitly asked for. Before the Phase 6 cutover the fast path declined to the
+    Python fallback in that case; the fallback is gone, so the skip list itself is
+    anchor-aware.
+    """
+    import chunkhound.utils.file_patterns as fp
+
+    pkg = tmp_path / "node_modules" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "dep.ts").write_text("export const x = 1")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.ts").write_text("export const y = 2")
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "bundle.ts").write_text("export const z = 3")
+
+    def rel(patterns):
+        files, _ = fp.walk_directory_tree(tmp_path, tmp_path, patterns, [], {})
+        return sorted(p.relative_to(tmp_path).as_posix() for p in files)
+
+    # `**/*` is the sentinel index_unknown_files injects, so the anchored pattern
+    # and the wildcard union: the anchored subtree is walked AND everything else.
+    anchored = rel(["node_modules/**/*.ts", "**/*"])
+    assert "node_modules/pkg/dep.ts" in anchored, "anchored heavy dir was pruned"
+    assert "src/app.ts" in anchored
+    # Anchoring one heavy name must not un-skip the others.
+    assert "dist/bundle.ts" not in anchored, "an unrelated heavy dir stopped pruning"
+
+    # With no anchor into it, node_modules is still pruned wholesale.
+    unanchored = rel(["**/*"])
+    assert "node_modules/pkg/dep.ts" not in unanchored
+    assert "src/app.ts" in unanchored
+
+
+@requires_rust
 def test_scan_files_matches_python_walker(tmp_path, monkeypatch):
     import chunkhound.utils.file_patterns as fp
 
