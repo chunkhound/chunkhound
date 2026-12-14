@@ -118,12 +118,12 @@ fn scan_files_impl(
 
     let config_exclude = exclude_patterns.unwrap_or_default();
 
-    // Phase 5: when a native backend is named, discovery filters through the
-    // shared `IgnoreMatcher` -- the same engine the realtime path builds and the
-    // batch walk pairs it with. The production `python`/`libgit2` backends name
-    // no native mode, so they keep the legacy `git_ignore` walk and a released
-    // build still carries a single ignore implementation until the Phase 5-6
-    // switchover flips the default.
+    // The matcher is the one ignore implementation. The Python side always
+    // passes a backend name it recognises (`python` / `libgit2` select a mode of
+    // the same matcher), so discovery filters through the shared `IgnoreMatcher`
+    // -- the same engine the realtime path builds and the batch walk pairs it
+    // with. The legacy `git_ignore` walk survives only for a caller that passes
+    // no recognised backend name.
     let matcher: Option<Arc<IgnoreMatcher>> = inputs
         .gitignore_backend
         .as_deref()
@@ -196,9 +196,19 @@ fn scan_files_impl(
                     None => return WalkState::Continue,
                 };
                 if ft.is_dir() {
-                    let name = entry.file_name().to_string_lossy();
-                    if skip_set.contains(name.as_ref()) {
-                        return WalkState::Skip;
+                    // The scan root itself is never skipped by name: the caller
+                    // asked for this directory, so `chunkhound index ~/proj/build`
+                    // (or dist/target/venv) must still find its files. A skip
+                    // list applies to subtrees *below* the root, which is depth
+                    // 1 and deeper; `ignore` yields the root at depth 0. Skipping
+                    // the root reported an empty scan for the whole workspace,
+                    // which the pipeline treats as license to delete every DB
+                    // row for the files it did not see.
+                    if entry.depth() > 0 {
+                        let name = entry.file_name().to_string_lossy();
+                        if skip_set.contains(name.as_ref()) {
+                            return WalkState::Skip;
+                        }
                     }
                     // A native matcher treats an ignored directory as hiding
                     // everything below it, exactly as the Python engine does.
@@ -380,6 +390,51 @@ mod tests {
                 .collect::<HashSet<String>>(),
             "include_all=true must not bypass skip_dirs pruning"
         );
+    }
+
+    #[test]
+    fn test_skip_dirs_never_prunes_the_scan_root() {
+        // Regression: a workspace that is itself named like a heavy directory
+        // (`chunkhound index ~/proj/build`) was skipped at depth 0, so the whole
+        // scan came back empty. An empty scan is treated downstream as license
+        // to delete every DB row for the files it did not see.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("build");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("top.py"), b"contents").unwrap();
+        fs::write(root.join("nested").join("deep.py"), b"contents").unwrap();
+        // A subtree named like a heavy directory is still pruned.
+        let heavy = root.join("node_modules");
+        fs::create_dir(&heavy).unwrap();
+        fs::write(heavy.join("inside.js"), b"contents").unwrap();
+
+        let skip_dirs = Some(vec![
+            "build".to_string(),
+            "node_modules".to_string(),
+            "dist".to_string(),
+        ]);
+        let expected: HashSet<String> = ["top.py".to_string(), "deep.py".to_string()]
+            .into_iter()
+            .collect();
+
+        for inputs in [no_inputs(), inputs(Some("python")), inputs(Some("libgit2"))] {
+            let results = scan_files_impl(
+                root.to_string_lossy().into_owned(),
+                vec!["py".to_string()],
+                skip_dirs.clone(),
+                None,
+                None,
+                false,
+                inputs,
+            )
+            .unwrap();
+
+            assert_eq!(
+                file_names(&results),
+                expected,
+                "skip_dirs must prune subtrees below the scan root, never the root itself"
+            );
+        }
     }
 
     #[test]

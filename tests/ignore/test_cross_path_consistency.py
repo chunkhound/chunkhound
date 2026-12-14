@@ -19,28 +19,20 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
-
 from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 from chunkhound_native import scan_files
-from tests.ignore._backends import RUST_BACKENDS
 from tests.ignore._git_oracle import run_git, write_file
-
-
-def _native_backend(name: str) -> str:
-    """Map a test backend name to the native mode the wrapper expects."""
-    return "libgit2" if name == "rust-libgit2" else "python"
 
 
 def _scan_files_admitted(
     root: Path, backend: str, config_exclude: tuple[str, ...] = ()
 ) -> set[Path]:
-    """Mirror the batch walker: native ``scan_files`` on the matcher (Phase 5).
+    """Mirror the batch walker: native ``scan_files`` on the matcher.
 
-    Phase 5 rebuilt ``scan_files`` on the native matcher: when a native
-    backend/mode is given it filters through ``IgnoreMatcher`` instead of the
-    legacy walk. Pass the same config excludes and backend the matcher gets so
-    the cross-path comparison isolates the two *wiring* paths, not config.
+    The backend name selects the matcher's mode, and ``scan_files`` filters
+    through ``IgnoreMatcher`` for every backend since the Phase 6 cutover. Pass
+    the same config excludes and backend the matcher gets, so the cross-path
+    comparison isolates the two *wiring* paths, not config.
     """
     raw = scan_files(
         str(root),
@@ -48,7 +40,7 @@ def _scan_files_admitted(
         exclude_patterns=list(config_exclude) or None,
         include_all=True,
         sources=["gitignore"],
-        gitignore_backend=_native_backend(backend),
+        gitignore_backend=backend,
     )
     return {Path(p).resolve() for p in raw}
 
@@ -61,7 +53,7 @@ def _matcher(
         sources=["gitignore"],
         chignore_file=".chignore",
         config_exclude=list(config_exclude),
-        backend=_native_backend(backend),
+        backend=backend,
     )
 
 
@@ -93,7 +85,6 @@ def _init_repo(path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("backend", RUST_BACKENDS)
 def test_scan_files_and_should_index_agree_on_plain_gitignore(
     tmp_path: Path, backend: str
 ) -> None:
@@ -116,7 +107,6 @@ def test_scan_files_and_should_index_agree_on_plain_gitignore(
     assert _disagreements(repo, backend) == []
 
 
-@pytest.mark.parametrize("backend", RUST_BACKENDS)
 def test_scan_files_and_should_index_agree_on_config_excludes(
     tmp_path: Path, backend: str
 ) -> None:
@@ -129,7 +119,6 @@ def test_scan_files_and_should_index_agree_on_config_excludes(
     assert _disagreements(repo, backend, config_exclude=("**/gen/**",)) == []
 
 
-@pytest.mark.parametrize("backend", RUST_BACKENDS)
 def test_scan_files_matches_should_index_for_info_exclude(
     tmp_path: Path, backend: str
 ) -> None:
@@ -148,7 +137,6 @@ def test_scan_files_matches_should_index_for_info_exclude(
     assert _disagreements(repo, backend) == []
 
 
-@pytest.mark.parametrize("backend", RUST_BACKENDS)
 def test_scan_files_matches_should_index_for_nonrepo_overlay(
     tmp_path: Path, backend: str
 ) -> None:
@@ -168,7 +156,6 @@ def test_scan_files_matches_should_index_for_nonrepo_overlay(
     assert _disagreements(plain, backend) == []
 
 
-@pytest.mark.parametrize("backend", RUST_BACKENDS)
 def test_should_index_and_matches_agree(tmp_path: Path, backend: str) -> None:
     """The matcher's two entry points never contradict each other.
 
