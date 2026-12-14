@@ -20,19 +20,28 @@ import pytest
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
-from chunkhound.utils.ignore_engine import IgnoreEngine
+from chunkhound.utils import ignore_engine
 
 
 def _count_matches(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-    """Record every path the ignore rules are matched against."""
+    """Count work at the boundary between the filter and its chosen matcher."""
     calls: list[Path] = []
-    real_matches = IgnoreEngine.matches
+    build = ignore_engine.build_repo_aware_ignore_engine
 
-    def counting(self: IgnoreEngine, path: Path, is_dir: bool):
-        calls.append(path)
-        return real_matches(self, path, is_dir)
+    def counting_engine(*args, **kwargs):
+        engine = build(*args, **kwargs)
+        matches = engine.matches
 
-    monkeypatch.setattr(IgnoreEngine, "matches", counting)
+        def counting(path: Path, is_dir: bool):
+            calls.append(path)
+            return matches(path, is_dir)
+
+        monkeypatch.setattr(engine, "matches", counting)
+        return engine
+
+    monkeypatch.setattr(
+        ignore_engine, "build_repo_aware_ignore_engine", counting_engine
+    )
     return calls
 
 
@@ -56,14 +65,14 @@ def test_files_under_an_excluded_directory_skip_per_file_matching(
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
     cfg = _config(tmp_path, root, include=["**/*.js"], exclude=["**/node_modules/"])
-    path_filter = RealtimePathFilter(config=cfg, root_path=root)
     calls = _count_matches(monkeypatch)
+    path_filter = RealtimePathFilter(config=cfg, root_path=root)
 
     burst = _burst(root)
     assert not any(path_filter.should_index(p) for p in burst)
     # At most one match per directory the burst touches; per file would be 200.
     directories = {p.parent for p in burst} | {p.parent.parent for p in burst}
-    assert len(calls) <= len(directories | {root / "node_modules"}), len(calls)
+    assert 0 < len(calls) <= len(directories | {root / "node_modules"}), len(calls)
 
     assert path_filter.should_index(root / "src" / "app.js")
 
@@ -74,23 +83,18 @@ def test_directory_decisions_start_over_past_their_bound(
     """The kept decisions are bounded; past the bound they are made again."""
     root = tmp_path / "repo"
     root.mkdir()
-    cfg = _config(tmp_path, root, include=["**/*.js"], exclude=["**/node_modules/"])
-    path_filter = RealtimePathFilter(config=cfg, root_path=root)
-    monkeypatch.setattr(RealtimePathFilter, "_DIR_DECISIONS_MAX", 16)
+    cfg = _config(tmp_path, root, include=["**/*.js"], exclude=["**/pkg*/"])
     calls = _count_matches(monkeypatch)
-    burst = _burst(root)
+    path_filter = RealtimePathFilter(config=cfg, root_path=root)
 
-    assert not any(path_filter.should_index(p) for p in burst)
+    # One more than the 8,192-directory budget. At least one decision must
+    # be made again, regardless of which entries the filter evicts.
+    directories = [root / f"pkg{i}" for i in range(8193)]
+    assert all(path_filter.excludes_directory(p) for p in directories)
     calls.clear()
-    assert not any(path_filter.should_index(p) for p in burst)
-    assert calls == []  # Still kept: nothing new was decided.
-
-    allowed = [root / "src" / f"d{i}" / "app.js" for i in range(10)]
-    assert all(path_filter.should_index(p) for p in allowed)
-    calls.clear()
-    assert not any(path_filter.should_index(p) for p in burst)
-    assert calls, "past the bound, node_modules is matched again"
-    assert all(path_filter.should_index(p) for p in allowed)
+    assert all(path_filter.excludes_directory(p) for p in directories)
+    assert calls, "the filter retained more than 8,192 directory decisions"
+    assert path_filter.should_index(root / "src" / "app.js")
 
 
 def _link_directory(link: Path, target: Path) -> None:

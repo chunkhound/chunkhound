@@ -284,15 +284,26 @@ class RealtimePathFilter:
         ``check_target=False`` judges the path where it sits only. A delete
         reads nothing, so its target does not matter.
         """
+        allowed, _ = self.should_index_with_target(file_path, check_target=check_target)
+        return allowed
+
+    def should_index_with_target(
+        self, file_path: Path, *, check_target: bool = True
+    ) -> tuple[bool, Path | None]:
+        """Return admission and the distinct target that passed policy, if any."""
         settings = self._settings
         if settings is None:
-            return self._language_fallback(file_path)
+            return self._language_fallback(file_path), None
         if not self._admits(file_path, settings):
-            return False
+            return False, None
         if not check_target:
-            return True
+            return True, None
         target = file_path.resolve()
-        return target == self._engine_path(file_path) or self._admits(target, settings)
+        if target == self._engine_path(file_path):
+            return True, None
+        if not self._admits(target, settings):
+            return False, None
+        return True, target
 
     def _admits(self, file_path: Path, settings: RealtimePathFilterSettings) -> bool:
         """The policy for ``file_path`` where it sits: ignore rules, then includes."""

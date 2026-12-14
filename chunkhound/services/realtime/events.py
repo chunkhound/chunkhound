@@ -307,11 +307,14 @@ class SimpleEventHandler:
 
         # Simple filtering for supported file types, with a shared
         # previously-indexed delete exception for cleanup correctness.
-        if not self._should_admit_event(event_type, in_tree):
+        allowed, checked_target = self._path_filter.should_index_with_target(
+            in_tree, check_target=event_type != "deleted"
+        )
+        if not self._should_admit_event(event_type, in_tree, should_index=allowed):
             self._record_filtered_event(event_type, in_tree)
             return
 
-        self._queue_admitted(event_type, in_tree)
+        self._queue_admitted(event_type, in_tree, checked_target)
 
     def _should_index(self, file_path: Path) -> bool:
         """Check if file should be indexed based on config patterns.
@@ -328,7 +331,9 @@ class SimpleEventHandler:
         src_file = lexical_absolute_path(src_path)
         dest_file = lexical_absolute_path(dest_path)
         src_should_index = self._should_index(src_file)
-        dest_should_index = self._should_index(dest_file)
+        dest_should_index, checked_target = self._path_filter.should_index_with_target(
+            dest_file
+        )
         src_should_admit_delete = self._should_admit_event(
             "deleted",
             src_file,
@@ -339,7 +344,7 @@ class SimpleEventHandler:
         if not src_should_index and dest_should_index:
             logger.debug(f"Atomic write detected: {src_path} -> {dest_path}")
             self._record_source_event("created", dest_file)
-            self._queue_admitted("created", dest_file)
+            self._queue_admitted("created", dest_file, checked_target)
 
         # If moving FROM supported file -> handle as deletion + creation
         elif src_should_admit_delete and dest_should_index:
@@ -347,7 +352,7 @@ class SimpleEventHandler:
             self._record_source_event("deleted", src_file)
             self._queue_admitted("deleted", src_file)
             self._record_source_event("created", dest_file)
-            self._queue_admitted("created", dest_file)
+            self._queue_admitted("created", dest_file, checked_target)
 
         # If moving FROM supported file TO temp/unsupported -> deletion
         elif src_should_admit_delete and not dest_should_index:
@@ -368,22 +373,15 @@ class SimpleEventHandler:
         event_type: str,
         file_path: Path,
         *,
-        should_index: bool | None = None,
+        should_index: bool,
     ) -> bool:
-        # A delete is judged where the path sits: it reads no content, so the
-        # target of a link on its way does not decide it.
-        path_allowed = (
-            should_index
-            if should_index is not None
-            else self._path_filter.should_index(
-                file_path, check_target=event_type != "deleted"
-            )
-        )
         if self._admission_callback is None:
-            return path_allowed
-        return self._admission_callback(event_type, file_path, path_allowed)
+            return should_index
+        return self._admission_callback(event_type, file_path, should_index)
 
-    def _queue_admitted(self, event_type: str, in_tree: Path) -> None:
+    def _queue_admitted(
+        self, event_type: str, in_tree: Path, checked_target: Path | None = None
+    ) -> None:
         """Queue an admitted path by its resolved form, unless that leaves the root.
 
         A path that resolves outside the root (a linked directory whose target
@@ -399,18 +397,27 @@ class SimpleEventHandler:
         if not file_path.is_relative_to(self._root):
             self._record_filtered_event(event_type, in_tree)
             return
-        if file_path != in_tree and not self._target_admitted(event_type, file_path):
+        if file_path != in_tree and not self._target_admitted(
+            event_type, file_path, checked_target
+        ):
             self._record_filtered_event(event_type, in_tree)
             return
         self._queue_event(event_type, file_path)
 
-    def _target_admitted(self, event_type: str, target: Path) -> bool:
+    def _target_admitted(
+        self, event_type: str, target: Path, checked_target: Path | None
+    ) -> bool:
         """Whether the resolved target of an admitted path passes the policy."""
         if event_type == "deleted":
             return True
         if event_type == "dir_created":
             return not self._path_filter.excludes_directory(target)
-        return self._should_admit_event(event_type, target)
+        # A link can change during the callback. Reuse only the exact spelling
+        # already checked, even on platforms where Path folds case.
+        checked = checked_target is not None and str(target) == str(checked_target)
+        return self._should_admit_event(
+            event_type, target, should_index=checked or self._should_index(target)
+        )
 
     def _queue_event(self, event_type: str, file_path: Path) -> None:
         """Queue an event for async processing."""

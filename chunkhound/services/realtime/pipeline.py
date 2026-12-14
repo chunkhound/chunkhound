@@ -15,12 +15,12 @@ from typing import Any
 from loguru import logger
 
 from chunkhound.core.utils.path_utils import normalize_realtime_path
-from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConflictError
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
+from chunkhound.utils.logging_guard import log_if_not_mcp
 
 from .events import (
     RealtimeMutation,
@@ -45,9 +45,7 @@ def _is_junction(path: Path) -> bool:
     return st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
 
 
-def _walk_files(
-    top: Path, path_filter: RealtimePathFilter
-) -> Generator[Path, None, None]:
+def _walk_files(top: Path, path_filter: RealtimePathFilter) -> Generator[Path]:
     """Yield the paths of entries under ``top``, pruning excluded and linked dirs.
 
     This keeps parity with the default startup scan (the Rust scanner), which
