@@ -385,6 +385,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "hopscotch",
+            "model": "google-aistudio/gemini-4-neon",
+            "expected_name": "hopscotch",
+            "expected_base_url": "https://api.hopscotchlabs.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'hopscotch'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="hopscotch",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -555,6 +570,7 @@ class TestFactoryPipeline:
             "bf16": 3,
             "worldrouter": 5,
             "atlara": 5,
+            "hopscotch": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

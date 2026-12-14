@@ -62,6 +62,7 @@ def _manager_provider(
         ("bf16", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("worldrouter", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("atlara", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("hopscotch", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -128,6 +129,7 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
         ("bf16", "max_tokens"),
         ("worldrouter", "max_tokens"),
         ("atlara", "max_tokens"),
+        ("hopscotch", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(
