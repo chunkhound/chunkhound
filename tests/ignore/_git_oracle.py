@@ -3,18 +3,25 @@
 Helper-test mapping (Phase 6, when the helper tests were deleted). Each row
 names the behavior-level test that covers the same behavior, or says it is not
 covered at behavior level. The Phase 6 cutover removed the Python ignore engine
-and the ``os.walk`` fallback, so the helper tests whose subject was deleted
-(`tests/unit/test_prune_helpers.py`, `tests/test_fnmatch_to_gitignore.py`,
-`tests/unit/test_discovery_backend_gitignore_prune.py`) are gone.
+and the ``os.walk`` fallback, so the helper tests whose *subject* was deleted
+(`tests/unit/test_prune_helpers.py`,
+`tests/unit/test_discovery_backend_gitignore_prune.py`) are gone. A helper test
+is only deleted together with its helper: where the helper survives, its test
+stays (see the `_fnmatch_to_gitignore` row).
 
 - tests/test_fnmatch_to_gitignore.py (_fnmatch_to_gitignore table)
-                                    -> DELETED. The helper survives (the
-                                       ``scan_files`` exclude path still uses
-                                       it); its table is exercised at behavior
-                                       level by
-                                       tests/test_rust_scanner.py::test_exclude_
-                                       patterns_parity, which compares the
-                                       transformed excludes against the walk.
+                                    -> KEPT, because the helper survives: the
+                                       ``scan_files`` exclude path still calls it
+                                       (whenever the walker has no native
+                                       engine), so its table test stays with it.
+                                       NOTE: no parity test can substitute for
+                                       it. tests/test_rust_scanner.py::
+                                       test_exclude_patterns_parity compares two
+                                       runs that both call the same transform, so
+                                       a wrong transform is equally wrong on both
+                                       sides and the comparison still passes;
+                                       parity catches divergence, not shared
+                                       error.
 - tests/unit/test_prune_helpers.py (_extract_include_prefixes,
   _can_prune_dir_by_prefix, _should_prune_heavy_dir)
                                     -> DELETED with the helpers: the Phase 6
