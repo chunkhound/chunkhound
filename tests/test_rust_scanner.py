@@ -49,27 +49,6 @@ def test_anchored_include_keeps_a_heavy_dir_subtree(tmp_path):
 
 
 @requires_rust
-def test_scan_files_matches_python_walker(tmp_path, monkeypatch):
-    import chunkhound.utils.file_patterns as fp
-
-    (tmp_path / "a.py").write_text("x = 1")
-    (tmp_path / "b.md").write_text("# hi")
-    (tmp_path / "c.txt").write_text("skip")
-    sub = tmp_path / "sub"
-    sub.mkdir()
-    (sub / "d.py").write_text("y = 2")
-
-    rust_files = set(_scan_files(str(tmp_path), ["py", "md"]))
-
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-    python_files, _ = fp.walk_directory_tree(
-        tmp_path, tmp_path, ["**/*.py", "**/*.md"], [], {}
-    )
-
-    assert rust_files == {str(p) for p in python_files}
-
-
-@requires_rust
 def test_skip_dirs_prunes_excluded(tmp_path):
     cache = tmp_path / "__pycache__"
     cache.mkdir()
@@ -97,15 +76,14 @@ def test_include_all_matches_unknown_extensions(tmp_path):
     assert result == {str(tmp_path / "known.py"), str(tmp_path / "unknown.xyz")}
 
 
-def test_walk_directory_tree_applies_include_patterns(tmp_path, monkeypatch):
-    """Discovery filters by include patterns; file discovery always runs the
-    native scanner, so CHUNKHOUND_USE_RUST no longer selects a Python path."""
+@requires_rust
+def test_walk_directory_tree_applies_include_patterns(tmp_path):
+    """Discovery filters by include patterns (one scanner path, always native)."""
     import chunkhound.utils.file_patterns as fp
 
     (tmp_path / "a.py").write_text("x = 1")
     (tmp_path / "b.rs").write_text("fn main() {}")
 
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
     files, _ = fp.walk_directory_tree(
         tmp_path, tmp_path, ["**/*.py"], [], {}
     )
@@ -114,15 +92,14 @@ def test_walk_directory_tree_applies_include_patterns(tmp_path, monkeypatch):
 
 
 @requires_rust
-def test_walk_directory_tree_uses_rust_path(tmp_path, monkeypatch):
-    """Integration: env-var gate + _fnmatch_to_gitignore + scan_files all wired together."""
+def test_walk_directory_tree_returns_only_included_extensions(tmp_path):
+    """The walker keeps files matching the include patterns and drops the rest."""
     import chunkhound.utils.file_patterns as fp
 
     (tmp_path / "a.py").write_text("x = 1")
     (tmp_path / "b.md").write_text("# hi")
     (tmp_path / "c.txt").write_text("skip")
 
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
     files, _ = fp.walk_directory_tree(
         tmp_path, tmp_path, ["**/*.py", "**/*.md"], [], {}
     )
@@ -148,7 +125,6 @@ def test_index_unknown_files_sentinel_uses_rust_fast_path(tmp_path, monkeypatch)
         return real_scan_files(*args, **kwargs)
 
     monkeypatch.setattr(fp, "_rust_scan_files", spy)
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     files, _ = fp.walk_directory_tree(
         tmp_path, tmp_path, ["**/*.py", "**/*"], [], {}
@@ -162,31 +138,33 @@ def test_index_unknown_files_sentinel_uses_rust_fast_path(tmp_path, monkeypatch)
 
 
 @requires_rust
-def test_index_unknown_files_sentinel_parity(tmp_path, monkeypatch):
-    """Rust and Python paths must agree on results for the "**/*" sentinel."""
+def test_index_unknown_files_sentinel_returns_every_extension(tmp_path):
+    """The "**/*" sentinel (index_unknown_files) returns files of any extension.
+
+    Asserted against a literal expected set. There is one walker now, so running
+    it twice and comparing (the old "python vs rust" parity shape) would only be
+    comparing the walk against itself — a bug in that one path would pass.
+    """
     import chunkhound.utils.file_patterns as fp
 
     (tmp_path / "known.py").write_text("x = 1")
     (tmp_path / "unknown.xyz").write_text("?")
     (tmp_path / "noext").write_text("?")
 
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
-    rust_files, _ = fp.walk_directory_tree(
-        tmp_path, tmp_path, ["**/*.py", "**/*"], [], {}
-    )
+    files, _ = fp.walk_directory_tree(tmp_path, tmp_path, ["**/*.py", "**/*"], [], {})
 
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-    python_files, _ = fp.walk_directory_tree(
-        tmp_path, tmp_path, ["**/*.py", "**/*"], [], {}
-    )
-
-    assert {str(p) for p in rust_files} == {str(p) for p in python_files}
-    assert {p.name for p in rust_files} == {"known.py", "unknown.xyz", "noext"}
+    assert {p.name for p in files} == {"known.py", "unknown.xyz", "noext"}
 
 
 @requires_rust
-def test_exclude_patterns_parity(tmp_path, monkeypatch):
-    """Both paths must produce identical results when exclude_patterns are supplied."""
+def test_walk_applies_exclude_patterns_like_a_direct_scan(tmp_path):
+    """The walker transforms and forwards exclude_patterns, as a direct scan does.
+
+    Kept as a wiring check, not as engine parity: there is one walker now, so the
+    two sides are the walker and a hand-built equivalent `scan_files` call. It
+    cannot judge `_fnmatch_to_gitignore` itself, because both sides call it —
+    `test_fnmatch_to_gitignore.py` covers that transform directly.
+    """
     import chunkhound.utils.file_patterns as fp
 
     (tmp_path / "keep.py").write_text("x = 1")
@@ -199,7 +177,7 @@ def test_exclude_patterns_parity(tmp_path, monkeypatch):
 
     exclude = ["**/node_modules/**", "**/__pycache__/**"]
 
-    rust_files = set(
+    direct = set(
         _scan_files(
             str(tmp_path),
             ["py", "pyc"],
@@ -208,17 +186,21 @@ def test_exclude_patterns_parity(tmp_path, monkeypatch):
         )
     )
 
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-    python_files, _ = fp.walk_directory_tree(
+    walker_files, _ = fp.walk_directory_tree(
         tmp_path, tmp_path, ["**/*.py", "**/*.pyc"], exclude, {}
     )
 
-    assert rust_files == {str(p) for p in python_files}
+    assert direct == {str(p) for p in walker_files}
+    assert {p.name for p in walker_files} == {"keep.py"}
 
 
 @requires_rust
-def test_exact_names_parity(tmp_path, monkeypatch):
-    """Parity: exact filename patterns like Makefile are found by both paths."""
+def test_exact_name_pattern_matches_at_any_depth(tmp_path):
+    """An exact filename pattern ("Makefile") is found at every depth.
+
+    A literal expectation, not a two-run comparison: with one walker left, running
+    it twice and comparing would assert nothing about the code.
+    """
     import chunkhound.utils.file_patterns as fp
 
     (tmp_path / "Makefile").write_text("all:")
@@ -227,25 +209,20 @@ def test_exact_names_parity(tmp_path, monkeypatch):
     sub.mkdir()
     (sub / "Makefile").write_text("build:")
 
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
-    rust_files, _ = fp.walk_directory_tree(tmp_path, tmp_path, ["Makefile"], [], {})
+    files, _ = fp.walk_directory_tree(tmp_path, tmp_path, ["Makefile"], [], {})
 
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-    python_files, _ = fp.walk_directory_tree(tmp_path, tmp_path, ["Makefile"], [], {})
-
-    assert {str(p) for p in rust_files} == {str(p) for p in python_files}
-    assert len(rust_files) == 2
+    assert {p.name for p in files} == {"Makefile"}
+    assert len(files) == 2
 
 
-def test_max_files_caps_results(tmp_path, monkeypatch):
+@requires_rust
+def test_max_files_caps_results(tmp_path):
     """max_files caps the discovered set; the native scanner has no cap, so the
     walk truncates its result."""
     import chunkhound.utils.file_patterns as fp
 
     for i in range(5):
         (tmp_path / f"f{i}.py").write_text("x = 1")
-
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     files, _ = fp.walk_directory_tree(
         tmp_path, tmp_path, ["**/*.py"], [], {}, max_files=2
