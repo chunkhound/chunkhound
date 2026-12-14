@@ -36,7 +36,7 @@ beautifulsoup4==4.15.0
     # via markdownify
 black==25.9.0
     # via chunkhound (pyproject.toml)
-certifi==2026.10.23
+certifi==2026.11.20
     # via
     #   curl-cffi
     #   httpcore
@@ -61,7 +61,7 @@ cryptography==46.0.2
     #   pyjwt
 curl-cffi==0.17.0
     # via chunkhound (pyproject.toml)
-deprecated==1.3.1
+deprecated==3.0.1
     # via zendriver
 deprecation==2.1.0
     # via
@@ -184,7 +184,7 @@ mypy-extensions==1.1.0
     # via
     #   black
     #   mypy
-networkx==3.6.1
+networkx==3.7
     # via pymupdf
 numpy==2.3.5
     # via
