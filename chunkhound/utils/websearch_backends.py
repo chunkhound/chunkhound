@@ -597,7 +597,14 @@ async def _run_engine(
                 transients += 1
                 break  # budget spent; more queries would only overrun too
             except urllib.error.URLError as e:
-                # The query text is sensitive: keep it out of warnings.
+                # The query text is sensitive: keep it out of warnings. A
+                # cancellation is not a failure: skip the callback/warning.
+                if str(getattr(e, "reason", "")).lower() == "cancelled" or (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
+                    evidences.append("cancelled")
+                    transients += 1
+                    break
                 if failure_callback is not None:
                     failure_callback(q, e)
                 else:
