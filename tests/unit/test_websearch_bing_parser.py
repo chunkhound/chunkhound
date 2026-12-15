@@ -315,6 +315,43 @@ def test_bing_visible_text_marker_inside_results_container_is_empty(
     assert out.verdict is Verdict.EMPTY
 
 
+def test_sentinel_void_tag_does_not_leak_footer_text(monkeypatch) -> None:
+    # M1: a void element (<img>) inside #b_results must not keep the
+    # container open, so footer text after </ol> is not collected and
+    # cannot produce a false EMPTY verdict.
+    page = (
+        b'<html><body><ol id="b_results"><img src="x.png">'
+        b"</ol><footer>There are no results for q.</footer></body></html>"
+    )
+    parser = b._BingEmptySentinelParser()
+    parser.feed(page.decode())
+    assert parser.found_container
+    assert all("There are no results" not in t for t in parser.text_parts)
+
+    _install_http(monkeypatch, [(200, page)])
+    out = b.BingBackend().search("q", limit=10)
+    assert out.verdict is not Verdict.EMPTY
+
+
+def test_sentinel_self_closing_void_tag_does_not_close_container(monkeypatch) -> None:
+    # M1 hardening: a self-closing void element (<img/>) must not close
+    # #b_results early — HTMLParser emits an endtag for it, which must be
+    # skipped like the starttag so the inner sentinel text is still
+    # collected.
+    page = (
+        b'<html><body><ol id="b_results"><img/><li>There are no results '
+        b'for q.</li></ol><footer>x</footer></body></html>'
+    )
+    parser = b._BingEmptySentinelParser()
+    parser.feed(page.decode())
+    assert parser.found_container
+    assert any("There are no results" in t for t in parser.text_parts)
+
+    _install_http(monkeypatch, [(200, page)])
+    out = b.BingBackend().search("q", limit=10)
+    assert out.verdict is Verdict.EMPTY
+
+
 def test_bing_fetch_error_mid_scan_keeps_earlier_rows(monkeypatch) -> None:
     # F10a: a mid-scan URLError is contained; earlier rows survive as a
     # transient response.

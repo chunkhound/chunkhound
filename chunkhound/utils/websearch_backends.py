@@ -280,6 +280,27 @@ def _parse_bing_results(html_text: str) -> list[tuple[str, str, str]]:
     return parser.results
 
 
+# Void HTML elements never emit an end tag; they must not count toward the
+# container depth or the container would never close after them.
+_VOID_ELEMENTS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+
+
 class _BingEmptySentinelParser(html.parser.HTMLParser):
     """Collect visible text and element classes inside the #b_results subtree.
 
@@ -311,6 +332,8 @@ class _BingEmptySentinelParser(html.parser.HTMLParser):
                 self._in_container = True
                 self.found_container = True
             return
+        if tag in _VOID_ELEMENTS:
+            return
         self._depth += 1
         cls = d.get("class")
         if cls:
@@ -321,6 +344,8 @@ class _BingEmptySentinelParser(html.parser.HTMLParser):
             if self._skip_depth:
                 self._skip_depth -= 1
             return
+        if tag in _VOID_ELEMENTS:
+            return  # self-closing void tags emit an endtag; skip it too
         if self._skip_depth or not self._in_container:
             return
         if self._depth > 0:
