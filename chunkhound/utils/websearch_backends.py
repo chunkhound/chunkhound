@@ -623,9 +623,10 @@ async def _run_engine(
                 evidences.append(f"engine error: {type(e).__name__}")
                 transients += 1
                 break
-            # Verdict and rows are independent: a refusal that arrives after
-            # some rows is still evidence of an unhealthy engine (a "strike"),
-            # even though the partial rows are kept and served.
+            # Verdict and rows are tracked independently: refusals accumulate
+            # as evidence, but a run that serves rows ends SERVED below and
+            # clears strikes — a strike is attached only when the final run
+            # verdict is not SERVED.
             if response.rows:
                 batches.append(list(response.rows))
             if response.verdict is Verdict.REFUSED:
