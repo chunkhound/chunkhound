@@ -1436,6 +1436,13 @@ def search(
         if not next_params:
             break
         params = next_params
+    if cancelled or (cancel_event is not None and cancel_event.is_set()):
+        return EngineResponse(
+            tuple(results[:limit]),
+            Verdict.TRANSIENT,
+            status,
+            "cancelled",
+        )
     return EngineResponse(tuple(results[:limit]), Verdict.SERVED, status)
 
 
