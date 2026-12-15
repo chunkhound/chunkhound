@@ -59,7 +59,6 @@ from chunkhound.utils.file_patterns import (
     load_gitignore_patterns,
     passes_extension_filter,
     prepare_extension_filter,
-    scan_directory_files,
     walk_directory_tree,
     walk_subtree_worker,
 )
@@ -2616,13 +2615,24 @@ class IndexingCoordinator(BaseService):
             overlay=_root_overlay,
         )
 
-        root_files = scan_directory_files(
+        # Enumerate the root directory's own files (not its subdirectories --
+        # those went to the workers above). This goes through the same native
+        # scan as any other walk, capped at depth 1: listing the directory in
+        # Python re-ran the include filter with Python fnmatch, which disagreed
+        # with the walker's for directory-anchored patterns (`src/**/*.py`
+        # dropped a root-level `x.py` while keeping `docs/y.py`). One scanner,
+        # one answer, whatever a file's depth.
+        root_slice, _ = walk_directory_tree(
+            directory,
             directory,
             patterns,
             exclude_patterns,
-            None,
-            local_engine,
+            {directory: root_gitignore_patterns},
+            ignore_engine=local_engine,
+            max_depth=1,
         )
+        root_files = root_slice
+
         if discovery_task_id is not None and self.progress is not None:
             self.progress.update(
                 discovery_task_id,

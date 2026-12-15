@@ -418,3 +418,44 @@ async def test_config_values_respected(coordinator, tmp_path):
         tmp_path, patterns, exclude_patterns
     )
     assert files is not None, "Should use parallel with 6 dirs (>= 4 threshold)"
+
+
+@pytest.mark.asyncio
+async def test_anchored_include_pattern_treats_root_files_like_nested(
+    coordinator, tmp_path
+):
+    """A file's depth must not decide whether an include pattern matches it.
+
+    Parallel discovery enumerates the root directory's own files separately from
+    the per-subtree workers. That root listing used to run in Python, whose glob
+    matching is stricter than the walker's extension filter, so with
+    `src/**/*.py` a root-level `root_file.py` was dropped in parallel mode while
+    `docs/notes.py` (no closer to `src/`) survived in a worker. One scanner for
+    both means the answer depends on the include pattern alone.
+    """
+    (tmp_path / "root_file.py").write_text("# root file")
+    for name in ("src", "docs", "lib", "tests"):
+        sub = tmp_path / name
+        sub.mkdir()
+        (sub / "module.py").write_text(f"# {name}")
+
+    patterns = ["src/**/*.py"]
+
+    sequential_files = await coordinator._discover_files(
+        tmp_path, patterns, [], parallel_discovery=False
+    )
+    parallel_files = await coordinator._discover_files(
+        tmp_path, patterns, [], parallel_discovery=True
+    )
+
+    assert set(sequential_files) == set(parallel_files), (
+        "Root-level listing and subtree walks must filter identically\n"
+        f"Only in sequential: {set(sequential_files) - set(parallel_files)}\n"
+        f"Only in parallel: {set(parallel_files) - set(sequential_files)}"
+    )
+    # The anchor is incidental to the request (see summarize_include_patterns),
+    # so every .py file matches regardless of which directory holds it.
+    names = {f.name for f in parallel_files}
+    assert names == {"root_file.py", "module.py"}
+    assert len(parallel_files) == 5, names
+

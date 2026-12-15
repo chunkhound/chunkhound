@@ -24,20 +24,27 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Matcher inputs for `scan_files`: what the native `IgnoreMatcher` needs beyond
-/// the walk's own include/skip lists. Grouped so `scan_files_impl` stays within
-/// clippy's argument limit without an `allow`.
-struct MatcherInputs {
+/// Inputs for `scan_files` beyond the walk's own include/skip lists: what the
+/// native `IgnoreMatcher` needs, plus the walk's depth limit. Grouped so
+/// `scan_files_impl` stays within clippy's argument limit without an `allow`.
+struct ScanInputs {
     sources: Option<Vec<String>>,
     gitignore_backend: Option<String>,
     workspace_root_only_gitignore: Option<bool>,
+    /// Stop descending below this depth, where the scan root is depth 0. The
+    /// parallel discovery path uses `Some(1)` to list the root directory's own
+    /// files only: it hands every subdirectory to a worker, so the root's files
+    /// must be enumerated without re-walking the subtrees. It applies the same
+    /// include filter as a full scan, which a Python-side listing could not do
+    /// without duplicating it (see `walk_directory_tree`'s `max_depth`).
+    max_depth: Option<usize>,
 }
 
 #[pyfunction]
 // PyO3 maps one Python parameter to one Rust argument, so this boundary function
 // cannot group them into a struct without changing the Python signature.
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None))]
+#[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None, max_depth=None))]
 fn scan_files(
     py: Python<'_>,
     root: String,
@@ -49,12 +56,15 @@ fn scan_files(
     sources: Option<Vec<String>>,
     gitignore_backend: Option<String>,
     workspace_root_only_gitignore: Option<bool>,
+    max_depth: Option<usize>,
 ) -> PyResult<Vec<String>> {
-    let inputs = MatcherInputs {
+    let inputs = ScanInputs {
         sources,
         gitignore_backend,
         workspace_root_only_gitignore,
+        max_depth,
     };
+
     py.allow_threads(|| {
         scan_files_impl(
             root,
@@ -79,7 +89,7 @@ fn scan_files_impl(
     exclude_patterns: Option<Vec<String>>,
     exact_names: Option<Vec<String>>,
     include_all: bool,
-    inputs: MatcherInputs,
+    inputs: ScanInputs,
 ) -> Result<Vec<String>, ScanError> {
     match std::fs::metadata(&root) {
         Ok(m) if m.is_dir() => {}
@@ -164,6 +174,7 @@ fn scan_files_impl(
         .git_exclude(false)
         .ignore(false)
         .hidden(false)
+        .max_depth(inputs.max_depth)
         .build_parallel()
         .run(|| {
             let ext_set = Arc::clone(&ext_set);
@@ -319,20 +330,22 @@ mod tests {
     }
 
     /// No native backend named: the legacy walk (what production uses today).
-    fn no_inputs() -> MatcherInputs {
-        MatcherInputs {
+    fn no_inputs() -> ScanInputs {
+        ScanInputs {
             sources: None,
             gitignore_backend: None,
             workspace_root_only_gitignore: None,
+            max_depth: None,
         }
     }
 
     /// A native matcher backend, so `scan_files` filters through `IgnoreMatcher`.
-    fn inputs(backend: Option<&str>) -> MatcherInputs {
-        MatcherInputs {
+    fn inputs(backend: Option<&str>) -> ScanInputs {
+        ScanInputs {
             sources: Some(vec!["gitignore".to_string()]),
             gitignore_backend: backend.map(str::to_string),
             workspace_root_only_gitignore: None,
+            max_depth: None,
         }
     }
 
@@ -435,6 +448,62 @@ mod tests {
                 "skip_dirs must prune subtrees below the scan root, never the root itself"
             );
         }
+    }
+
+    #[test]
+    fn test_max_depth_one_lists_only_the_roots_own_files() {
+        // The parallel discovery path enumerates the root directory's own files
+        // separately, handing each subdirectory to a worker. That listing must
+        // go through this same include filter -- a Python re-implementation
+        // matched anchored patterns like `src/**/*.py` differently, so a file's
+        // depth decided whether it was indexed.
+        let tmp = tempfile::tempdir().unwrap();
+        create_file(&tmp, "top.py");
+        create_file(&tmp, "nested/mid.py");
+        create_file(&tmp, "nested/deeper/deep.py");
+
+        let deep = ScanInputs {
+            max_depth: Some(1),
+            ..no_inputs()
+        };
+        let results = scan_files_impl(
+            tmp.path().to_string_lossy().into_owned(),
+            vec!["py".to_string()],
+            None,
+            None,
+            None,
+            false,
+            deep,
+        )
+        .unwrap();
+
+        assert_eq!(
+            file_names(&results),
+            ["top.py".to_string()]
+                .into_iter()
+                .collect::<HashSet<String>>(),
+            "max_depth=1 must return the root's own files and nothing below them"
+        );
+
+        // The same scan without the cap still finds every file, so the cap is a
+        // scope limit and not a filter change.
+        let full = scan_files_impl(
+            tmp.path().to_string_lossy().into_owned(),
+            vec!["py".to_string()],
+            None,
+            None,
+            None,
+            false,
+            no_inputs(),
+        )
+        .unwrap();
+        assert_eq!(
+            file_names(&full),
+            ["top.py", "mid.py", "deep.py"]
+                .into_iter()
+                .map(String::from)
+                .collect::<HashSet<String>>()
+        );
     }
 
     #[test]
