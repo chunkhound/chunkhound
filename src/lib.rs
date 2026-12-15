@@ -15,15 +15,29 @@ mod ignore_matcher;
 mod pipeline;
 
 use crate::error::ScanError;
+use crate::ignore_matcher::matcher::{Backend, IgnoreMatcher};
 use ignore::gitignore::GitignoreBuilder;
 use ignore::{WalkBuilder, WalkState};
 use pyo3::prelude::*;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Matcher inputs for `scan_files`: what the native `IgnoreMatcher` needs beyond
+/// the walk's own include/skip lists. Grouped so `scan_files_impl` stays within
+/// clippy's argument limit without an `allow`.
+struct MatcherInputs {
+    sources: Option<Vec<String>>,
+    gitignore_backend: Option<String>,
+    workspace_root_only_gitignore: Option<bool>,
+}
+
 #[pyfunction]
-#[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false))]
+// PyO3 maps one Python parameter to one Rust argument, so this boundary function
+// cannot group them into a struct without changing the Python signature.
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None))]
 fn scan_files(
     py: Python<'_>,
     root: String,
@@ -32,7 +46,15 @@ fn scan_files(
     exclude_patterns: Option<Vec<String>>,
     exact_names: Option<Vec<String>>,
     include_all: bool,
+    sources: Option<Vec<String>>,
+    gitignore_backend: Option<String>,
+    workspace_root_only_gitignore: Option<bool>,
 ) -> PyResult<Vec<String>> {
+    let inputs = MatcherInputs {
+        sources,
+        gitignore_backend,
+        workspace_root_only_gitignore,
+    };
     py.allow_threads(|| {
         scan_files_impl(
             root,
@@ -41,6 +63,7 @@ fn scan_files(
             exclude_patterns,
             exact_names,
             include_all,
+            inputs,
         )
     })
     .map_err(Into::into)
@@ -56,6 +79,7 @@ fn scan_files_impl(
     exclude_patterns: Option<Vec<String>>,
     exact_names: Option<Vec<String>>,
     include_all: bool,
+    inputs: MatcherInputs,
 ) -> Result<Vec<String>, ScanError> {
     match std::fs::metadata(&root) {
         Ok(m) if m.is_dir() => {}
@@ -92,17 +116,42 @@ fn scan_files_impl(
             .collect::<HashSet<String>>(),
     );
 
-    let custom_gi = Arc::new({
-        let pats = exclude_patterns.unwrap_or_default();
-        if pats.is_empty() {
-            None
-        } else {
-            let mut b = GitignoreBuilder::new(&root);
-            for p in &pats {
-                let _ = b.add_line(None, p);
-            }
-            b.build().ok()
+    let config_exclude = exclude_patterns.unwrap_or_default();
+
+    // The matcher is the one ignore implementation. The Python side always
+    // passes a backend name it recognises (`python` / `libgit2` select a mode of
+    // the same matcher), so discovery filters through the shared `IgnoreMatcher`
+    // -- the same engine the realtime path builds and the batch walk pairs it
+    // with. The legacy `git_ignore` walk survives only for a caller that passes
+    // no recognised backend name.
+    let matcher: Option<Arc<IgnoreMatcher>> = inputs
+        .gitignore_backend
+        .as_deref()
+        .and_then(Backend::parse)
+        .map(|backend| {
+            let sources = inputs
+                .sources
+                .clone()
+                .unwrap_or_else(|| vec!["gitignore".to_string()]);
+            Arc::new(IgnoreMatcher::new(
+                Path::new(&root),
+                &sources,
+                &config_exclude,
+                backend,
+                inputs.workspace_root_only_gitignore,
+            ))
+        });
+
+    // Legacy path only: a root-relative gitignore built from the config
+    // excludes, applied to files when no native backend was requested.
+    let custom_gi = Arc::new(if matcher.is_some() || config_exclude.is_empty() {
+        None
+    } else {
+        let mut b = GitignoreBuilder::new(&root);
+        for p in &config_exclude {
+            let _ = b.add_line(None, p);
         }
+        b.build().ok()
     });
 
     let results: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -110,7 +159,7 @@ fn scan_files_impl(
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     WalkBuilder::new(&root)
-        .git_ignore(true)
+        .git_ignore(matcher.is_none())
         .git_global(false)
         .git_exclude(false)
         .ignore(false)
@@ -120,6 +169,7 @@ fn scan_files_impl(
             let ext_set = Arc::clone(&ext_set);
             let name_set = Arc::clone(&name_set);
             let skip_set = Arc::clone(&skip_set);
+            let matcher = matcher.clone();
             let custom_gi = Arc::clone(&custom_gi);
             let results = Arc::clone(&results);
             let error_count = Arc::clone(&error_count);
@@ -146,9 +196,26 @@ fn scan_files_impl(
                     None => return WalkState::Continue,
                 };
                 if ft.is_dir() {
-                    let name = entry.file_name().to_string_lossy();
-                    if skip_set.contains(name.as_ref()) {
-                        return WalkState::Skip;
+                    // The scan root itself is never skipped by name: the caller
+                    // asked for this directory, so `chunkhound index ~/proj/build`
+                    // (or dist/target/venv) must still find its files. A skip
+                    // list applies to subtrees *below* the root, which is depth
+                    // 1 and deeper; `ignore` yields the root at depth 0. Skipping
+                    // the root reported an empty scan for the whole workspace,
+                    // which the pipeline treats as license to delete every DB
+                    // row for the files it did not see.
+                    if entry.depth() > 0 {
+                        let name = entry.file_name().to_string_lossy();
+                        if skip_set.contains(name.as_ref()) {
+                            return WalkState::Skip;
+                        }
+                    }
+                    // A native matcher treats an ignored directory as hiding
+                    // everything below it, exactly as the Python engine does.
+                    if let Some(m) = matcher.as_ref() {
+                        if m.matches(entry.path(), true) {
+                            return WalkState::Skip;
+                        }
                     }
                     return WalkState::Continue;
                 }
@@ -156,9 +223,18 @@ fn scan_files_impl(
                     return WalkState::Continue;
                 }
                 let path = entry.path();
-                if let Some(ref gi) = *custom_gi {
-                    if gi.matched(path, false).is_ignore() {
-                        return WalkState::Continue;
+                match matcher.as_ref() {
+                    Some(m) => {
+                        if m.matches(path, false) {
+                            return WalkState::Continue;
+                        }
+                    }
+                    None => {
+                        if let Some(ref gi) = *custom_gi {
+                            if gi.matched(path, false).is_ignore() {
+                                return WalkState::Continue;
+                            }
+                        }
                     }
                 }
                 let file_name = entry.file_name().to_string_lossy();
@@ -222,6 +298,9 @@ mod tests {
 
     fn create_file(dir: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
         let path = dir.path().join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
         fs::write(&path, b"contents").unwrap();
         path
     }
@@ -239,6 +318,24 @@ mod tests {
             .collect()
     }
 
+    /// No native backend named: the legacy walk (what production uses today).
+    fn no_inputs() -> MatcherInputs {
+        MatcherInputs {
+            sources: None,
+            gitignore_backend: None,
+            workspace_root_only_gitignore: None,
+        }
+    }
+
+    /// A native matcher backend, so `scan_files` filters through `IgnoreMatcher`.
+    fn inputs(backend: Option<&str>) -> MatcherInputs {
+        MatcherInputs {
+            sources: Some(vec!["gitignore".to_string()]),
+            gitignore_backend: backend.map(str::to_string),
+            workspace_root_only_gitignore: None,
+        }
+    }
+
     #[test]
     fn test_include_all_matches_unknown_and_extensionless_files() {
         let tmp = tempfile::tempdir().unwrap();
@@ -253,6 +350,7 @@ mod tests {
             None,
             None,
             true,
+            no_inputs(),
         )
         .unwrap();
 
@@ -281,6 +379,7 @@ mod tests {
             None,
             None,
             true,
+            no_inputs(),
         )
         .unwrap();
 
@@ -291,6 +390,51 @@ mod tests {
                 .collect::<HashSet<String>>(),
             "include_all=true must not bypass skip_dirs pruning"
         );
+    }
+
+    #[test]
+    fn test_skip_dirs_never_prunes_the_scan_root() {
+        // Regression: a workspace that is itself named like a heavy directory
+        // (`chunkhound index ~/proj/build`) was skipped at depth 0, so the whole
+        // scan came back empty. An empty scan is treated downstream as license
+        // to delete every DB row for the files it did not see.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("build");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("top.py"), b"contents").unwrap();
+        fs::write(root.join("nested").join("deep.py"), b"contents").unwrap();
+        // A subtree named like a heavy directory is still pruned.
+        let heavy = root.join("node_modules");
+        fs::create_dir(&heavy).unwrap();
+        fs::write(heavy.join("inside.js"), b"contents").unwrap();
+
+        let skip_dirs = Some(vec![
+            "build".to_string(),
+            "node_modules".to_string(),
+            "dist".to_string(),
+        ]);
+        let expected: HashSet<String> = ["top.py".to_string(), "deep.py".to_string()]
+            .into_iter()
+            .collect();
+
+        for inputs in [no_inputs(), inputs(Some("python")), inputs(Some("libgit2"))] {
+            let results = scan_files_impl(
+                root.to_string_lossy().into_owned(),
+                vec!["py".to_string()],
+                skip_dirs.clone(),
+                None,
+                None,
+                false,
+                inputs,
+            )
+            .unwrap();
+
+            assert_eq!(
+                file_names(&results),
+                expected,
+                "skip_dirs must prune subtrees below the scan root, never the root itself"
+            );
+        }
     }
 
     #[test]
@@ -306,6 +450,7 @@ mod tests {
             Some(vec!["excluded.dat".to_string()]),
             None,
             true,
+            no_inputs(),
         )
         .unwrap();
 
@@ -331,6 +476,7 @@ mod tests {
             None,
             None,
             false,
+            no_inputs(),
         )
         .unwrap();
 
@@ -368,6 +514,7 @@ mod tests {
             None,
             None,
             false,
+            no_inputs(),
         );
 
         // Restore permissions before asserting so tempdir cleanup always succeeds,
@@ -410,6 +557,7 @@ mod tests {
             None,
             None,
             false,
+            no_inputs(),
         );
 
         fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -436,6 +584,7 @@ mod tests {
             None,
             None,
             false,
+            no_inputs(),
         );
 
         assert!(
@@ -456,12 +605,121 @@ mod tests {
             None,
             None,
             false,
+            no_inputs(),
         );
 
         assert!(
             matches!(result, Err(ScanError::RootUnreadable { .. })),
             "a root path that is a file (not a directory) must fail closed with a \
              RootUnreadable error, got: {result:?}"
+        );
+    }
+
+    fn git_init(root: &Path) -> bool {
+        // Returns false when `git` is not on PATH, so the caller can skip rather
+        // than fail: these tests need a real repository, and a CI image without
+        // git would otherwise break `cargo test`.
+        match std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(root)
+            .output()
+        {
+            Ok(out) => out.status.success(),
+            Err(_) => false,
+        }
+    }
+
+    #[test]
+    fn native_backend_scan_applies_repo_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        if !git_init(root) {
+            eprintln!("skipping native_backend_scan_applies_repo_gitignore: git not found");
+            return;
+        }
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        create_file(&tmp, "a.log");
+        create_file(&tmp, "keep.py");
+
+        let results = scan_files_impl(
+            root.to_string_lossy().into_owned(),
+            vec!["py".to_string(), "log".to_string()],
+            None,
+            None,
+            None,
+            false,
+            inputs(Some("python")),
+        )
+        .unwrap();
+
+        assert_eq!(
+            file_names(&results),
+            ["keep.py".to_string()]
+                .into_iter()
+                .collect::<HashSet<String>>(),
+            "a native-backend scan must drop gitignored files through the matcher"
+        );
+    }
+
+    #[test]
+    fn libgit2_backend_scan_reads_info_exclude() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        if !git_init(root) {
+            eprintln!("skipping libgit2_backend_scan_reads_info_exclude: git not found");
+            return;
+        }
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), "sec/\n").unwrap();
+        fs::create_dir_all(root.join("sec")).unwrap();
+        create_file(&tmp, "sec/a.py");
+        create_file(&tmp, "pub/b.py");
+
+        let results = scan_files_impl(
+            root.to_string_lossy().into_owned(),
+            vec!["py".to_string()],
+            None,
+            None,
+            None,
+            false,
+            inputs(Some("libgit2")),
+        )
+        .unwrap();
+
+        assert_eq!(
+            file_names(&results),
+            ["b.py".to_string()]
+                .into_iter()
+                .collect::<HashSet<String>>(),
+            "libgit2-mode scan must drop .git/info/exclude paths (Phase 5 rebuild)"
+        );
+    }
+
+    #[test]
+    fn python_backend_scan_applies_nonrepo_root_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+        create_file(&tmp, "a.tmp");
+        create_file(&tmp, "b.txt");
+
+        let results = scan_files_impl(
+            root.to_string_lossy().into_owned(),
+            vec!["tmp".to_string(), "txt".to_string()],
+            None,
+            None,
+            None,
+            false,
+            inputs(Some("python")),
+        )
+        .unwrap();
+
+        assert_eq!(
+            file_names(&results),
+            ["b.txt".to_string()]
+                .into_iter()
+                .collect::<HashSet<String>>(),
+            "python-mode scan must apply the non-repo root-only gitignore overlay"
         );
     }
 }

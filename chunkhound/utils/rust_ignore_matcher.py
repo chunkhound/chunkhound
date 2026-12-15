@@ -1,7 +1,9 @@
-"""Thin Python wrapper over the native ``IgnoreMatcher`` (Phase 2, dead at runtime).
+"""Thin Python wrapper over the native ``IgnoreMatcher``.
 
-Nothing in production imports this module yet; Phases 4-5 wire it in. It
-satisfies the ``_IgnoreMatcher`` protocol used by ``IndexingCoordinator``.
+Every ``gitignore_backend`` name is served by this one engine after the Phase 6
+cutover; the backend name selects the matcher's *mode* (python-mode or
+libgit2-mode rules), not an implementation. It satisfies the ``_IgnoreMatcher``
+protocol used by ``IndexingCoordinator``.
 """
 
 from __future__ import annotations
@@ -27,6 +29,10 @@ class RustIgnoreMatcher:
     ) -> None:
         self.root = Path(root).resolve()
         self.backend = backend
+        self.sources = tuple(sources)
+        self.chignore_file = chignore_file
+        self.config_exclude = tuple(config_exclude)
+        self.workspace_root_only_gitignore = workspace_root_only_gitignore
         self._native = _NativeIgnoreMatcher(
             str(self.root),
             list(sources),
@@ -36,10 +42,25 @@ class RustIgnoreMatcher:
             workspace_root_only_gitignore,
         )
 
-    def matches(self, path: Path, is_dir: bool = False) -> MatchInfo | None:
-        """Mirror ``RepoAwareIgnoreEvaluator.matches``.
+    def scan_kwargs(self) -> dict[str, object]:
+        """The ``scan_files`` matcher inputs this engine was built from.
 
-        Returns a MatchInfo when ignored, else None.
+        Kept beside the constructor so the Rust ``scan_files`` signature and this
+        Python wrapper cannot drift: every field here is one the native
+        ``scan_files`` accepts.
+        """
+        return {
+            "sources": list(self.sources),
+            "gitignore_backend": self.backend,
+            "workspace_root_only_gitignore": self.workspace_root_only_gitignore,
+            "exclude_patterns": list(self.config_exclude),
+        }
+
+    def matches(self, path: Path, is_dir: bool = False) -> MatchInfo | None:
+        """Return a MatchInfo when ``path`` is ignored, else None.
+
+        The same ``matches(path, is_dir)`` contract the retired Python
+        evaluators exposed.
         """
         if self._native.matches(str(path), is_dir):
             return MatchInfo(matched=True)

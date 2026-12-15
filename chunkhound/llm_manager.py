@@ -16,6 +16,7 @@ from chunkhound.core.exceptions.core import ConfigurationError
 from chunkhound.core.utils.openai_utils import is_official_openai_endpoint
 from chunkhound.interfaces.llm_provider import LLMProvider, OutputLimitCapability
 from chunkhound.providers.llm.anthropic_llm_provider import AnthropicLLMProvider
+from chunkhound.providers.llm.antigravity_cli_provider import AntigravityCLIProvider
 from chunkhound.providers.llm.claude_code_cli_provider import ClaudeCodeCLIProvider
 from chunkhound.providers.llm.codex_cli_provider import CodexCLIProvider
 from chunkhound.providers.llm.gemini_llm_provider import GeminiLLMProvider
@@ -40,6 +41,7 @@ class LLMManager:
         "codex-cli": CodexCLIProvider,
         "gemini": GeminiLLMProvider,
         "opencode-cli": OpenCodeCLIProvider,
+        "antigravity-cli": AntigravityCLIProvider,
     }
 
     def __init__(

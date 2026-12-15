@@ -178,10 +178,22 @@ def test_rule_set_not_in_structure_when_no_vars(css_parser):
     """Regular rule sets (no custom properties) are NOT extracted as STRUCTURE."""
     code = "body { color: red; margin: 0; }"
     chunks = css_parser.parse_content(code, "test.css", file_id=1)
+    # Anchor: the rule must be extracted at all, else the negative check is vacuous
+    block_chunks = [c for c in chunks if c.chunk_type == ChunkType.BLOCK]
+    assert block_chunks, (
+        f"body rule not extracted as BLOCK; got: "
+        f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+    )
     struct_chunks = [c for c in chunks if c.chunk_type == ChunkType.NAMESPACE]
     # body without --vars should not be STRUCTURE
     assert all("body" not in c.symbol for c in struct_chunks), (
         "body rule without vars incorrectly tagged as STRUCTURE"
+    )
+    # Anchor the other direction: a rule WITH custom properties IS STRUCTURE
+    with_vars = css_parser.parse_content(":root { --main: #fff; }", "test.css", file_id=1)
+    assert any(c.chunk_type == ChunkType.NAMESPACE for c in with_vars), (
+        f":root with --vars not tagged as STRUCTURE; got: "
+        f"{[(c.chunk_type, c.symbol) for c in with_vars]}"
     )
 
 

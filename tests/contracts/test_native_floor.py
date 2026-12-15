@@ -6,9 +6,8 @@ release artifacts pin the native built from the same commit, and CI and
 `make dev` build it from this checkout, so nothing else notices a floor that
 names a release without an API the package uses (#575). This test installs the
 floor release from PyPI into an isolated environment outside the checkout and
-checks it exports every name the package uses from chunkhound_native. A new
-native API therefore needs the floor raised to the first published release that
-has it; main publishes an alpha after every merge.
+checks the exported names and the batch scanner's keyword arguments. When
+the package uses a new API, raise the floor to a published build that has it.
 """
 
 from __future__ import annotations
@@ -30,13 +29,26 @@ ROOT = Path(__file__).resolve().parents[2]
 # Runs in the isolated environment: report which names the installed native
 # lacks, and where it was imported from.
 _PROBE = """
-import json, sys
+import json
+import sys
+from pathlib import Path
+
 import chunkhound_native
+
 names = json.loads(sys.argv[1])
-print(json.dumps({
-    "module": chunkhound_native.__file__,
-    "missing": [name for name in names if not hasattr(chunkhound_native, name)],
-}))
+missing = [name for name in names if not hasattr(chunkhound_native, name)]
+if not missing:
+    # A wheel can export scan_files but lack the keywords used by the batch walk.
+    root = Path("scan").resolve()
+    root.mkdir()
+    target = root / "example.py"
+    target.touch()
+    files = chunkhound_native.scan_files(
+        str(root), ["py"], sources=["gitignore"], gitignore_backend="python",
+        workspace_root_only_gitignore=None, exclude_patterns=[],
+    )
+    assert target in {Path(path).resolve() for path in files}, files
+print(json.dumps({"module": chunkhound_native.__file__, "missing": missing}))
 """
 
 
@@ -101,7 +113,7 @@ def _native_names_used_by_package() -> dict[str, list[str]]:
 
 
 @pytest.mark.integration
-def test_native_floor_exports_every_name_the_package_uses(tmp_path: Path) -> None:
+def test_native_floor_supports_the_package_api(tmp_path: Path) -> None:
     floor = _native_floor()
     uses = _native_names_used_by_package()
     assert uses, "found no chunkhound_native usage in chunkhound/"

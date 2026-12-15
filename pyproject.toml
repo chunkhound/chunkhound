@@ -111,7 +111,6 @@ dependencies = [
     "scipy>=1.7.0",
     "numpy>=1.24.0",
     "pathspec>=0.12.1,<2",
-    "pygit2>=1.12.0",
     "google-genai>=1.51.0",
     "anthropic>=0.96.0,<1.0.0",
     "msgpack>=1.0",
@@ -126,15 +125,11 @@ dependencies = [
     # Response.charset workaround). Bumping requires re-validating the
     # response-event race ordering and the async-handler dispatch path.
     "zendriver==0.15.3",
-    # Source, editable and git installs take chunkhound-native from PyPI, so
-    # this floor must name a published release that exports every name the
-    # package uses from chunkhound_native; an older native satisfies a lower
-    # bound and then fails on import or first use. 6.3.0a28 is the first with
-    # both the database lease API (acquire_install_lease and the Database*Error
-    # types, used to recover an interrupted Rust compaction) and IgnoreMatcher.
-    # Naming an alpha lets installers select chunkhound-native pre-releases.
-    # tests/contracts/test_native_floor.py checks the floor against PyPI.
-    "chunkhound-native>=6.3.0a28",
+    # Source installs use a PyPI wheel. 6.3.0a36 is the first release that
+    # accepts the ignore matcher keywords passed to scan_files. It also has
+    # the database lease API used for interrupted compaction recovery.
+    # tests/contracts/test_native_floor.py checks the published floor.
+    "chunkhound-native>=6.3.0a36",
 ]
 
 [project.optional-dependencies]
@@ -289,6 +284,9 @@ dev = [
     "mypy>=1.16.0",
     "nuitka>=2.7.7",
     "pillow>=11",
+    # Only the libgit2-backend ignore tests use pygit2 (via importorskip); the
+    # runtime ignore path no longer imports it.
+    "pygit2>=1.12.0",
     "pyinstaller>=6.14.1",
     "pytest>=8.4.0",
     "pytest-asyncio>=1.0.0",
