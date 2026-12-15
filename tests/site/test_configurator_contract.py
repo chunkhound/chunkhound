@@ -958,6 +958,22 @@ def test_morse_llm_configurator_emits_model() -> None:
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_infer_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "infer")
+
+    assert config["provider"] == "infer"
+    assert config["model"] == "infer/gpt-6.2-sol:low-cost"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_airub_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "airub")
+
+    assert config["provider"] == "airub"
+    assert config["model"] == "claude-sonnet-5-5"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_gemini_llm_configurator_emits_model() -> None:
     config = _load_preset("llmProviders", "gemini")
 
@@ -1188,6 +1204,8 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "teamorouter": "deepseek-v4-flash",
         "llmtr": "qwen/qwen3.8-flash",
         "morse": "deepseek/deepseek-v4.1-flash",
+        "infer": "infer/gpt-6.2-sol:low-cost",
+        "airub": "claude-sonnet-5-5",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",
@@ -1200,7 +1218,13 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
     # carry a fitted model (native/agent-backed providers omit `model` and
     # defer to the product default). Adding a preset without pinning its model
     # here would otherwise leave it unverified.
-    native_or_modeless = {"anthropic", "openai-llm", "codex-cli", "claude-code-cli"}
+    native_or_modeless = {
+        "anthropic",
+        "openai-llm",
+        "codex-cli",
+        "claude-code-cli",
+        "antigravity-cli",
+    }
     catalog_ids = {row["id"] for row in rendered}
     assert set(expected_models) == catalog_ids - native_or_modeless, (
         "expected_models drifted from the catalog's modelled providers: "

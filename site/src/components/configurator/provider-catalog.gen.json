@@ -7,7 +7,19 @@
       "authUrl": "https://aigrow.gg/dashboard/api"
     },
     {
+      "id": "airub",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://airub.ru/cabinet/keys"
+    },
+    {
       "id": "anthropic",
+      "requiresModel": false,
+      "customEndpointRequiresModel": false,
+      "authUrl": ""
+    },
+    {
+      "id": "antigravity-cli",
       "requiresModel": false,
       "customEndpointRequiresModel": false,
       "authUrl": ""
@@ -59,6 +71,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://console.x.ai/team/default/api-keys"
+    },
+    {
+      "id": "infer",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://infer.flow7.org/app#/keys"
     },
     {
       "id": "llmtr",

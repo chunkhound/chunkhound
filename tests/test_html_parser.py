@@ -166,9 +166,15 @@ def test_non_semantic_elements_not_extracted(html_parser):
     <p>A paragraph</p>
     <ul><li>Item</li></ul>
   </div>
+  <section class="real">Semantic content</section>
 </body></html>"""
     chunks = html_parser.parse_content(code, "test.html", file_id=1)
     block_chunks = [c for c in chunks if c.chunk_type == ChunkType.BLOCK]
+    # Anchor: the semantic <section> must be extracted, so the negative check below
+    # cannot pass merely because nothing was parsed
+    assert any("section" in (c.symbol or "").lower() for c in block_chunks), (
+        f"Semantic <section> not extracted; got: {[c.symbol for c in block_chunks]}"
+    )
     # None of div/span/p/ul/li should appear as block chunks
     for chunk in block_chunks:
         tag = chunk.metadata.get("tag_name", "") if chunk.metadata else ""
@@ -355,7 +361,10 @@ def test_jinja_dynamic_attr_symbol_no_template_expr(html_parser):
     code = '<html><body><section id="{{ section.id }}" class="{{ cls }}">content</section></body></html>'
     chunks = html_parser.parse_content(code, "test.html", file_id=1)
     block_chunks = [c for c in chunks if c.chunk_type == ChunkType.BLOCK]
-    assert len(block_chunks) > 0, "No BLOCK chunks found"
+    # The <section> must be extracted (falling back to a line-based symbol)
+    assert any("section" in (c.symbol or "").lower() for c in block_chunks), (
+        f"section not extracted; got: {[c.symbol for c in block_chunks]}"
+    )
     for chunk in block_chunks:
         assert "{{" not in chunk.symbol, f"Jinja expression leaked into symbol: {chunk.symbol!r}"
         assert "}}" not in chunk.symbol, f"Jinja expression leaked into symbol: {chunk.symbol!r}"

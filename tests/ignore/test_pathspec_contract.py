@@ -1,85 +1,73 @@
 """ChunkHound reads pathspec's compiled patterns to decide re-includes as git does.
 
 pathspec has no upper version bound. If its pattern objects change shape, the
-rules degrade to pathspec's own matching (no pruning, no git-exact
-re-includes) and log a warning. These tests use the installed pathspec, so
-they guard whichever version is installed (0.12 and 1.x spell a pattern's
-regex differently). The first compares the engine with git on a layout that
-pathspec alone decides differently; the second checks that a plain file
-pattern leaves ignored directories pruned.
+rules degrade to pathspec's own matching (no pruning, no git-exact re-includes)
+and log a warning. These tests use the installed pathspec, so they guard
+whichever version is installed (0.12 and 1.x spell a pattern's regex
+differently). The first checks the git-exact directory decisions read from the
+compiled patterns; the second checks that a plain file pattern leaves ignored
+directories pruned.
 """
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
 
-import pytest
+from pathspec import PathSpec
+from pathspec.patterns.gitwildmatch import GitWildMatchPattern
 
-from chunkhound.utils.ignore_engine import (
-    build_ignore_engine,
-    build_repo_aware_ignore_engine,
-)
+from chunkhound.utils.gitignore_rules import _spec_excludes_dir, _spec_rules
 
 # git ignores dir/keep.py (a file under an excluded directory cannot be
 # re-included) and contents/sub/x.py (!contents/sub/ re-includes only the
 # directory); pathspec alone re-includes both.
-_GITIGNORE = "dir/\n!dir/keep.py\ncontents/**\n!contents/sub/\n"
-_FILES = ["dir/keep.py", "contents/sub/x.py", "contents/top.py", "a.py"]
+_GITIGNORE_LINES = ["dir/", "!dir/keep.py", "contents/**", "!contents/sub/"]
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
-def test_ignore_engine_agrees_with_git_where_pathspec_alone_does_not(
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / "repo"
-    root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    (root / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
-    for rel in _FILES:
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text("X = 1\n", encoding="utf-8")
+def test_spec_rules_read_the_installed_pathspec() -> None:
+    spec = PathSpec.from_lines(GitWildMatchPattern, _GITIGNORE_LINES)
+    rules = _spec_rules(spec)
 
-    # NUL-separated bytes: text mode would write "\r\n" on Windows, and git
-    # would then read each path with a trailing "\r".
-    checked = subprocess.run(
-        ["git", "check-ignore", "--no-index", "--stdin", "-z"],
-        cwd=root,
-        input="\0".join(_FILES).encode(),
-        capture_output=True,
-    )
-    assert checked.returncode in (0, 1), checked.stderr
-    git_ignored = set(checked.stdout.decode().split("\0")) - {""}
-    # The layout does what it is for: git decides both re-include cases.
-    assert git_ignored == {"dir/keep.py", "contents/sub/x.py", "contents/top.py"}
+    # If pathspec's compiled patterns changed shape, _spec_rules degrades and
+    # directories are never pruned; a failure here means the contract drifted.
+    assert rules.degraded is False, "pathspec's compiled patterns changed shape"
 
-    engine = build_ignore_engine(root, ["gitignore"], ".chignore")
-    engine_ignored = {
-        rel for rel in _FILES if engine.matches(root / rel, is_dir=False) is not None
-    }
+    # `dir/` excludes the directory itself, so git never re-includes anything
+    # beneath it (not even via `!dir/keep.py`): the subtree can be pruned.
+    assert _spec_excludes_dir(rules, "dir") is True
 
-    assert engine_ignored == git_ignored
+    # `contents/**` covers the directory's contents, but `!contents/sub/`
+    # re-includes a directory below it, so git keeps walking `contents` and
+    # decides each file on its own.
+    assert _spec_excludes_dir(rules, "contents") is False
+    assert _spec_excludes_dir(rules, "contents/sub") is False
 
 
 def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -> None:
     """A .gitignore that names a file (Thumbs.db) beside node_modules/.
 
-    Under pathspec 1.x such a line once stopped all directory pruning: the
-    walks entered node_modules, while each file in it was still excluded.
+    The file pattern must not stop the ``node_modules/`` directory pattern from
+    pruning: the walk skips node_modules while every other file is decided on
+    its own. A config ``**/dist/**`` exclude is a file pattern, so it no longer
+    prunes the directory node itself (it excludes the files beneath it),
+    matching ``git check-ignore``.
     """
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
     (root / ".gitignore").write_text(
         "Thumbs.db\n*.log\nnode_modules/\n", encoding="utf-8"
     )
+    from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
+
     engine = build_repo_aware_ignore_engine(
         root, ["gitignore"], ".chignore", ["**/dist/**"]
     )
 
     assert engine.matches(root / "node_modules", is_dir=True) is not None
     assert engine.matches(root / "pkg" / "node_modules", is_dir=True) is not None
-    assert engine.matches(root / "web" / "dist", is_dir=True) is not None
+    # `**/dist/**` is a file pattern: the directory node is not ignored, but a
+    # file under it is.
+    assert engine.matches(root / "web" / "dist" / "bundle.js", is_dir=False) is not None
     assert engine.matches(root / "src", is_dir=True) is None
     assert engine.matches(root / "src" / "Thumbs.db", is_dir=False) is not None
     assert engine.matches(root / "src" / "debug.log", is_dir=False) is not None

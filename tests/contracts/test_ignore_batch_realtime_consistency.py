@@ -107,29 +107,22 @@ def _layout_nonrepo_gitignore(root: Path) -> None:
     write_file(root, "pub/a.py")
 
 
-# (layout name, builder, gap). gap is None or (backend, reason, paths): the named
-# backend disagrees with batch on exactly ``paths``. Those paths are isolated into
-# their own strict xfail; every other file is compared without any xfail.
+# (layout name, builder, gap). gap is None or (backends, reason, paths): the
+# named backends disagree with batch on exactly ``paths``. Those paths are
+# isolated into their own strict xfail; every other file is compared without any
+# xfail. After the Phase 6 cutover ``python`` and ``libgit2`` are the two modes
+# of the one matcher, so a gap names the mode it belongs to.
 LAYOUTS = [
-    (
-        "nested_gitignore",
-        _layout_nested_gitignore,
-        (
-            "libgit2",
-            "libgit2 realtime drops src/keep.log (re-included by "
-            "'!keep.log'); batch admits it",
-            {"src/keep.log"},
-        ),
-    ),
+    ("nested_gitignore", _layout_nested_gitignore, None),
     ("char_class", _layout_char_class, None),
     ("gitignored_worktree", _layout_gitignored_worktree, None),
     (
         "info_exclude",
         _layout_info_exclude,
         (
-            "python",
-            "python realtime admits sec/a.py (python engine does not read "
-            ".git/info/exclude; ignore_engine.py), but batch excludes it "
+            frozenset({"python"}),
+            "python-mode realtime admits sec/a.py (python mode does not read "
+            ".git/info/exclude), but batch excludes it "
             "(git ls-files --exclude-standard)",
             {"sec/a.py"},
         ),
@@ -149,6 +142,16 @@ NON_GIT_LAYOUT_BATCH_GAP = (
     "libgit2 batch admits secret/a.py in a non-repo dir (walk path; libgit2 "
     "evaluator returns None with empty repo_roots); python batch excludes it"
 )
+
+
+def _mode(backend: str) -> str:
+    """Map a backend name to its ignore semantics mode.
+
+    The native ``rust``/``rust-libgit2`` backends emulate the ``python``/``libgit2``
+    modes, so a documented batch-vs-realtime gap keyed to a mode applies to both
+    the production backend and its native twin.
+    """
+    return {"rust": "python", "rust-libgit2": "libgit2"}.get(backend, backend)
 
 
 def _all_visible_files(root: Path) -> list[str]:
@@ -260,13 +263,10 @@ async def test_batch_and_realtime_agree_on_every_file(
     Batch uses the same backend, so each backend is checked against its own
     batch result.
     """
-    _backends.skip_unless_production_backend(
-        backend, "test_batch_and_realtime_agree_on_every_file"
-    )
     root = tmp_path / "repo"
     root.mkdir()
     builder(root)
-    known = gap[2] if gap is not None and gap[0] == backend else set()
+    known = gap[2] if gap is not None and backend in gap[0] else set()
 
     batch_rels = await _batch_rels(root, tmp_path, backend) - known
     rt_rels = _realtime_rels(root, tmp_path, backend) - known
@@ -288,7 +288,7 @@ async def test_known_batch_realtime_gap_paths(
     backend: str,
     name: str,
     builder: Callable[[Path], None],
-    gap: tuple[str, str, set[str]],
+    gap: tuple[str, str, set[str]] | None,
 ) -> None:
     """Only the documented disagreeing paths are strict xfail.
 
@@ -296,9 +296,10 @@ async def test_known_batch_realtime_gap_paths(
     assertions. The xfail marker is applied only immediately before the gap-path
     comparison, so setup errors and unexpected disagreements still fail.
     """
-    gap_backend, reason, known = gap
-    if backend != gap_backend:
-        pytest.skip(f"known gap is {gap_backend}-only")
+    assert gap is not None  # this test is only parametrized over layouts with a gap
+    gap_backends, reason, known = gap
+    if backend not in gap_backends:
+        pytest.skip(f"known gap is {sorted(gap_backends)}-only")
     root = tmp_path / "repo"
     root.mkdir()
     builder(root)
@@ -319,18 +320,16 @@ async def test_info_exclude_per_side_behavior(tmp_path: Path, backend: str) -> N
     """Records what each side does today for .git/info/exclude 'sec/'.
 
     Batch in a git repo goes through git ls-files --exclude-standard (git_only),
-    so it drops sec/a.py for both backends. Realtime python admits it because
-    the python engine never reads info/exclude; libgit2 realtime drops it.
+    so it drops sec/a.py for every backend. Realtime drops sec/a.py in libgit2
+    mode (``libgit2``, the libgit2-mode rules) because those read info/exclude,
+    and admits it in python mode (``python``), which never reads info/exclude.
     """
-    _backends.skip_unless_production_backend(
-        backend, "test_info_exclude_per_side_behavior"
-    )
     root = tmp_path / "repo"
     root.mkdir()
     _layout_info_exclude(root)
     batch_rels = await _batch_rels(root, tmp_path, backend)
     assert batch_rels == {"pub/a.py"}
-    expect_rt_sec = backend == "python"
+    expect_rt_sec = _mode(backend) == "python"
     config = _scoped_config(root, tmp_path, backend)
     realtime = RealtimePathFilter(config=config, root_path=root)
     assert realtime.should_index(root / "sec" / "a.py") is expect_rt_sec
