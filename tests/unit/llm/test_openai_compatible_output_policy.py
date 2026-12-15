@@ -58,6 +58,7 @@ def _manager_provider(
         ("morse", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("infer", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("airub", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("kunavo", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -120,6 +121,7 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
         ("morse", "max_tokens"),
         ("infer", "max_tokens"),
         ("airub", "max_tokens"),
+        ("kunavo", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(

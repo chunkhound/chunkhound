@@ -7,6 +7,7 @@ import {
   MORSE_SVG,
   INFER_SVG,
   AIRUB_SVG,
+  KUNAVO_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -308,5 +309,11 @@ export const requirements = {
     label: "airub API key",
     provider: "airub",
     svg: AIRUB_SVG,
+  }),
+  kunavoApiKey: apiKeyRequirement({
+    id: "kunavo-api-key",
+    label: "Kunavo API key",
+    provider: "kunavo",
+    svg: KUNAVO_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;
