@@ -143,9 +143,12 @@ explicit tag. Multiple tags on a source commit cannot select a different version
 Every official alpha, beta, RC, and stable `chunkhound` artifact requires the
 matching `chunkhound-native` version exactly, including when a wheel is rebuilt
 from the published sdist. This release-artifact rule does not change the
-`chunkhound-native>=6.2.0` dependency range used by ordinary local, editable, and
-non-release builds. Alpha-specific allocation and approval routing remain
-separate from artifact dependency pairing.
+`chunkhound-native` floor in `pyproject.toml` used by ordinary local, editable, and
+non-release builds. The floor must provide the native names and accept the
+`scan_files` arguments used by the package. The contract test in
+`tests/contracts/test_native_floor.py` exercises the published wheel.
+Alpha-specific allocation and approval routing remain separate from artifact
+dependency pairing.
 
 ### Gaps and ordering
 

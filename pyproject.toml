@@ -125,10 +125,11 @@ dependencies = [
     # Response.charset workaround). Bumping requires re-validating the
     # response-event race ordering and the async-handler dispatch path.
     "zendriver==0.15.3",
-    # 6.1.0 is the first release with AnalyticsRecorder, which
-    # chunkhound/core/analytics/recorder.py calls on every analytics-wrapped
-    # command; an older native satisfies a lower bound and then fails there.
-    "chunkhound-native>=6.1.0",
+    # Source installs use a PyPI wheel. 6.3.0a36 is the first release that
+    # accepts the ignore matcher keywords passed to scan_files. It also has
+    # the database lease API used for interrupted compaction recovery.
+    # tests/contracts/test_native_floor.py checks the published floor.
+    "chunkhound-native>=6.3.0a36",
 ]
 
 [project.optional-dependencies]
