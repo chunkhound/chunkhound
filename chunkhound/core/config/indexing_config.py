@@ -250,8 +250,13 @@ class IndexingConfig(BaseModel):
         },
     )
 
-    # Root-level file name for ChunkHound-specific ignores (gitwildmatch syntax)
-    chignore_file: str = Field(default=".chignore")
+    # Root-level file name reserved for ChunkHound-specific ignores. No ignore
+    # backend reads it (python mode and libgit2 mode both skip it), so setting
+    # this has no effect; it is kept only so existing configs keep loading.
+    chignore_file: str = Field(
+        default=".chignore",
+        description="Reserved and not applied: no ignore backend reads this file",
+    )
 
     # Which ignore ruleset to evaluate with. Both names are served by the one
     # native Rust matcher since the ignore-engine cutover; the name selects the
