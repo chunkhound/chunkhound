@@ -645,6 +645,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Gemini | `gemini` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly via `CHUNKHOUND_LLM_MODEL` or `llm.model` (configurator defaults to `gemini-3.5-flash`) | Must be set explicitly via `CHUNKHOUND_LLM_MODEL` or `llm.model` (configurator defaults to `gemini-3.5-flash`) | Google Gemini API. Migration: `CHUNKHOUND_GEMINI_MODEL` was removed in v4.x — rename to `CHUNKHOUND_LLM_MODEL`. |
 | Grok | `grok` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `grok-4.3`) | Must be set explicitly (configurator defaults to `grok-4.3`) | xAI API. Registry providers require explicit `model`. |
 | DeepSeek | `deepseek` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v4-flash`) | Must be set explicitly (configurator defaults to `deepseek-v4-flash`) | DeepSeek API. Registry providers require explicit `model`. |
+| Antigravity CLI | `antigravity-cli` | -- | `gemini-3.5-flash` | `gemini-3.1-pro` | Uses the local agy / antigravity CLI command; requires agy 1.1.9+ |
 | OpenRouter | `openrouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | OpenRouter API. Registry providers require explicit `model`. |
 | Vercel AI Gateway | `vercel` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Vercel AI Gateway API. Registry providers require explicit `model`. |
 | OrcaRouter | `orcarouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.7-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.7-flash`) | OrcaRouter API. Registry providers require explicit `model`. |
@@ -662,6 +663,9 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Morse | `morse` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Morse API. Registry providers require explicit `model`. |
 | Infer by Flow7 | `infer` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Infer API; the model ID suffix picks the route (`:low-cost`, `:balanced`, `:stable` or `:official`). Registry providers require explicit `model`. |
 | airub | `airub` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | airub API. Registry providers require explicit `model`. |
+
+> [!NOTE]
+> **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
 
 `"model"` is a convenience shorthand that sets both `utility_model` and `synthesis_model` to the same value. To use different models per role, set `utility_model` and `synthesis_model` explicitly.
 
