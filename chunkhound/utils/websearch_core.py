@@ -1388,15 +1388,30 @@ def search(
     params: dict[str, str] = {"q": query, "b": ""}  # b = submit button name
     page_num = 0
     status = 200
+    cancelled = False
     while cancel_event is None or not cancel_event.is_set():
         page_num += 1
         if progress_callback:
             progress_callback(f"Fetching page {page_num}...")
-        status, page = _fetch(params, cancel_event=cancel_event)
+        try:
+            status, page = _fetch(params, cancel_event=cancel_event)
+            rp = _ResultParser()
+            rp.feed(page)
+        except Exception:
+            # A later-page fetch/parse failure must not discard rows already
+            # collected from earlier pages. With no rows yet, re-raise so the
+            # orchestrator's generic handler classifies the failure.
+            if results:
+                return EngineResponse(
+                    tuple(results[:limit]),
+                    Verdict.TRANSIENT,
+                    status,
+                    "fetch/parse error mid-scan",
+                )
+            raise
         if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
             break
-        rp = _ResultParser()
-        rp.feed(page)
         if not rp.results:
             if status != 200:
                 return _status_response(results, status)

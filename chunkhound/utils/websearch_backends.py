@@ -433,11 +433,25 @@ class BingBackend:
                 # Mid-scan transport failure: keep whatever rows already
                 # parsed and let the orchestrator fail over. Surface the
                 # failure through the callback for parity with DDG's
-                # exception-propagation path.
-                if failure_callback is not None and isinstance(
-                    e, urllib.error.URLError
+                # exception-propagation path, unless it was a cancellation.
+                cancelled = (cancel_event is not None and cancel_event.is_set()) or str(
+                    getattr(e, "reason", "")
+                ).lower() == "cancelled"
+                if (
+                    failure_callback is not None
+                    and not cancelled
+                    and isinstance(e, urllib.error.URLError)
                 ):
                     failure_callback(query, e)
+                return EngineResponse(
+                    tuple(results[:limit]),
+                    Verdict.TRANSIENT,
+                    status,
+                    "fetch error mid-scan",
+                )
+            except Exception:
+                # Oversized page (ValueError from the bounded read) or any
+                # other transport failure: keep rows accumulated so far.
                 return EngineResponse(
                     tuple(results[:limit]),
                     Verdict.TRANSIENT,
@@ -453,7 +467,21 @@ class BingBackend:
                     status,
                     status_evidence(status),
                 )
-            rows = _parse_bing_results(body.decode())
+            try:
+                text = body.decode()
+                rows = _parse_bing_results(text)
+                if not rows and page_num == 1:
+                    sentinel = _BingEmptySentinelParser()
+                    sentinel.feed(text)
+            except Exception:
+                # Undecodable/oversized body or parser failure: keep rows
+                # accumulated from earlier pages.
+                return EngineResponse(
+                    tuple(results[:limit]),
+                    Verdict.TRANSIENT,
+                    status,
+                    "decode/parse error mid-scan",
+                )
             if rows:
                 results.extend(rows)
                 if len(results) >= limit or len(rows) < _BING_PAGE_SIZE:
@@ -464,8 +492,6 @@ class BingBackend:
                 continue
             if page_num > 1:
                 break  # empty later page = end of pagination
-            sentinel = _BingEmptySentinelParser()
-            sentinel.feed(body.decode())
             if "b_no" in sentinel.classes or (
                 _BING_NO_RESULTS_TEXT in " ".join(sentinel.text_parts).lower()
             ):
