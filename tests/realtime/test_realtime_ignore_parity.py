@@ -135,7 +135,7 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(
             pytest.mark.xfail(
                 strict=True,
                 raises=AssertionError,
-                reason="libgit2 admits non-repo datasets/data.json: evaluator "
+                reason="libgit2 admits non-repo datasets/data.json: libgit2 mode "
                 "returns None with empty repo_roots and no workspace overlay runs",
             )
         )
