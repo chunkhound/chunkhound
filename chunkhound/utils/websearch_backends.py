@@ -187,7 +187,7 @@ class _BingResultParser(html.parser.HTMLParser):
         cls = d.get("class") or ""
         if tag == "h2":
             self._in_h2 = True
-        elif tag == "li" and "b_algo" in cls:
+        elif tag == "li" and "b_algo" in cls and self._item is None:
             self._item = {"url": "", "title": "", "desc": ""}
             self._li_depth = 1
         elif tag == "li" and self._item is not None:
@@ -235,10 +235,8 @@ class _BingResultParser(html.parser.HTMLParser):
 
 
 def _absolute_href(href: str) -> str:
-    """Absolute-ize a relative href against the Bing search origin."""
-    if href.startswith("/"):
-        return urllib.parse.urljoin(BING_SEARCH_URL, href)
-    return href
+    """Absolute-ize a relative href (incl. scheme-relative) against Bing."""
+    return urllib.parse.urljoin(BING_SEARCH_URL, href)
 
 
 def _decode_bing_url(href: str) -> str:
