@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -26,7 +24,6 @@ from chunkhound.providers.database.duckdb_provider import (
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.services.realtime.events import SimpleEventHandler
-from chunkhound.services.realtime.pipeline import _walk_files
 from chunkhound.services.realtime.adapters import WatchmanRealtimeAdapter
 from chunkhound.services.realtime_path_filter import (
     RealtimePathFilter,
@@ -1001,20 +998,10 @@ def test_polling_walk_does_not_enter_excluded_node_modules(tmp_path: Path) -> No
         indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
     )
     path_filter = RealtimePathFilter(config=config, root_path=root.resolve())
-    visited: list[Path] = []
-    real_scandir = os.scandir
+    files, checked = path_filter.walk_files(root)
 
-    def recording_scandir(path: Any = ".") -> Any:
-        visited.append(Path(path))
-        return real_scandir(path)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(os, "scandir", recording_scandir)
-        walked = list(_walk_files(root, path_filter))
-
-    assert root / "src" / "app.py" in walked
-    assert root in visited
-    assert not any("node_modules" in p.parts for p in visited)
+    assert files == [root / "src" / "app.py"]
+    assert checked == 2  # .gitignore and src/app.py consume the polling budget.
 
 
 def _file_symlink(link: Path, target: Path) -> None:
@@ -1026,10 +1013,9 @@ def _file_symlink(link: Path, target: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> None:
-    """An included link is indexed as its target, so the target must pass the
-    policy too: a link to a file under node_modules/ is not queued for
-    indexing, while a link to an included file is. A delete is still queued,
-    so a previously indexed path can be cleaned up."""
+    """Writes may refresh a real file. Removing an alias owns only its name."""
+    from chunkhound_native import scan_files
+
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
     (root / "src" / "real.py").write_text("R = 1\n", encoding="utf-8")
@@ -1044,8 +1030,15 @@ async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> No
         indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
     )
     event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    admissions: list[tuple[str, Path]] = []
+
+    def admit(event_type: str, path: Path, allowed: bool) -> bool:
+        admissions.append((event_type, path))
+        return allowed
+
     handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root,
+        admission_callback=admit,
     )
 
     for event_type in ("created", "modified"):
@@ -1071,8 +1064,35 @@ async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> No
     queued = []
     while not event_queue.empty():
         queued.append(event_queue.get_nowait())
-    assert [event_type for event_type, _path in queued] == ["modified", "deleted"]
-    assert queued[0][1] == (root / "src" / "real.py").resolve()
+    real = root / "src" / "real.py"
+    assert admissions == [
+        ("created", root / "alias.py"),
+        ("modified", root / "alias.py"),
+        ("modified", root / "good.py"),
+        ("deleted", root / "alias.py"),
+    ]
+    assert queued == [
+        ("modified", real.resolve()),
+        ("deleted", root.resolve() / "alias.py"),
+    ]
+
+    scanned = scan_files(
+        str(root),
+        ["py"],
+        exclude_patterns=["**/node_modules/**"],
+        sources=["gitignore"],
+        gitignore_backend="python",
+    )
+    assert {Path(p) for p in scanned} == {real}
+
+    services = create_services(tmp_path / "alias.duckdb", config)
+    service = RealtimeIndexingService(services, config)
+    linked_root = tmp_path / "linked"
+    _link_directory(linked_root, root)
+    current, checked, truncated = service._polling_snapshot(linked_root)
+    assert set(current) == {real.resolve()}
+    assert checked == 1
+    assert not truncated
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")

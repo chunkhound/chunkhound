@@ -5,7 +5,7 @@
 use super::matcher::{Backend, IgnoreMatcher};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[pyclass(name = "IgnoreMatcher", module = "chunkhound_native")]
 pub struct PyIgnoreMatcher {
@@ -52,5 +52,32 @@ impl PyIgnoreMatcher {
     fn should_index(&self, py: Python<'_>, path: String) -> bool {
         let inner = &self.inner;
         py.allow_threads(move || inner.should_index(Path::new(&path)))
+    }
+
+    fn realtime_target(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        is_dir: bool,
+        deleted: bool,
+        logical_scope: bool,
+        include: PyObject,
+    ) -> PyResult<Option<PathBuf>> {
+        let inner = &self.inner;
+        let result =
+            py.allow_threads(move || inner.realtime_target(&path, is_dir, deleted, logical_scope));
+        let Some((target, check_include)) = result else {
+            return Ok(None);
+        };
+        if check_include && !include.call1(py, (&target,))?.is_truthy(py)? {
+            return Ok(None);
+        }
+        Ok(Some(target))
+    }
+
+    #[pyo3(signature = (top, limit=None))]
+    fn walk_files(&self, py: Python<'_>, top: PathBuf, limit: Option<usize>) -> Vec<PathBuf> {
+        let inner = &self.inner;
+        py.allow_threads(move || inner.walk_files(&top, limit))
     }
 }

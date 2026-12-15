@@ -4,10 +4,8 @@ import asyncio
 import gc
 import os
 import random
-import stat
-import sys
 import time
-from collections.abc import Awaitable, Generator
+from collections.abc import Awaitable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -27,47 +25,6 @@ from .events import (
     normalize_file_path,
     watchdog_event_filter,
 )
-
-
-def _is_junction(path: Path) -> bool:
-    """Return whether ``path`` is a Windows directory junction.
-
-    Only the junction reparse tag is matched: OneDrive and deduplication
-    placeholders are reparse points too, and they are ordinary directories.
-    """
-    if sys.platform != "win32":
-        return False
-    try:
-        st = os.lstat(path)
-    except OSError:
-        # Gone or unreadable: os.walk skips it on its own.
-        return False
-    return st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
-
-
-def _walk_files(
-    top: Path, path_filter: RealtimePathFilter
-) -> Generator[Path, None, None]:
-    """Yield the paths of entries under ``top``, pruning excluded and linked dirs.
-
-    This keeps parity with the default startup scan (the Rust scanner), which
-    follows neither directory symlinks nor junctions and prunes excluded
-    directories. A directory is judged where it sits in the tree, so a link
-    under ``node_modules/`` is pruned by that rule rather than walked to its
-    target. ``os.walk`` does not descend symlinks by default but does descend
-    junctions, so junctions are pruned explicitly. Unreadable directories are
-    skipped, as ``os.walk`` does by default.
-    """
-    for dirpath, dirnames, filenames in os.walk(top):
-        parent = Path(dirpath)
-        dirnames[:] = [
-            name
-            for name in dirnames
-            if not _is_junction(parent / name)
-            and not path_filter.excludes_directory(parent / name)
-        ]
-        for name in filenames:
-            yield parent / name
 
 
 class RealtimePipelineMixin:
@@ -972,58 +929,26 @@ class RealtimePipelineMixin:
     ) -> tuple[dict[Path, tuple[int, int]], int, bool]:
         """Collect a filesystem snapshot off the event loop for polling mode."""
         current_files: dict[Path, tuple[int, int]] = {}
-        files_checked = 0
-        truncated = False
-        path_filter = RealtimePathFilter(
-            config=self.config, root_path=watch_path.resolve()
-        )
+        root = watch_path.resolve()
+        path_filter = RealtimePathFilter(config=self.config, root_path=root)
+        limit = 5000
+        files, files_checked = path_filter.walk_files(root, limit=limit)
+        for file_path in files:
+            try:
+                result = file_path.stat()
+            except OSError:
+                continue
+            current_files[file_path] = (result.st_mtime_ns, result.st_size)
+        return current_files, files_checked, files_checked >= limit
 
-        walk = _walk_files(watch_path, path_filter)
-        try:
-            for file_path in walk:
-                try:
-                    if not file_path.is_file():
-                        continue
-
-                    files_checked += 1
-                    if path_filter.should_index(file_path):
-                        try:
-                            stat_result = file_path.stat()
-                        except OSError:
-                            continue
-
-                        current_files[file_path] = (
-                            stat_result.st_mtime_ns,
-                            stat_result.st_size,
-                        )
-
-                    if files_checked >= 5000:
-                        truncated = True
-                        break
-                except (OSError, PermissionError):
-                    continue
-        finally:
-            # Close the walk on an early break so its open directory handles are
-            # released now, not at garbage collection.
-            walk.close()
-
-        return current_files, files_checked, truncated
     def _collect_supported_files(self, dir_path: Path) -> list[Path]:
         """Collect supported files in a directory off the event loop."""
         path_filter = RealtimePathFilter(
-            config=self.config,
-            root_path=self._path_filter_root(dir_path).resolve(),
+            config=self.config, root_path=self._path_filter_root(dir_path)
         )
-        supported_files: list[Path] = []
+        files, _ = path_filter.walk_files(dir_path)
+        return files
 
-        for file_path in _walk_files(dir_path, path_filter):
-            try:
-                if file_path.is_file() and path_filter.should_index(file_path):
-                    supported_files.append(file_path)
-            except (OSError, PermissionError):
-                continue
-
-        return supported_files
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
         """Return the logical workspace root for realtime scope decisions."""
         if self.watch_path is not None:
