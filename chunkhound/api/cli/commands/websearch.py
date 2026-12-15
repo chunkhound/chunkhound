@@ -77,6 +77,8 @@ async def websearch_command(args: argparse.Namespace, config: Config) -> None:
         formatter.error(str(e))
         sys.exit(1)
     except AllEnginesError as e:
+        for warning in getattr(e, "websearch_warnings", []):
+            _warning_to_stderr(warning)
         formatter.error(str(e))
         sys.exit(1)
     except Exception as exc:
