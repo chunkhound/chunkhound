@@ -21,8 +21,9 @@ mcp>=2.3.0,<3
 mcp-types>=2.3.0,<3
 
 # HTTP and async support
-httpx>=0.28.0
 aiohttp>=3.12.0
+curl-cffi>=0.9.0
+httpx>=0.28.0
 
 # Additional providers
 voyageai>=0.3.5
@@ -60,4 +61,3 @@ tree-sitter-sql>=0.3.0
 tree-sitter-toml>=0.7.0
 tree-sitter-typescript>=0.23.0
 tree-sitter-zig>=1.1.0
-curl_cffi>=0.9.0

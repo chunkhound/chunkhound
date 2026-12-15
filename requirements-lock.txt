@@ -55,7 +55,7 @@ click==8.3.0
     # via
     #   black
     #   uvicorn
-cryptography==46.0.2
+cryptography==50.0.2
     # via
     #   google-auth
     #   pyjwt
