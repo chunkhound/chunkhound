@@ -51,7 +51,6 @@ def _matcher(
     return RustIgnoreMatcher(
         root,
         sources=["gitignore"],
-        chignore_file=".chignore",
         config_exclude=list(config_exclude),
         backend=backend,
     )

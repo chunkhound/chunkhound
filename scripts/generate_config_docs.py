@@ -65,9 +65,7 @@ SECTIONS: dict[str, Section] = {
 }
 
 # Fields that are user-facing but have no Field(description=...) in code.
-DOCUMENTED_WITHOUT_DESCRIPTION: dict[tuple[str, str], str] = {
-    ("indexing", "chignore_file"): "Name of the ignore file read alongside .gitignore",
-}
+DOCUMENTED_WITHOUT_DESCRIPTION: dict[tuple[str, str], str] = {}
 
 # Internal plumbing, never shown to users.
 PRIVATE_FIELDS: set[tuple[str, str]] = {
