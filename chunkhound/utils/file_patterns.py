@@ -350,69 +350,6 @@ def load_gitignore_patterns(dir_path: Path, root_dir: Path) -> list[str]:
         return []
 
 
-def scan_directory_files(
-    directory: Path,
-    patterns: list[str],
-    exclude_patterns: list[str],
-    gitignore_patterns: list[str] | None = None,
-    ignore_engine: object | None = None,
-) -> list[Path]:
-    """Scan files in a single directory (non-recursive) with pattern filtering.
-
-    Args:
-        directory: Directory to scan
-        patterns: Include patterns
-        exclude_patterns: Exclude patterns
-        gitignore_patterns: Optional gitignore patterns to apply
-
-    Returns:
-        List of file paths that match criteria
-    """
-    files = []
-    pattern_cache: dict[str, Pattern[str]] = {}
-
-    try:
-        for item in directory.iterdir():
-            if item.is_file():
-                # Check against exclude patterns or ignore engine
-                if ignore_engine is not None:
-                    try:
-                        if getattr(
-                            ignore_engine, "matches", None
-                        ) and ignore_engine.matches(item, is_dir=False):  # type: ignore[attr-defined]
-                            continue
-                    except Exception:
-                        pass
-                elif should_exclude_path(
-                    item, directory, exclude_patterns, pattern_cache
-                ):
-                    continue
-
-                # Check against gitignore patterns
-                if gitignore_patterns and should_exclude_path(
-                    item, directory, gitignore_patterns, pattern_cache
-                ):
-                    continue
-
-                # Fast include prefilter: avoid regex matching when file can't possibly match
-                allow_exts, allow_names, has_complex = summarize_include_patterns(
-                    patterns
-                )
-                if not has_complex:
-                    fname = item.name
-                    if (fname not in allow_names) and (item.suffix not in allow_exts):
-                        continue
-
-                # Check against include patterns
-                if should_include_file(item, directory, patterns, pattern_cache):
-                    files.append(item)
-    except (PermissionError, OSError):
-        # Silently skip on errors - caller can log if needed
-        pass
-
-    return files
-
-
 def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
     """Matcher inputs that put native ``scan_files`` on the same engine.
 
@@ -486,6 +423,7 @@ def walk_directory_tree(
     parent_gitignores: dict[Path, list[str]],
     ignore_engine: object | None = None,
     max_files: int | None = None,
+    max_depth: int | None = None,
 ) -> tuple[list[Path], dict[Path, list[str]]]:
     """Core directory traversal logic shared by sequential and parallel discovery.
 
@@ -501,6 +439,13 @@ def walk_directory_tree(
         patterns: File patterns to include
         exclude_patterns: Patterns to exclude
         parent_gitignores: Pre-loaded gitignore patterns from parent directories
+        max_files: Cap on the number of files returned
+        max_depth: Stop descending below this depth (the scan root is depth 0).
+            The parallel path passes ``1`` to list the root's own files only,
+            and the depth still goes through the same include filter as any
+            other scan -- a Python-side listing of one directory re-implemented
+            that filter, so an anchored pattern such as ``src/**/*.py`` matched a
+            root-level file and a nested one differently.
 
     Returns:
         Tuple of (list of file paths found, updated gitignore_patterns dict)
@@ -540,6 +485,7 @@ def walk_directory_tree(
     # passes no engine (or a non-native object) keeps the gitignore-transformed
     # list.
     _native_args = _native_scan_args(ignore_engine)
+    _scan_kwargs: dict[str, object]
     if _native_args is not None:
         _native_excludes = _native_args.get("exclude_patterns")
         _merged_excludes: list[str] = (
@@ -548,18 +494,20 @@ def walk_directory_tree(
         for _p in exclude_patterns or []:
             if _p not in _merged_excludes:
                 _merged_excludes.append(_p)
-        _scan_kwargs: dict[str, object] = {
+        _scan_kwargs = {
             **_native_args,
             "exclude_patterns": _merged_excludes,
         }
     else:
         _scan_kwargs = {"exclude_patterns": _gitignore_excludes}
+
     _scan_kwargs.update(
         skip_dirs=_heavy_dirs_to_skip(patterns),
         exact_names=(
             None if _scan_include_all else (list(_names) if _names else None)
         ),
         include_all=_scan_include_all,
+        max_depth=max_depth,
     )
     _raw = _rust_scan_files(
         str(start_path),
