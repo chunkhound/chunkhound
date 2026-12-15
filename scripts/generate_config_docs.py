@@ -65,6 +65,7 @@ SECTIONS: dict[str, Section] = {
 }
 
 # Fields that are user-facing but have no Field(description=...) in code.
+# Currently empty; kept as the place to register one if it appears.
 DOCUMENTED_WITHOUT_DESCRIPTION: dict[tuple[str, str], str] = {}
 
 # Internal plumbing, never shown to users.
