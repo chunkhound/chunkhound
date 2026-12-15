@@ -595,12 +595,12 @@ def test_search_multi_cancellation_stops_pagination_and_later_queries(
 
     def blocking_fetch(
         params: dict[str, str], *, cancel_event: threading.Event | None = None
-    ) -> str:
+    ) -> tuple[int, str]:
         calls.append(dict(params))
         fetch_started.set()
         if not release_fetch.wait(timeout=2):
             raise AssertionError("test did not release blocked DDG fetch")
-        return page
+        return 200, page
 
     real_search = ws_mod.search
 
@@ -623,6 +623,10 @@ def test_search_multi_cancellation_stops_pagination_and_later_queries(
         finally:
             release_fetch.set()
         assert await asyncio.to_thread(search_finished.wait, 1)
+        # Give an orphaned worker a chance to keep paging/multi-querying
+        # after cancel; it must not request anything further.
+        await asyncio.sleep(0.1)
+        assert calls == [{"q": "q1", "b": ""}]
 
     asyncio.run(cancel_during_fetch())
 
