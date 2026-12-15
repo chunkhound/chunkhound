@@ -30,27 +30,29 @@ def test_env_overrides(monkeypatch) -> None:
     assert cfg.cooldown_seconds == 60
 
 
-def test_config_loads_env_layer(monkeypatch) -> None:
+def test_config_loads_env_layer(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("CHUNKHOUND_WEBSEARCH_BACKENDS", "bing")
-    cfg = Config.from_environment()
+    cfg = Config(target_dir=tmp_path)
     assert cfg.websearch.backends == ["bing"]
 
 
-def test_config_dict_to_model_coercion() -> None:
-    cfg = Config(websearch={"backends": ["bing"], "cooldown_seconds": 30})
+def test_config_dict_to_model_coercion(tmp_path) -> None:
+    cfg = Config(
+        target_dir=tmp_path, websearch={"backends": ["bing"], "cooldown_seconds": 30}
+    )
     assert isinstance(cfg.websearch, WebSearchConfig)
     assert cfg.websearch.backends == ["bing"]
     assert cfg.websearch.cooldown_seconds == 30
 
 
-def test_cli_overrides_win_over_env(monkeypatch) -> None:
+def test_cli_overrides_win_over_env(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("CHUNKHOUND_WEBSEARCH_BACKENDS", "duckduckgo,bing")
     ns = argparse.Namespace(
         websearch_backends="bing",
         websearch_selection="random_healthy",
         websearch_cooldown_seconds=120,
     )
-    cfg = Config(args=ns)
+    cfg = Config(args=ns, target_dir=tmp_path)
     assert cfg.websearch.backends == ["bing"]
     assert cfg.websearch.selection == "random_healthy"
     assert cfg.websearch.cooldown_seconds == 120
@@ -108,7 +110,7 @@ def test_file_overrides_defaults(tmp_path) -> None:
     assert cfg.websearch.selection == "random_healthy"
 
 
-def test_env_invalid_cooldown_defeated_by_cli_override(monkeypatch) -> None:
+def test_env_invalid_cooldown_defeated_by_cli_override(tmp_path, monkeypatch) -> None:
     """Invalid env cooldown must not defeat a higher-precedence CLI override."""
     monkeypatch.setenv("CHUNKHOUND_WEBSEARCH_COOLDOWN_SECONDS", "oops")
     ns = argparse.Namespace(
@@ -116,15 +118,15 @@ def test_env_invalid_cooldown_defeated_by_cli_override(monkeypatch) -> None:
         websearch_selection=None,
         websearch_cooldown_seconds=120,
     )
-    cfg = Config(args=ns)
+    cfg = Config(args=ns, target_dir=tmp_path)
     assert cfg.websearch.cooldown_seconds == 120
 
 
-def test_env_invalid_cooldown_fails_without_override(monkeypatch) -> None:
+def test_env_invalid_cooldown_fails_without_override(tmp_path, monkeypatch) -> None:
     """Invalid env cooldown fails loudly when no override replaces it."""
     monkeypatch.setenv("CHUNKHOUND_WEBSEARCH_COOLDOWN_SECONDS", "oops")
     with pytest.raises(ValidationError):
-        Config()
+        Config(target_dir=tmp_path)
 
 
 def _fallback_args(path: str | None = None) -> argparse.Namespace:
