@@ -28,6 +28,7 @@ import {
   MORSE_SVG,
   INFER_SVG,
   AIRUB_SVG,
+  KUNAVO_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -472,6 +473,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.airubApiKey],
     recommendation:
       "<strong>Claude Sonnet 5.5</strong> — through airub's OpenAI-compatible API.",
+  },
+  {
+    id: "kunavo",
+    name: "Kunavo",
+    svg: KUNAVO_SVG,
+    description: "Recommended model: Claude Haiku 4.5",
+    config: { provider: "kunavo", model: "claude-haiku-4-5" },
+    apiKeyPlaceholder: "<YOUR_KUNAVO_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.kunavoApiKey],
+    recommendation:
+      "<strong>Claude Haiku 4.5</strong> (<code>claude-haiku-4-5</code>) — research sends code to Kunavo and may incur charges.",
   },
   {
     id: "anthropic",
