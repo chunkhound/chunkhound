@@ -1050,7 +1050,7 @@ Vercel AI Gateway is a first-class provider, and the configurator's default rese
 
 Both gateway presets pin `deepseek/deepseek-v4.1-flash`, so switching between them needs no model change. The catalogs list no expiration date for this model, and the gateway documents `max_tokens` as optional, so provider-managed synthesis sends no output cap (catalogs checked 2026-11).
 
-### Local OpenAI-compatible servers (Ollama, vLLM)
+### Local OpenAI-compatible servers (Ollama, vLLM, Rapid-MLX)
 
 Local inference servers that speak the OpenAI API work via `provider: "openai"` with `base_url` pointing at the local endpoint. No `api_key` is needed for servers that don't enforce auth, but you must set an explicit `model`.
 
@@ -1164,6 +1164,29 @@ LLM config:
 ```
 
 > **Ollama vs vLLM:** Ollama is simpler — one process, one command per model. vLLM is better for throughput and gives you full control over each serving process. Both work equally well with ChunkHound as long as `llm.model` is set explicitly.
+
+#### Rapid-MLX
+
+On Apple Silicon Macs, [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) serves MLX models through an OpenAI-compatible API on `http://localhost:8000/v1`. Start a chat model:
+
+```bash
+pip install rapid-mlx
+rapid-mlx serve qwen3.5-4b-4bit --port 8000
+```
+
+LLM config:
+
+```json
+{
+  "llm": {
+    "provider": "openai",
+    "model": "qwen3.5-4b-4bit",
+    "base_url": "http://localhost:8000/v1"
+  }
+}
+```
+
+Set `llm.model` to the model you started, or to an ID from `GET http://localhost:8000/v1/models`. If port 8000 is taken (for example by the vLLM embedding service above), pick another `--port` and change `base_url` to match. This example configures only the LLM; configure embeddings with one of the providers above.
 
 ## Web Search
 
