@@ -134,16 +134,31 @@ def test_all_engines_empty_returns_no_results(monkeypatch) -> None:
     assert out == []
 
 
-def test_mixed_empty_and_refused_returns_no_results(monkeypatch) -> None:
-    # A genuine empty signal (mixed with a refusal) is still a no-results
-    # outcome, not an engine outage.
+def test_mixed_empty_and_refused_raises_blocked(monkeypatch) -> None:
+    # A refusal on any engine must surface as blocked, never as a false
+    # no-results outcome.
     ddg = _FakeBackend("duckduckgo", lambda q: _empty())
     bing = _FakeBackend("bing", lambda q: _refused(429))
     _install_backends(monkeypatch, ddg=ddg, bing=bing)
 
-    out = asyncio.run(_run(["q"]))
+    with pytest.raises(b.AllEnginesBlockedError) as exc:
+        asyncio.run(_run(["q"]))
+    assert exc.value.engines == ["duckduckgo", "bing"]
 
-    assert out == []
+
+def test_mixed_empty_and_transient_raises_unavailable(monkeypatch) -> None:
+    # An outage on any engine must surface as unavailable, never as a false
+    # no-results outcome.
+    ddg = _FakeBackend("duckduckgo", lambda q: _empty())
+    bing = _FakeBackend(
+        "bing",
+        lambda q: EngineResponse((), Verdict.TRANSIENT, 503, "connection reset"),
+    )
+    _install_backends(monkeypatch, ddg=ddg, bing=bing)
+
+    with pytest.raises(b.AllEnginesUnavailableError) as exc:
+        asyncio.run(_run(["q"]))
+    assert exc.value.engines == ["duckduckgo", "bing"]
 
 
 def test_mixed_refuse_and_transient_raises_unavailable(monkeypatch) -> None:
