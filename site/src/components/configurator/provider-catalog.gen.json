@@ -37,6 +37,12 @@
       "authUrl": "https://console.atlascloud.ai/api-keys"
     },
     {
+      "id": "bf16",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://bf16.ai/dashboard/keys"
+    },
+    {
       "id": "cheapaimodel",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
