@@ -13,6 +13,7 @@ from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.core.config.mcp_config import MCPConfig
 from chunkhound.core.config.remote import run_remote_config_fetch
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.core.config.websearch_config import WebSearchConfig
 
 
 def _fallback_config(args: argparse.Namespace) -> Config:
@@ -35,6 +36,7 @@ def _fallback_config(args: argparse.Namespace) -> Config:
         debug=False,
         target_dir=resolved_target,
         embeddings_disabled=bool(getattr(args, "no_embeddings", False)),
+        websearch=WebSearchConfig.model_construct(),
     )
 
 
