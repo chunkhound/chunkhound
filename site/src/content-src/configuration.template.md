@@ -71,7 +71,9 @@ Merging behavior:
 
 - **Nested objects** (`embedding`, `llm`, `research`, `database`, etc.): deep merge. You only need to specify the keys you want to change in a higher-priority file (local, explicit config, or CLI). Siblings from global (or lower layers) are preserved. This lets a project override just an `api_key`, switch `llm.model`, or change `research.algorithm` without losing other global settings.
 
-- **Lists** (`indexing.exclude`, `indexing.include`): the list supplied by the higher-priority source completely replaces any list from a lower layer (including global). ChunkHound's built-in safe defaults are still layered on top of your list in the *effective* excludes (see `get_effective_config_excludes()`), and `.gitignore` interaction is controlled by `exclude_mode`.
+- **Lists** (`indexing.exclude`, `indexing.include`): between layers, the list from the higher-priority source replaces the list from lower layers (including global). The built-in defaults are applied once, after all layers are merged:
+  - `indexing.include` merges **on top of** the built-in default pattern set (all supported file types; defaults first, then your patterns, deduplicated). A custom include *extends* which files are indexed; it never restricts the built-in language support.
+  - `indexing.exclude` keeps the built-in safe excludes underneath your list in the *effective* excludes (see `get_effective_config_excludes()`); `.gitignore` interaction is controlled by `exclude_mode`.
 
 Example — project overrides only the secret while inheriting provider + model from global (or switches providers entirely):
 
@@ -142,7 +144,7 @@ Settings are resolved in this order (highest priority first):
 5. **Environment variables** -- `CHUNKHOUND_*` prefixed variables
 6. **Defaults** -- built-in fallback values
 
-Global defaults let you maintain shared settings (e.g. embedding provider + API key, common exclude patterns, LLM roles) in a single file so you do not need to copy `.chunkhound.json` into every project. Any project-local `.chunkhound.json` (or explicit config/CLI) overrides values from the global layer. Nested objects (embedding, llm, research, database, ...) are deep-merged: specify only the keys you want to change and siblings from global survive. Lists such as `indexing.exclude` / `include` from a higher layer fully replace lower ones (built-in defaults are still applied on top; see Global Defaults above for details and examples).
+Global defaults let you maintain shared settings (e.g. embedding provider + API key, common exclude patterns, LLM roles) in a single file so you do not need to copy `.chunkhound.json` into every project. Any project-local `.chunkhound.json` (or explicit config/CLI) overrides values from the global layer. Nested objects (embedding, llm, research, database, ...) are deep-merged: specify only the keys you want to change and siblings from global survive. Lists such as `indexing.exclude` / `indexing.include` from a higher layer replace lower ones between layers. The built-in defaults are applied once, after all layers merge: `indexing.include` merges on top of the default pattern set (all supported file types — defaults first, your patterns appended, deduplicated), so a custom include adds language support rather than replacing it; `indexing.exclude` keeps the built-in safe excludes underneath your list in the *effective* excludes (see `get_effective_config_excludes()`).
 
 ## Remote Configuration
 
@@ -663,6 +665,9 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Morse | `morse` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Morse API. Registry providers require explicit `model`. |
 | Infer by Flow7 | `infer` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Infer API; the model ID suffix picks the route (`:low-cost`, `:balanced`, `:stable` or `:official`). Registry providers require explicit `model`. |
 | airub | `airub` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | airub API. Registry providers require explicit `model`. |
+| Kunavo | `kunavo` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Use an exact model ID from `GET /v1/models` where `kunavo.endpoint` is `chat`. Kunavo may retain prompts and outputs for up to 180 days. |
+| bf16.ai | `bf16` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | bf16.ai OpenAI-compatible API (`GET /v1/models` lists 1M-context open-weight models and `bf16/auto*` routers). LLM-only (pair with a separate embedding provider); zero prompt retention ([privacy policy](https://bf16.ai/legal/privacy)). Registry providers require explicit `model`. |
+| WorldRouter | `worldrouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | [WorldRouter API](https://www.worldrouter.ai/dashboard/api-keys). Registry providers require explicit `model`. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
@@ -918,7 +923,6 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_INDEXING__DETECT_EMBEDDED_SQL` | Enable embedded SQL detection (default: true) |
 | `CHUNKHOUND_INDEXING__DISCOVERY_BACKEND` | File discovery backend: `auto`, `python`, `git`, `git_only` (default: `auto`) |
 | `CHUNKHOUND_INDEXING__GITIGNORE_BACKEND` | Backend for gitignore evaluation: `python` or `libgit2` (default: `python`) |
-| `CHUNKHOUND_INDEXING__CHIGNORE_FILE` | Reserved and not applied: no ignore backend reads this file. Set it and nothing changes (`.chignore` is never consulted) |
 | `CHUNKHOUND_INDEXING__GIT_PATHSPEC_CAP` | Max git pathspec entries (default: 128) |
 | `CHUNKHOUND_INDEXING__MTIME_EPSILON_SECONDS` | Tolerance for file mtime comparison (seconds, default: 0.01) |
 | `CHUNKHOUND_INDEXING__PARALLEL_DISCOVERY` | Enable parallel directory traversal for large codebases (default: true) |

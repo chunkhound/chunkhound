@@ -45,12 +45,20 @@ def test_python_docs_has_stylesheet_imports(python_docs_chunks):
     assert len(import_chunks) > 0, (
         "Expected <link rel='stylesheet'> as IMPORT chunks"
     )
+    assert any(
+        "stylesheet" in (c.code or "").lower() or ".css" in (c.code or "").lower()
+        for c in import_chunks
+    ), (
+        "Expected stylesheet link in IMPORT chunks; "
+        f"got: {[c.symbol for c in import_chunks]}"
+    )
 
 
 def test_python_docs_has_script_blocks(python_docs_chunks):
     block_chunks = [c for c in python_docs_chunks if c.chunk_type == ChunkType.BLOCK]
     script_chunks = [c for c in block_chunks if "script" in (c.symbol or "").lower()]
     assert len(script_chunks) > 0, "Python docs includes <script> tags"
+    assert all("<script" in (c.code or "").lower() for c in script_chunks)
 
 
 def test_python_docs_no_div_in_blocks(python_docs_chunks):
@@ -76,4 +84,7 @@ def test_python_docs_has_semantic_elements(python_docs_chunks):
     ]
     assert len(semantic_found) > 0, (
         f"Expected at least one semantic element BLOCK; found: {symbols[:20]}"
+    )
+    assert any("nav" in s.lower() for s in semantic_found), (
+        f"Expected <nav> among semantic elements; found: {semantic_found[:20]}"
     )

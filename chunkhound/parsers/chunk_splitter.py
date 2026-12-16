@@ -357,9 +357,15 @@ class ChunkSplitter:
 
             # Find best split point within size limit
             best_split = 0
+            # rfind returns the LAST occurrence, so bound the search to the longest
+            # prefix that fits; otherwise a far-away delimiter fails the size check
+            # and the split falls through to a mid-token halving.
+            fit_end = self._fitting_prefix_length(
+                remaining, min(raw_search_window, len(remaining))
+            )
             for split_char in split_chars:
                 # Search within character limit
-                search_end = min(raw_search_window, len(remaining))
+                search_end = fit_end
                 pos = remaining.rfind(split_char, 0, search_end)
 
                 if pos > best_split:
@@ -416,6 +422,22 @@ class ChunkSplitter:
             part_num += 1
 
         return chunks
+
+    def _fitting_prefix_length(self, text: str, upper: int) -> int:
+        """Length of the longest prefix of text[:upper] within both size limits."""
+        low, high = 0, upper
+        while low < high:
+            mid = (low + high + 1) // 2
+            prefix = text[:mid]
+            if (
+                ChunkMetrics.from_content(prefix).non_whitespace_chars
+                <= self.config.max_chunk_size
+                and estimate_tokens_chunking(prefix) <= self.config.safe_token_limit
+            ):
+                low = mid
+            else:
+                high = mid - 1
+        return low
 
     def _create_split_chunk(
         self,

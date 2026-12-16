@@ -22,7 +22,6 @@ class RustIgnoreMatcher:
         self,
         root: Path,
         sources: Iterable[str] = ("gitignore",),
-        chignore_file: str = ".chignore",
         config_exclude: Iterable[str] = (),
         backend: str = "python",
         workspace_root_only_gitignore: bool | None = None,
@@ -30,13 +29,11 @@ class RustIgnoreMatcher:
         self.root = Path(root).resolve()
         self.backend = backend
         self.sources = tuple(sources)
-        self.chignore_file = chignore_file
         self.config_exclude = tuple(config_exclude)
         self.workspace_root_only_gitignore = workspace_root_only_gitignore
         self._native = _NativeIgnoreMatcher(
             str(self.root),
             list(sources),
-            chignore_file,
             list(config_exclude),
             backend,
             workspace_root_only_gitignore,

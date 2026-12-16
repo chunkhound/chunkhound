@@ -680,7 +680,6 @@ def walk_subtree_worker(
                             root=ignore_engine_args["root"],
                             repo_roots=list(roots),
                             sources=ignore_engine_args["sources"],
-                            chignore_file=ignore_engine_args["chf"],
                             config_exclude=ignore_engine_args["cfg"],
                             backend=backend,
                             workspace_root_only_gitignore=overlay,
@@ -689,7 +688,6 @@ def walk_subtree_worker(
                         ignore_engine_obj = build_repo_aware_ignore_engine(
                             root=ignore_engine_args["root"],
                             sources=ignore_engine_args["sources"],
-                            chignore_file=ignore_engine_args["chf"],
                             config_exclude=ignore_engine_args["cfg"],
                             backend=backend,
                             workspace_root_only_gitignore=overlay,

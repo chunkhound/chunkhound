@@ -452,7 +452,6 @@ def test_repo_aware_engine_from_roots_builds_native_matcher(
         root=repo,
         repo_roots=[repo],
         sources=["gitignore"],
-        chignore_file=".chignore",
         config_exclude=[],
         backend=backend,
     )

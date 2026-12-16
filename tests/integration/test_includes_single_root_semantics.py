@@ -34,19 +34,24 @@ def _git_init_and_commit(repo: Path) -> None:
 def test_anchored_include_is_evaluated_from_ch_root(tmp_path: Path) -> None:
     ws = tmp_path
     repo = ws / "monorepo"
-    # Files
+    # The anchored pattern uses an extension the built-in defaults do NOT
+    # cover: user include lists now MERGE with the defaults, so a .ts pattern
+    # could no longer prove anchoring (default **/*.ts would admit every .ts
+    # file regardless). An explicitly-named unsupported extension is still
+    # admitted without index_unknown_files (the deliberate-request carve-out),
+    # so only the anchored pattern can admit these files.
     (repo / "src" / "app").mkdir(parents=True, exist_ok=True)
-    (repo / "src" / "app" / "main.ts").write_text("export const x=1;\n")
-    (repo / "src" / "app" / "ignore.txt").write_text("nope\n")
+    (repo / "src" / "app" / "main.xyz").write_text("export const x=1;\n")
+    (repo / "src" / "app" / "ignore.unk").write_text("nope\n")
     (repo / "other").mkdir(parents=True, exist_ok=True)
-    (repo / "other" / "foo.ts").write_text("export const y=2;\n")
+    (repo / "other" / "foo.xyz").write_text("export const y=2;\n")
     _git_init_and_commit(repo)
 
     # Config anchored from CH root
     cfg = {
         "indexing": {
             "include": [
-                "monorepo/src/**/*.ts"
+                "monorepo/src/**/*.xyz"
             ]
         }
     }
@@ -66,6 +71,8 @@ def test_anchored_include_is_evaluated_from_ch_root(tmp_path: Path) -> None:
     )
     assert p.returncode == 0, p.stderr
     out = set(ln.strip() for ln in p.stdout.splitlines() if ln.strip())
-    assert "monorepo/src/app/main.ts" in out
-    assert "monorepo/other/foo.ts" not in out
-    assert "monorepo/src/app/ignore.txt" not in out
+    # The anchored pattern is evaluated from the CH root (ws/), so it matches
+    # monorepo/src/app/main.xyz but nothing outside that subtree.
+    assert "monorepo/src/app/main.xyz" in out
+    assert "monorepo/other/foo.xyz" not in out
+    assert "monorepo/src/app/ignore.unk" not in out

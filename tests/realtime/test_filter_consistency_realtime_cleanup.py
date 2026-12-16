@@ -139,7 +139,11 @@ async def test_watchdog_delete_admits_previously_indexed_excluded_file(
 ) -> None:
     root = tmp_path / "repo"
     root.mkdir()
-    deleted_file = root / "src" / "stale.py"
+    # The stale row uses an unsupported extension: custom includes now MERGE
+    # with the defaults, so a .py file would match the built-in **/*.py
+    # default and be considered indexable. .xyzunk stays outside the policy,
+    # preserving the "previously indexed, currently excluded" cleanup story.
+    deleted_file = root / "src" / "stale.xyzunk"
     db_path = tmp_path / "watchdog-delete.duckdb"
     config = Config(
         target_dir=root,
@@ -241,7 +245,10 @@ async def test_watchman_delete_admits_previously_indexed_excluded_file(
 ) -> None:
     root = tmp_path / "repo"
     root.mkdir()
-    deleted_file = root / "src" / "stale.py"
+    # Same extension choice as the watchdog twin: under include-merge a .py
+    # stale row would match the built-in defaults, so use an unsupported
+    # extension to keep the row outside current policy.
+    deleted_file = root / "src" / "stale.xyzunk"
     db_path = tmp_path / "watchman-delete.duckdb"
     config = Config(
         target_dir=root,
@@ -268,7 +275,7 @@ async def test_watchman_delete_admits_previously_indexed_excluded_file(
                 "clock": "c:0:11",
                 "files": [
                     {
-                        "name": "src/stale.py",
+                        "name": "src/stale.xyzunk",
                         "exists": False,
                         "new": False,
                         "type": "f",
