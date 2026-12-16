@@ -1003,6 +1003,14 @@ def test_bf16_config_passes_research_validation(tmp_path, clean_environment) -> 
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_worldrouter_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "worldrouter")
+
+    assert config["provider"] == "worldrouter"
+    assert config["model"] == "claude-sonnet-4-6:value-lite"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_gemini_llm_configurator_emits_model() -> None:
     config = _load_preset("llmProviders", "gemini")
 
@@ -1237,6 +1245,7 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "airub": "claude-sonnet-5-5",
         "kunavo": "claude-haiku-4-5",
         "bf16": "deepseek/deepseek-v4.1-flash-uncensored",
+        "worldrouter": "claude-sonnet-4-6:value-lite",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",
