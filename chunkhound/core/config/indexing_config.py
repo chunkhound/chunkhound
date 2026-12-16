@@ -333,7 +333,11 @@ class IndexingConfig(BaseModel):
         parser.add_argument(
             "--include",
             action="append",
-            help="File patterns to include (can be specified multiple times)",
+            help=(
+                "Glob patterns to include in addition to the defaults "
+                "(specify multiple times). Custom patterns extend the built-in "
+                "supported-language set; they do not restrict it."
+            ),
         )
 
         parser.add_argument(
@@ -587,7 +591,11 @@ class IndexingConfig(BaseModel):
         Ordering vs. ``_inject_wildcard_for_unknown_files`` is not
         load-bearing: injection appends the ``**/*`` sentinel only when
         absent, and the defaults never contain it, so either order yields
-        the same final set.
+        the same final set. The same property makes re-validation safe:
+        merging ``defaults + user patterns`` is idempotent (defaults first,
+        deduplicated), so re-running this validator on an already-merged
+        list -- including one that has since received the ``**/*`` sentinel
+        -- never duplicates or reorders patterns.
         """
         if "include" not in self.model_fields_set:
             return self

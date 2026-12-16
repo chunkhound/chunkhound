@@ -22,7 +22,7 @@ def _run_simulate(root: Path, include: list[str]) -> list[str]:
     return [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
 
 
-def test_include_merge_still_filters_unsupported_and_excluded_files(tmp_path: Path) -> None:
+def test_include_merge_filters_unsupported_and_excluded(tmp_path: Path) -> None:
     # Non-repo workspace
     ws = tmp_path / "ws"
     # Create several top-level dirs

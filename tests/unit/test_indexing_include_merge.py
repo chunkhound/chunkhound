@@ -53,6 +53,11 @@ class TestMergeComposesWithUnknownFiles:
         assert config.include[: len(defaults)] == defaults
         assert "*.proto" in config.include
         assert "**/*" in config.include
+        # Injection must not duplicate anything: **/* appears once and the
+        # merge is still deduplicated after the wildcard is appended.
+        assert config.include.count("**/*") == 1
+        assert config.include.count("**/*.py") == 1  # already in defaults
+        assert len(config.include) == len(defaults) + 2  # *.proto + **/*
 
     def test_merge_is_idempotent_under_revalidation(self):
         merged = IndexingConfig(include=["*.proto"]).include
