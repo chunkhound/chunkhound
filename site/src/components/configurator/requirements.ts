@@ -9,6 +9,7 @@ import {
   AIRUB_SVG,
   KUNAVO_SVG,
   BF16_SVG,
+  WORLDROUTER_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -322,5 +323,11 @@ export const requirements = {
     label: "bf16.ai API key",
     provider: "bf16",
     svg: BF16_SVG,
+  }),
+  worldrouterApiKey: apiKeyRequirement({
+    id: "worldrouter-api-key",
+    label: "WorldRouter API key",
+    provider: "worldrouter",
+    svg: WORLDROUTER_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

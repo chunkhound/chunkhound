@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Breaking Changes
+- **Custom `indexing.include` lists now merge with (not replace) the built-in default patterns.** A user-supplied include list — via CLI `--include`, `CHUNKHOUND_INDEXING__INCLUDE`, or `indexing.include` in config files — extends the default pattern set (all supported file types, defaults first, then user patterns, deduplicated) instead of replacing it. A project can no longer restrict indexing to only its own patterns by passing `--include`; use `--exclude` for the complementary restriction. An explicit empty include list now indexes the default supported file types rather than nothing. Files with unrecognised extensions still require `--index-unknown-files` to be indexed.
 - **Python 3.14 is the only supported version.** Python 3.13 and older are unsupported. An existing install on an older interpreter stays on the last release that supports it until `uv tool upgrade --python 3.14 chunkhound`. A new install is `uv tool install --python 3.14 chunkhound`. The daemon and the Watchman Python bridge always start with `-P`. TOML parsing uses `tomllib`. Realtime indexing requires watchdog 7.1.1.
 
 ### Added
@@ -22,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Build-time language catalog** — The site build derives its supported-language figures from the backend `Language` enum via `scripts/generate_site_language_catalog.py`, so the FAQ cannot drift from what the parsers support.
 
 ### Changed
+- **DuckDB runtime artifacts are excluded by default.** `*.duckdb`, `*.duckdb.wal`, and the indexed-root sidecar `*.duckdb.root.json` join the built-in safe exclude set. These are internal database state, never source — and with include patterns now merging into the defaults, a custom `--include` can no longer be relied on to filter them out by omission.
 - With embeddings enabled, `chunkhound index` checks for missing vectors even when every file is unchanged.
 - **Missing-vector repair can use provider quota for the whole index.** After a provider or model switch, the next `chunkhound index` run, and an idle MCP daemon on its own, can embed every chunk that has no vector for the new provider and model.
 - **`generate_missing_embeddings()` reports failed batches.** A batch the embedding provider rejects now yields `status: "partial"` with `generated`, `failed` and `error`, and a logged warning, instead of `status: "success"` with a short count. `chunkhound index` warns on that status.

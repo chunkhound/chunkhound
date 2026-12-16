@@ -271,4 +271,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://bf16.ai/docs",
         auth_url="https://bf16.ai/dashboard/keys",
     ),
+    "worldrouter": OpenAICompatibleSpec(
+        name="worldrouter",
+        default_base_url="https://inference-api.worldrouter.ai/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://www.worldrouter.ai/docs",
+        auth_url="https://www.worldrouter.ai/dashboard/api-keys",
+    ),
 }

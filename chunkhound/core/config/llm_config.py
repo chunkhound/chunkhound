@@ -158,6 +158,7 @@ LLMProviderLiteral = Literal[
     "airub",
     "kunavo",
     "bf16",
+    "worldrouter",
     "opencode-cli",
     "antigravity-cli",
 ]
@@ -215,6 +216,7 @@ CLI_PROVIDER_CHOICES = (
     "airub",
     "kunavo",
     "bf16",
+    "worldrouter",
     "opencode-cli",
     "antigravity-cli",
 )
