@@ -159,6 +159,13 @@ class IndexingConfig(BaseModel):
             "**/.cache/**",
             "tmp/**",
             "**/temp/**",
+            # Database runtime artifacts — the DuckDB database, its WAL, and the
+            # indexed-root sidecar. These are internal database state, never
+            # source; a custom include list can no longer be relied on to keep
+            # them out because include patterns now merge with the defaults.
+            "**/*.duckdb",
+            "**/*.duckdb.wal",
+            "**/*.duckdb.root.json",
             # Static Site Generators (Docusaurus, Next.js, Gatsby, VuePress, Nuxt)
             "**/.docusaurus/**",
             "**/.docusaurus-cache/**",
