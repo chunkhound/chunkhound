@@ -19,7 +19,6 @@ class RealtimePathFilterSettings:
     include_patterns: tuple[str, ...] | None = None
     ignore_sources: tuple[str, ...] = ()
     config_excludes: tuple[str, ...] = ()
-    chignore_file: str = ".chignore"
     gitignore_backend: str = "python"
     workspace_root_only_gitignore: bool = False
     index_unknown_files: bool = False
@@ -45,7 +44,6 @@ class RealtimePathFilterSettings:
             ),
             ignore_sources=tuple(indexing.resolve_ignore_sources()),
             config_excludes=tuple(indexing.get_effective_config_excludes()),
-            chignore_file=indexing.chignore_file,
             gitignore_backend=str(getattr(indexing, "gitignore_backend", "python")),
             workspace_root_only_gitignore=bool(
                 getattr(indexing, "workspace_gitignore_nonrepo", False)
@@ -170,7 +168,6 @@ class RealtimePathFilter:
                 self._engine = build_repo_aware_ignore_engine(
                     self._root,
                     list(settings.ignore_sources),
-                    settings.chignore_file,
                     list(settings.config_excludes),
                     backend=settings.gitignore_backend,
                     workspace_root_only_gitignore=(

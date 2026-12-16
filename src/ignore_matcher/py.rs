@@ -14,20 +14,16 @@ pub struct PyIgnoreMatcher {
 
 #[pymethods]
 impl PyIgnoreMatcher {
-    /// `chignore_file` is accepted for signature parity with the Python engine
-    /// and is intentionally unused: `.chignore` is not applied in any mode.
     #[new]
-    #[pyo3(signature = (root, sources, chignore_file, config_exclude, backend, workspace_root_only_gitignore=None))]
+    #[pyo3(signature = (root, sources, config_exclude, backend, workspace_root_only_gitignore=None))]
     fn new(
         py: Python<'_>,
         root: String,
         sources: Vec<String>,
-        chignore_file: String,
         config_exclude: Vec<String>,
         backend: String,
         workspace_root_only_gitignore: Option<bool>,
     ) -> PyResult<Self> {
-        let _ = chignore_file;
         let mode = Backend::parse(&backend).ok_or_else(|| {
             PyValueError::new_err(format!("unknown gitignore backend: {backend:?}"))
         })?;

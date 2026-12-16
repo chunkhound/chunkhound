@@ -28,3 +28,20 @@ def test_default_excludes_exclude_chunkhound_files(tmp_path: Path) -> None:
     assert all(".chunkhound/" not in ln for ln in out)
     # ok.py should be present
     assert any(ln.strip().endswith("ok.py") for ln in out)
+
+
+def test_default_excludes_exclude_duckdb_runtime_artifacts(tmp_path: Path) -> None:
+    root = tmp_path
+    # DuckDB database, WAL, and indexed-root sidecar artifacts. These are
+    # internal DB state and must never be indexed even though .root.json
+    # would otherwise match the built-in **/*.json include.
+    (root / "data.duckdb").write_bytes(b"\x00duckdb-magic\x00")
+    (root / "data.duckdb.wal").write_text("x")
+    (root / "data.duckdb.root.json").write_text('{"version": 1}\n')
+    (root / "ok.py").write_text("print('hi')\n")
+
+    proc = _run(["chunkhound", "index", "--simulate", str(root), "--sort", "path"])
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout.splitlines()
+    assert all("data.duckdb" not in ln for ln in out), out
+    assert any(ln.strip().endswith("ok.py") for ln in out)
