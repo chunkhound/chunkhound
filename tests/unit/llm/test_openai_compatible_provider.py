@@ -929,6 +929,97 @@ class TestStructuredOutputContract:
         assert call["response_format"]["type"] == "json_schema"
         assert call["reasoning_effort"] == "medium"
 
+    @pytest.mark.asyncio
+    async def test_native_json_schema_normalizes_for_strict_mode(self, mock_openai):
+        """sso=True normalizes caller schemas to satisfy OpenAI strict mode."""
+        mock_openai.return_value = self._make_resp(
+            '{"queries": [{"query": "q1", "aspect": "arch"}], "gaps": []}'
+        )
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "aspect": {"type": "string"},
+                                },
+                                "required": ["query"],
+                            },
+                        ]
+                    },
+                },
+                "gaps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "confidence": {
+                                "type": "number",
+                                "minimum": 0.0,
+                                "maximum": 1.0,
+                            },
+                        },
+                        "required": ["query", "confidence"],
+                    },
+                },
+            },
+            "required": ["queries", "gaps"],
+            "$defs": {
+                "Meta": {
+                    "type": "object",
+                    "properties": {"source": {"type": "string"}},
+                    "additionalProperties": True,
+                }
+            },
+        }
+        snapshot = {
+            "has_root_ap": "additionalProperties" in caller_schema,
+            "anyof_required": list(
+                caller_schema["properties"]["queries"]["items"]["anyOf"][1]["required"]
+            ),
+            "defs_ap": caller_schema["$defs"]["Meta"]["additionalProperties"],
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"queries": [{"query": "q1", "aspect": "arch"}], "gaps": []}
+        wire_schema = mock_openai.call_args[1]["response_format"]["json_schema"][
+            "schema"
+        ]
+        assert wire_schema["additionalProperties"] is False
+        assert wire_schema["required"] == ["queries", "gaps"]
+
+        anyof_obj = wire_schema["properties"]["queries"]["items"]["anyOf"][1]
+        assert anyof_obj["additionalProperties"] is False
+        assert anyof_obj["required"] == ["query", "aspect"]
+
+        gap_item = wire_schema["properties"]["gaps"]["items"]
+        assert gap_item["additionalProperties"] is False
+        assert gap_item["required"] == ["query", "confidence"]
+
+        meta_def = wire_schema["$defs"]["Meta"]
+        assert meta_def["additionalProperties"] is False
+        assert meta_def["required"] == ["source"]
+
+        # Caller schema must not be mutated
+        assert ("additionalProperties" in caller_schema) == snapshot["has_root_ap"]
+        assert (
+            caller_schema["properties"]["queries"]["items"]["anyOf"][1]["required"]
+            == snapshot["anyof_required"]
+        )
+        assert (
+            caller_schema["$defs"]["Meta"]["additionalProperties"]
+            is snapshot["defs_ap"]
+        )
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured", [False, True], ids=["text", "structured"])

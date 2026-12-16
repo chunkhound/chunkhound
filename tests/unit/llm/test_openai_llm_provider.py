@@ -419,6 +419,68 @@ class TestOpenAILLMProvider:
         assert call["text"]["format"]["schema"] == schema
 
     @pytest.mark.asyncio
+    async def test_structured_native_responses_path_normalizes_schema_for_strict_mode(
+        self, mock_openai_client
+    ):
+        """Responses API strict mode enforces additionalProperties and required."""
+        mock_resp = AsyncMock()
+        mock_resp.output = [
+            AsyncMock(
+                type="message",
+                content=[
+                    AsyncMock(
+                        type="output_text",
+                        text='{"queries": [{"query": "q1", "aspect": "arch"}]}',
+                    )
+                ],
+            )
+        ]
+        mock_resp.usage = AsyncMock(input_tokens=10, output_tokens=20, total_tokens=30)
+        mock_resp.status = "completed"
+        mock_openai_client.responses.create.return_value = mock_resp
+
+        provider = OpenAILLMProvider(api_key="sk-test", model="gpt-5")
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "aspect": {"type": "string"},
+                                },
+                                "required": ["query"],
+                            },
+                        ]
+                    },
+                }
+            },
+            "required": ["queries"],
+        }
+
+        result = await provider.complete_structured("Generate queries", caller_schema)
+
+        assert result == {"queries": [{"query": "q1", "aspect": "arch"}]}
+        wire_schema = mock_openai_client.responses.create.call_args[1]["text"][
+            "format"
+        ]["schema"]
+        assert wire_schema["additionalProperties"] is False
+        assert wire_schema["required"] == ["queries"]
+        anyof_obj = wire_schema["properties"]["queries"]["items"]["anyOf"][1]
+        assert anyof_obj["additionalProperties"] is False
+        assert anyof_obj["required"] == ["query", "aspect"]
+        # Caller schema must remain unmodified
+        assert "additionalProperties" not in caller_schema
+        assert caller_schema["properties"]["queries"]["items"]["anyOf"][1][
+            "required"
+        ] == ["query"]
+
+    @pytest.mark.asyncio
     async def test_structured_opt_out_uses_prompt_fallback_without_native_schema(
         self, mock_openai_client
     ):
