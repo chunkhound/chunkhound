@@ -499,7 +499,8 @@ def test_jittered_cooldown_capped_at_3600(monkeypatch) -> None:
     registry.record("bing", EngineRun([], Verdict.REFUSED, "r", strike=True))
     registry.record("bing", EngineRun([], Verdict.REFUSED, "r", strike=True))
 
-    elapsed = registry.recover_at("bing") - time.monotonic()
+    now = time.monotonic()
+    elapsed = registry.recover_at("bing") - now
     assert elapsed <= 3600
     assert registry.strikes("bing") == 2
 
