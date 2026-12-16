@@ -8,6 +8,7 @@ import {
   INFER_SVG,
   AIRUB_SVG,
   KUNAVO_SVG,
+  BF16_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -315,5 +316,11 @@ export const requirements = {
     label: "Kunavo API key",
     provider: "kunavo",
     svg: KUNAVO_SVG,
+  }),
+  bf16ApiKey: apiKeyRequirement({
+    id: "bf16-api-key",
+    label: "bf16.ai API key",
+    provider: "bf16",
+    svg: BF16_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

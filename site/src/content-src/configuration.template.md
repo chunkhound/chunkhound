@@ -664,6 +664,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Infer by Flow7 | `infer` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Infer API; the model ID suffix picks the route (`:low-cost`, `:balanced`, `:stable` or `:official`). Registry providers require explicit `model`. |
 | airub | `airub` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | airub API. Registry providers require explicit `model`. |
 | Kunavo | `kunavo` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Use an exact model ID from `GET /v1/models` where `kunavo.endpoint` is `chat`. Kunavo may retain prompts and outputs for up to 180 days. |
+| bf16.ai | `bf16` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | bf16.ai OpenAI-compatible API (`GET /v1/models` lists 1M-context open-weight models and `bf16/auto*` routers). LLM-only (pair with a separate embedding provider); zero prompt retention ([privacy policy](https://bf16.ai/legal/privacy)). Registry providers require explicit `model`. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
@@ -919,7 +920,6 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_INDEXING__DETECT_EMBEDDED_SQL` | Enable embedded SQL detection (default: true) |
 | `CHUNKHOUND_INDEXING__DISCOVERY_BACKEND` | File discovery backend: `auto`, `python`, `git`, `git_only` (default: `auto`) |
 | `CHUNKHOUND_INDEXING__GITIGNORE_BACKEND` | Backend for gitignore evaluation: `python` or `libgit2` (default: `python`) |
-| `CHUNKHOUND_INDEXING__CHIGNORE_FILE` | Reserved and not applied: no ignore backend reads this file. Set it and nothing changes (`.chignore` is never consulted) |
 | `CHUNKHOUND_INDEXING__GIT_PATHSPEC_CAP` | Max git pathspec entries (default: 128) |
 | `CHUNKHOUND_INDEXING__MTIME_EPSILON_SECONDS` | Tolerance for file mtime comparison (seconds, default: 0.01) |
 | `CHUNKHOUND_INDEXING__PARALLEL_DISCOVERY` | Enable parallel directory traversal for large codebases (default: true) |
