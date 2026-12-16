@@ -272,7 +272,7 @@ async def test_watchman_delete_admits_previously_indexed_excluded_file(
                 "clock": "c:0:11",
                 "files": [
                     {
-                        "name": "src/stale.py",
+                        "name": "src/stale.xyzunk",
                         "exists": False,
                         "new": False,
                         "type": "f",
