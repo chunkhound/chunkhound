@@ -560,6 +560,37 @@ class IndexingConfig(BaseModel):
             self.include = list(self.include) + ["**/*"]
         return self
 
+    @model_validator(mode="after")
+    def _merge_user_includes_with_defaults(self) -> "IndexingConfig":
+        """Merge a user-supplied include list on top of the default patterns.
+
+        A custom ``include`` list extends the defaults instead of replacing
+        them: patterns are unioned (defaults first, user patterns appended)
+        and deduplicated so a user pattern already covered by the defaults
+        (e.g. ``**/*.py``) is not listed twice. An explicit empty list
+        intentionally falls back to the defaults (index all supported types)
+        rather than indexing nothing.
+
+        User-supplied detection relies on ``model_fields_set``: ``include``
+        is present there only when the caller explicitly provided it, never
+        when the ``default_factory`` generated it. That covers every entry
+        point uniformly - CLI flags, env vars, JSON config files, kwargs,
+        and direct ``IndexingConfig(include=[...])`` construction.
+
+        Ordering vs. ``_inject_wildcard_for_unknown_files`` is not
+        load-bearing: injection appends the ``**/*`` sentinel only when
+        absent, and the defaults never contain it, so either order yields
+        the same final set.
+        """
+        if "include" not in self.model_fields_set:
+            return self
+        merged = list(_get_default_include_patterns())
+        for pattern in self.include:
+            if pattern not in merged:
+                merged.append(pattern)
+        self.include = merged
+        return self
+
     # Convenience helper for callers to interpret ignore source selection
     def resolve_ignore_sources(self) -> list[str]:
         # 1) Sentinel or explicit mode -> gitignore only

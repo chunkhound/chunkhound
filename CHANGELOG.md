@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Breaking Changes
+- **Custom `indexing.include` lists now merge with (not replace) the built-in default patterns.** A user-supplied include list — via CLI `--include`, `CHUNKHOUND_INDEXING__INCLUDE`, or `indexing.include` in config files — extends the default pattern set (all supported file types, defaults first, then user patterns, deduplicated) instead of replacing it. A project can no longer restrict indexing to only its own patterns by passing `--include`; use `--exclude` for the complementary restriction. An explicit empty include list now indexes the default supported file types rather than nothing. Files with unrecognised extensions still require `--index-unknown-files` to be indexed.
 - **Python 3.14 is the only supported version.** Python 3.13 and older are unsupported. An existing install on an older interpreter stays on the last release that supports it until `uv tool upgrade --python 3.14 chunkhound`. A new install is `uv tool install --python 3.14 chunkhound`. The daemon and the Watchman Python bridge always start with `-P`. TOML parsing uses `tomllib`. Realtime indexing requires watchdog 7.1.1.
 
 ### Added

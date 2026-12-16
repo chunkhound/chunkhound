@@ -22,7 +22,7 @@ def _run_simulate(root: Path, include: list[str]) -> list[str]:
     return [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
 
 
-def test_include_prefix_prune_skips_unrelated_top_dirs(tmp_path: Path) -> None:
+def test_include_merge_still_filters_unsupported_and_excluded_files(tmp_path: Path) -> None:
     # Non-repo workspace
     ws = tmp_path / "ws"
     # Create several top-level dirs
@@ -32,15 +32,19 @@ def test_include_prefix_prune_skips_unrelated_top_dirs(tmp_path: Path) -> None:
 
     # Files
     (ws / "src" / "pkg" / "a.ts").write_text("export const a=1;\n", encoding="utf-8")
-    (ws / "docs" / "a.md").write_text("# doc\n", encoding="utf-8")
+    (ws / "docs" / "a.dat").write_text("binary-ish\n", encoding="utf-8")
     (ws / "node_modules" / "lib" / "nm.ts").write_text("export{};\n", encoding="utf-8")
 
-    # Narrow include anchored to "src/" subtree
+    # A custom include now MERGES with the default patterns (user patterns
+    # extend, they no longer restrict) -- so src/pkg/a.ts is indexed via the
+    # built-in **/*.ts default. Filtering still applies on top: unsupported
+    # extensions never match, and default excludes drop node_modules.
     lines = _run_simulate(ws, include=["src/**/*.ts"])
     s = set(lines)
     assert "src/pkg/a.ts" in s
-    # Unrelated top-level dirs should be pruned quickly
-    assert "docs/a.md" not in s
+    # Unsupported extension: never matched, even though the include targets src/
+    assert "docs/a.dat" not in s
+    # Default excludes still drop node_modules
     assert "node_modules/lib/nm.ts" not in s
 
 

@@ -80,11 +80,14 @@ def _simulate_with_profile(
 
 def test_git_pathspec_pushdown_reduces_rows_and_preserves_coverage(tmp_path: Path):
     repo = tmp_path / "repo"
-    # Create many non-included files and a larger set of included files
+    # Create many non-included files and a larger set of included files.
+    # Non-included noise uses an unsupported extension (.dat): user include
+    # lists now MERGE with the default patterns, so a supported extension
+    # like .txt would match the built-in **/*.txt default and get indexed.
     # Increased scale to reduce timing flakiness on macOS where process/FS jitter
     # can dominate small benchmarks. Pushdown benefit becomes more pronounced.
     for i in range(1200):
-        _w(repo / "data" / f"blob{i:04d}.txt")
+        _w(repo / "data" / f"blob{i:04d}.dat")
     for i in range(200):
         _w(repo / "src" / f"m{i:04d}.py", f"print({i})\n")
     _git_init_and_commit(repo)
@@ -123,10 +126,15 @@ def test_git_pathspec_pushdown_preserves_complex_include_parity(tmp_path: Path):
     repo = tmp_path / "repo"
     for i in range(60):
         _w(repo / "src" / f"keep_{i:03d}.py", f"print({i})\n")
-        _w(repo / "src" / f"drop_{i:03d}.py", f"print({i})\n")
+        # Dropped files use an unsupported extension: because user includes
+        # merge with the defaults, a drop_{i:03d}.py would now match the
+        # built-in **/*.py default and be indexed.
+        _w(repo / "src" / f"drop_{i:03d}.dat", f"print({i})\n")
     _w(repo / "src" / "anchor.py", "print('anchor')\n")
     for i in range(200):
-        _w(repo / "docs" / f"note{i:03d}.md")
+        # Same merge reason as above: keep the non-included noise off the
+        # default-supported extension list.
+        _w(repo / "docs" / f"note{i:03d}.dat")
     _git_init_and_commit(repo)
 
     includes = ["**/*keep*.py", "**/anchor.py"]
