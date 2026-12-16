@@ -71,7 +71,9 @@ Merging behavior:
 
 - **Nested objects** (`embedding`, `llm`, `research`, `database`, etc.): deep merge. You only need to specify the keys you want to change in a higher-priority file (local, explicit config, or CLI). Siblings from global (or lower layers) are preserved. This lets a project override just an `api_key`, switch `llm.model`, or change `research.algorithm` without losing other global settings.
 
-- **Lists** (`indexing.exclude`, `indexing.include`): the list supplied by the higher-priority source completely replaces any list from a lower layer (including global). ChunkHound's built-in safe defaults are still layered on top of your list in the *effective* excludes (see `get_effective_config_excludes()`), and `.gitignore` interaction is controlled by `exclude_mode`.
+- **Lists** (`indexing.exclude`, `indexing.include`): between layers, the list from the higher-priority source replaces the list from lower layers (including global). The built-in defaults are applied once, after all layers are merged:
+  - `indexing.include` merges **on top of** the built-in default pattern set (all supported file types; defaults first, then your patterns, deduplicated). A custom include *extends* which files are indexed; it never restricts the built-in language support.
+  - `indexing.exclude` keeps the built-in safe excludes underneath your list in the *effective* excludes (see `get_effective_config_excludes()`); `.gitignore` interaction is controlled by `exclude_mode`.
 
 Example — project overrides only the secret while inheriting provider + model from global (or switches providers entirely):
 
@@ -142,7 +144,7 @@ Settings are resolved in this order (highest priority first):
 5. **Environment variables** -- `CHUNKHOUND_*` prefixed variables
 6. **Defaults** -- built-in fallback values
 
-Global defaults let you maintain shared settings (e.g. embedding provider + API key, common exclude patterns, LLM roles) in a single file so you do not need to copy `.chunkhound.json` into every project. Any project-local `.chunkhound.json` (or explicit config/CLI) overrides values from the global layer. Nested objects (embedding, llm, research, database, ...) are deep-merged: specify only the keys you want to change and siblings from global survive. Lists such as `indexing.exclude` / `include` from a higher layer fully replace lower ones (built-in defaults are still applied on top; see Global Defaults above for details and examples).
+Global defaults let you maintain shared settings (e.g. embedding provider + API key, common exclude patterns, LLM roles) in a single file so you do not need to copy `.chunkhound.json` into every project. Any project-local `.chunkhound.json` (or explicit config/CLI) overrides values from the global layer. Nested objects (embedding, llm, research, database, ...) are deep-merged: specify only the keys you want to change and siblings from global survive. Lists such as `indexing.exclude` / `indexing.include` from a higher layer replace lower ones between layers. The built-in defaults are applied once, after all layers merge: `indexing.include` merges on top of the default pattern set (all supported file types — defaults first, your patterns appended, deduplicated), so a custom include adds language support rather than replacing it; `indexing.exclude` keeps the built-in safe excludes underneath your list in the *effective* excludes (see `get_effective_config_excludes()`).
 
 ## Remote Configuration
 
