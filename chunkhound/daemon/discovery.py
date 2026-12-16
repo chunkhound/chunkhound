@@ -513,6 +513,17 @@ class DaemonDiscovery:
         }
         write_json_atomically(lock_path, data, private=True)
 
+    def lock_owner_pid(self) -> int | None:
+        """Return the live PID this root's lock names, or ``None``.
+
+        Propagates I/O errors so a daemon defers repair instead of overwriting.
+        """
+        lock = self.read_publication_file(self.get_lock_path())
+        owner = lock.get("pid") if lock else None
+        if isinstance(owner, int) and (owner == os.getpid() or pid_alive(owner)):
+            return owner
+        return None
+
     def remove_lock(self) -> None:
         """Remove the lock file, ignoring errors if it does not exist."""
         try:
@@ -713,16 +724,40 @@ class DaemonDiscovery:
             return f"{message}\n{log_context}\nRecent daemon log output:\n{log_tail}"
         return f"{message}\n{log_context}\nDaemon log was empty or unavailable"
 
+    def _registry_identity(self, socket_path: str) -> dict[str, str]:
+        return {
+            "project_dir": str(self._project_dir),
+            "socket_path": socket_path,
+            "lock_path": str(self.get_lock_path()),
+        }
+
     def write_registry_entry(self, pid: int, socket_path: str) -> None:
         """Publish this daemon in the user-scoped registry."""
         data = {
-            "project_dir": str(self._project_dir),
+            **self._registry_identity(socket_path),
             "pid": pid,
-            "socket_path": socket_path,
-            "lock_path": str(self.get_lock_path()),
             "started_at": time.time(),
         }
         write_json_atomically(self.get_registry_entry_path(), data)
+
+    def registry_owner_pid(self, socket_path: str) -> int | None:
+        """Return the live PID that owns this root's registry entry, or ``None``.
+
+        This process owns it only if the entry is what ``write_registry_entry``
+        writes for *socket_path*. The registry is shared across runtimes, so a
+        different PID owns it only if its own lock corroborates it.
+        Propagates I/O errors so a daemon defers repair instead of overwriting.
+        """
+        entry = self.read_publication_file(self.get_registry_entry_path())
+        owner = entry.get("pid") if entry else None
+        if entry is None or not isinstance(owner, int):
+            return None
+        if owner == os.getpid():
+            identity = self._registry_identity(socket_path)
+            if all(entry.get(key) == value for key, value in identity.items()):
+                return owner
+            return None
+        return owner if self.validate_registry_entry(entry) else None
 
     def remove_registry_entry(self) -> None:
         """Remove this daemon's registry entry if present."""

@@ -27,7 +27,6 @@ from chunkhound.utils import stdio_lines
 from . import ipc
 from .client_manager import ClientManager
 from .discovery import DaemonDiscovery
-from .process import pid_alive
 
 _DEFAULT_SHUTDOWN_DELAY = 0.0
 # How often a serving daemon checks its lock file and registry entry.
@@ -236,34 +235,6 @@ class ChunkHoundDaemon(MCPServerBase):
             await asyncio.sleep(_PUBLICATION_CHECK_INTERVAL)
             self._republish_if_missing()
 
-    def _lock_owner(self) -> int | None:
-        lock = self._discovery.read_publication_file(self._discovery.get_lock_path())
-        owner = lock.get("pid") if lock else None
-        if isinstance(owner, int) and (owner == os.getpid() or pid_alive(owner)):
-            return owner
-        return None
-
-    def _registry_owner(self) -> int | None:
-        entry = self._discovery.read_publication_file(
-            self._discovery.get_registry_entry_path()
-        )
-        if entry is None:
-            return None
-        owner = entry.get("pid")
-        if not isinstance(owner, int):
-            return None
-        if owner == os.getpid():
-            if (
-                entry.get("socket_path") == self._socket_path
-                and entry.get("lock_path") == str(self._discovery.get_lock_path())
-                and entry.get("project_dir") == str(self._project_dir.resolve())
-            ):
-                return owner
-            return None
-        # The registry is shared across runtimes. A different PID only owns
-        # this entry if its own authoritative lock corroborates it.
-        return owner if self._discovery.validate_registry_entry(entry) else None
-
     def _warn_publication(self, artifact: str, problem: str) -> None:
         if self._publication_warnings.get(artifact) != problem:
             self._publication_warnings[artifact] = problem
@@ -297,23 +268,23 @@ class ChunkHoundDaemon(MCPServerBase):
             )
             return False
 
-        if owner is None and artifact not in self._publication_warnings:
-            self._warn_publication(artifact, "missing or invalid; re-published")
         self._publication_warnings.pop(artifact, None)
+        if owner is None:
+            self._warn_publication(artifact, "missing or invalid; re-published")
         return True
 
     def _republish_if_missing(self) -> None:
         pid = os.getpid()
         if self._ensure_published(
             "lock",
-            self._lock_owner,
+            self._discovery.lock_owner_pid,
             lambda: self._discovery.write_lock(
                 pid, self._socket_path, auth_token=self._auth_token
             ),
         ):
             self._ensure_published(
                 "registry entry",
-                self._registry_owner,
+                lambda: self._discovery.registry_owner_pid(self._socket_path),
                 lambda: self._discovery.write_registry_entry(pid, self._socket_path),
             )
 
@@ -457,7 +428,7 @@ class ChunkHoundDaemon(MCPServerBase):
 
         if self._lock_written:
             try:
-                if self._lock_owner() not in (None, os.getpid()):
+                if self._discovery.lock_owner_pid() not in (None, os.getpid()):
                     return
             except Exception as e:
                 self.debug_log(f"Cannot verify lock ownership: {e}")
@@ -479,7 +450,8 @@ class ChunkHoundDaemon(MCPServerBase):
                 self.debug_log("Skipping socket cleanup — TCP transport")
 
             try:
-                if self._registry_owner() in (None, os.getpid()):
+                registry_owner = self._discovery.registry_owner_pid(self._socket_path)
+                if registry_owner in (None, os.getpid()):
                     self._discovery.remove_registry_entry()
             except Exception as e:
                 self.debug_log(f"Registry cleanup failed (non-fatal): {e}")
