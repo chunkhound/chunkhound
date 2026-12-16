@@ -29,6 +29,7 @@ import {
   INFER_SVG,
   AIRUB_SVG,
   KUNAVO_SVG,
+  BF16_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -485,6 +486,21 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.kunavoApiKey],
     recommendation:
       "<strong>Claude Haiku 4.5</strong> (<code>claude-haiku-4-5</code>) — research sends code to Kunavo and may incur charges.",
+  },
+  {
+    id: "bf16",
+    name: "bf16.ai",
+    svg: BF16_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash (Uncensored)",
+    config: {
+      provider: "bf16",
+      model: "deepseek/deepseek-v4.1-flash-uncensored",
+    },
+    apiKeyPlaceholder: "<YOUR_BF16_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.bf16ApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash (Uncensored)</strong> (<code>deepseek/deepseek-v4.1-flash-uncensored</code>) — 1M-context open-weight model routed through bf16.ai with zero prompt retention; research sends code to bf16.ai and may incur charges.",
   },
   {
     id: "anthropic",
