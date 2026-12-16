@@ -38,11 +38,12 @@ from chunkhound.interfaces.llm_provider import (
 )
 
 try:
-    from anthropic import AsyncAnthropic
+    from anthropic import AsyncAnthropic, transform_schema
 
     ANTHROPIC_AVAILABLE = True
 except ImportError:
     AsyncAnthropic = None  # type: ignore
+    transform_schema = None  # type: ignore
     ANTHROPIC_AVAILABLE = False
     logger.warning("Anthropic package not available")
 
@@ -908,9 +909,13 @@ class AnthropicLLMProvider(LLMProvider):
             if beta_headers:
                 request_kwargs["betas"] = beta_headers
 
+            # Anthropic rejects object schemas without
+            # "additionalProperties": false and constraints such as
+            # minimum/maximum/maxItems or minItems above 1. Callers build plain
+            # JSON Schemas, so convert them with the SDK's own helper here.
             self._apply_common_request_fields(
                 request_kwargs,
-                json_schema=json_schema,
+                json_schema=transform_schema(json_schema),
                 thinking_active=thinking_active,
             )
 
