@@ -23,7 +23,7 @@ Examples:
   chunkhound index
   chunkhound index /path/to/project
   chunkhound index . --db ./chunks.duckdb
-  chunkhound index /code --include "*.py" --exclude "*/tests/*"
+  chunkhound index /code --include "*.proto" --exclude "*/tests/*"
   chunkhound mcp --db ./chunks.duckdb
         """,
     )
