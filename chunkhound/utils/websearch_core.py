@@ -1497,10 +1497,10 @@ async def search_multi(
 
     On per-query URLError, invoke ``failure_callback`` when provided (or
     ``logger.warning`` otherwise) and continue with the remaining queries.
-    Terminal outcomes: rows when an engine served; ``[]`` when every
-    engine reported a genuine empty; ``AllEnginesBlockedError`` when every
-    engine refused; ``AllEnginesUnavailableError`` when no engine served
-    without a genuine-empty signal.
+    Terminal outcomes: rows when an engine served; ``AllEnginesBlockedError``
+    when an engine refused; ``AllEnginesUnavailableError`` when an engine was
+    unavailable (transient/drift); ``[]`` only when every engine reported a
+    genuine empty.
     """
     if not queries:
         return []

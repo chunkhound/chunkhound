@@ -676,10 +676,11 @@ async def run_engine_search(
     (remaining / engines remaining, floored): an engine that overruns its
     slice yields TRANSIENT and fails over, so one hanging engine cannot
     starve the fallbacks. EMPTY/DRIFT/TRANSIENT continue to the next engine;
-    only rows end the search. When no engine served: any EMPTY verdict
-    means genuine no-results and returns []; every attempted engine REFUSED
-    raises ``AllEnginesBlockedError``; anything else (transient/drift/
-    mixed) raises ``AllEnginesUnavailableError``.
+    only rows end the search. When no engine served, the worst outcome wins:
+    a refusal raises ``AllEnginesBlockedError``; an outage (transient or
+    drift) raises ``AllEnginesUnavailableError``; a genuine empty SERP from
+    every engine returns []. A single EMPTY verdict never masks another
+    engine's refusal or outage.
     """
     queries = list(dict.fromkeys(queries))  # dedupe identical strings; preserves order
     if timeout_s is not None and timeout_s <= 0:
@@ -691,8 +692,9 @@ async def run_engine_search(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s if timeout_s is not None else None
     reasons: list[tuple[str, str]] = []
-    all_refused = True
-    saw_empty = False
+    has_refused = False
+    has_unavailable = False
+    has_empty = False
     for idx, engine_name in enumerate(order):
         engines_remaining = len(order) - idx
         engine_deadline: float | None = None
@@ -724,9 +726,11 @@ async def run_engine_search(
         if run.rows:
             return run.rows
         if run.verdict is Verdict.EMPTY:
-            saw_empty = True
-        if run.verdict is not Verdict.REFUSED:
-            all_refused = False
+            has_empty = True
+        elif run.verdict is Verdict.REFUSED:
+            has_refused = True
+        else:
+            has_unavailable = True
         reasons.append((engine_name, run.evidence))
         logger.warning(
             f"websearch: engine {engine_name} {run.verdict.value} ({run.evidence})"
@@ -744,8 +748,10 @@ async def run_engine_search(
                 )
             else:
                 progress_callback(f"{engine_name} transient ({run.evidence}){hint}")
-    if saw_empty:
-        return []
-    if all_refused:
+    if has_unavailable:
+        raise AllEnginesUnavailableError(reasons)
+    if has_refused:
         raise AllEnginesBlockedError(reasons)
+    if has_empty:
+        return []
     raise AllEnginesUnavailableError(reasons)
