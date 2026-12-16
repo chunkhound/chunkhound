@@ -55,9 +55,7 @@ def main() -> None:
         ignored_dir = root / "vendor"
         ignored_dir.mkdir()
         (root / ".gitignore").write_text("vendor/\n")
-        matcher = IgnoreMatcher(
-            str(root), ["gitignore"], ".chignore", [], "python", None
-        )
+        matcher = IgnoreMatcher(str(root), ["gitignore"], [], "python", None)
         assert matcher.should_index(str(source_file)) is True
         assert matcher.matches(str(ignored_dir / "lib.py"), False) is True
 

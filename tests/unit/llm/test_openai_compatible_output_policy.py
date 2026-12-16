@@ -56,6 +56,10 @@ def _manager_provider(
         ("teamorouter", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("llmtr", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("morse", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("infer", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("airub", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("kunavo", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("bf16", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("worldrouter", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
@@ -117,6 +121,10 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
         ("teamorouter", "max_tokens"),
         ("llmtr", "max_tokens"),
         ("morse", "max_tokens"),
+        ("infer", "max_tokens"),
+        ("airub", "max_tokens"),
+        ("kunavo", "max_tokens"),
+        ("bf16", "max_tokens"),
         ("worldrouter", "max_tokens"),
     ],
 )

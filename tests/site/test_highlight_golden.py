@@ -36,13 +36,10 @@ const modes = {
 };
 // Generated assignments keep the corpus complete without hand-picked slots:
 // the catalog is the single source of truth. Each embedding slot walks the LLM
-// catalog as the shard index moves. With 18 shells, nine consecutive offsets
-// span 26 residues, so every (embedding, LLM) pair is exercised for a catalog
-// of up to 26 LLMs. Growing beyond that needs another offset — the `seen`
-// guard below and the Python pair-coverage test fail loudly.
+// catalog as the shard index moves. The first pass covers one LLM per
+// shell, and each additional offset reaches one more LLM for every slot.
 const embeddingIds = embeddingProviders.map(provider => provider.id);
 const llmIds = llmProviders.map(provider => provider.id);
-const VARIANTS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 function assignmentsFor(variant, shardIndex) {
   const assigned = {};
   embeddingIds.forEach((id, slot) => {
@@ -52,8 +49,9 @@ function assignmentsFor(variant, shardIndex) {
 }
 const shells = PLATFORM_OPTIONS.flatMap(platform =>
   editors.map(editor => ({ platform: platform.id, editor: editor.id })));
+const variantCount = Math.max(1, llmIds.length - shells.length + 1);
 for (const [mode, build] of Object.entries(modes)) {
-  for (const variant of VARIANTS) {
+  for (let variant = 0; variant < variantCount; variant++) {
     shells.forEach((shell, shardIndex) => {
       const assigned = assignmentsFor(variant, shardIndex);
       for (const embedding of embeddingProviders) {
@@ -142,6 +140,7 @@ def test_highlight_corpus_covers_every_embedding_llm_pair() -> None:
     # enforces the same set through its inline `seen` guard; drift here means
     # lost rendering paths.
     llm_catalog = {
+        "antigravity-cli",
         "anthropic",
         "claude-code-cli",
         "codex-cli",
@@ -167,6 +166,10 @@ def test_highlight_corpus_covers_every_embedding_llm_pair() -> None:
         "teamorouter",
         "llmtr",
         "morse",
+        "infer",
+        "airub",
+        "kunavo",
+        "bf16",
         "worldrouter",
     }
     assert llms == llm_catalog, (

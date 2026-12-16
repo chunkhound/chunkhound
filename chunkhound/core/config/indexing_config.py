@@ -250,12 +250,13 @@ class IndexingConfig(BaseModel):
         },
     )
 
-    # Root-level file name for ChunkHound-specific ignores (gitwildmatch syntax)
-    chignore_file: str = Field(default=".chignore")
-
-    # Backend for .gitignore evaluation when repo-aware engine is used
-    # - "python": use pathspec-based evaluator (default)
-    # - "libgit2": use libgit2/pygit2 for native ignore decisions (optional)
+    # Which ignore ruleset to evaluate with. Both names are served by the one
+    # native Rust matcher since the ignore-engine cutover; the name selects the
+    # ruleset, not an implementation.
+    # - "python": python-mode rules — nested .gitignore, root-only gitignore for
+    #   non-repo trees (default)
+    # - "libgit2": libgit2-mode rules — config excludes first, nearest-repo
+    #   rules, .git/info/exclude, core.excludesFile (no longer needs pygit2)
     gitignore_backend: str = Field(
         default="python", description="Backend for gitignore evaluation: python|libgit2"
     )
@@ -427,11 +428,13 @@ class IndexingConfig(BaseModel):
         if force_reindex := os.getenv("CHUNKHOUND_INDEXING__FORCE_REINDEX"):
             config["force_reindex"] = force_reindex.lower() in ("true", "1", "yes")
 
-        # Handle comma-separated include/exclude patterns
+        # Handle comma-separated include/exclude patterns. Drop the spaces
+        # around each item: a leading space is part of a gitignore pattern, so
+        # "a, b" would otherwise yield " b", which never matches.
         if include := os.getenv("CHUNKHOUND_INDEXING__INCLUDE"):
-            config["include"] = include.split(",")
+            config["include"] = [p.strip() for p in include.split(",") if p.strip()]
         if exclude := os.getenv("CHUNKHOUND_INDEXING__EXCLUDE"):
-            config["exclude"] = exclude.split(",")
+            config["exclude"] = [p.strip() for p in exclude.split(",") if p.strip()]
 
         # Per-file timeout (seconds)
         if per_file_timeout := os.getenv(
