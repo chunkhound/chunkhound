@@ -37,6 +37,12 @@
       "authUrl": "https://console.atlascloud.ai/api-keys"
     },
     {
+      "id": "bf16",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://bf16.ai/dashboard/keys"
+    },
+    {
       "id": "cheapaimodel",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
@@ -77,6 +83,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://infer.flow7.org/app#/keys"
+    },
+    {
+      "id": "kunavo",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://kunavo.com/docs/authentication#api-keys"
     },
     {
       "id": "llmtr",

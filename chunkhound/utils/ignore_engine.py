@@ -498,7 +498,6 @@ def native_backend_mode(backend: str) -> str:
 def _build_native_matcher(
     root: Path,
     sources: Iterable[str] | None,
-    chignore_file: str,
     config_exclude: Iterable[str] | None,
     native_mode: str,
     workspace_root_only_gitignore: bool | None,
@@ -510,7 +509,6 @@ def _build_native_matcher(
     return RustIgnoreMatcher(
         root,
         sources=list(sources) if sources is not None else ["gitignore"],
-        chignore_file=chignore_file,
         config_exclude=list(config_exclude or []),
         backend=native_mode,
         workspace_root_only_gitignore=workspace_root_only_gitignore,
@@ -520,7 +518,6 @@ def _build_native_matcher(
 def build_repo_aware_ignore_engine(
     root: Path,
     sources: list[str],
-    chignore_file: str = ".chignore",
     config_exclude: Iterable[str] | None = None,
     backend: str = "python",
     workspace_root_only_gitignore: bool | None = None,
@@ -535,7 +532,6 @@ def build_repo_aware_ignore_engine(
     return _build_native_matcher(
         root,
         sources,
-        chignore_file,
         config_exclude,
         native_backend_mode(backend),
         workspace_root_only_gitignore,
@@ -546,7 +542,6 @@ def build_repo_aware_ignore_engine_from_roots(
     root: Path,
     repo_roots: list[Path],
     sources: list[str],
-    chignore_file: str = ".chignore",
     config_exclude: Iterable[str] | None = None,
     backend: str = "python",
     workspace_root_only_gitignore: bool | None = None,
@@ -562,7 +557,6 @@ def build_repo_aware_ignore_engine_from_roots(
     return _build_native_matcher(
         root,
         sources,
-        chignore_file,
         config_exclude,
         native_backend_mode(backend),
         workspace_root_only_gitignore,

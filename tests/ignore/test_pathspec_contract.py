@@ -59,9 +59,7 @@ def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -
     )
     from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
 
-    engine = build_repo_aware_ignore_engine(
-        root, ["gitignore"], ".chignore", ["**/dist/**"]
-    )
+    engine = build_repo_aware_ignore_engine(root, ["gitignore"], ["**/dist/**"])
 
     assert engine.matches(root / "node_modules", is_dir=True) is not None
     assert engine.matches(root / "pkg" / "node_modules", is_dir=True) is not None

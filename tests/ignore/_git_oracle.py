@@ -193,7 +193,6 @@ def build_backend_engine(
     eng = build_repo_aware_ignore_engine(
         repo,
         sources=list(sources),
-        chignore_file=".chignore",
         config_exclude=list(config_exclude),
         backend=backend,
     )

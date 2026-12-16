@@ -41,7 +41,6 @@ def collect_scope_files(
         ignore_engine = build_repo_aware_ignore_engine(
             root=project_root,
             sources=list(ignore_sources),
-            chignore_file=".chignore",
             config_exclude=list(indexing_excludes),
             backend=gitignore_backend,
             workspace_root_only_gitignore=workspace_root_only_gitignore,

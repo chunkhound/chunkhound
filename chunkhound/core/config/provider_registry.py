@@ -255,4 +255,20 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://airub.ru/docs",
         auth_url="https://airub.ru/cabinet/keys",
     ),
+    "kunavo": OpenAICompatibleSpec(
+        name="kunavo",
+        default_base_url="https://api.kunavo.com/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        docs_url="https://kunavo.com/docs/chat",
+        auth_url="https://kunavo.com/docs/authentication#api-keys",
+    ),
+    "bf16": OpenAICompatibleSpec(
+        name="bf16",
+        default_base_url="https://api.bf16.ai/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        docs_url="https://bf16.ai/docs",
+        auth_url="https://bf16.ai/dashboard/keys",
+    ),
 }

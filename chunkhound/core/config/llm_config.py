@@ -156,6 +156,8 @@ LLMProviderLiteral = Literal[
     "morse",
     "infer",
     "airub",
+    "kunavo",
+    "bf16",
     "opencode-cli",
     "antigravity-cli",
 ]
@@ -211,6 +213,8 @@ CLI_PROVIDER_CHOICES = (
     "morse",
     "infer",
     "airub",
+    "kunavo",
+    "bf16",
     "opencode-cli",
     "antigravity-cli",
 )
