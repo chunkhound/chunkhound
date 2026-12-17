@@ -1301,3 +1301,102 @@ typedef void (^UserCompletionBlock)(BOOL success, NSError *error);
         # Check for various methods
         method_chunks = [c for c in chunks if c.chunk_type in (ChunkType.METHOD, ChunkType.FUNCTION)]
         assert len(method_chunks) >= 3, f"Should find at least 3 methods, found {len(method_chunks)}"
+
+
+class TestObjCHeaderMetadata:
+    """Superclass, protocol and category names from the declaration headers."""
+
+    def test_interface_superclass_and_protocols(self):
+        content = """
+@interface MyClass : NSObject <NSCoding, NSCopying>
+
+- (void)someMethod;
+
+@end
+"""
+        chunks = parse_objc(content)
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert [c.symbol for c in class_chunks] == ["MyClass"]
+        metadata = class_chunks[0].metadata
+        assert metadata["superclass"] == "NSObject"
+        assert metadata["protocols"] == ["NSCoding", "NSCopying"]
+        assert "category" not in metadata
+
+    def test_interface_superclass_without_protocols(self):
+        content = """
+@interface MySubclass : MySuperclass
+
+- (void)someMethod;
+
+@end
+"""
+        chunks = parse_objc(content)
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert [c.symbol for c in class_chunks] == ["MySubclass"]
+        metadata = class_chunks[0].metadata
+        assert metadata["superclass"] == "MySuperclass"
+        assert "protocols" not in metadata
+
+    def test_protocol_adopted_protocols(self):
+        content = """
+@protocol MyProtocol <NSObject, NSCopying>
+
+- (void)requiredMethod;
+
+@end
+"""
+        chunks = parse_objc(content)
+        protocol_chunks = [c for c in chunks if c.chunk_type == ChunkType.INTERFACE]
+        assert [c.symbol for c in protocol_chunks] == ["@protocol MyProtocol"]
+        assert protocol_chunks[0].metadata["adopted_protocols"] == [
+            "NSObject",
+            "NSCopying",
+        ]
+
+    def test_category_name_on_interface_and_implementation(self):
+        content = """
+@interface MyClass (Utilities)
+
+- (void)utilityMethod;
+
+@end
+
+
+
+
+
+
+
+
+@implementation MyClass (Utilities)
+
+- (void)utilityMethod {
+    int x = 1;
+    int y = 2;
+    int z = 3;
+    int a = 4;
+    int b = 5;
+    NSLog(@"Utility method %d", x + y + z + a + b);
+}
+
+@end
+"""
+        chunks = parse_objc(content)
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert [c.symbol for c in class_chunks] == ["MyClass"]
+        assert class_chunks[0].metadata["declaration_type"] == "interface"
+        assert class_chunks[0].metadata["category"] == "Utilities"
+        assert "superclass" not in class_chunks[0].metadata
+
+    def test_class_extension_has_no_category(self):
+        content = """
+@interface MyClass ()
+
+@property (nonatomic, strong) NSString *secret;
+
+@end
+"""
+        chunks = parse_objc(content)
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert [c.symbol for c in class_chunks] == ["MyClass"]
+        assert "category" not in class_chunks[0].metadata
