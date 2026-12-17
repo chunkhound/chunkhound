@@ -8,7 +8,7 @@
  * the page's diagrams render. The prose narrates these facts; the labels and
  * structure are defined only here, so a rename is a one-place edit.
  * INDEX_PHASES describes the default DuckDB write pipeline, not every backend.
- * LanceDB uses Python writes; Rust-assisted discovery is independent of writes.
+ * DuckDB writes are Rust-native; DuckDB is the only supported backend.
  */
 
 export type Stage = {
@@ -102,7 +102,7 @@ export const SYSTEM_LAYERS: SystemLayer[] = [
     nodes: [
       { title: "Research service" },
       { title: "Indexing coordinator" },
-      { title: "DuckDB or LanceDB index" },
+      { title: "DuckDB index" },
     ],
   },
   {
@@ -146,7 +146,7 @@ export const LLM_ROLES: LlmRole[] = [
 export const INDEX_PIPELINE = {
   title: "Default DuckDB write pipeline",
   description: "The default DuckDB indexing engine is written in Rust: it discovers files in parallel, detects changes, overlaps parsing, embedding, and storage, and owns database writes, compaction, and crash recovery. Python supplies tree-sitter parsing and the embedding fallback for providers without a native client.",
-  fallback: "LanceDB uses the Python write pipeline; file discovery can still use Rust.",
+  fallback: "DuckDB is the only supported index backend.",
 };
 
 /** Default DuckDB index build, phase by phase. */
