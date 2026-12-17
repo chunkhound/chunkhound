@@ -140,8 +140,8 @@ class DirectoryIndexingService:
             # Rust pipeline embeds before write — skip redundant embed pass.
             # Gated on the coordinator's *actual* resolved decision
             # (process_result["pipeline"]), not the raw feature flag: the
-            # coordinator falls back to Python for non-standard DB filenames even when the
-            # flag requests Rust, and that fallback still needs this
+            # coordinator falls back to Python for non-standard DB filenames
+            # even when the flag requests Rust, and that fallback still needs this
             # embed pass — using the raw flag here would silently skip
             # embedding generation for those projects.
             #

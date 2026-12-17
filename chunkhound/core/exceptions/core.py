@@ -71,6 +71,7 @@ class UnsupportedDatabaseError(ChunkHoundError, ValueError):
         self.provider = provider
         self.index_path = index_path
 
+
 class ValidationError(ChunkHoundError):
     """Raised when data validation fails.
 
