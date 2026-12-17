@@ -7,7 +7,7 @@ multiple database providers and storage backends.
 import argparse
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -30,7 +30,7 @@ class DatabaseConfig(BaseModel):
     path: Path | None = Field(default=None, description="Path to database directory")
 
     # Provider selection
-    provider: Literal["duckdb"] = Field(
+    provider: str = Field(
         default="duckdb", description="Database provider to use (DuckDB only)"
     )
 
@@ -118,7 +118,9 @@ class DatabaseConfig(BaseModel):
     def validate_provider(cls, v: str) -> str:
         """Validate database provider selection."""
         if v != "duckdb":
-            raise ValueError(f"Invalid provider: {v}. Must be 'duckdb'")
+            from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+            raise UnsupportedDatabaseError(v)
         return v
 
     def get_db_path(self) -> Path:
@@ -200,7 +202,6 @@ class DatabaseConfig(BaseModel):
 
         parser.add_argument(
             "--database-provider",
-            choices=["duckdb"],
             help="Database provider to use (DuckDB only)",
         )
 
