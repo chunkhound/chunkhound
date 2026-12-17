@@ -239,7 +239,32 @@ class TestObjCComments:
     """Test parsing of Objective-C comments."""
 
     def test_captures_single_line_comments(self):
-        """Test that single-line comments // are captured."""
+        """Test that single-line comments // are captured as COMMENT chunks."""
+        # A blank line keeps the comment out of the following declaration; a
+        # comment directly above a declaration is merged into that chunk (see
+        # test_adjacent_comment_stays_with_declaration).
+        content = """
+// This is a comment
+
+@interface MyClass : NSObject
+@end
+"""
+        chunks = parse_objc(content)
+
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert len(comment_chunks) == 1, (
+            "Expected one COMMENT chunk, got: "
+            f"{[(c.chunk_type, c.code) for c in chunks]}"
+        )
+        comment = comment_chunks[0]
+        assert comment.code == "// This is a comment"
+        assert comment.metadata["comment_type"] == "line"
+        assert comment.start_line == 2
+        class_symbols = [c.symbol for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert class_symbols == ["MyClass"]
+
+    def test_adjacent_comment_stays_with_declaration(self):
+        """A comment directly above a declaration stays in that declaration's chunk."""
         content = """
 // This is a comment
 @interface MyClass : NSObject
@@ -247,24 +272,35 @@ class TestObjCComments:
 """
         chunks = parse_objc(content)
 
-        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
-
-        # Comments may or may not be captured depending on cAST configuration
-        # Just ensure parsing doesn't fail
-        assert len(chunks) > 0, "Should parse file with comments"
+        assert [c.chunk_type for c in chunks] == [ChunkType.CLASS], (
+            "Expected a single CLASS chunk, got: "
+            f"{[(c.chunk_type, c.code) for c in chunks]}"
+        )
+        assert chunks[0].symbol == "MyClass"
+        assert chunks[0].code.startswith("// This is a comment\n@interface MyClass")
 
     def test_captures_block_comments(self):
-        """Test that block comments /* */ are captured."""
+        """Test that block comments /* */ are captured as COMMENT chunks."""
         content = """
 /* This is a
    block comment */
+
 @interface MyClass : NSObject
 @end
 """
         chunks = parse_objc(content)
 
-        # Just ensure parsing doesn't fail
-        assert len(chunks) > 0, "Should parse file with block comments"
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert len(comment_chunks) == 1, (
+            "Expected one COMMENT chunk, got: "
+            f"{[(c.chunk_type, c.code) for c in chunks]}"
+        )
+        comment = comment_chunks[0]
+        assert comment.code == "/* This is a\n   block comment */"
+        assert comment.metadata["comment_type"] == "block"
+        assert (comment.start_line, comment.end_line) == (2, 3)
+        class_symbols = [c.symbol for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert class_symbols == ["MyClass"]
 
 
 class TestObjCBlocks:
@@ -673,7 +709,7 @@ class TestObjCSymbolNames:
             f"Expected '+classMethod' or 'classMethod' in symbols, got: {sorted(symbols)}"
 
     def test_category_symbols_include_category_name(self):
-        """Test that category symbols include category name in format Class+Category."""
+        """Test that a category's class, category name and method are all captured."""
         content = """
 @interface MyClass (Utilities)
 
@@ -704,11 +740,18 @@ class TestObjCSymbolNames:
 """
         chunks = parse_objc(content)
 
-        # Look for category-related symbols
-        # Category names might appear in class chunks or have special formatting
-        relevant_chunks = [c for c in chunks if "MyClass" in c.symbol or "Utilities" in c.symbol or "utility" in c.symbol.lower()]
-        assert len(relevant_chunks) > 0, \
-            f"Expected category-related chunks, got: {[c.symbol for c in chunks]}"
+        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+        assert [c.symbol for c in class_chunks] == ["MyClass"], (
+            "Expected the category interface as CLASS 'MyClass', got: "
+            f"{[c.symbol for c in chunks]}"
+        )
+        assert class_chunks[0].metadata["declaration_type"] == "interface"
+        assert class_chunks[0].code.startswith("@interface MyClass (Utilities)")
+
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert [c.symbol for c in method_chunks] == ["-utilityMethod"], (
+            f"Expected the category method, got: {[c.symbol for c in chunks]}"
+        )
 
     def test_protocol_symbols_include_prefix(self):
         """Test that protocol symbols include @protocol prefix or are clearly identifiable."""
@@ -724,12 +767,18 @@ class TestObjCSymbolNames:
 @end
 """
         chunks = parse_objc(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Protocol should be captured with identifiable name
-        protocol_related = [s for s in symbols if "MyProtocol" in s or "Protocol" in s or "protocol" in s.lower()]
-        assert len(protocol_related) > 0 or "MyProtocol" in symbols, \
-            f"Expected protocol-related symbol, got: {sorted(symbols)}"
+        protocol_chunks = [c for c in chunks if c.chunk_type == ChunkType.INTERFACE]
+        assert [c.symbol for c in protocol_chunks] == ["@protocol MyProtocol"], (
+            "Expected one INTERFACE chunk '@protocol MyProtocol', got: "
+            f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+        )
+        protocol = protocol_chunks[0]
+        assert protocol.metadata["protocol"] is True
+        assert protocol.metadata["kind"] == "interface"
+        assert protocol.code.startswith("@protocol MyProtocol <NSObject>")
+        assert "- (void)requiredMethod;" in protocol.code
+        assert "- (void)optionalMethod;" in protocol.code
 
 
 class TestObjCMetadata:
@@ -828,9 +877,18 @@ class TestObjCMetadata:
 """
         chunks = parse_objc(content)
 
-        # Should capture interface with protocol conformance
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        assert len(class_chunks) > 0, "Should find class interface"
+        assert [c.symbol for c in class_chunks] == ["MyClass"], (
+            "Expected one CLASS chunk 'MyClass', got: "
+            f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+        )
+        assert class_chunks[0].code.startswith(
+            "@interface MyClass : NSObject <NSCoding, NSCopying>"
+        )
+        # The mapping does not record the adopted protocols in metadata yet:
+        # `extract_protocols` looks for a `protocol_qualifiers` node, which
+        # tree-sitter-objc does not produce. Tracked separately.
+        assert class_chunks[0].metadata["declaration_type"] == "interface"
 
     def test_superclass_metadata(self):
         """Test that superclass metadata is extracted."""
@@ -843,9 +901,18 @@ class TestObjCMetadata:
 """
         chunks = parse_objc(content)
 
-        # Should capture interface with superclass
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        assert len(class_chunks) > 0, "Should find class interface with superclass"
+        assert [c.symbol for c in class_chunks] == ["MySubclass"], (
+            "Expected one CLASS chunk 'MySubclass', got: "
+            f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+        )
+        assert class_chunks[0].code.startswith(
+            "@interface MySubclass : MySuperclass"
+        )
+        # The mapping does not record the superclass in metadata yet:
+        # `extract_superclass` looks for a `superclass` node, which
+        # tree-sitter-objc does not produce. Tracked separately.
+        assert class_chunks[0].metadata["declaration_type"] == "interface"
 
     def test_comment_type_metadata(self):
         """Test that comment type metadata is extracted."""
@@ -913,16 +980,27 @@ class TestObjCComplexFile:
 """
         chunks = parse_objc(content)
 
-        # Should capture multiple chunks (interface, implementation, methods)
-        assert len(chunks) > 0, "Should parse complete Objective-C file"
-
-        # Check that we got some meaningful chunks
         class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        method_chunks = [c for c in chunks if c.chunk_type in (ChunkType.METHOD, ChunkType.FUNCTION)]
+        assert [c.symbol for c in class_chunks] == ["Person"], (
+            "Expected the Person interface as a CLASS chunk, got: "
+            f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+        )
+        assert class_chunks[0].code.startswith("@interface Person : NSObject")
 
-        # Should have at least the class definition
-        assert len(class_chunks) > 0 or len(method_chunks) > 0, \
-            "Should capture class or method chunks from complex file"
+        method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+        assert [c.symbol for c in method_chunks] == ["-initWithName:age:"], (
+            "Expected the two-argument initializer as a METHOD chunk, got: "
+            f"{[c.symbol for c in chunks]}"
+        )
+        assert "self = [super init]" in method_chunks[0].code
+
+        property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert len(property_chunks) == 1, (
+            "Expected the two @property lines as one chunk, got: "
+            f"{[c.code for c in property_chunks]}"
+        )
+        assert "NSString *name;" in property_chunks[0].code
+        assert "NSInteger age;" in property_chunks[0].code
 
     def test_objc_realistic_module(self):
         """Test parsing a realistic Objective-C module with multiple advanced features."""
