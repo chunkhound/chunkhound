@@ -124,6 +124,43 @@ class DatabaseConfig(BaseModel):
         return v
 
     def get_db_path(self) -> Path:
+        """Return the database location, rejecting a pre-7.0.0 LanceDB index.
+
+        See ``_reject_leftover_lancedb_index``: a project indexed with LanceDB
+        before 7.0.0 has no ``chunks.db``, so resolving to one would create a
+        silent, empty index.
+        """
+        # Reject an explicit .lancedb path before resolving: resolution
+        # creates directories, and must not create a foo.lancedb/chunks.db.
+        configured = self.path
+        if (
+            configured is not None
+            and str(configured) != ":memory:"
+            and configured.suffix.lower() == ".lancedb"
+        ):
+            from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+            raise UnsupportedDatabaseError("lancedb", index_path=configured)
+        resolved = self._resolve_db_path()
+        self._reject_leftover_lancedb_index(resolved)
+        return resolved
+
+    def _reject_leftover_lancedb_index(self, resolved: Path) -> None:
+        """Raise UnsupportedDatabaseError if a LanceDB store is in play."""
+        from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+        if str(resolved) == ":memory:":
+            return
+        parent = resolved.parent if resolved.suffix else resolved
+        candidate = parent / "lancedb.lancedb"
+        if candidate.is_dir():
+            raise UnsupportedDatabaseError("lancedb", index_path=candidate)
+        if parent.is_dir():
+            for extra in sorted(parent.glob("*.lancedb")):
+                if extra.is_dir():
+                    raise UnsupportedDatabaseError("lancedb", index_path=extra)
+
+    def _resolve_db_path(self) -> Path:
         """Get the actual database location for the configured provider.
 
         Returns the final path used by the provider, including all
