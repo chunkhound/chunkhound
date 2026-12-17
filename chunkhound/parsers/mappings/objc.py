@@ -249,6 +249,10 @@ class ObjCMapping(BaseMapping):
     def extract_superclass(self, node: TSNode | None, source: str) -> str | None:
         """Extract superclass name from an Objective-C class interface.
 
+        tree-sitter-objc has no ``superclass`` node: ``@interface Sub : Super``
+        is ``identifier`` ``:`` ``identifier`` directly under ``class_interface``,
+        so the superclass is the identifier that follows the ``:`` token.
+
         Args:
             node: Tree-sitter class interface node
             source: Source code string
@@ -260,28 +264,58 @@ class ObjCMapping(BaseMapping):
             return None
 
         try:
-            # Look for superclass specification (: ClassName)
-            superclass_node = self.find_child_by_type(node, "superclass")
-            if superclass_node:
-                # Get the identifier from the superclass node
-                identifier = self.find_child_by_type(superclass_node, "identifier")
-                if identifier:
-                    return self.get_node_text(identifier, source).strip()
+            children = list(node.children)
+            for i, child in enumerate(children[:-1]):
+                if child.type == ":" and children[i + 1].type == "identifier":
+                    return self.get_node_text(children[i + 1], source).strip()
 
         except Exception as e:
             logger.error(f"Failed to extract superclass: {e}")
 
         return None
 
-    def extract_protocols(self, node: TSNode | None, source: str) -> list[str]:
-        """Extract protocol names that a class conforms to.
+    def extract_category(self, node: TSNode | None, source: str) -> str | None:
+        """Extract the category name from ``@interface Class (Category)`` or
+        ``@implementation Class (Category)``.
+
+        The grammar puts the parenthesised name directly under the class node
+        as ``(`` ``identifier`` ``)``.
 
         Args:
-            node: Tree-sitter class interface node
+            node: Tree-sitter class interface or implementation node
             source: Source code string
 
         Returns:
-            List of protocol names
+            Category name, or None for a plain class or a class extension ``()``
+        """
+        if node is None or node.type not in ("class_interface", "class_implementation"):
+            return None
+
+        try:
+            children = list(node.children)
+            for i, child in enumerate(children[:-1]):
+                if child.type == "(" and children[i + 1].type == "identifier":
+                    return self.get_node_text(children[i + 1], source).strip()
+
+        except Exception as e:
+            logger.error(f"Failed to extract category: {e}")
+
+        return None
+
+    def extract_protocols(self, node: TSNode | None, source: str) -> list[str]:
+        """Extract protocol names that a class conforms to or a protocol adopts.
+
+        In tree-sitter-objc the ``<A, B>`` list is a ``parameterized_arguments``
+        node holding ``type_name`` children on a ``class_interface``, and a
+        ``protocol_reference_list`` node holding ``identifier`` children on a
+        ``protocol_declaration``.
+
+        Args:
+            node: Tree-sitter class interface or protocol declaration node
+            source: Source code string
+
+        Returns:
+            List of protocol names, in source order
         """
         if node is None:
             return []
@@ -289,16 +323,15 @@ class ObjCMapping(BaseMapping):
         protocols: list[str] = []
 
         try:
-            # Look for protocol_qualifiers
-            protocol_quals = self.find_child_by_type(node, "protocol_qualifiers")
-            if protocol_quals:
-                # Extract identifiers from protocol qualifiers
-                for identifier in self.find_children_by_type(
-                    protocol_quals, "identifier"
-                ):
-                    protocol_name = self.get_node_text(identifier, source).strip()
-                    if protocol_name:
-                        protocols.append(protocol_name)
+            list_node = self.find_child_by_type(
+                node, "parameterized_arguments"
+            ) or self.find_child_by_type(node, "protocol_reference_list")
+            if list_node:
+                for child in list_node.children:
+                    if child.type in ("type_name", "identifier"):
+                        protocol_name = self.get_node_text(child, source).strip()
+                        if protocol_name:
+                            protocols.append(protocol_name)
 
         except Exception as e:
             logger.error(f"Failed to extract protocols: {e}")
@@ -623,10 +656,20 @@ class ObjCMapping(BaseMapping):
                     if protocols:
                         metadata["protocols"] = protocols
 
+                    # Extract category name (@interface Class (Category))
+                    category = self.extract_category(def_node, source)
+                    if category:
+                        metadata["category"] = category
+
                 # For class implementation
                 elif def_node.type == "class_implementation":
                     metadata["kind"] = "class"
                     metadata["declaration_type"] = "implementation"
+
+                    # Extract category name (@implementation Class (Category))
+                    category = self.extract_category(def_node, source)
+                    if category:
+                        metadata["category"] = category
 
                 # For protocol declaration
                 elif def_node.type == "protocol_declaration":
