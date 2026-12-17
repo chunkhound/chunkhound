@@ -1132,9 +1132,9 @@ async def test_rule_version_gated_is_skipped_rest_applies(
         "version": 1,
         "rules": [
             {
-                "id": "database.provider",
+                "id": "database.max_disk_usage_mb",
                 "op": "set",
-                "value": "lancedb",
+                "value": 4096,
                 "min_chunkhound_version": "999.999.999",
             },
             {"id": "mcp.host", "op": "set", "value": "127.0.0.1"},
@@ -1146,7 +1146,7 @@ async def test_rule_version_gated_is_skipped_rest_applies(
 
     data = _read_target(_target_path(_isolate))
     # Version-gated rule dropped.
-    assert data.get("database", {}).get("provider") != "lancedb"
+    assert data.get("database", {}).get("max_disk_usage_mb") != 4096
     # Ungated rule applied.
     assert data["mcp"]["host"] == "127.0.0.1"
 
@@ -1163,9 +1163,9 @@ async def test_rule_unparseable_version_is_skipped_with_warning(
         "version": 1,
         "rules": [
             {
-                "id": "database.provider",
+                "id": "database.max_disk_usage_mb",
                 "op": "set",
-                "value": "lancedb",
+                "value": 4096,
                 "min_chunkhound_version": "not-a-version",
             },
             {"id": "mcp.host", "op": "set", "value": "127.0.0.1"},
@@ -1181,7 +1181,7 @@ async def test_rule_unparseable_version_is_skipped_with_warning(
         logger.remove(handler_id)
 
     data = _read_target(_target_path(_isolate))
-    assert data.get("database", {}).get("provider") != "lancedb"
+    assert data.get("database", {}).get("max_disk_usage_mb") != 4096
     assert data["mcp"]["host"] == "127.0.0.1"
     assert any(
         "unparseable" in m and "not-a-version" in m for m in messages
