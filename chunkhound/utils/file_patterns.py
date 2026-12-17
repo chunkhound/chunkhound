@@ -11,7 +11,6 @@
 """
 
 import logging
-import os
 import re
 from fnmatch import fnmatch, translate
 from functools import lru_cache
@@ -19,7 +18,6 @@ from pathlib import Path
 from re import Pattern
 
 from chunkhound.core.utils.path_utils import get_relative_path_safe
-from chunkhound.utils.rust_pipeline_flag import _get_use_rust
 
 from chunkhound_native import scan_files as _rust_scan_files
 
@@ -168,67 +166,6 @@ def summarize_include_patterns(patterns: list[str]) -> tuple[set[str], set[str],
             names.add(value)
 
     return exts, names, complex_pat
-
-
-# --------------------------- Prune helpers (performance) ---------------------------
-
-
-def _extract_include_prefixes(patterns: list[str]) -> set[str]:
-    """Extract anchored directory prefixes from include patterns.
-
-    Examples:
-    - "src/**/*.ts"         -> {"src"}
-    - "docs/api/**/*.md"    -> {"docs/api"}
-    - "**/*.py"             -> set()   (no anchor)
-    - "README"              -> set()   (filename pattern)
-    - "**/Makefile"         -> set()   (filename pattern)
-    """
-    prefixes: set[str] = set()
-    for pat in patterns or []:
-        p = pat
-        if p.startswith("**/"):
-            p = p[3:]
-        # No directory component or immediate wildcard → no stable anchor
-        if not p or p.startswith("*") or ("/" not in p):
-            continue
-        segs = p.split("/")
-        acc: list[str] = []
-        for seg in segs:
-            if any(ch in seg for ch in "*?["):
-                break
-            acc.append(seg)
-        if acc:
-            prefixes.add("/".join(acc))
-    return prefixes
-
-
-def _can_prune_dir_by_prefix(include_prefixes: set[str], current_rel: str) -> bool:
-    """Return True if directory `current_rel` (root-relative) is outside all include anchors."""
-    if not include_prefixes:
-        return False
-    if current_rel in ("", "."):
-        return False
-    rel = current_rel.strip("/")
-    for p in include_prefixes:
-        if p == rel:
-            return False
-        if p.startswith(rel + "/"):
-            return False
-        if rel.startswith(p + "/"):
-            return False
-    return True
-
-
-def _should_prune_heavy_dir(
-    heavy_names: set[str], include_prefixes: set[str], current_name: str
-) -> bool:
-    """Return True to prune a heavy directory by name when not explicitly anchored."""
-    if current_name not in heavy_names:
-        return False
-    for p in include_prefixes:
-        if p == current_name or p.startswith(current_name + "/"):
-            return False
-    return True
 
 
 def should_exclude_path(
@@ -413,67 +350,69 @@ def load_gitignore_patterns(dir_path: Path, root_dir: Path) -> list[str]:
         return []
 
 
-def scan_directory_files(
-    directory: Path,
-    patterns: list[str],
-    exclude_patterns: list[str],
-    gitignore_patterns: list[str] | None = None,
-    ignore_engine: object | None = None,
-) -> list[Path]:
-    """Scan files in a single directory (non-recursive) with pattern filtering.
+def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
+    """Matcher inputs that put native ``scan_files`` on the same engine.
 
-    Args:
-        directory: Directory to scan
-        patterns: Include patterns
-        exclude_patterns: Exclude patterns
-        gitignore_patterns: Optional gitignore patterns to apply
-
-    Returns:
-        List of file paths that match criteria
+    Returns the inputs when the walker's engine is a native ``RustIgnoreMatcher``
+    and ``None`` when it is not (a non-native engine or no engine), so the caller
+    can branch on ``is None`` instead of testing a possibly-empty dict.
     """
-    files = []
-    pattern_cache: dict[str, Pattern[str]] = {}
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
-    try:
-        for item in directory.iterdir():
-            if item.is_file():
-                # Check against exclude patterns or ignore engine
-                if ignore_engine is not None:
-                    try:
-                        if getattr(
-                            ignore_engine, "matches", None
-                        ) and ignore_engine.matches(item, is_dir=False):  # type: ignore[attr-defined]
-                            continue
-                    except Exception:
-                        pass
-                elif should_exclude_path(
-                    item, directory, exclude_patterns, pattern_cache
-                ):
-                    continue
+    if not isinstance(ignore_engine, RustIgnoreMatcher):
+        return None
+    # One definition, on the matcher itself, so scan_files' signature and the
+    # wrapper cannot drift.
+    return ignore_engine.scan_kwargs()
 
-                # Check against gitignore patterns
-                if gitignore_patterns and should_exclude_path(
-                    item, directory, gitignore_patterns, pattern_cache
-                ):
-                    continue
 
-                # Fast include prefilter: avoid regex matching when file can't possibly match
-                allow_exts, allow_names, has_complex = summarize_include_patterns(
-                    patterns
-                )
-                if not has_complex:
-                    fname = item.name
-                    if (fname not in allow_names) and (item.suffix not in allow_exts):
-                        continue
+def _extract_include_prefixes(patterns: list[str]) -> set[str]:
+    """Extract anchored directory prefixes from include patterns.
 
-                # Check against include patterns
-                if should_include_file(item, directory, patterns, pattern_cache):
-                    files.append(item)
-    except (PermissionError, OSError):
-        # Silently skip on errors - caller can log if needed
-        pass
+    Examples:
+    - "src/**/*.ts"         -> {"src"}
+    - "docs/api/**/*.md"    -> {"docs/api"}
+    - "**/*.py"             -> set()   (no anchor)
+    - "README"              -> set()   (filename pattern)
+    - "**/Makefile"         -> set()   (filename pattern)
+    """
+    prefixes: set[str] = set()
+    for pat in patterns or []:
+        p = pat
+        if p.startswith("**/"):
+            p = p[3:]
+        # No directory component or immediate wildcard -> no stable anchor
+        if not p or p.startswith("*") or ("/" not in p):
+            continue
+        segs = p.split("/")
+        acc: list[str] = []
+        for seg in segs:
+            if any(ch in seg for ch in "*?["):
+                break
+            acc.append(seg)
+        if acc:
+            prefixes.add("/".join(acc))
+    return prefixes
 
-    return files
+
+def _heavy_dirs_to_skip(patterns: list[str]) -> list[str]:
+    """The ``HEAVY_DIRS`` names this scan should still prune by name.
+
+    A ``HEAVY_DIRS``-named directory is normally skipped outright, but an include
+    pattern that explicitly anchors into one is the caller asking for that
+    subtree (``node_modules/**/*.ts``), so that name is left out of the skip list
+    and the walk descends into it; the include filter keeps only the files asked
+    for. Before the Phase 6 cutover the fast path declined in that case and the
+    Python fallback walked the subtree instead (the old
+    ``_should_prune_heavy_dir`` check), so the skip list itself has to be
+    anchor-aware now that there is no fallback.
+    """
+    prefixes = _extract_include_prefixes(patterns)
+    return sorted(
+        name
+        for name in HEAVY_DIRS
+        if not any(p == name or p.startswith(name + "/") for p in prefixes)
+    )
 
 
 def walk_directory_tree(
@@ -482,14 +421,15 @@ def walk_directory_tree(
     patterns: list[str],
     exclude_patterns: list[str],
     parent_gitignores: dict[Path, list[str]],
-    use_inode_ordering: bool = False,
     ignore_engine: object | None = None,
     max_files: int | None = None,
+    max_depth: int | None = None,
 ) -> tuple[list[Path], dict[Path, list[str]]]:
     """Core directory traversal logic shared by sequential and parallel discovery.
 
     DESIGN: Single source of truth for directory walking with gitignore support.
-    This function contains all the os.walk logic that was previously duplicated.
+    Discovery runs through the native ``scan_files``; the Python ``os.walk``
+    fallback was deleted in the Phase 6 ignore-matcher cutover.
 
     RACE CONDITION SAFETY: Handles directories deleted during traversal gracefully.
 
@@ -499,239 +439,113 @@ def walk_directory_tree(
         patterns: File patterns to include
         exclude_patterns: Patterns to exclude
         parent_gitignores: Pre-loaded gitignore patterns from parent directories
-        use_inode_ordering: Sort directories by inode for disk locality
+        max_files: Cap on the number of files returned
+        max_depth: Stop descending below this depth (the scan root is depth 0).
+            The parallel path passes ``1`` to list the root's own files only,
+            and the depth still goes through the same include filter as any
+            other scan -- a Python-side listing of one directory re-implemented
+            that filter, so an anchored pattern such as ``src/**/*.py`` matched a
+            root-level file and a nested one differently.
 
     Returns:
         Tuple of (list of file paths found, updated gitignore_patterns dict)
     """
-    # Fast Rust path: ignore crate handles gitignore + exclude_patterns natively.
-    # ignore_engine is applied as a post-filter so Rust handles the expensive I/O walk.
-    if _get_use_rust():
-        _exts, _names, _has_complex = summarize_include_patterns(patterns)
-        # "**/*" is the unrestricted sentinel IndexingConfig injects for
-        # index_unknown_files=True (see indexing_coordinator.py's
-        # _filter_unsupported_extensions and realtime_path_filter.py's
-        # should_index, which already treat it the same way) — it makes every
-        # other include pattern's extension restriction redundant, since
-        # include patterns are unioned, not intersected. Bypass the
-        # extension/name allow-list entirely via Rust's include_all instead
-        # of falling back to the slow Python walk for these (usually the
-        # largest, most permissive) scans.
-        _include_all = "**/*" in patterns
-        if _include_all:
-            _include_prefixes = _extract_include_prefixes(patterns)
-            # An explicit anchor into a HEAVY_DIRS-named directory (e.g.
-            # "node_modules/**/*.ts") means the caller wants that subtree
-            # included — _should_prune_heavy_dir won't prune it, but Rust's
-            # scan_files always passes skip_dirs=HEAVY_DIRS with no
-            # anchor-awareness, which would wrongly drop that entire subtree.
-            # Decline the fast path in that case so behavior matches the
-            # slow path exactly (parity, not a correctness guarantee — the
-            # slow path itself has a known pre-existing gap here: mixing an
-            # anchored pattern with an unanchored one like "**/*" makes
-            # _extract_include_prefixes/_can_prune_dir_by_prefix wrongly
-            # prune unrelated sibling directories too, since it doesn't know
-            # the unanchored pattern should force an unpruned walk. Fixing
-            # that is a separate, broader bug in the anchor-pruning heuristic
-            # itself, not specific to index_unknown_files).
-            if any(
-                not _should_prune_heavy_dir(HEAVY_DIRS, _include_prefixes, name)
-                for name in HEAVY_DIRS
-            ):
-                _include_all = False
-        if max_files is None and (
-            _include_all or (not _has_complex and (_exts or _names))
-        ):
-            _gitignore_excludes = (
-                [_fnmatch_to_gitignore(p) for p in exclude_patterns]
-                if exclude_patterns
-                else None
-            )
-            _raw = _rust_scan_files(
-                str(start_path),
-                [] if _include_all else [ext.lstrip(".") for ext in _exts],
-                skip_dirs=list(HEAVY_DIRS),
-                exclude_patterns=_gitignore_excludes,
-                exact_names=(
-                    None if _include_all else (list(_names) if _names else None)
-                ),
-                include_all=_include_all,
-            )
-            _log.debug(
-                "[RUST_SCANNER] scan_files root=%s include_all=%s "
-                "exts=%s names=%s files=%d",
-                start_path, _include_all, sorted(_exts), sorted(_names), len(_raw),
-            )
-            # Rust's native gitignore can exclude nested git repos that appear in the
-            # parent .gitignore. Detect such repos via the ignore engine's repo_roots
-            # and re-scan each from its own root (parent gitignore won't apply there).
-            if ignore_engine is not None and hasattr(ignore_engine, "repo_roots"):
-                _raw = list(_raw)
-                _raw_set: set[str] = set(_raw)
-                _start_str = str(start_path.resolve())
-                for _nr in getattr(ignore_engine, "repo_roots", []):
-                    _nr_str = str(_nr)  # already resolved by RepoAwareIgnoreEngine
-                    if _nr_str == _start_str:
-                        continue
-                    if not _nr_str.startswith(_start_str + os.sep):
-                        continue
-                    if not any(p.startswith(_nr_str + os.sep) for p in _raw):
-                        _extra = _rust_scan_files(
-                            _nr_str,
-                            [] if _include_all else [ext.lstrip(".") for ext in _exts],
-                            skip_dirs=list(HEAVY_DIRS),
-                            exclude_patterns=_gitignore_excludes,
-                            exact_names=None
-                            if _include_all
-                            else (list(_names) if _names else None),
-                            include_all=_include_all,
-                        )
-                        _log.debug(
-                            "[RUST_SCANNER] nested-repo boundary re-scan: root=%s files=%d",
-                            _nr_str, len(_extra),
-                        )
-                        for _p in _extra:
-                            if _p not in _raw_set:
-                                _raw_set.add(_p)
-                                _raw.append(_p)
-            results = [Path(p) for p in _raw]
-            # ignore_engine is applied as a file-level post-filter only — it does not
-            # prune directory subtrees the way the Python path does. The ignore crate's
-            # native .gitignore handling and skip_dirs cover the common heavy directories;
-            # any additional engine rules that would prune directories are still correct
-            # (files inside are filtered here) but incur the cost of descending into them.
-            if ignore_engine is not None and hasattr(ignore_engine, "matches"):
-                results = [p for p in results if not ignore_engine.matches(p, is_dir=False)]
-            return results, parent_gitignores.copy()
-
-    files = []
-    gitignore_patterns: dict[Path, list[str]] = parent_gitignores.copy()
-    pattern_cache: dict[str, Pattern[str]] = {}  # Local pattern cache
-
-    # Walk the directory tree using os.walk() for efficiency
-    # SAFETY: Handle race condition where start_path is deleted before walk begins
-    try:
-        walk_iter = os.walk(start_path, topdown=True)
-    except (FileNotFoundError, NotADirectoryError, PermissionError):
-        # Directory deleted, became a file, or permission denied before walk started
-        return files, gitignore_patterns
-
-    # Precompute include summary once for this walk
-    inc_allow_exts, inc_allow_names, inc_has_complex = summarize_include_patterns(
-        patterns
+    # Single implementation: the Rust scanner (chunkhound_native.scan_files).
+    # The Python os.walk fallback was deleted in the Phase 6 cutover — it
+    # duplicated scan_files and carried the anchor-pruning bug — so discovery
+    # always runs through the native scanner. ignore_engine is applied as a
+    # file-level post-filter (the engine does not prune directory subtrees),
+    # and max_files is enforced by truncating the scan result.
+    _exts, _names, _has_complex = summarize_include_patterns(patterns)
+    # "**/*" is the unrestricted sentinel IndexingConfig injects for
+    # index_unknown_files=True (see indexing_coordinator.py's
+    # _filter_unsupported_extensions and realtime_path_filter.py's
+    # should_index, which already treat it the same way) — it makes every
+    # other include pattern's extension restriction redundant, since
+    # include patterns are unioned, not intersected. Bypass the
+    # extension/name allow-list entirely via Rust's include_all.
+    _include_all = "**/*" in patterns
+    # A complex include pattern (a wildcard directory segment, character class,
+    # etc.) cannot be expressed to the native scanner as extensions / exact
+    # names / include_all, so scan everything and filter with the gitwildmatch
+    # include matcher afterwards. This replaces the retired os.walk fallback's
+    # inline include check: there is no second walker, just a post-filter on the
+    # scan result.
+    _complex_includes = _has_complex and not _include_all
+    _scan_include_all = _include_all or _complex_includes
+    _gitignore_excludes = (
+        [_fnmatch_to_gitignore(p) for p in exclude_patterns]
+        if exclude_patterns
+        else None
     )
-    include_prefixes = _extract_include_prefixes(patterns)
+    # ``exclude_patterns`` has one source: a native matcher contributes its own
+    # inputs (sources, backend, overlay, config excludes) AND the caller's
+    # ``exclude_patterns`` are merged in, so a pattern passed to the walk is
+    # never silently dropped just because the engine is native. A caller that
+    # passes no engine (or a non-native object) keeps the gitignore-transformed
+    # list.
+    _native_args = _native_scan_args(ignore_engine)
+    _scan_kwargs: dict[str, object]
+    if _native_args is not None:
+        _native_excludes = _native_args.get("exclude_patterns")
+        _merged_excludes: list[str] = (
+            list(_native_excludes) if isinstance(_native_excludes, list) else []
+        )
+        for _p in exclude_patterns or []:
+            if _p not in _merged_excludes:
+                _merged_excludes.append(_p)
+        _scan_kwargs = {
+            **_native_args,
+            "exclude_patterns": _merged_excludes,
+        }
+    else:
+        _scan_kwargs = {"exclude_patterns": _gitignore_excludes}
 
-    for dirpath, dirnames, filenames in walk_iter:
-        current_dir = Path(dirpath)
-
-        # Load gitignore for current directory
-        if ignore_engine is None:
-            gitignore_patterns[current_dir] = load_gitignore_patterns(
-                current_dir, root_directory
-            )
-        else:
-            gitignore_patterns[current_dir] = []
-
-        # Combine gitignore patterns from parents
-        all_gitignore_patterns = []
-        check_dir = current_dir
-        while check_dir >= root_directory:
-            if check_dir in gitignore_patterns:
-                all_gitignore_patterns.extend(gitignore_patterns[check_dir])
-            if check_dir == root_directory:
-                break
-            check_dir = check_dir.parent
-
-        # Filter directories in-place (topdown=True enables this optimization)
-        # This is KEY: excluded directories are not traversed at all
-        dirs_to_remove = []
-        for dirname in dirnames:
-            dir_path = current_dir / dirname
-            excluded = False
-
-            # Fast prune by include anchors (only when we have anchored prefixes)
-            try:
-                rel_child = (dir_path.relative_to(root_directory)).as_posix()
-            except Exception:
-                rel_child = dirname
-            if _can_prune_dir_by_prefix(include_prefixes, rel_child):
-                dirs_to_remove.append(dirname)
-                continue
-
-            # Fast prune heavy directories when not explicitly anchored
-            if _should_prune_heavy_dir(HEAVY_DIRS, include_prefixes, dirname):
-                dirs_to_remove.append(dirname)
-                continue
-            if ignore_engine is not None:
-                try:
-                    if getattr(
-                        ignore_engine, "matches", None
-                    ) and ignore_engine.matches(dir_path, is_dir=True):  # type: ignore[attr-defined]
-                        excluded = True
-                except Exception:
-                    excluded = False
-            else:
-                if should_exclude_path(
-                    dir_path, root_directory, exclude_patterns, pattern_cache
-                ) or (
-                    all_gitignore_patterns
-                    and should_exclude_path(
-                        dir_path, root_directory, all_gitignore_patterns, pattern_cache
-                    )
-                ):
-                    excluded = True
-
-            if excluded:
-                dirs_to_remove.append(dirname)
-
-        for dirname in dirs_to_remove:
-            dirnames.remove(dirname)
-
-        # Optional inode ordering for HDD disk locality
-        if use_inode_ordering:
-            try:
-                dirnames.sort(key=lambda d: os.stat(current_dir / d).st_ino)
-            except (OSError, AttributeError):
-                # st_ino not available on all platforms (Windows)
-                pass
-
-        # Process files
-        for filename in filenames:
-            file_path = current_dir / filename
-
-            if ignore_engine is not None:
-                try:
-                    if getattr(
-                        ignore_engine, "matches", None
-                    ) and ignore_engine.matches(file_path, is_dir=False):  # type: ignore[attr-defined]
-                        continue
-                except Exception:
-                    pass
-            elif should_exclude_path(
-                file_path, root_directory, exclude_patterns, pattern_cache
-            ):
-                continue
-
-            if ignore_engine is None:
-                if all_gitignore_patterns and should_exclude_path(
-                    file_path, root_directory, all_gitignore_patterns, pattern_cache
-                ):
-                    continue
-
-            # Fast include prefilter: skip files that cannot match simple include patterns
-            if not inc_has_complex:
-                if (filename not in inc_allow_names) and (
-                    file_path.suffix not in inc_allow_exts
-                ):
-                    continue
-
-            if should_include_file(file_path, root_directory, patterns, pattern_cache):
-                files.append(file_path)
-                if max_files is not None and len(files) >= max_files:
-                    return files, gitignore_patterns
-
-    return files, gitignore_patterns
+    _scan_kwargs.update(
+        skip_dirs=_heavy_dirs_to_skip(patterns),
+        exact_names=(
+            None if _scan_include_all else (list(_names) if _names else None)
+        ),
+        include_all=_scan_include_all,
+        max_depth=max_depth,
+    )
+    _raw = _rust_scan_files(
+        str(start_path),
+        [] if _scan_include_all else [ext.lstrip(".") for ext in _exts],
+        **_scan_kwargs,
+    )
+    _log.debug(
+        "[RUST_SCANNER] scan_files root=%s include_all=%s "
+        "exts=%s names=%s files=%d",
+        start_path, _scan_include_all, sorted(_exts), sorted(_names), len(_raw),
+    )
+    results = [Path(p) for p in _raw]
+    # ignore_engine is applied as a file-level post-filter only — it does not
+    # prune directory subtrees. The ignore crate's native .gitignore handling
+    # and skip_dirs cover the common heavy directories; any additional engine
+    # rules that would prune directories are still correct (files inside are
+    # filtered here) but incur the cost of descending into them.
+    if ignore_engine is not None and hasattr(ignore_engine, "matches"):
+        results = [p for p in results if not ignore_engine.matches(p, is_dir=False)]
+    # A complex include pattern was scanned with include_all=True above; apply the
+    # gitwildmatch include matcher now (the retired slow path did this inline
+    # while walking).
+    if _complex_includes:
+        _pattern_cache: dict[str, Pattern[str]] = {}
+        results = [
+            p
+            for p in results
+            if should_include_file(p, root_directory, patterns, _pattern_cache)
+        ]
+    # max_files: the retired Python walk stopped early; the native scanner has no
+    # cap, so enforce it by truncating the result. ``scan_files`` walks in
+    # parallel and does not sort, so sort first — otherwise the cap keeps a
+    # different subset on every run and callers like
+    # code_mapper/scope.py's max_scope_files lose reproducibility.
+    if max_files is not None:
+        results.sort()
+        results = results[:max_files]
+    return results, parent_gitignores.copy()
 
 
 # ---------------------------------------------------------------------------
@@ -815,7 +629,6 @@ def walk_subtree_worker(
     patterns: list[str],
     exclude_patterns: list[str],
     parent_gitignores: dict[Path, list[str]],
-    use_inode_ordering: bool = False,
     ignore_engine_args: object | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Worker function for parallel directory traversal (must be module-level for pickling).
@@ -831,7 +644,6 @@ def walk_subtree_worker(
         patterns: File patterns to include
         exclude_patterns: Patterns to exclude
         parent_gitignores: Pre-loaded gitignore patterns from parent directories
-        use_inode_ordering: Sort directories by inode for disk locality (HDD optimization)
 
     Returns:
         Tuple of (list of file paths found, list of error messages)
@@ -845,12 +657,11 @@ def walk_subtree_worker(
     errors = []
 
     try:
-        # Use shared directory traversal logic (optionally with IgnoreEngine)
+        # Use shared directory traversal logic (optionally with an engine)
         ignore_engine_obj = None
         if ignore_engine_args is not None:
             try:
                 from .ignore_engine import (
-                    build_ignore_engine,
                     build_repo_aware_ignore_engine,
                     build_repo_aware_ignore_engine_from_roots,
                 )  # type: ignore
@@ -869,7 +680,6 @@ def walk_subtree_worker(
                             root=ignore_engine_args["root"],
                             repo_roots=list(roots),
                             sources=ignore_engine_args["sources"],
-                            chignore_file=ignore_engine_args["chf"],
                             config_exclude=ignore_engine_args["cfg"],
                             backend=backend,
                             workspace_root_only_gitignore=overlay,
@@ -878,19 +688,10 @@ def walk_subtree_worker(
                         ignore_engine_obj = build_repo_aware_ignore_engine(
                             root=ignore_engine_args["root"],
                             sources=ignore_engine_args["sources"],
-                            chignore_file=ignore_engine_args["chf"],
                             config_exclude=ignore_engine_args["cfg"],
                             backend=backend,
                             workspace_root_only_gitignore=overlay,
                         )
-                else:
-                    root, sources, chf, cfg_ex = ignore_engine_args  # type: ignore
-                    ignore_engine_obj = build_ignore_engine(
-                        root=root,
-                        sources=sources,
-                        chignore_file=chf,
-                        config_exclude=cfg_ex,
-                    )
             except Exception:
                 ignore_engine_obj = None
         files, _ = walk_directory_tree(
@@ -899,7 +700,6 @@ def walk_subtree_worker(
             patterns,
             exclude_patterns,
             parent_gitignores,
-            use_inode_ordering,
             ignore_engine=ignore_engine_obj,
         )
         return files, errors

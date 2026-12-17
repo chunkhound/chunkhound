@@ -744,6 +744,8 @@ def test_vllm_generated_config_passes_research_validation(
         ("runcrate", "runcrate", "deepseek-ai/DeepSeek-V4.1-Flash"),
         ("cheapaimodel", "cheapaimodel", "deepseek-v4-1-flash"),
         ("uberllm", "uberllm", "deepseek/deepseek-v4.1-flash"),
+        ("kunavo", "kunavo", "claude-haiku-4-5"),
+        ("bf16", "bf16", "deepseek/deepseek-v4.1-flash-uncensored"),
     ],
 )
 def test_every_supported_llm_preset_parses_through_backend_config(
@@ -955,6 +957,57 @@ def test_morse_llm_configurator_emits_model() -> None:
 
     assert config["provider"] == "morse"
     assert config["model"] == "deepseek/deepseek-v4.1-flash"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_infer_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "infer")
+
+    assert config["provider"] == "infer"
+    assert config["model"] == "infer/gpt-6.2-sol:low-cost"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_airub_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "airub")
+
+    assert config["provider"] == "airub"
+    assert config["model"] == "claude-sonnet-5-5"
+
+
+def test_kunavo_llm_configurator_emits_model_and_key_placeholder() -> None:
+    config = _build_chunkhound_config("voyageai", "kunavo")
+
+    assert config["llm"] == {
+        "provider": "kunavo",
+        "model": "claude-haiku-4-5",
+        "api_key": "<YOUR_KUNAVO_API_KEY>",
+    }
+
+
+def test_bf16_llm_configurator_emits_model_and_key_placeholder() -> None:
+    config = _build_chunkhound_config("voyageai", "bf16")
+
+    assert config["llm"] == {
+        "provider": "bf16",
+        "model": "deepseek/deepseek-v4.1-flash-uncensored",
+        "api_key": "<YOUR_BF16_API_KEY>",
+    }
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_bf16_config_passes_research_validation(tmp_path, clean_environment) -> None:
+    errors = _validated_config_errors(tmp_path, "research", "voyageai", "bf16")
+
+    assert errors == []
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_worldrouter_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "worldrouter")
+
+    assert config["provider"] == "worldrouter"
+    assert config["model"] == "claude-sonnet-4-6:value-lite"
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
@@ -1196,6 +1249,11 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "teamorouter": "deepseek-v4-flash",
         "llmtr": "qwen/qwen3.8-flash",
         "morse": "deepseek/deepseek-v4.1-flash",
+        "infer": "infer/gpt-6.2-sol:low-cost",
+        "airub": "claude-sonnet-5-5",
+        "kunavo": "claude-haiku-4-5",
+        "bf16": "deepseek/deepseek-v4.1-flash-uncensored",
+        "worldrouter": "claude-sonnet-4-6:value-lite",
         "atlara": "DeepSeek-V4.1-Flash",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
@@ -1209,7 +1267,13 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
     # carry a fitted model (native/agent-backed providers omit `model` and
     # defer to the product default). Adding a preset without pinning its model
     # here would otherwise leave it unverified.
-    native_or_modeless = {"anthropic", "openai-llm", "codex-cli", "claude-code-cli"}
+    native_or_modeless = {
+        "anthropic",
+        "openai-llm",
+        "codex-cli",
+        "claude-code-cli",
+        "antigravity-cli",
+    }
     catalog_ids = {row["id"] for row in rendered}
     assert set(expected_models) == catalog_ids - native_or_modeless, (
         "expected_models drifted from the catalog's modelled providers: "

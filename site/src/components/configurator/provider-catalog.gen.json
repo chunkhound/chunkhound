@@ -7,7 +7,19 @@
       "authUrl": "https://aigrow.gg/dashboard/api"
     },
     {
+      "id": "airub",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://airub.ru/cabinet/keys"
+    },
+    {
       "id": "anthropic",
+      "requiresModel": false,
+      "customEndpointRequiresModel": false,
+      "authUrl": ""
+    },
+    {
+      "id": "antigravity-cli",
       "requiresModel": false,
       "customEndpointRequiresModel": false,
       "authUrl": ""
@@ -29,6 +41,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://console.atlascloud.ai/api-keys"
+    },
+    {
+      "id": "bf16",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://bf16.ai/dashboard/keys"
     },
     {
       "id": "cheapaimodel",
@@ -65,6 +83,18 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://console.x.ai/team/default/api-keys"
+    },
+    {
+      "id": "infer",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://infer.flow7.org/app#/keys"
+    },
+    {
+      "id": "kunavo",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://kunavo.com/docs/authentication#api-keys"
     },
     {
       "id": "llmtr",
@@ -143,6 +173,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI+Gateway+API+Keys"
+    },
+    {
+      "id": "worldrouter",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://www.worldrouter.ai/dashboard/api-keys"
     }
   ],
   "embedding": [

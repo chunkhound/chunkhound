@@ -21,8 +21,9 @@ mcp>=2.3.0,<3
 mcp-types>=2.3.0,<3
 
 # HTTP and async support
-httpx>=0.28.0
 aiohttp>=3.12.0
+curl-cffi>=0.9.0
+httpx>=0.28.0
 
 # Additional providers
 voyageai>=0.3.5

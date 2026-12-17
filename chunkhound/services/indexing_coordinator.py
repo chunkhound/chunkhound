@@ -59,7 +59,6 @@ from chunkhound.utils.file_patterns import (
     load_gitignore_patterns,
     passes_extension_filter,
     prepare_extension_filter,
-    scan_directory_files,
     walk_directory_tree,
     walk_subtree_worker,
 )
@@ -242,9 +241,9 @@ class IndexingCoordinator(BaseService):
         self._chunk_validation_splitter = ChunkSplitter(self._chunk_validation_config)
 
         # Per-run cache for repo-aware ignore engines to avoid repeated tree scans
-        # Key: (root, tuple(sources), chignore_file, tuple(cfg_excludes))
+        # Key: (root, tuple(sources), tuple(cfg_excludes), backend, overlay)
         self._ignore_engine_cache: dict[
-            tuple[str, tuple[str, ...], str, tuple[str, ...], str, int],
+            tuple[str, tuple[str, ...], tuple[str, ...], str, int],
             _IgnoreMatcher,
         ] = {}
 
@@ -364,15 +363,13 @@ class IndexingCoordinator(BaseService):
         self,
         root: Path,
         sources: list[str],
-        chf: str,
         cfg: list[str] | tuple[str, ...],
         backend: str = "python",
         overlay: bool | None = None,
-    ) -> tuple[str, tuple[str, ...], str, tuple[str, ...], str, int]:
+    ) -> tuple[str, tuple[str, ...], tuple[str, ...], str, int]:
         return (
             str(root.resolve()),
             tuple(sources),
-            chf,
             tuple(cfg),
             backend,
             1 if overlay else 0,
@@ -382,12 +379,11 @@ class IndexingCoordinator(BaseService):
         self,
         root: Path,
         sources: list[str],
-        chf: str,
         cfg: list[str] | tuple[str, ...],
         backend: str = "python",
         overlay: bool | None = None,
     ) -> _IgnoreMatcher | None:
-        key = self._engine_cache_key(root, sources, chf, cfg, backend, overlay)
+        key = self._engine_cache_key(root, sources, cfg, backend, overlay)
         eng = self._ignore_engine_cache.get(key)
         if eng is not None:
             return eng
@@ -401,7 +397,6 @@ class IndexingCoordinator(BaseService):
                 _bre(
                     root=root,
                     sources=sources,
-                    chignore_file=chf,
                     config_exclude=list(cfg),
                     backend=backend,
                     workspace_root_only_gitignore=overlay,
@@ -417,6 +412,20 @@ class IndexingCoordinator(BaseService):
         if config is None:
             return None
         return getattr(config, "indexing", None)
+
+    def _ignore_backend_and_overlay(self) -> tuple[str, bool]:
+        """The configured gitignore backend and non-repo overlay flag.
+
+        One lookup for every engine the discovery paths build, so a native
+        backend cannot reach one path (serial, git, parallel worker) and be
+        dropped by another. ``IndexingConfig.workspace_gitignore_nonrepo`` is a
+        non-optional ``bool`` defaulting to ``True``; with no config object at
+        all, mirror that default rather than inventing a different one.
+        """
+        idx = self._indexing_config_or_none()
+        if idx is None:
+            return "python", True
+        return idx.gitignore_backend, idx.workspace_gitignore_nonrepo
 
     def _determine_db_batch_size(self, pending_inserts: list[Chunk]) -> int:
         """Compute an insert batch size using env/config or dynamic memory heuristics.
@@ -2331,7 +2340,6 @@ class IndexingCoordinator(BaseService):
         directory: Path,
         patterns: list[str],
         exclude_patterns: list[str],
-        use_inode_ordering: bool = False,
         discovery_task_id: TaskID | None = None,
     ) -> list[Path] | None:
         """Parallel directory discovery using multi-core traversal.
@@ -2344,7 +2352,6 @@ class IndexingCoordinator(BaseService):
             directory: Resolved directory path to search
             patterns: File patterns to include (validated non-empty)
             exclude_patterns: Patterns to exclude
-            use_inode_ordering: Sort directories by inode
 
         Returns:
             List of discovered file paths on successful parallel discovery,
@@ -2513,6 +2520,7 @@ class IndexingCoordinator(BaseService):
                 except Exception:
                     roots_for_subtree = precomputed_roots
 
+                _worker_backend, _worker_overlay = self._ignore_backend_and_overlay()
                 fut = loop.run_in_executor(
                     executor,
                     walk_subtree_worker,
@@ -2521,7 +2529,6 @@ class IndexingCoordinator(BaseService):
                     patterns,
                     exclude_patterns,
                     parent_gitignores,
-                    use_inode_ordering,
                     (
                         {
                             "mode": "repo_aware",
@@ -2532,15 +2539,16 @@ class IndexingCoordinator(BaseService):
                                 and getattr(self.config, "indexing", None)
                                 else ["config"]
                             ),
-                            "chf": (
-                                getattr(
-                                    self._indexing_config_or_none(),
-                                    "chignore_file",
-                                    ".chignore",
-                                )
-                            ),  # deprecated; ignored
                             "cfg": list(effective_excludes),
                             "roots": roots_for_subtree,
+                            # Parallel workers must build the same engine the
+                            # serial walk builds: hand them the configured backend
+                            # and the non-repo overlay flag, so a native backend
+                            # (Phase 5) reaches the matcher in every worker
+                            # instead of silently falling back to the Python
+                            # engine (walk_subtree_worker's defaults).
+                            "backend": _worker_backend,
+                            "workspace_nonrepo_overlay": _worker_overlay,
                         }
                     ),
                 )
@@ -2576,6 +2584,7 @@ class IndexingCoordinator(BaseService):
         # Scan files in the root directory itself (not in subdirs) using helper
         root_gitignore_patterns = parent_gitignores.get(directory, [])
         # Build or reuse local repo-aware engine for the root directory scan
+        _root_backend, _root_overlay = self._ignore_backend_and_overlay()
         local_engine = self._get_or_build_ignore_engine(
             root=directory,
             sources=(
@@ -2584,28 +2593,29 @@ class IndexingCoordinator(BaseService):
                 and getattr(self.config, "indexing", None)
                 else ["config"]
             ),
-            chf=(
-                getattr(self.config.indexing, "chignore_file", ".chignore")
-                if getattr(self, "config", None)
-                and getattr(self.config, "indexing", None)
-                else ".chignore"
-            ),  # deprecated; ignored
             cfg=list(effective_excludes),
-            backend=(
-                getattr(self.config.indexing, "gitignore_backend", "python")
-                if getattr(self, "config", None)
-                and getattr(self.config, "indexing", None)
-                else "python"
-            ),
+            backend=_root_backend,
+            overlay=_root_overlay,
         )
 
-        root_files = scan_directory_files(
+        # Enumerate the root directory's own files (not its subdirectories --
+        # those went to the workers above). This goes through the same native
+        # scan as any other walk, capped at depth 1: listing the directory in
+        # Python re-ran the include filter with Python fnmatch, which disagreed
+        # with the walker's for directory-anchored patterns (`src/**/*.py`
+        # dropped a root-level `x.py` while keeping `docs/y.py`). One scanner,
+        # one answer, whatever a file's depth.
+        root_slice, _ = walk_directory_tree(
+            directory,
             directory,
             patterns,
             exclude_patterns,
-            None,
-            local_engine,
+            {directory: root_gitignore_patterns},
+            ignore_engine=local_engine,
+            max_depth=1,
         )
+        root_files = root_slice
+
         if discovery_task_id is not None and self.progress is not None:
             self.progress.update(
                 discovery_task_id,
@@ -2643,7 +2653,6 @@ class IndexingCoordinator(BaseService):
         patterns: list[str] | None,
         exclude_patterns: list[str] | None,
         parallel_discovery: bool | None = None,
-        use_inode_ordering: bool = False,
         discovery_task_id: TaskID | None = None,
     ) -> list[Path]:
         """Discover files in directory matching patterns with efficient exclude filtering.
@@ -2661,7 +2670,6 @@ class IndexingCoordinator(BaseService):
                 - Activates when >= min_dirs_for_parallel top-level directories exist
                 - Scales workers based on number of subdirectories (max: max_discovery_workers)
                 - Falls back to sequential for small directory structures
-            use_inode_ordering: Sort directories by inode for improved disk locality (default: False)
                 - Beneficial on rotational drives (HDDs) to reduce seek time
                 - Minimal benefit on SSDs
                 - Slight overhead from stat() calls per directory
@@ -2681,7 +2689,7 @@ class IndexingCoordinator(BaseService):
         if not exclude_patterns:
             exclude_patterns = []
 
-        # Prepare IgnoreEngine parameters (defer heavy engine build unless sequential path is taken)
+        # Prepare ignore engine parameters (defer heavy engine build unless sequential path is taken)
         engine_args: dict[str, Any] | None = None
         ignore_engine_obj: _IgnoreMatcher | None = None
         indexing_config = self._indexing_config_or_none()
@@ -2695,11 +2703,6 @@ class IndexingCoordinator(BaseService):
             else:
                 # Default to gitignore-only semantics when unspecified
                 sources = ["gitignore"]
-            chf = (
-                getattr(_idx, "chignore_file", ".chignore")
-                if _idx is not None
-                else ".chignore"
-            )
             if _idx is not None and callable(
                 getattr(_idx, "get_effective_config_excludes", None)
             ):
@@ -2743,7 +2746,6 @@ class IndexingCoordinator(BaseService):
                 "mode": "repo_aware",
                 "root": directory.resolve(),
                 "sources": sources,
-                "chf": chf,
                 "cfg": list(cfg_excludes),
                 "backend": backend,
                 "workspace_nonrepo_overlay": bool(
@@ -2925,7 +2927,6 @@ class IndexingCoordinator(BaseService):
                     directory,
                     patterns,
                     exclude_patterns,
-                    use_inode_ordering,
                     discovery_task_id=discovery_task_id,
                 )
                 # Check if parallel succeeded (returns files) or signaled fallback (returns None)
@@ -2961,7 +2962,6 @@ class IndexingCoordinator(BaseService):
                 ignore_engine_obj = self._get_or_build_ignore_engine(
                     root=engine_args["root"],
                     sources=engine_args["sources"],
-                    chf=engine_args["chf"],
                     cfg=engine_args["cfg"],
                     backend=engine_args.get("backend", "python"),
                     overlay=engine_args.get("workspace_nonrepo_overlay", False),
@@ -2974,7 +2974,6 @@ class IndexingCoordinator(BaseService):
             directory,
             patterns,
             exclude_patterns,
-            use_inode_ordering,
             ignore_engine_obj,
             engine_args,
         )
@@ -3130,6 +3129,16 @@ class IndexingCoordinator(BaseService):
         tot_pathspecs = 0
         tot_capped = False
 
+        # The caller's runtime excludes apply to the git-listed files too. One
+        # list feeds both the git listing and the non-repo walk below, so a
+        # pattern the caller passed cannot be honored on one portion of the tree
+        # and silently dropped on the other. (Git-backed discovery previously saw
+        # the config-derived excludes only; Phase 6 fix.)
+        git_excludes = list(effective_excludes)
+        for _pat in exclude_patterns_local:
+            if _pat not in git_excludes:
+                git_excludes.append(_pat)
+
         # For each repo, list files via Git, restricted to the subtree being indexed
         for rr in repo_roots:
             try:
@@ -3155,7 +3164,7 @@ class IndexingCoordinator(BaseService):
                     rr,
                     start_dir=start_for_repo,
                     include_patterns=patterns,
-                    config_excludes=effective_excludes,
+                    config_excludes=git_excludes,
                     filter_root=directory,
                 )
                 logger.debug(
@@ -3185,20 +3194,7 @@ class IndexingCoordinator(BaseService):
                 # Build a repo-aware engine so we can control whether the workspace (non-repo)
                 # side honors the CH root .gitignore (root-only) or ignores it entirely.
                 indexing_config = self._indexing_config_or_none()
-                try:
-                    wr_only = (
-                        bool(
-                            getattr(
-                                indexing_config,
-                                "workspace_gitignore_nonrepo",
-                                False,
-                            )
-                        )
-                        if indexing_config is not None
-                        else False
-                    )
-                except Exception:
-                    wr_only = False
+                _git_backend, wr_only = self._ignore_backend_and_overlay()
                 # Simple overlay prefixes (directory-only) parsed from root .gitignore (best-effort)
                 overlay_prefixes: list[str] = []
                 if wr_only:
@@ -3226,17 +3222,8 @@ class IndexingCoordinator(BaseService):
                         if indexing_config is not None
                         else ["config"]
                     ),
-                    chf=(
-                        getattr(indexing_config, "chignore_file", ".chignore")
-                        if indexing_config is not None
-                        else ".chignore"
-                    ),
-                    cfg=list(effective_excludes),
-                    backend=(
-                        getattr(indexing_config, "gitignore_backend", "python")
-                        if indexing_config is not None
-                        else "python"
-                    ),
+                    cfg=list(git_excludes),
+                    backend=_git_backend,
                     overlay=wr_only,
                 )
                 non_repo_files, _ = _walk(
@@ -3245,7 +3232,6 @@ class IndexingCoordinator(BaseService):
                     patterns,
                     exclude_patterns_local,
                     parent_gitignores,
-                    False,
                     ignore_engine=local_engine,
                 )
 
@@ -3279,14 +3265,10 @@ class IndexingCoordinator(BaseService):
                                         break
                                 if skip:
                                     continue
-                            # Apply workspace overlay engine to non-repo files
-                            try:
-                                if local_engine and local_engine.matches(
-                                    fp, is_dir=False
-                                ):
-                                    continue
-                            except Exception:
-                                pass
+                            # The walk already applied ``local_engine`` (the
+                            # native matcher reached scan_files), so files it
+                            # ignores are not in ``non_repo_files``; a second
+                            # per-file check here would re-run the same matcher.
                             pruned_non_repo.append(fp)
                     except Exception:
                         pruned_non_repo.append(fp)
@@ -3375,23 +3357,19 @@ class IndexingCoordinator(BaseService):
         directory: Path,
         patterns: list[str],
         exclude_patterns: list[str],
-        use_inode_ordering: bool = False,
         ignore_engine_obj: _IgnoreMatcher | None = None,
         ignore_engine_args: dict[str, Any] | None = None,
     ) -> list[Path]:
-        """Optimized directory walker using os.walk() with optional inode ordering.
+        """Walk ``directory`` for files matching the include patterns.
 
-        PERFORMANCE OPTIMIZATIONS:
-        - Uses os.walk() with scandir (3-50x faster than manual recursion)
-        - Compiled regex patterns (cached, 2-3x faster than fnmatch)
-        - Optional inode ordering (reduces disk seeks on large filesystems)
-        - Early directory pruning (skips excluded subtrees entirely)
+        Enumeration runs through ``chunkhound_native.scan_files`` (via
+        ``walk_directory_tree``); include/exclude filtering, the ignore engine and
+        the ``HEAVY_DIRS`` skip list are all applied by that one path.
 
         Args:
             directory: Root directory to walk
             patterns: File patterns to include
             exclude_patterns: Patterns to exclude (applied to both files and directories)
-            use_inode_ordering: Sort directories by inode to reduce disk seeks (default: False)
 
         Returns:
             List of file paths that match include patterns and don't match exclude patterns
@@ -3413,49 +3391,8 @@ class IndexingCoordinator(BaseService):
             patterns,
             exclude_patterns,
             parent_gitignores,
-            use_inode_ordering,
             ignore_engine=ignore_engine_obj,
         )
-
-        # Fallback: if repo-aware engine is present and no files were found, perform
-        # a conservative scan that filters files by engine and include patterns.
-        if not files and getattr(ignore_engine_obj, "matches", None):
-            try:
-                import os as _os
-                from pathlib import Path as _Path
-
-                from chunkhound.utils.file_patterns import compile_pattern as _cp
-                from chunkhound.utils.file_patterns import should_include_file as _inc
-
-                # Pre-compile include patterns for a minimal filter
-                pat_cache: dict[str, Any] = {}
-                _ = [_cp(p, pat_cache) for p in (patterns or [])]
-
-                collected: list[Path] = []
-                for dp, dn, fn in _os.walk(directory, topdown=True):
-                    cur = _Path(dp)
-                    # Prune dirs by engine
-                    pruned = []
-                    for d in list(dn):
-                        if ignore_engine_obj is not None and ignore_engine_obj.matches(
-                            cur / d, is_dir=True
-                        ):
-                            pruned.append(d)
-                    for d in pruned:
-                        dn.remove(d)
-                    # Files
-                    for name in fn:
-                        fp = cur / name
-                        if ignore_engine_obj is not None and ignore_engine_obj.matches(
-                            fp, is_dir=False
-                        ):
-                            continue
-                        # Include filter
-                        if _inc(fp, directory, patterns or [], pat_cache):
-                            collected.append(fp)
-                files = collected
-            except Exception:
-                pass
 
         return files
 

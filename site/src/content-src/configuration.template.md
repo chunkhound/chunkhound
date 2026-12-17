@@ -11,7 +11,7 @@ ChunkHound is configured through a JSON file, environment variables, and CLI fla
 
 ChunkHound is a local-first runtime: the CLI, the local database, indexing, and the research pipeline run on your machine. Acquisition, indexing, and research stay local by default. Two boundaries are explicit:
 
-- **Web research always egresses.** `websearch` contacts DuckDuckGo for discovery and fetches the source websites; `fetchurl` contacts the target site. That traffic goes out from your machine and is inherent to web research.
+- **Web research always egresses.** `websearch` contacts its configured search engines (DuckDuckGo and Bing by default) for discovery and fetches the source websites; `fetchurl` contacts the target site. That traffic goes out from your machine and is inherent to web research.
 - **Remote providers receive relevant content.** If you configure remote embedding, reranking, or LLM providers, the content needed for those requests crosses that provider boundary. Local OpenAI-compatible endpoints (Ollama, vLLM) keep the entire workflow on your hardware.
 
 Choose local providers for fully local operation; there is no mandatory hosted ChunkHound service either way.
@@ -71,7 +71,9 @@ Merging behavior:
 
 - **Nested objects** (`embedding`, `llm`, `research`, `database`, etc.): deep merge. You only need to specify the keys you want to change in a higher-priority file (local, explicit config, or CLI). Siblings from global (or lower layers) are preserved. This lets a project override just an `api_key`, switch `llm.model`, or change `research.algorithm` without losing other global settings.
 
-- **Lists** (`indexing.exclude`, `indexing.include`): the list supplied by the higher-priority source completely replaces any list from a lower layer (including global). ChunkHound's built-in safe defaults are still layered on top of your list in the *effective* excludes (see `get_effective_config_excludes()`), and `.gitignore` interaction is controlled by `exclude_mode`.
+- **Lists** (`indexing.exclude`, `indexing.include`): between layers, the list from the higher-priority source replaces the list from lower layers (including global). The built-in defaults are applied once, after all layers are merged:
+  - `indexing.include` merges **on top of** the built-in default pattern set (all supported file types; defaults first, then your patterns, deduplicated). A custom include *extends* which files are indexed; it never restricts the built-in language support.
+  - `indexing.exclude` keeps the built-in safe excludes underneath your list in the *effective* excludes (see `get_effective_config_excludes()`); `.gitignore` interaction is controlled by `exclude_mode`.
 
 Example — project overrides only the secret while inheriting provider + model from global (or switches providers entirely):
 
@@ -142,7 +144,7 @@ Settings are resolved in this order (highest priority first):
 5. **Environment variables** -- `CHUNKHOUND_*` prefixed variables
 6. **Defaults** -- built-in fallback values
 
-Global defaults let you maintain shared settings (e.g. embedding provider + API key, common exclude patterns, LLM roles) in a single file so you do not need to copy `.chunkhound.json` into every project. Any project-local `.chunkhound.json` (or explicit config/CLI) overrides values from the global layer. Nested objects (embedding, llm, research, database, ...) are deep-merged: specify only the keys you want to change and siblings from global survive. Lists such as `indexing.exclude` / `include` from a higher layer fully replace lower ones (built-in defaults are still applied on top; see Global Defaults above for details and examples).
+Global defaults let you maintain shared settings (e.g. embedding provider + API key, common exclude patterns, LLM roles) in a single file so you do not need to copy `.chunkhound.json` into every project. Any project-local `.chunkhound.json` (or explicit config/CLI) overrides values from the global layer. Nested objects (embedding, llm, research, database, ...) are deep-merged: specify only the keys you want to change and siblings from global survive. Lists such as `indexing.exclude` / `indexing.include` from a higher layer replace lower ones between layers. The built-in defaults are applied once, after all layers merge: `indexing.include` merges on top of the default pattern set (all supported file types — defaults first, your patterns appended, deduplicated), so a custom include adds language support rather than replacing it; `indexing.exclude` keeps the built-in safe excludes underneath your list in the *effective* excludes (see `get_effective_config_excludes()`).
 
 ## Remote Configuration
 
@@ -549,6 +551,42 @@ DuckDB file instead. An existing regular file is also kept as a direct database
 path for older installations. If no path is configured, the default is
 `<project-root>/.chunkhound/db/chunks.db`.
 
+#### WAL provisioning and recovery
+
+DuckDB keeps committed writes that are not yet checkpointed in a WAL sidecar
+next to the database (`chunks.db.wal`), and an interrupted compaction can leave
+recovery files beside it (`chunks.db.old`, `chunks.db.compact`,
+`chunks.db.compact_new`, `chunks.db.compact_backup`, each with its own `.wal`).
+Before replaying, renaming, or removing any of them, ChunkHound inspects each
+file read-only. Attaching an uninspectable WAL could corrupt or discard
+committed data, so ChunkHound refuses to open the index instead of guessing.
+
+Two refusals appear in practice:
+
+- **WAL is present but local DuckDB VSS support could not be loaded or
+  configured.** Some WALs can only be replayed with DuckDB's VSS extension
+  loaded (for example a WAL written while an HNSW index was being created).
+  This is the common failure on air-gapped or offline machines where the
+  extension is not installed. ChunkHound refuses rather than discard the WAL.
+- **Cannot safely inspect index; format compatibility is unknown.** Some
+  healthy WALs need a writable replay and cannot be inspected read-only.
+  Reopening the database writable does not bypass this check.
+
+To recover:
+
+1. Preserve the database and every sidecar (`*.wal`, `*.old`, `*.compact*`,
+   `*.swap_intent`). Copy them aside before trying anything.
+2. Make a compatible VSS extension available to DuckDB, then retry. With
+   network access, `INSTALL vss` from any DuckDB session (for example the
+   `duckdb` CLI) installs it. Offline, copy a compatible `vss` extension into
+   DuckDB's extension directory, or install it from a local file with
+   `INSTALL vss FROM '<path>'`. The next ChunkHound open replays the WAL and
+   checkpoints it.
+3. If the WAL still cannot be replayed, restore a known-good complete index
+   (for example a backup of `chunks.db` without the WAL) or rebuild the index
+   with `chunkhound index`.
+
+
 > **Gotchas:**
 > - Prefer passing the project directory as a positional argument
 >   (`chunkhound search "query" /path/to/project`) so its `.chunkhound.json`
@@ -609,6 +647,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Gemini | `gemini` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly via `CHUNKHOUND_LLM_MODEL` or `llm.model` (configurator defaults to `gemini-3.5-flash`) | Must be set explicitly via `CHUNKHOUND_LLM_MODEL` or `llm.model` (configurator defaults to `gemini-3.5-flash`) | Google Gemini API. Migration: `CHUNKHOUND_GEMINI_MODEL` was removed in v4.x — rename to `CHUNKHOUND_LLM_MODEL`. |
 | Grok | `grok` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `grok-4.3`) | Must be set explicitly (configurator defaults to `grok-4.3`) | xAI API. Registry providers require explicit `model`. |
 | DeepSeek | `deepseek` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v4-flash`) | Must be set explicitly (configurator defaults to `deepseek-v4-flash`) | DeepSeek API. Registry providers require explicit `model`. |
+| Antigravity CLI | `antigravity-cli` | -- | `gemini-3.5-flash` | `gemini-3.1-pro` | Uses the local agy / antigravity CLI command; requires agy 1.1.9+ |
 | OpenRouter | `openrouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | OpenRouter API. Registry providers require explicit `model`. |
 | Vercel AI Gateway | `vercel` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Vercel AI Gateway API. Registry providers require explicit `model`. |
 | OrcaRouter | `orcarouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.7-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.7-flash`) | OrcaRouter API. Registry providers require explicit `model`. |
@@ -624,7 +663,15 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | TeamoRouter | `teamorouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly | Must be set explicitly | TeamoRouter API. Registry providers require explicit `model`. |
 | LLMTR | `llmtr` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | LLMTR API. Registry providers require explicit `model`. |
 | Morse | `morse` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Morse API. Registry providers require explicit `model`. |
+| Infer by Flow7 | `infer` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Must be set explicitly (configurator defaults to `infer/gpt-6.2-sol:low-cost`) | Infer API; the model ID suffix picks the route (`:low-cost`, `:balanced`, `:stable` or `:official`). Registry providers require explicit `model`. |
+| airub | `airub` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | Must be set explicitly (configurator defaults to `claude-sonnet-5-5`) | airub API. Registry providers require explicit `model`. |
+| Kunavo | `kunavo` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Use an exact model ID from `GET /v1/models` where `kunavo.endpoint` is `chat`. Kunavo may retain prompts and outputs for up to 180 days. |
+| bf16.ai | `bf16` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | bf16.ai OpenAI-compatible API (`GET /v1/models` lists 1M-context open-weight models and `bf16/auto*` routers). LLM-only (pair with a separate embedding provider); zero prompt retention ([privacy policy](https://bf16.ai/legal/privacy)). Registry providers require explicit `model`. |
+| WorldRouter | `worldrouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | [WorldRouter API](https://www.worldrouter.ai/dashboard/api-keys). Registry providers require explicit `model`. |
 | Atlara | `atlara` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Atlara API. Registry providers require explicit `model`. |
+
+> [!NOTE]
+> **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
 
 `"model"` is a convenience shorthand that sets both `utility_model` and `synthesis_model` to the same value. To use different models per role, set `utility_model` and `synthesis_model` explicitly.
 
@@ -877,7 +924,6 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_INDEXING__DETECT_EMBEDDED_SQL` | Enable embedded SQL detection (default: true) |
 | `CHUNKHOUND_INDEXING__DISCOVERY_BACKEND` | File discovery backend: `auto`, `python`, `git`, `git_only` (default: `auto`) |
 | `CHUNKHOUND_INDEXING__GITIGNORE_BACKEND` | Backend for gitignore evaluation: `python` or `libgit2` (default: `python`) |
-| `CHUNKHOUND_INDEXING__CHIGNORE_FILE` | ChunkHound-specific ignore file name (default: `.chignore`) |
 | `CHUNKHOUND_INDEXING__GIT_PATHSPEC_CAP` | Max git pathspec entries (default: 128) |
 | `CHUNKHOUND_INDEXING__MTIME_EPSILON_SECONDS` | Tolerance for file mtime comparison (seconds, default: 0.01) |
 | `CHUNKHOUND_INDEXING__PARALLEL_DISCOVERY` | Enable parallel directory traversal for large codebases (default: true) |
@@ -889,7 +935,10 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_DB_EXECUTE_TIMEOUT` | Legacy alias for `CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS` |
 | `CHUNKHOUND_YAML_ENGINE` | YAML parser engine (`rapid` or `tree`) |
 | `CHUNKHOUND_CONFIG_FILE` | Path to config file (alternative to `--config`) |
-| `CHUNKHOUND_WEBSEARCH_TIMEOUT_SECONDS` | Websearch response deadline in seconds (default: 600). Discovery (DDG) is capped at 60s or a quarter of this, whichever is smaller; fetch+research use the remainder. Cancellation cleanup may outlive the deadline, so a one-shot CLI process can wait briefly during event-loop shutdown. Previously this bounded only the research subprocess, so add headroom if you tuned it. Non-positive or non-finite values fall back to 600. |
+| `CHUNKHOUND_WEBSEARCH_TIMEOUT_SECONDS` | Websearch response deadline in seconds (default: 600). Discovery (engine search) is capped at 60s or a quarter of this, whichever is smaller; fetch+research use the remainder. Cancellation cleanup may outlive the deadline, so a one-shot CLI process can wait briefly during event-loop shutdown. Previously this bounded only the research subprocess, so add headroom if you tuned it. Non-positive or non-finite values fall back to 600. |
+| `CHUNKHOUND_WEBSEARCH_BACKENDS` | Comma-separated ordered search engines (default: `duckduckgo,bing`). The first healthy engine serves; the rest are fallbacks. Example: `CHUNKHOUND_WEBSEARCH_BACKENDS=bing,duckduckgo`. |
+| `CHUNKHOUND_WEBSEARCH_SELECTION` | Engine selection: `priority` (listed order) or `random_healthy` (shuffle among healthy engines). Default: `priority`. |
+| `CHUNKHOUND_WEBSEARCH_COOLDOWN_SECONDS` | Seconds a refused engine stays cooled down before retry within a process (default: 900). |
 | `CHUNKHOUND_DEBUG` | Enable debug logging |
 | `VOYAGE_API_KEY` | Fallback API key for VoyageAI provider |
 
@@ -1125,9 +1174,35 @@ LLM config:
 
 ## Web Search
 
-The `websearch` tool searches the web via DuckDuckGo, fetches the top pages, indexes the fetched content in memory, and runs the same deep research pipeline used for local code search. It is available as an MCP tool and as `chunkhound websearch`.
+The `websearch` tool searches the web via configurable search engines (DuckDuckGo by default, with Bing as a fallback), fetches the top pages, indexes the fetched content in memory, and runs the same deep research pipeline used for local code search. It is available as an MCP tool and as `chunkhound websearch`.
 
-Web research is inherently external: `websearch` contacts DuckDuckGo and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM) keep processing local.
+### Engines
+
+Engine order and failover are controlled by the `websearch` config section (or `CHUNKHOUND_WEBSEARCH_*` env vars; file settings override env values, matching the general precedence):
+
+```json
+{
+  "websearch": {
+    "backends": ["bing", "duckduckgo"],
+    "selection": "priority",
+    "cooldown_seconds": 900
+  }
+}
+```
+
+{{CONFIG_TABLE:websearch}}
+
+Engine requests use curl_cffi, which trusts its bundled certificate bundle by default. Behind a TLS-inspecting corporate proxy, set `CURL_CA_BUNDLE` (or `SSL_CERT_FILE`) to your organization's CA bundle so engine TLS verification succeeds.
+
+Every engine response is classified by per-response evidence, and that evidence is only promoted to cooldown after repetition. Three terminal outcomes a query can report:
+
+- **Blocked** — every engine refuses to serve (status 202/403/429, e.g. a challenge page or bot wall); the search raises `AllEnginesBlockedError`. Two consecutive refusals put an engine into cooldown: the first refusal records a strike, the second starts a cooldown that doubles on each further refusal (base `cooldown_seconds`, capped at 1h, ±20% jitter). A served response clears the strikes and lifts any cooldown; a refusal after some rows still returns the partial rows, with no recorded strike left behind.
+- **No results** — at least one engine reports a genuine empty signal (status 200 with zero rows, via its own sentinel: DuckDuckGo's `id="links"` container present with zero rows (the `no-results` class marks a genuine empty SERP), Bing's `b_no` marker); the search returns "no results", even when other engines refused. Empty evidence wins: it never strikes or resets an engine, but it decides the query.
+- **Unavailable** — no engine served and none reported empty, but at least one failed non-refusal (timeout, 5xx, connection error, layout drift, or a mixed verdict including refusals); the search raises `AllEnginesUnavailableError`.
+
+Transient failures fail over without cooldown; a layout change (drift) is reported as such. When every engine is cooling down, only the single engine that recovers soonest is probed instead of paying the full list's cost on every search. The discovery phase partitions its time budget across engines, so one hanging engine cannot starve its fallback.
+
+Web research is inherently external: `websearch` contacts its configured search engines (DuckDuckGo and Bing by default) and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM) keep processing local.
 
 ### Requirements
 
@@ -1143,7 +1218,7 @@ If any of these are missing, the MCP `websearch` tool is not registered (capabil
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `query` | string | required | Natural-language or keyword query sent to DuckDuckGo |
+| `query` | string | required | Natural-language or keyword query sent to the search engines |
 | `--limit` / `limit` | int | 30 | Max results to fetch (1–100). CLI uses `--limit`, MCP uses `limit`. |
 
 ### Environment Variables
@@ -1151,6 +1226,9 @@ If any of these are missing, the MCP `websearch` tool is not registered (capabil
 | Variable | Description |
 |---|---|
 | `CHUNKHOUND_WEBSEARCH_TIMEOUT_SECONDS` | Websearch response deadline (seconds). Default: 600. Discovery is capped at min(60, total/4); fetch and research share the remainder. Cancellation cleanup may outlive the deadline, so a one-shot CLI process can wait briefly during event-loop shutdown. Previously this bounded only the research subprocess, so add headroom if you tuned it. Non-positive, non-finite, or malformed values fall back to 600. |
+| `CHUNKHOUND_WEBSEARCH_BACKENDS` | Comma-separated ordered engines (default: `duckduckgo,bing`). |
+| `CHUNKHOUND_WEBSEARCH_SELECTION` | `priority` or `random_healthy` (default: `priority`). |
+| `CHUNKHOUND_WEBSEARCH_COOLDOWN_SECONDS` | Refused-engine cooldown in seconds (default: 900). |
 
 ### Fixed Constants
 

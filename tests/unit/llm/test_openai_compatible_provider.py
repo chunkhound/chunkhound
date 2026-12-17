@@ -295,6 +295,81 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "infer",
+            "model": "infer/gpt-6.2-sol:low-cost",
+            "expected_name": "infer",
+            "expected_base_url": "https://infer.flow7.org/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'infer'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="infer",
+    ),
+    pytest.param(
+        {
+            "provider": "airub",
+            "model": "claude-sonnet-5-5",
+            "expected_name": "airub",
+            "expected_base_url": "https://api.airub.ru/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'airub'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="airub",
+    ),
+    pytest.param(
+        {
+            "provider": "kunavo",
+            "model": "claude-haiku-4-5",
+            "expected_name": "kunavo",
+            "expected_base_url": "https://api.kunavo.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'kunavo'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="kunavo",
+    ),
+    pytest.param(
+        {
+            "provider": "bf16",
+            "model": "deepseek/deepseek-v4.1-flash-uncensored",
+            "expected_name": "bf16",
+            "expected_base_url": "https://api.bf16.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'bf16'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="bf16",
+    ),
+    pytest.param(
+        {
+            "provider": "worldrouter",
+            "model": "claude-sonnet-4-6:value-lite",
+            "expected_name": "worldrouter",
+            "expected_base_url": "https://inference-api.worldrouter.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'worldrouter'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="worldrouter",
+    ),
+    pytest.param(
+        {
             "provider": "atlara",
             "model": "DeepSeek-V4.1-Flash",
             "expected_name": "atlara",
@@ -474,6 +549,11 @@ class TestFactoryPipeline:
             "teamorouter": 5,
             "llmtr": 5,
             "morse": 5,
+            "infer": 5,
+            "airub": 5,
+            "kunavo": 3,
+            "bf16": 3,
+            "worldrouter": 5,
             "atlara": 5,
             "openai": 3,
         }[spec["provider"]]
