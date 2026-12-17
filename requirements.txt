@@ -4,7 +4,6 @@
 
 # Core dependencies
 duckdb>=1.4.0
-lancedb>=0.25.3
 openai>=1.0.0
 tiktoken>=0.11.0
 tree-sitter>=0.23.0
@@ -29,7 +28,6 @@ httpx>=0.28.0
 voyageai>=0.3.5
 
 # File processing and utilities
-pandas>=2.3.0
 psutil>=7.1.0
 watchdog>=7.1.1
 readchar>=4.2.0
