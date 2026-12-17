@@ -325,6 +325,51 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "kunavo",
+            "model": "claude-haiku-4-5",
+            "expected_name": "kunavo",
+            "expected_base_url": "https://api.kunavo.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'kunavo'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="kunavo",
+    ),
+    pytest.param(
+        {
+            "provider": "bf16",
+            "model": "deepseek/deepseek-v4.1-flash-uncensored",
+            "expected_name": "bf16",
+            "expected_base_url": "https://api.bf16.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'bf16'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="bf16",
+    ),
+    pytest.param(
+        {
+            "provider": "worldrouter",
+            "model": "claude-sonnet-4-6:value-lite",
+            "expected_name": "worldrouter",
+            "expected_base_url": "https://inference-api.worldrouter.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'worldrouter'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="worldrouter",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -491,6 +536,9 @@ class TestFactoryPipeline:
             "morse": 5,
             "infer": 5,
             "airub": 5,
+            "kunavo": 3,
+            "bf16": 3,
+            "worldrouter": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

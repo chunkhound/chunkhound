@@ -242,7 +242,10 @@ def test_watchman_adapter_keeps_file_events_filter_gated(
     tmp_path: Path,
 ) -> None:
     adapter, scope, recorded, path_filter = _recording_watchman_adapter(tmp_path)
-    blocked_file = tmp_path / "src" / "ignored.txt"
+    # Unsupported extension: user include lists now MERGE with the defaults,
+    # so a .txt file would match the built-in **/*.txt default and no longer
+    # count as blocked by an include of ["**/*.py"].
+    blocked_file = tmp_path / "src" / "ignored.xyzunk"
 
     assert path_filter.should_index(blocked_file) is False
 
@@ -252,7 +255,7 @@ def test_watchman_adapter_keeps_file_events_filter_gated(
             "clock": "c:0:3",
             "files": [
                 {
-                    "name": "src/ignored.txt",
+                    "name": "src/ignored.xyzunk",
                     "exists": True,
                     "new": True,
                     "type": "f",

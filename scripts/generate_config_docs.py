@@ -38,6 +38,7 @@ from chunkhound.core.config.embedding_config import EmbeddingConfig
 from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.core.config.llm_config import REMOVED_PROVIDERS, LLMConfig
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.core.config.websearch_config import WebSearchConfig
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 TEMPLATE_PATH = REPO_ROOT / "site" / "src" / "content-src" / "configuration.template.md"
@@ -61,13 +62,13 @@ SECTIONS: dict[str, Section] = {
         Section("embedding", EmbeddingConfig),
         Section("llm", LLMConfig),
         Section("research", ResearchConfig, env_prefix="CHUNKHOUND_RESEARCH_"),
+        Section("websearch", WebSearchConfig, env_prefix="CHUNKHOUND_WEBSEARCH_"),
     )
 }
 
 # Fields that are user-facing but have no Field(description=...) in code.
-DOCUMENTED_WITHOUT_DESCRIPTION: dict[tuple[str, str], str] = {
-    ("indexing", "chignore_file"): "Name of the ignore file read alongside .gitignore",
-}
+# Currently empty; kept as the place to register one if it appears.
+DOCUMENTED_WITHOUT_DESCRIPTION: dict[tuple[str, str], str] = {}
 
 # Internal plumbing, never shown to users.
 PRIVATE_FIELDS: set[tuple[str, str]] = {
