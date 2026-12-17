@@ -725,8 +725,8 @@ def test_homepage_and_readme_state_scale_ownership_and_privacy_boundaries() -> N
     assert "180M</dt>" in homepage
     assert "180 million lines" in readme
 
-    assert "DuckDuckGo and source websites" in homepage
-    assert "DuckDuckGo and source websites" in readme
+    assert "DuckDuckGo, Bing and source websites" in homepage
+    assert "DuckDuckGo, Bing and source websites" in readme
     assert "local embedding, reranking, and LLM providers" in homepage
     assert "local embedding, reranking, and LLM providers" in readme
     assert "external APIs and hardware may cost money" in readme

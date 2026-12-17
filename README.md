@@ -82,7 +82,7 @@ Investigate commits, diffs, branches, tags, and ranges with the retrieval and sy
 
 ### Technical web pages and documents
 
-Research rendered web pages and PDFs, then connect cited external evidence to implementation and change history. Web discovery and fetching contact DuckDuckGo and source websites.
+Research rendered web pages and PDFs, then connect cited external evidence to implementation and change history. Web discovery and fetching contact DuckDuckGo, Bing and source websites.
 
 ### Cited synthesis for any agent
 
