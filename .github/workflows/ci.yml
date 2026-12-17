@@ -238,7 +238,9 @@ jobs:
   rust-checks:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macos-latest is excluded to keep per-run macOS concurrency within
+        # runner caps; macOS Rust unit tests run in native-dev-macos instead.
+        os: [ubuntu-latest, windows-latest]
         include:
           - os: windows-latest
             job_timeout_minutes: 60
@@ -404,7 +406,7 @@ jobs:
   # through the test matrix without multiplying this expensive build.
   native-dev-macos:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -431,6 +433,9 @@ jobs:
 
       - name: Run native development workflow
         run: make dev
+
+      - name: Run Rust unit tests
+        run: make rust-test
 
       - name: Smoke-test repaired macOS native wheel
         uses: ./.github/actions/build-native-wheel
