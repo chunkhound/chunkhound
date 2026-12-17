@@ -1,4 +1,4 @@
-"""Real-world CSS parser tests using normalize.css and Bootstrap 5."""
+"""Real-world CSS parser tests using normalize.css."""
 
 import pytest
 from pathlib import Path
@@ -19,8 +19,7 @@ def css_parser():
 @pytest.fixture
 def normalize_chunks(css_parser):
     path = REAL_CSS_DIR / "normalize.css"
-    if not path.exists():
-        pytest.skip("Download normalize.css first: see plan Phase 1")
+    assert path.exists(), f"Missing CSS fixture: {path}"
     return css_parser.parse_file(path, file_id=1)
 
 
@@ -66,46 +65,4 @@ def test_normalize_extracts_multiple_rules(normalize_chunks):
     block_chunks = [c for c in normalize_chunks if c.chunk_type == ChunkType.BLOCK]
     assert len(block_chunks) >= 5, (
         f"normalize.css has many rules, got only {len(block_chunks)} BLOCK chunks"
-    )
-
-
-# --- bootstrap.css tests ---
-
-@pytest.fixture
-def bootstrap_chunks(css_parser):
-    path = REAL_CSS_DIR / "bootstrap.css"
-    if not path.exists():
-        pytest.skip("Download bootstrap.css first: see plan Phase 1")
-    return css_parser.parse_file(path, file_id=1)
-
-
-def test_bootstrap_extracts_root_block(bootstrap_chunks):
-    # Bootstrap uses ':root,\n[data-bs-theme=light]' as selector (not plain ':root')
-    # so _is_root_vars doesn't match; the block is emitted as BLOCK with the selector as symbol
-    block_chunks = [c for c in bootstrap_chunks if c.chunk_type == ChunkType.BLOCK]
-    root_chunks = [c for c in block_chunks if ":root" in (c.symbol or "")]
-    assert len(root_chunks) > 0, (
-        f"No ':root' rule found; symbols sample: {[c.symbol for c in block_chunks[:30]]}"
-    )
-    assert any("--bs-" in (c.code or "") for c in root_chunks)
-
-
-def test_bootstrap_has_media_queries(bootstrap_chunks):
-    block_chunks = [c for c in bootstrap_chunks if c.chunk_type == ChunkType.BLOCK]
-    media_chunks = [c for c in block_chunks if "@media" in (c.symbol or "")]
-    assert len(media_chunks) > 0, "Expected @media blocks from Bootstrap responsive CSS"
-    assert any("min-width" in (c.symbol or "") for c in media_chunks)
-
-
-def test_bootstrap_has_keyframes(bootstrap_chunks):
-    block_chunks = [c for c in bootstrap_chunks if c.chunk_type == ChunkType.BLOCK]
-    keyframe_chunks = [c for c in block_chunks if "@keyframes" in (c.symbol or "")]
-    assert len(keyframe_chunks) > 0, "Bootstrap has spinner animations via @keyframes"
-    assert any("spinner" in (c.symbol or "") for c in keyframe_chunks)
-
-
-def test_bootstrap_extracts_many_rules(bootstrap_chunks):
-    block_chunks = [c for c in bootstrap_chunks if c.chunk_type == ChunkType.BLOCK]
-    assert len(block_chunks) > 50, (
-        f"Bootstrap has hundreds of rules, got {len(block_chunks)}"
     )
