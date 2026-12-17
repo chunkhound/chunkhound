@@ -31,6 +31,7 @@ import {
   KUNAVO_SVG,
   BF16_SVG,
   WORLDROUTER_SVG,
+  ATLARA_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -514,6 +515,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.worldrouterApiKey],
     recommendation:
       "<strong>Claude Sonnet 4.6</strong> — the OpenAI-compatible route through WorldRouter.",
+  },
+  {
+    id: "atlara",
+    name: "Atlara",
+    svg: ATLARA_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "atlara", model: "DeepSeek-V4.1-Flash" },
+    apiKeyPlaceholder: "<YOUR_ATLARA_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.atlaraApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Atlara, with a 1M-token context window.",
   },
   {
     id: "anthropic",

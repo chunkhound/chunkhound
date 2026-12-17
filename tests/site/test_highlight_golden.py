@@ -171,6 +171,7 @@ def test_highlight_corpus_covers_every_embedding_llm_pair() -> None:
         "kunavo",
         "bf16",
         "worldrouter",
+        "atlara",
     }
     assert llms == llm_catalog, (
         "golden corpus LLM set diverged from the catalog: "
