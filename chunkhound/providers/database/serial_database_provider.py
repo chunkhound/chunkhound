@@ -27,7 +27,7 @@ class SerialDatabaseProvider(ABC):
     """Base class for database providers requiring single-threaded execution.
 
     This class provides the common serial execution pattern for databases like
-    DuckDB and LanceDB that require all operations to be serialized through
+    DuckDB that require all operations to be serialized through
     a single connection.
 
     Subclasses must implement:
@@ -830,7 +830,7 @@ class SerialDatabaseProvider(ABC):
         (e.g., DuckDB's WAL/MVCC automatic checkpointing).
 
         Override in providers that require explicit optimization decisions
-        (e.g., LanceDB fragment compaction threshold).
+        (e.g., a compaction threshold).
         """
         return False
 

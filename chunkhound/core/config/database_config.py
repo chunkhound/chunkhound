@@ -30,20 +30,8 @@ class DatabaseConfig(BaseModel):
     path: Path | None = Field(default=None, description="Path to database directory")
 
     # Provider selection
-    provider: Literal["duckdb", "lancedb"] = Field(
-        default="duckdb", description="Database provider to use"
-    )
-
-    # LanceDB-specific settings
-    lancedb_index_type: Literal["auto", "ivf_hnsw_sq", "ivf_rq"] | None = Field(
-        default=None,
-        description="LanceDB vector index type: auto (default), ivf_hnsw_sq, or ivf_rq (requires 0.25.3+)",
-    )
-
-    lancedb_optimize_fragment_threshold: int = Field(
-        default=100,
-        ge=0,
-        description="Minimum fragment count to trigger optimization (0 = always optimize, 50 = aggressive, 100 = balanced, 500 = conservative)",
+    provider: Literal["duckdb"] = Field(
+        default="duckdb", description="Database provider to use (DuckDB only)"
     )
 
     # Disk usage limits
@@ -129,9 +117,8 @@ class DatabaseConfig(BaseModel):
     @field_validator("provider")
     def validate_provider(cls, v: str) -> str:
         """Validate database provider selection."""
-        valid_providers = ["duckdb", "lancedb"]
-        if v not in valid_providers:
-            raise ValueError(f"Invalid provider: {v}. Must be one of {valid_providers}")
+        if v != "duckdb":
+            raise ValueError(f"Invalid provider: {v}. Must be 'duckdb'")
         return v
 
     def get_db_path(self) -> Path:
@@ -144,7 +131,6 @@ class DatabaseConfig(BaseModel):
           A directory without chunks.db that is the parent of an existing
           index (`--db .chunkhound`) resolves to that index: the legacy
           flat file path/db, or the default layout's path/db/chunks.db
-        - LanceDB: path/lancedb.lancedb/ (directory with .lancedb suffix)
 
         This is the authoritative source for database location checks.
         """
@@ -189,11 +175,6 @@ class DatabaseConfig(BaseModel):
 
         if self.provider == "duckdb":
             return self.path if is_memory else self.path / _CHUNKS_DB_FILENAME
-        elif self.provider == "lancedb":
-            # LanceDB adds .lancedb suffix to prevent naming collisions
-            # and clarify storage structure (see lancedb_provider.py:111-113)
-            lancedb_base = self.path / "lancedb"
-            return lancedb_base.parent / f"{lancedb_base.stem}.lancedb"
         else:
             raise ValueError(f"Unknown database provider: {self.provider}")
 
@@ -219,8 +200,8 @@ class DatabaseConfig(BaseModel):
 
         parser.add_argument(
             "--database-provider",
-            choices=["duckdb", "lancedb"],
-            help="Database provider to use",
+            choices=["duckdb"],
+            help="Database provider to use (DuckDB only)",
         )
 
         parser.add_argument(
@@ -258,12 +239,6 @@ class DatabaseConfig(BaseModel):
             config["path"] = Path(db_path)
         if provider := os.getenv("CHUNKHOUND_DATABASE__PROVIDER"):
             config["provider"] = provider
-        if index_type := os.getenv("CHUNKHOUND_DATABASE__LANCEDB_INDEX_TYPE"):
-            config["lancedb_index_type"] = index_type
-        if threshold := os.getenv(
-            "CHUNKHOUND_DATABASE__LANCEDB_OPTIMIZE_FRAGMENT_THRESHOLD"
-        ):
-            config["lancedb_optimize_fragment_threshold"] = int(threshold)
         # Disk usage limit from environment
         if max_disk_gb := os.getenv("CHUNKHOUND_DATABASE__MAX_DISK_USAGE_GB"):
             try:

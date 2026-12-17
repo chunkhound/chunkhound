@@ -159,14 +159,14 @@ class DatabaseProvider(Protocol):
     def drop_all_hnsw_indexes(self) -> None:
         """Drop every HNSW index on all embedding tables.
 
-        No-op for providers without HNSW support (LanceDB).
+        No-op for providers without HNSW support.
         """
         ...
 
     def ensure_all_hnsw_indexes(self) -> None:
         """Ensure canonical HNSW indexes exist on all embedding tables.
 
-        No-op for providers without HNSW support (LanceDB).
+        No-op for providers without HNSW support.
         """
         ...
 

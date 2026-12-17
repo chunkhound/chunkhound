@@ -140,8 +140,7 @@ class DirectoryIndexingService:
             # Rust pipeline embeds before write — skip redundant embed pass.
             # Gated on the coordinator's *actual* resolved decision
             # (process_result["pipeline"]), not the raw feature flag: the
-            # coordinator falls back to Python for non-DuckDB providers
-            # (e.g. LanceDB) and non-standard DB filenames even when the
+            # coordinator falls back to Python for non-standard DB filenames even when the
             # flag requests Rust, and that fallback still needs this
             # embed pass — using the raw flag here would silently skip
             # embedding generation for those projects.
@@ -200,7 +199,7 @@ class DirectoryIndexingService:
         # Rust pipeline handles HNSW internally when it actually ends up
         # running for this provider/db_path — use the coordinator's resolved
         # decision (same check process_directory() will make), not the raw
-        # feature flag, so a fallback run (e.g. LanceDB, non-chunks.db path)
+        # feature flag, so a fallback run (non-chunks.db path)
         # still gets its indexes pre-dropped instead of paying per-batch HNSW
         # maintenance overhead during the bulk Python insert. log_reason=False
         # since process_directory() logs the same resolution shortly after.

@@ -26,7 +26,7 @@ def verify_database_exists(config: Config) -> Path:
         # A crashed DuckDB compaction may leave the live file at .old or
         # .compact_backup with a .swap_intent marker; allow writable opens to
         # reach DuckDBConnectionManager recovery instead of failing early.
-        if config.database.provider == "duckdb" and not config.database.read_only:
+        if not config.database.read_only:
             markers = duckdb_compaction_paths(actual_db_path).recovery_markers
             if any(marker.exists() for marker in markers):
                 return actual_db_path
