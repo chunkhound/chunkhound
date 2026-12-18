@@ -1,0 +1,38 @@
+"""A leftover LanceDB index must fail loudly, not silently re-index."""
+
+from pathlib import Path
+
+import pytest
+
+from chunkhound.core.config.database_config import DatabaseConfig
+from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+
+def test_project_with_leftover_lancedb_directory_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "lancedb.lancedb").mkdir()
+    config = DatabaseConfig(path=tmp_path, provider="duckdb")
+    with pytest.raises(UnsupportedDatabaseError) as excinfo:
+        config.get_db_path()
+    assert "Unsupported database provider 'lancedb'" in str(excinfo.value)
+    assert "lancedb.lancedb" in str(excinfo.value)
+
+
+def test_explicit_lancedb_path_is_rejected(tmp_path: Path) -> None:
+    config = DatabaseConfig(path=tmp_path / "old.lancedb", provider="duckdb")
+    with pytest.raises(UnsupportedDatabaseError) as excinfo:
+        config.get_db_path()
+    assert "old.lancedb" in str(excinfo.value)
+    assert not (tmp_path / "old.lancedb").exists()
+
+
+def test_clean_project_still_resolves(tmp_path: Path) -> None:
+    config = DatabaseConfig(path=tmp_path, provider="duckdb")
+    assert config.get_db_path() == tmp_path / "chunks.db"
+
+
+def test_nested_layout_with_leftover_index_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "db").mkdir()
+    (tmp_path / "db" / "lancedb.lancedb").mkdir()
+    config = DatabaseConfig(path=tmp_path / "db", provider="duckdb")
+    with pytest.raises(UnsupportedDatabaseError):
+        config.get_db_path()

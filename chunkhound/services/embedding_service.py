@@ -907,7 +907,7 @@ class EmbeddingService(BaseService):
         model: str,
         exclude_patterns: list[str] | None,
     ) -> list[ChunkId]:
-        """Fallback for backends without SQL (e.g. LanceDB)."""
+        """Fallback for backends without SQL support."""
         from chunkhound.core.utils.chunk_utils import get_chunk_id
 
         all_chunks = self._db.get_all_chunks_with_metadata()
@@ -985,7 +985,7 @@ class EmbeddingService(BaseService):
     def _get_chunks_by_ids_fallback(
         self, chunk_ids: list[int]
     ) -> list[dict[str, Any]]:
-        """Fallback for backends without SQL (e.g. LanceDB)."""
+        """Fallback for backends without SQL support."""
         from chunkhound.core.utils.chunk_utils import get_chunk_id
 
         chunk_id_set = set(chunk_ids)

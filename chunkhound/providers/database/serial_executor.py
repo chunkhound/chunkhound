@@ -127,7 +127,7 @@ class SerialDatabaseExecutor:
     """Thread-safe executor for single-threaded database operations.
 
     This executor serializes all database work through one thread, which is
-    required for databases like DuckDB and LanceDB that do not support
+    required for databases like DuckDB that do not support
     concurrent access from multiple threads.
     """
 

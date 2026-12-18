@@ -5,6 +5,7 @@ exceptions provide clear error categorization and enable proper error handling
 throughout the application.
 """
 
+from pathlib import Path
 from typing import Any
 
 
@@ -45,6 +46,30 @@ class ChunkHoundError(Exception):
         """Add context information to the error."""
         self.context[key] = value
         return self
+
+
+class UnsupportedDatabaseError(ChunkHoundError, ValueError):
+    """Raised when the configured database provider is not supported.
+
+    Subclasses ValueError as well as ChunkHoundError so pydantic field
+    validators surface it through the normal config-error path instead of
+    escaping as an unhandled exception.
+    """
+
+    def __init__(self, provider: str, index_path: Path | None = None):
+        message = (
+            f"Unsupported database provider '{provider}'. "
+            "ChunkHound supports only DuckDB. "
+            "LanceDB support was removed. "
+        )
+        if index_path is not None:
+            message += f"Found a LanceDB index at '{index_path}'. "
+        message += (
+            "Delete the existing .lancedb index directory and re-index with DuckDB."
+        )
+        super().__init__(message, context={"provider": provider})
+        self.provider = provider
+        self.index_path = index_path
 
 
 class ValidationError(ChunkHoundError):
