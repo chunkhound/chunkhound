@@ -32,6 +32,7 @@ import {
   BF16_SVG,
   WORLDROUTER_SVG,
   ATLARA_SVG,
+  HOPSCOTCH_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -527,6 +528,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.atlaraApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Atlara, with a 1M-token context window.",
+  },
+  {
+    id: "hopscotch",
+    name: "Hopscotch",
+    svg: HOPSCOTCH_SVG,
+    description: "Recommended model: Gemini 4 Neon",
+    config: { provider: "hopscotch", model: "google-aistudio/gemini-4-neon" },
+    apiKeyPlaceholder: "<YOUR_HOPSCOTCH_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.hopscotchApiKey],
+    recommendation:
+      "<strong>Gemini 4 Neon</strong>, through Hopscotch's OpenAI-compatible API. Model IDs name the serving provider (<code>provider/model</code>).",
   },
   {
     id: "anthropic",

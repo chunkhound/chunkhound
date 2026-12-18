@@ -85,6 +85,12 @@
       "authUrl": "https://console.x.ai/team/default/api-keys"
     },
     {
+      "id": "hopscotch",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://hopscotchlabs.ai"
+    },
+    {
       "id": "infer",
       "requiresModel": true,
       "customEndpointRequiresModel": true,

@@ -1019,6 +1019,14 @@ def test_atlara_llm_configurator_emits_model() -> None:
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_hopscotch_llm_configurator_emits_model() -> None:
+    config = _load_preset("llmProviders", "hopscotch")
+
+    assert config["provider"] == "hopscotch"
+    assert config["model"] == "google-aistudio/gemini-4-neon"
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_gemini_llm_configurator_emits_model() -> None:
     config = _load_preset("llmProviders", "gemini")
 
@@ -1255,6 +1263,7 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "bf16": "deepseek/deepseek-v4.1-flash-uncensored",
         "worldrouter": "claude-sonnet-4-6:value-lite",
         "atlara": "DeepSeek-V4.1-Flash",
+        "hopscotch": "google-aistudio/gemini-4-neon",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",
