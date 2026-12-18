@@ -7,7 +7,6 @@ Some tests expected to fail initially - helps identify implementation issues.
 import asyncio
 import os
 import shutil
-import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -94,53 +93,6 @@ def _configured_mount_regression_paths() -> tuple[Path, Path] | None:
 
 class TestRealtimeFunctional:
     """Functional tests for real-time indexing - test what really matters."""
-
-    @pytest.fixture
-    async def realtime_setup(self):
-        """Setup real service with temp database and project directory."""
-        # Resolve immediately to handle symlinks (/var -> /private/var on macOS)
-        # and Windows 8.3 short path names
-        temp_dir = Path(tempfile.mkdtemp()).resolve()
-        db_path = temp_dir / ".chunkhound" / "test.db"
-        watch_dir = temp_dir / "project"
-        watch_dir.mkdir(parents=True)
-
-        # Ensure database directory exists
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Use fake args to prevent find_project_root call that fails in CI
-        from types import SimpleNamespace
-
-        fake_args = SimpleNamespace(path=temp_dir)
-        config = Config(
-            args=fake_args,
-            database={"path": str(db_path), "provider": "duckdb"},
-            indexing={
-                "include": ["*.py", "*.js"],
-                "exclude": ["*.log"],
-                "realtime_backend": realtime_backend_for_tests(),
-            },
-        )
-
-        services = create_services(db_path, config)
-        services.provider.connect()
-
-        realtime_service = RealtimeIndexingService(services, config)
-
-        yield realtime_service, watch_dir, temp_dir, services
-
-        # Cleanup
-        try:
-            await realtime_service.stop()
-        except Exception:
-            pass  # Service might already be stopped or failed
-
-        try:
-            services.provider.disconnect()
-        except Exception:
-            pass
-
-        shutil.rmtree(temp_dir, ignore_errors=True)
 
     @pytest.mark.asyncio
     async def test_service_can_start_and_stop(self, realtime_setup):
@@ -917,6 +869,108 @@ class TestRealtimeFunctional:
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
+
+    @pytest.mark.asyncio
+    async def test_follow_up_reserved_before_missing_file_check_is_queued(
+        self,
+        realtime_setup,
+        monkeypatch,
+    ):
+        """A follow-up reserved in a change survives its missing-file exit.
+
+        The change is held in the promoted embed pass that runs before the
+        existence check, the file is re-created and its event reserves a
+        follow-up, and the file is missing at the check. The follow-up must
+        still be queued.
+        """
+        service, watch_dir, _, _ = realtime_setup
+        target_file = watch_dir / "missing_at_check.py"
+        target_file.write_text("value = 1\n")
+        processed_contents: list[str] = []
+        follow_up_processed = asyncio.Event()
+        promoted_pass_started = asyncio.Event()
+        release_promoted_pass = asyncio.Event()
+        missing_at_next_check = False
+
+        async def held_embed_pass() -> dict:
+            promoted_pass_started.set()
+            await release_promoted_pass.wait()
+            return {"status": "complete", "generated": 0}
+
+        original_exists = Path.exists
+
+        def exists_missing_once(path: Path, *args: object, **kwargs: object) -> bool:
+            nonlocal missing_at_next_check
+            if missing_at_next_check and path == target_file:
+                missing_at_next_check = False
+                return False
+            return original_exists(path, *args, **kwargs)
+
+        async def recording_process_file(
+            file_path: Path, skip_embeddings: bool = False
+        ) -> dict[str, object]:
+            processed_contents.append(file_path.read_text())
+            follow_up_processed.set()
+            return {"status": "processed", "chunks": 1, "embeddings": 0}
+
+        original_add_file = service.add_file
+
+        async def skip_embed_follow_up(
+            file_path: Path, priority: str = "change"
+        ) -> bool:
+            if priority == "embed":
+                return True
+            return await original_add_file(file_path, priority)
+
+        monkeypatch.setattr(
+            service.services.indexing_coordinator,
+            "process_file",
+            recording_process_file,
+        )
+        monkeypatch.setattr(service, "add_file", skip_embed_follow_up)
+        monkeypatch.setattr(
+            service.services.indexing_coordinator,
+            "generate_missing_embeddings",
+            held_embed_pass,
+        )
+        monkeypatch.setattr(Path, "exists", exists_missing_once)
+
+        service._service_state = "running"
+        service._effective_backend = "watchdog"
+        service.monitoring_ready.set()
+        service._monitoring_ready_at = service._utc_now()
+
+        async def watcher_event(event_type: str) -> None:
+            service._record_source_event(event_type, target_file)
+            service._record_accepted_event(event_type, target_file)
+            await service.event_queue.put((event_type, target_file))
+
+        # Queue both mutations before starting the processor so the real promotion
+        # runs with a change in hand and an overdue embed still in the queue.
+        service.event_consumer_task = asyncio.create_task(service._consume_events())
+        try:
+            await watcher_event("modified")
+            await _wait_for_realtime_condition(service, lambda h: h["queue_size"] > 0)
+            old = datetime.now(timezone.utc) - timedelta(minutes=5)
+            await service._enqueue_mutation(
+                service._build_mutation(
+                    "embed", target_file, first_queued_at=old.isoformat()
+                )
+            )
+            service.process_task = asyncio.create_task(service._process_loop())
+            await asyncio.wait_for(promoted_pass_started.wait(), timeout=3.0)
+
+            target_file.write_text("value = 2\n")
+            await watcher_event("created")
+            await asyncio.wait_for(service.event_queue.join(), timeout=2.0)
+
+            missing_at_next_check = True
+            release_promoted_pass.set()
+            await asyncio.wait_for(follow_up_processed.wait(), timeout=3.0)
+            assert processed_contents == ["value = 2\n"]
+        finally:
+            release_promoted_pass.set()
+            await service.stop()
 
     @pytest.mark.asyncio
     async def test_write_after_failed_processing_inside_dedup_window_is_indexed(

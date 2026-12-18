@@ -352,13 +352,20 @@ class RealtimeStartupMixin:
 
     @staticmethod
     def _resync_callback_error(result: Any) -> str | None:
-        """Normalize backend-neutral callback error results into service failures."""
-        if not isinstance(result, dict) or result.get("status") != "error":
+        """Normalize backend-neutral callback error results into service failures.
+
+        A partial result means some chunks were left without vectors, so the
+        reconciliation did not complete either.
+        """
+        if not isinstance(result, dict):
+            return None
+        status = result.get("status")
+        if status not in ("error", "partial"):
             return None
         error = result.get("error")
         if isinstance(error, str) and error:
-            return f"Resync callback reported error status: {error}"
-        return "Resync callback reported error status"
+            return f"Resync callback reported {status} status: {error}"
+        return f"Resync callback reported {status} status"
 
     def _refresh_runtime_service_state(self) -> None:
         if self._service_state in {"starting", "stopping", "stopped"}:

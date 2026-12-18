@@ -40,6 +40,7 @@ from chunkhound.services.directory_indexing_service import (
     DirectoryIndexingError,
     DirectoryIndexingService,
 )
+from chunkhound.services.embedding_service import best_effort_embedding_result
 from chunkhound.services.realtime import RealtimeStartupStatusTracker
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.utils.logging_guard import log_if_not_mcp
@@ -827,6 +828,9 @@ class MCPServerBase(ABC):
                 )
                 self._emit_warm_ready_summary_if_ready()
         finally:
+            # The scan, or the resync a skip reuses, wrote chunks outside the
+            # realtime queue. Measure coverage on the post-scan index.
+            realtime_indexing.request_embedding_coverage_refresh()
             if not ready_task.done():
                 ready_task.cancel()
                 try:
@@ -993,7 +997,7 @@ class MCPServerBase(ABC):
                 f"reason={reason} loss_of_sync_reason={loss_of_sync_reason or 'none'}",
                 daemon_visible=daemon_visible,
             )
-            embed_result = await (
+            embed_result = await best_effort_embedding_result(
                 self.services.indexing_coordinator.generate_missing_embeddings(
                     exclude_patterns=exclude_patterns
                 )
@@ -1050,9 +1054,7 @@ class MCPServerBase(ABC):
         worker pool is replaced at that point, so a later scan can succeed,
         but nothing else would scan again until a realtime resync. Retries
         wait _INITIAL_SCAN_RETRY_DELAYS_SECONDS first, and a retry is skipped
-        when a newer scan has succeeded meanwhile. A retry also runs the
-        missing-embedding pass: the failed run may have committed files
-        without embeddings, which the retry skips as unchanged.
+        when a newer scan has succeeded meanwhile.
 
         Raises:
             Exception: A non-transient failure at once, or the last transient
@@ -1081,7 +1083,6 @@ class MCPServerBase(ABC):
                     trigger="initial",
                     reason=f"retry {attempt}/{len(delays)}",
                     superseded_after=failed_generation,
-                    check_missing_embeddings=True,
                 )
                 return
             except DirectoryIndexingError as error:
@@ -1097,7 +1098,6 @@ class MCPServerBase(ABC):
         reason: str | None = None,
         no_embeddings: bool = False,
         superseded_after: int | None = None,
-        check_missing_embeddings: bool = False,
     ) -> bool:
         """Perform an initial or reconciliation scan without overlapping other scans.
 
@@ -1109,8 +1109,6 @@ class MCPServerBase(ABC):
             superseded_after: A scan generation. If a scan started after it
                 has succeeded by the time this one holds the lock, this scan
                 is skipped: that scan already brought the index up to date.
-            check_missing_embeddings: Always run the missing-embedding pass;
-                see DirectoryIndexingService.process_directory().
 
         Returns:
             True if the scan ran and succeeded, False if it was skipped.
@@ -1183,7 +1181,6 @@ class MCPServerBase(ABC):
                 stats = await indexing_service.process_directory(
                     target_path,
                     no_embeddings=no_embeddings,
-                    check_missing_embeddings=check_missing_embeddings,
                 )
 
                 # Update final stats

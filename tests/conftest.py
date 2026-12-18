@@ -8,6 +8,8 @@ from chunkhound.watchman_runtime.loader import is_packaged_watchman_runtime_avai
 
 logger.remove()
 
+pytest_plugins = ("tests.fixtures.realtime",)
+
 _WATCHMAN_RUNTIME_VALIDATION_ENV = "CHUNKHOUND_RUN_WATCHMAN_RUNTIME_VALIDATION"
 
 

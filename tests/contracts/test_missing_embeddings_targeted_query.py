@@ -337,3 +337,58 @@ class TestMissingEmbeddingsTargetedQuery:
 
         finally:
             provider.disconnect(skip_checkpoint=True)
+
+    @pytest.mark.asyncio
+    async def test_missing_count_is_a_count_query_for_the_configured_target(
+        self, tmp_path: Path
+    ):
+        """Coverage counts in SQL, with the same provider/model meaning of missing."""
+        pytest.importorskip("duckdb")
+        from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+        from chunkhound.services.embedding_service import EmbeddingService
+
+        provider = DuckDBProvider(
+            db_path=tmp_path / "test.duckdb", base_directory=tmp_path
+        )
+        provider.connect()
+
+        try:
+            _seed_db(provider)
+            dims = MockEmbeddingProvider.dims
+            # A vector from another model does not cover the configured target.
+            provider.connection.execute(
+                f"INSERT INTO embeddings_{dims} "
+                "(chunk_id, provider, model, embedding, dims) "
+                "VALUES (?, ?, 'other-model', ?, ?)",
+                [_TOTAL_CHUNKS, MockEmbeddingProvider.name, [0.5] * dims, dims],
+            )
+            service = EmbeddingService(
+                database_provider=provider,
+                embedding_provider=MockEmbeddingProvider(),
+            )
+
+            with patch.object(
+                provider, "execute_query", wraps=provider.execute_query
+            ) as execute_query:
+                missing = await service.count_chunks_missing_embeddings()
+
+            assert missing == _TOTAL_CHUNKS - _PRE_EMBEDDED
+            ids = service._get_chunk_ids_without_embeddings(
+                MockEmbeddingProvider.name, MockEmbeddingProvider.model
+            )
+            assert missing == len(ids)
+            chunk_queries = [
+                query
+                for (query, *_), _ in execute_query.call_args_list
+                if "FROM chunks c" in query
+            ]
+            assert chunk_queries and all("COUNT(*)" in q for q in chunk_queries)
+
+            assert (
+                await EmbeddingService(
+                    database_provider=provider, embedding_provider=None
+                ).count_chunks_missing_embeddings()
+                is None
+            )
+        finally:
+            provider.disconnect(skip_checkpoint=True)
