@@ -396,7 +396,7 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
                     "type": "json_schema",
                     "name": "structured_response",
                     "strict": True,
-                    "schema": json_schema,
+                    "schema": self._normalize_schema_for_strict_mode(json_schema),
                 }
             }
         else:
