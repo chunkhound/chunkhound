@@ -547,10 +547,20 @@ class TestVueParserIntegration:
         )
         return fixture_path
 
+    @staticmethod
+    def _collect_refs(chunks: list[Chunk], key: str) -> set[str]:
+        """Collect all unique reference names for a metadata key across chunks."""
+        refs: set[str] = set()
+        for chunk in chunks:
+            if chunk.metadata and key in chunk.metadata:
+                refs.update(chunk.metadata[key])
+        return refs
+
     def test_parse_cross_reference_fixture(self, parser, cross_ref_fixture):
         """Test parsing cross-reference fixture with full integration."""
-        if not cross_ref_fixture.exists():
-            pytest.skip("Cross-reference fixture not found")
+        assert cross_ref_fixture.exists(), (
+            f"Cross-reference fixture not found: {cross_ref_fixture}"
+        )
 
         chunks = parser.parse_file(cross_ref_fixture, FileId(1))
 
@@ -578,10 +588,7 @@ class TestVueParserIntegration:
         assert len(chunks_with_refs) > 0, "Should have chunks with cross-references"
 
         # Check for specific expected references
-        all_refs = set()
-        for chunk in chunks_with_refs:
-            if "script_references" in chunk.metadata:
-                all_refs.update(chunk.metadata["script_references"])
+        all_refs = self._collect_refs(chunks_with_refs, "script_references")
 
         # These should be found
         expected_refs = ["title", "count", "increment", "user", "items"]
@@ -597,10 +604,9 @@ class TestVueParserIntegration:
         assert len(chunks_with_undefined) > 0, "Should detect undefined references"
 
         # Verify undefined references exist
-        all_undefined = set()
-        for chunk in chunks_with_undefined:
-            if "undefined_references" in chunk.metadata:
-                all_undefined.update(chunk.metadata["undefined_references"])
+        all_undefined = self._collect_refs(
+            chunks_with_undefined, "undefined_references"
+        )
 
         # Should find some undefined references (exact ones depend on template
         # chunking). Due to template chunk merging, specific
@@ -612,8 +618,7 @@ class TestVueParserIntegration:
     def test_parse_basic_setup(self, parser):
         """Test parsing basic setup fixture."""
         fixture_path = Path(__file__).parent / "fixtures" / "vue" / "basic_setup.vue"
-        if not fixture_path.exists():
-            pytest.skip("Basic setup fixture not found")
+        assert fixture_path.exists(), f"Basic setup fixture not found: {fixture_path}"
 
         chunks = parser.parse_file(fixture_path, FileId(1))
 
@@ -628,22 +633,20 @@ class TestVueParserIntegration:
             if c.metadata and "script_references" in c.metadata
         ]
 
-        if len(chunks_with_refs) > 0:
-            # Should reference 'message' from script
-            all_refs = set()
-            for chunk in chunks_with_refs:
-                if "script_references" in chunk.metadata:
-                    all_refs.update(chunk.metadata["script_references"])
+        assert len(chunks_with_refs) > 0, (
+            "Should have template chunks with script references"
+        )
 
-            assert "message" in all_refs
+        # Should reference 'message' from script
+        all_refs = self._collect_refs(chunks_with_refs, "script_references")
+        assert "message" in all_refs
 
     def test_parse_with_composables(self, parser):
         """Test parsing fixture with composables."""
         fixture_path = (
             Path(__file__).parent / "fixtures" / "vue" / "with_composables.vue"
         )
-        if not fixture_path.exists():
-            pytest.skip("Composables fixture not found")
+        assert fixture_path.exists(), f"Composables fixture not found: {fixture_path}"
 
         chunks = parser.parse_file(fixture_path, FileId(1))
 
@@ -658,14 +661,42 @@ class TestVueParserIntegration:
             if c.metadata and "script_references" in c.metadata
         ]
 
-        if len(chunks_with_refs) > 0:
-            # Should reference composable variables
-            all_refs = set()
-            for chunk in chunks_with_refs:
-                if "script_references" in chunk.metadata:
-                    all_refs.update(chunk.metadata["script_references"])
+        assert len(chunks_with_refs) > 0, (
+            "Should have template chunks with composable references"
+        )
 
-            # These come from composables
-            composable_refs = ["user", "isAuthenticated", "count"]
-            found_composable_refs = [ref for ref in composable_refs if ref in all_refs]
-            assert len(found_composable_refs) > 0, "Should find composable references"
+        all_refs = self._collect_refs(chunks_with_refs, "script_references")
+
+        # Only directive-expression chunks (e.g. v-if="isAuthenticated") currently
+        # populate script_references; interpolations ({{ user.name }}, {{ count }})
+        # and @click handlers end up in merged chunks without script_references.
+        assert "isAuthenticated" in all_refs, (
+            "Expected composable reference 'isAuthenticated' not found"
+        )
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "Only directive-expression chunks currently populate script_references; "
+            "interpolations ({{ user.name }}, {{ count }}) and @click handlers "
+            "are missed today."
+        ),
+    )
+    def test_parse_with_composables_interpolation_refs(self, parser):
+        """Track missing cross-refs for interpolation bindings in with_composables."""
+        fixture_path = (
+            Path(__file__).parent / "fixtures" / "vue" / "with_composables.vue"
+        )
+        assert fixture_path.exists(), f"Composables fixture not found: {fixture_path}"
+
+        chunks = parser.parse_file(fixture_path, FileId(1))
+        template_chunks = [
+            c for c in chunks
+            if c.metadata and c.metadata.get("vue_section") == "template"
+        ]
+        all_refs = self._collect_refs(template_chunks, "script_references")
+
+        for ref in ("user", "count"):
+            assert ref in all_refs, (
+                f"Expected composable reference '{ref}' not found in {all_refs}"
+            )
