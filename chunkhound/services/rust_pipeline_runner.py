@@ -325,7 +325,7 @@ async def run_rust_indexing_phase(
     DiskUsageLimitExceededError, etc.) propagate uncaught — the caller's own
     exception handling is unchanged by this extraction.
     """
-    db_path = Path(str(db.db_path)).parent
+    db_path = Path(str(db.db_path))
     embeddings_disabled_by_config = (
         config.embeddings_disabled
         if config and hasattr(config, "embeddings_disabled")

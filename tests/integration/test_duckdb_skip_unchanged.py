@@ -8,6 +8,12 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 
+@pytest.fixture(autouse=True)
+def _python_pipeline(monkeypatch):
+    """These tests cover Python-side skip logic; any DuckDB file defaults to Rust."""
+    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
+
+
 def test_duckdb_as_model_mtime_roundtrip(tmp_path: Path):
     from chunkhound.core.models.file import File
     from chunkhound.core.types.common import Language

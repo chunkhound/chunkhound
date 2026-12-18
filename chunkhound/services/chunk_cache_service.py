@@ -1,5 +1,6 @@
 """Chunk caching service for content-based chunk comparison and caching."""
 
+from collections import Counter
 from dataclasses import dataclass
 
 from chunkhound.core.models.chunk import Chunk
@@ -10,7 +11,7 @@ from chunkhound.utils.normalization import normalize_content
 class ChunkDiff:
     """Represents differences between new and existing chunks for smart updates."""
 
-    unchanged: list[Chunk]  # Chunks with matching content
+    unchanged: list[Chunk]  # Same content at the same position
     modified: list[Chunk]  # Chunks with different content
     added: list[Chunk]  # New chunks not in existing set
     deleted: list[Chunk]  # Existing chunks not in new set
@@ -31,59 +32,61 @@ class ChunkCacheService:
         """
         return normalize_content(code)
 
+    @staticmethod
+    def _same_positions(old: list[Chunk], new: list[Chunk]) -> bool:
+        """Whether two groups of chunks cover exactly the same ranges.
+
+        Bytes are compared too, since an edit to an earlier line shifts them
+        without moving lines. LanceDB does not store byte offsets (they come
+        back as None), so there only the lines are compared.
+        """
+        use_bytes = all(
+            c.start_byte is not None and c.end_byte is not None for c in old
+        )
+
+        def position(c: Chunk) -> tuple[int | None, ...]:
+            lines = (c.start_line, c.end_line)
+            return (*lines, c.start_byte, c.end_byte) if use_bytes else lines
+
+        return Counter(map(position, old)) == Counter(map(position, new))
+
     def diff_chunks(
         self, new_chunks: list[Chunk], existing_chunks: list[Chunk]
     ) -> ChunkDiff:
-        """Compare chunks by normalized content comparison to identify changes.
+        """Compare chunks by normalized content and position to identify changes.
+
+        All chunks sharing one content are unchanged only if their positions all
+        match; otherwise every stored copy is deleted and every new one added,
+        as the Rust pipeline replaces a changed file's chunks. Copies are never
+        split up because LanceDB gives identical content the same chunk id, so
+        deleting one copy would delete the others.
 
         Args:
             new_chunks: Newly parsed chunks from file
-            existing_chunks: Currently stored chunks from database
+            existing_chunks: Existing chunks from database
 
         Returns:
             ChunkDiff object categorizing chunk changes
         """
-        # Build content lookup for existing chunks using normalized comparison
-        # Use normalized content as key, but handle potential duplicates by using lists
         existing_by_content: dict[str, list[Chunk]] = {}
         for chunk in existing_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in existing_by_content:
-                existing_by_content[normalized_code] = []
-            existing_by_content[normalized_code].append(chunk)
+            key = self._normalize_code_for_comparison(chunk.code)
+            existing_by_content.setdefault(key, []).append(chunk)
 
-        # Build content lookup for new chunks
         new_by_content: dict[str, list[Chunk]] = {}
         for chunk in new_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in new_by_content:
-                new_by_content[normalized_code] = []
-            new_by_content[normalized_code].append(chunk)
+            key = self._normalize_code_for_comparison(chunk.code)
+            new_by_content.setdefault(key, []).append(chunk)
 
-        # Find intersections and differences using content strings
-        existing_content = set(existing_by_content.keys())
-        new_content = set(new_by_content.keys())
+        # modified stays empty: a change is a delete plus an add
+        diff = ChunkDiff(unchanged=[], modified=[], added=[], deleted=[])
+        for content in existing_by_content.keys() | new_by_content.keys():
+            old = existing_by_content.get(content, [])
+            new = new_by_content.get(content, [])
+            if self._same_positions(old, new):
+                diff.unchanged.extend(old)
+            else:
+                diff.deleted.extend(old)
+                diff.added.extend(new)
 
-        unchanged_content = existing_content & new_content
-        deleted_content = existing_content - new_content
-        added_content = new_content - existing_content
-
-        # Flatten lists for result
-        unchanged_chunks = []
-        for content in unchanged_content:
-            unchanged_chunks.extend(existing_by_content[content])
-
-        deleted_chunks = []
-        for content in deleted_content:
-            deleted_chunks.extend(existing_by_content[content])
-
-        added_chunks = []
-        for content in added_content:
-            added_chunks.extend(new_by_content[content])
-
-        return ChunkDiff(
-            unchanged=unchanged_chunks,
-            modified=[],  # Still using add/delete approach for simplicity
-            added=added_chunks,
-            deleted=deleted_chunks,
-        )
+        return diff

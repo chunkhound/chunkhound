@@ -155,7 +155,7 @@ impl IndexingPipeline {
         {
             PathBuf::from(":memory:")
         } else {
-            self.config.db_path.join("chunks.db")
+            self.config.db_path.clone()
         };
         let run_lease = match py.allow_threads(move || {
             crate::database_coordination::lease::acquire_shared(&requested_db_file)
