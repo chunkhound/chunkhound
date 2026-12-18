@@ -63,5 +63,9 @@ class RustIgnoreMatcher:
             return MatchInfo(matched=True)
         return None
 
+    def excludes_workspace_subtree(self, directory: Path) -> bool:
+        """Whether fixed workspace rules exclude this directory and all children."""
+        return bool(self._native.excludes_workspace_subtree(str(directory)))
+
     def should_index(self, path: Path) -> bool:
         return bool(self._native.should_index(str(path)))

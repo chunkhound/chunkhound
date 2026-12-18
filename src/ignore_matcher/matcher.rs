@@ -18,9 +18,9 @@
 //! (the Python libgit2 mode does this; the Python repo mode is handled as a
 //! documented divergence, see `tests/ignore/test_ignore_matrix_new_cases.py`).
 //!
-//! Decisions for one path follow git: a directory that is ignored hides
-//! everything below it; inside one scope the deepest `.gitignore` wins, and
-//! within a file the last matching line wins.
+//! A directory match lets a walk prune the entire subtree. A repo-local rule
+//! cannot do that when a nested repo can admit files under its own rules.
+//! Inside one scope the deepest `.gitignore` wins, then the last matching line.
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
@@ -152,7 +152,7 @@ impl IgnoreMatcher {
         } else {
             workspace_root_only.unwrap_or_else(|| {
                 nonrepo_env_override(std::env::var(NONREPO_ENV).ok().as_deref()).unwrap_or(false)
-                    || !has_repo_below(&root, &config_patterns)
+                    || !has_repo_below(&root, build_patterns(&root, &config_patterns).as_ref())
             })
         };
         Self {
@@ -176,7 +176,8 @@ impl IgnoreMatcher {
         let Some(abs) = self.resolve(path) else {
             return false;
         };
-        if self.config_hides(&abs, is_dir) {
+        // Workspace excludes reach through every repository boundary.
+        if self.hit_config_base(&self.root, &abs, is_dir) {
             return true;
         }
 
@@ -184,6 +185,18 @@ impl IgnoreMatcher {
             return false;
         };
         let (scope, scope_is_repo) = self.scope_of(parent);
+
+        // Only look for nested repositories when a scope-local rule would
+        // otherwise prune a directory. Files always use their own scope.
+        let can_prune = || !is_dir || !has_repo_below(&abs, self.config_for(&self.root).as_deref());
+        if !self.libgit2
+            && scope_is_repo
+            && scope != self.root
+            && self.hit_config_base(&scope, &abs, is_dir)
+            && can_prune()
+        {
+            return true;
+        }
 
         // An ignored ancestor hides the path. Python repo mode walks every
         // ancestor (a parent rule reaches a nested repo below an ignored dir);
@@ -198,14 +211,21 @@ impl IgnoreMatcher {
             }
             let (dir_scope, dir_is_repo) = self.scope_of(dir.parent().unwrap_or(&self.root));
             if self.ignored_under(&dir_scope, dir_is_repo, &dir, true) {
-                return true;
+                return !self.libgit2 || can_prune();
             }
         }
 
         if is_dir && abs.join(".git").is_dir() {
             return false;
         }
-        self.ignored_under(&scope, scope_is_repo, &abs, is_dir)
+        self.ignored_under(&scope, scope_is_repo, &abs, is_dir) && (!self.libgit2 || can_prune())
+    }
+
+    /// Only lexical workspace exclusions survive rule edits, link changes
+    /// and new repository boundaries for the lifetime of this matcher.
+    pub fn excludes_workspace_subtree(&self, directory: &Path) -> bool {
+        self.in_tree_path(directory)
+            .is_some_and(|abs| self.hit_config_base(&self.root, &abs, true))
     }
 
     /// Admission check for batch/realtime callers: the complement of `matches`
@@ -285,40 +305,20 @@ impl IgnoreMatcher {
         found
     }
 
-    /// Config excludes. Matched against the workspace-root-relative path first
-    /// (Python prunes with this spec, so it also reaches nested repos under an
-    /// excluded tree). Python repo mode then matches again relative to the
-    /// governing repo root; libgit2 mode uses only the workspace root.
-    fn config_hides(&self, abs: &Path, is_dir: bool) -> bool {
-        if self.config_patterns.is_empty() {
-            return false;
-        }
-        if self.hit_config_base(&self.root, abs, is_dir) {
-            return true;
-        }
-        if self.libgit2 {
-            return false;
-        }
-        let Some(parent) = abs.parent() else {
-            return false;
-        };
-        let (scope, scope_is_repo) = self.scope_of(parent);
-        scope_is_repo && scope != self.root && self.hit_config_base(&scope, abs, is_dir)
-    }
-
     fn hit_config_base(&self, base: &Path, abs: &Path, is_dir: bool) -> bool {
         let Some(cfg) = self.config_for(base) else {
             return false;
         };
         match abs.strip_prefix(base) {
-            Ok(rel) if !rel.as_os_str().is_empty() => {
-                cfg.matched_path_or_any_parents(rel, is_dir).is_ignore()
-            }
+            Ok(rel) if !rel.as_os_str().is_empty() => config_excludes(&cfg, rel, is_dir),
             _ => false,
         }
     }
 
     fn config_for(&self, base: &Path) -> Option<Arc<Gitignore>> {
+        if self.config_patterns.is_empty() {
+            return None;
+        }
         if let Ok(cache) = self.config.read() {
             if let Some(hit) = cache.get(base) {
                 return hit.clone();
@@ -391,6 +391,14 @@ impl IgnoreMatcher {
     /// Mirrors Python's `_in_tree_path`, which the Python engine evaluated every
     /// ignore rule on before the Phase 6 cutover.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        if let Some(abs) = self.in_tree_path(path) {
+            return Some(abs);
+        }
+        let physical = resolve_physical(path)?;
+        path_strip_prefix(&physical, &self.root).map(|rel| respell(&self.root, &rel))
+    }
+
+    fn in_tree_path(&self, path: &Path) -> Option<PathBuf> {
         // `lexical_abspath` collapses `..` lexically, as Git does; that differs
         // from `resolve_physical` when the `..` follows a link.
         let lexical = lexical_abspath(path)?;
@@ -402,11 +410,7 @@ impl IgnoreMatcher {
         if let Some(rel) = path_strip_prefix(&lexical, &self.root) {
             return Some(respell(&self.root, &rel));
         }
-        if let Some(rel) = path_strip_prefix(&lexical, &self.root_given) {
-            return Some(respell(&self.root, &rel));
-        }
-        let physical = resolve_physical(path)?;
-        path_strip_prefix(&physical, &self.root).map(|rel| respell(&self.root, &rel))
+        path_strip_prefix(&lexical, &self.root_given).map(|rel| respell(&self.root, &rel))
     }
 }
 
@@ -625,9 +629,21 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
         return None;
     }
     let mut b = GitignoreBuilder::new(root);
+    let has_negations = patterns.iter().any(|p| p.starts_with('!'));
     for p in patterns {
         if let Err(err) = b.add_line(None, p) {
             log::debug!("ignore: skipping config exclude {p:?}: {err}");
+            continue;
+        }
+        // A contents glob such as **/node_modules/** also permits pruning
+        // the directory itself unless config can re-include a descendant.
+        if !has_negations && !p.starts_with('#') {
+            if let Some(dir) = p.strip_suffix("/**") {
+                let anchored = format!("/{}/", dir.trim_start_matches('/'));
+                if let Err(err) = b.add_line(None, &anchored) {
+                    log::debug!("ignore: skipping directory glob {anchored:?}: {err}");
+                }
+            }
         }
     }
     match b.build() {
@@ -640,10 +656,17 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
     }
 }
 
-/// True if any directory under `root` (root included) holds `.git`. Config
-/// excluded subtrees are skipped, as the Python repo walk does.
-fn has_repo_below(root: &Path, patterns: &[String]) -> bool {
-    let config = build_patterns(root, patterns);
+fn config_excludes(cfg: &Gitignore, path: &Path, is_dir: bool) -> bool {
+    // A config negation can admit a child even when its parent matches.
+    (!is_dir || cfg.num_whitelists() == 0)
+        && cfg.matched_path_or_any_parents(path, is_dir).is_ignore()
+}
+
+/// Search real directories at or below `root`, pruning only workspace excludes.
+fn has_repo_below(root: &Path, config: Option<&Gitignore>) -> bool {
+    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
     if root.join(".git").exists() {
         return true;
     }
@@ -660,10 +683,8 @@ fn has_repo_below(root: &Path, patterns: &[String]) -> bool {
                 continue;
             }
             let child = entry.path();
-            if let (Some(cfg), Ok(rel)) = (config.as_ref(), child.strip_prefix(root)) {
-                if cfg.matched_path_or_any_parents(rel, true).is_ignore() {
-                    continue;
-                }
+            if config.is_some_and(|cfg| config_excludes(cfg, &child, true)) {
+                continue;
             }
             if child.join(".git").exists() {
                 return true;

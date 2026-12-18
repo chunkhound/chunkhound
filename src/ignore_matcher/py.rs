@@ -45,6 +45,11 @@ impl PyIgnoreMatcher {
         py.allow_threads(move || inner.matches(Path::new(&path), is_dir))
     }
 
+    fn excludes_workspace_subtree(&self, py: Python<'_>, directory: String) -> bool {
+        let inner = &self.inner;
+        py.allow_threads(move || inner.excludes_workspace_subtree(Path::new(&directory)))
+    }
+
     fn should_index(&self, py: Python<'_>, path: String) -> bool {
         let inner = &self.inner;
         py.allow_threads(move || inner.should_index(Path::new(&path)))

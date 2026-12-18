@@ -48,9 +48,8 @@ def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -
 
     The file pattern must not stop the ``node_modules/`` directory pattern from
     pruning: the walk skips node_modules while every other file is decided on
-    its own. A config ``**/dist/**`` exclude is a file pattern, so it no longer
-    prunes the directory node itself (it excludes the files beneath it),
-    matching ``git check-ignore``.
+    its own. A config ``**/dist/**`` exclude covers all contents, so the
+    matcher can prune that directory too when there are no negations.
     """
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
@@ -63,8 +62,6 @@ def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -
 
     assert engine.matches(root / "node_modules", is_dir=True) is not None
     assert engine.matches(root / "pkg" / "node_modules", is_dir=True) is not None
-    # `**/dist/**` is a file pattern: the directory node is not ignored, but a
-    # file under it is.
     assert engine.matches(root / "web" / "dist" / "bundle.js", is_dir=False) is not None
     assert engine.matches(root / "src", is_dir=True) is None
     assert engine.matches(root / "src" / "Thumbs.db", is_dir=False) is not None

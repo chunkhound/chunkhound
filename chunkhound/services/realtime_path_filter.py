@@ -55,6 +55,8 @@ class RealtimePathFilterSettings:
 class RealtimePathFilter:
     """Apply ChunkHound's realtime path filtering independently of the backend."""
 
+    _DIR_DECISIONS_MAX = 8192
+
     def __init__(
         self,
         *,
@@ -72,6 +74,9 @@ class RealtimePathFilter:
         self._include_degraded = False
         self._include_degraded_warned = False
         self._pattern_cache: dict[str, Any] = {}
+        # Only immutable workspace config decisions. Use strings because
+        # Windows Path equality folds case but patterns match exact spelling.
+        self._dir_decisions: dict[str, bool] = {}
         self._settings = settings or RealtimePathFilterSettings.from_config(config)
         self._root = self._resolve_root(config=config, root_path=root_path)
         # The root as given (normalized, links not resolved) and as the ignore
@@ -107,12 +112,13 @@ class RealtimePathFilter:
         )
 
     def excludes_directory(self, dir_path: Path) -> bool:
-        """Return whether an ignore rule excludes this directory where it sits.
+        """Return whether the walk can skip this directory and its contents.
 
         Pass the directory's path in the tree, before resolving links: a link
         under ``node_modules/`` is excluded by its place there, not by its
-        target. Returns False when the ignore policy cannot be evaluated; each
-        file under the directory is then still checked, and rejected, by
+        target. Matchers without a subtree guarantee must check each file.
+        Returns False when the ignore policy cannot be evaluated; each file
+        under the directory is then still checked, and rejected, by
         ``should_index``. An evaluation error marks the filter degraded and
         warns once, as it does for a file.
         """
@@ -132,12 +138,31 @@ class RealtimePathFilter:
         if engine is None:  # No engine and no failure: no ignore rule applies.
             return False
         try:
-            return engine.matches(self._engine_path(path), is_dir=is_dir) is not None
+            spelled = self._engine_path(path)
+            if not hasattr(engine, "excludes_workspace_subtree"):
+                match = engine.matches(spelled, is_dir=is_dir)
+                return not is_dir and match is not None
+            if self._subtree_excluded(engine, spelled if is_dir else spelled.parent):
+                return True
+            # A current directory match can prune this walk, but repository
+            # boundaries and ignore files can change before the next event.
+            return engine.matches(spelled, is_dir=is_dir) is not None
         except Exception as error:
             self._ignore_engine_degraded = True
             self._engine = None
             self._warn_ignore_engine_degraded_once(error)
             return None
+
+    def _subtree_excluded(self, engine: Any, directory: Path) -> bool:
+        """The native workspace query already checks every parent."""
+        key = str(directory)
+        excluded = self._dir_decisions.get(key)
+        if excluded is None:
+            excluded = engine.excludes_workspace_subtree(directory)
+            if len(self._dir_decisions) >= self._DIR_DECISIONS_MAX:
+                self._dir_decisions.clear()
+            self._dir_decisions[key] = excluded
+        return excluded
 
     def _engine_path(self, path: Path) -> Path:
         """``path`` spelled under the resolved root the ignore engine was built on.
@@ -187,7 +212,7 @@ class RealtimePathFilter:
 
         return not self._engine_initialization_failed
 
-    def should_index(self, file_path: Path) -> bool:
+    def should_index(self, file_path: Path, *, check_target: bool = True) -> bool:
         """Return whether a path should enter the realtime indexing pipeline.
 
         A path is judged where it sits in the tree. When a link is on its way
@@ -195,14 +220,30 @@ class RealtimePathFilter:
         reads the link's target, so the target has to pass as well: a link
         ``src/a.py -> vendor/x.py`` with ``vendor/`` ignored is not indexed.
         The startup scan never indexes a symlinked file at all.
+
+        ``check_target=False`` judges the path where it sits only. A delete
+        reads nothing, so its target does not matter.
         """
+        allowed, _ = self.should_index_with_target(file_path, check_target=check_target)
+        return allowed
+
+    def should_index_with_target(
+        self, file_path: Path, *, check_target: bool = True
+    ) -> tuple[bool, Path | None]:
+        """Return admission and the distinct target that passed policy, if any."""
         settings = self._settings
         if settings is None:
-            return self._language_fallback(file_path)
+            return self._language_fallback(file_path), None
         if not self._admits(file_path, settings):
-            return False
+            return False, None
+        if not check_target:
+            return True, None
         target = file_path.resolve()
-        return target == self._engine_path(file_path) or self._admits(target, settings)
+        if target == self._engine_path(file_path):
+            return True, None
+        if not self._admits(target, settings):
+            return False, None
+        return True, target
 
     def _admits(self, file_path: Path, settings: RealtimePathFilterSettings) -> bool:
         """The policy for ``file_path`` where it sits: ignore rules, then includes."""
