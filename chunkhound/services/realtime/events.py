@@ -11,6 +11,7 @@ from typing import Any
 from loguru import logger
 
 from chunkhound.core.config.config import Config
+from chunkhound.core.utils.path_utils import lexical_absolute_path
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
 
 # The watchdog event types that can mean a file's content changed, and the type
@@ -241,16 +242,7 @@ class SimpleEventHandler:
         self._filtered_event_callback = filtered_event_callback
         self._admission_callback = admission_callback
         self._events_lost_callback = events_lost_callback
-        if root_path is not None:
-            self._root = root_path.resolve()
-        else:
-            try:
-                self._root = (
-                    config.target_dir if config and config.target_dir else Path.cwd()
-                ).resolve()
-            except Exception:
-                self._root = Path.cwd().resolve()
-        self._path_filter = RealtimePathFilter(config=config, root_path=self._root)
+        self._path_filter = RealtimePathFilter(config=config, root_path=root_path)
 
     def on_any_event(self, event: Any) -> None:
         """Handle filesystem events - simple queue operation."""
@@ -265,48 +257,37 @@ class SimpleEventHandler:
         if event_type is None:
             return
 
-        # Handle directory creation
-        if event_type == "created" and event.is_directory:
-            # An excluded directory is never walked. Judge it where it sits in
-            # the tree: resolving first would turn a link under node_modules/
-            # into its target outside the root, which no exclude rule matches.
-            file_path = Path(normalize_file_path(event.src_path))
-            self._record_source_event("dir_created", file_path)
-            if self._path_filter.excludes_directory(Path(event.src_path)):
-                self._record_filtered_event("dir_created", file_path)
-                return
-            # Queue directory creation for processing
-            self._queue_event("dir_created", file_path)
-            return
-
-        # Handle directory deletion
-        if event_type == "deleted" and event.is_directory:
-            # Queue directory deletion for cleanup
-            file_path = Path(normalize_file_path(event.src_path))
-            self._record_source_event("dir_deleted", file_path)
-            self._queue_event("dir_deleted", file_path)
-            return
-
-        # Skip other directory events (modified, moved)
         if event.is_directory:
+            if event_type == "created":
+                self._handle_path("dir_created", lexical_absolute_path(event.src_path))
+            elif event_type == "deleted":
+                path = Path(normalize_file_path(event.src_path))
+                self._record_source_event("dir_deleted", path)
+                self._queue_event("dir_deleted", path)
             return
 
-        # Handle move events for atomic writes
         if event_type == "moved" and hasattr(event, "dest_path"):
-            self._handle_move_event(event.src_path, event.dest_path)
+            self._handle_path("deleted", lexical_absolute_path(event.src_path))
+            self._handle_path("created", lexical_absolute_path(event.dest_path))
             return
+        self._handle_path(event_type, lexical_absolute_path(event.src_path))
 
-        # Resolve path to canonical form to avoid /var vs /private/var issues
-        file_path = Path(normalize_file_path(event.src_path))
-        self._record_source_event(event_type, file_path)
+    def _handle_path(self, event_type: str, in_tree: Path) -> None:
+        """Check the event's position before asking Rust for its queue path."""
+        self._record_source_event(event_type, in_tree)
+        if event_type == "dir_created":
+            admitted = not self._path_filter.excludes_directory(in_tree)
+        else:
+            admitted = self._path_filter.should_index(in_tree, check_target=False)
+            if self._admission_callback is not None:
+                admitted = self._admission_callback(event_type, in_tree, admitted)
 
-        # Simple filtering for supported file types, with a shared
-        # previously-indexed delete exception for cleanup correctness.
-        if not self._should_admit_event(event_type, file_path):
-            self._record_filtered_event(event_type, file_path)
-            return
-
-        self._queue_event(event_type, file_path)
+        if admitted:
+            path = self._path_filter.watchdog_path(in_tree, event_type)
+            if path is not None:
+                self._queue_event(event_type, path)
+                return
+        self._record_filtered_event(event_type, in_tree)
 
     def _should_index(self, file_path: Path) -> bool:
         """Check if file should be indexed based on config patterns.
@@ -318,38 +299,6 @@ class SimpleEventHandler:
         """
         return self._path_filter.should_index(file_path)
 
-    def _handle_move_event(self, src_path: str, dest_path: str) -> None:
-        """Handle atomic file moves (temp -> final file)."""
-        src_file = Path(normalize_file_path(src_path))
-        dest_file = Path(normalize_file_path(dest_path))
-        src_should_index = self._should_index(src_file)
-        dest_should_index = self._should_index(dest_file)
-        src_should_admit_delete = self._should_admit_event(
-            "deleted",
-            src_file,
-            should_index=src_should_index,
-        )
-
-        # If moving FROM temp file TO supported file -> index destination
-        if not src_should_index and dest_should_index:
-            logger.debug(f"Atomic write detected: {src_path} -> {dest_path}")
-            self._record_source_event("created", dest_file)
-            self._queue_event("created", dest_file)
-
-        # If moving FROM supported file -> handle as deletion + creation
-        elif src_should_admit_delete and dest_should_index:
-            logger.debug(f"File rename: {src_path} -> {dest_path}")
-            self._record_source_event("deleted", src_file)
-            self._queue_event("deleted", src_file)
-            self._record_source_event("created", dest_file)
-            self._queue_event("created", dest_file)
-
-        # If moving FROM supported file TO temp/unsupported -> deletion
-        elif src_should_admit_delete and not dest_should_index:
-            logger.debug(f"File moved to temp/unsupported: {src_path}")
-            self._record_source_event("deleted", src_file)
-            self._queue_event("deleted", src_file)
-
     def _report_events_lost(self) -> None:
         if self._events_lost_callback is None:
             return
@@ -357,20 +306,6 @@ class SimpleEventHandler:
             self._events_lost_callback()
         except Exception as error:
             logger.warning(f"lost filesystem events could not be reported: {error}")
-
-    def _should_admit_event(
-        self,
-        event_type: str,
-        file_path: Path,
-        *,
-        should_index: bool | None = None,
-    ) -> bool:
-        path_allowed = (
-            should_index if should_index is not None else self._should_index(file_path)
-        )
-        if self._admission_callback is None:
-            return path_allowed
-        return self._admission_callback(event_type, file_path, path_allowed)
 
     def _queue_event(self, event_type: str, file_path: Path) -> None:
         """Queue an event for async processing."""
