@@ -46,7 +46,6 @@ cffi==2.1.1
     # via
     #   cryptography
     #   curl-cffi
-    #   pygit2
 charset-normalizer==3.4.3
     # via requests
 chunkhound-native==6.1.0
@@ -55,6 +54,12 @@ click==8.3.0
     # via
     #   black
     #   uvicorn
+colorama==0.4.6
+    # via
+    #   click
+    #   loguru
+    #   pytest
+    #   tqdm
 cryptography==50.0.2
     # via
     #   google-auth
@@ -97,8 +102,6 @@ h11==0.16.0
     #   httpcore
     #   httpcore2
     #   uvicorn
-hf-xet==1.1.10
-    # via huggingface-hub
 httpcore==1.0.9
     # via httpx
 httpcore2==2.16.0
@@ -182,10 +185,10 @@ numpy==2.3.5
     # via
     #   chunkhound (pyproject.toml)
     #   onnxruntime
+    #   pandas
     #   pymupdf
     #   scikit-learn
     #   scipy
-    #   voyageai
 onnxruntime==1.31.1
     # via pymupdf
 openai==2.2.0
@@ -205,6 +208,8 @@ packaging==25.0
     #   onnxruntime
     #   pytest
     #   pytest-rerunfailures
+pandas==3.1.2
+    # via chunkhound (pyproject.toml)
 pathspec==0.12.1
     # via
     #   chunkhound (pyproject.toml)
@@ -248,8 +253,6 @@ pydantic-core==2.50.4
     # via pydantic
 pydantic-settings==2.11.0
     # via chunkhound (pyproject.toml)
-pygit2==1.19.0
-    # via chunkhound (pyproject.toml)
 pygments==2.19.2
     # via
     #   pytest
@@ -281,12 +284,16 @@ pytest-rerunfailures==16.7
     # via chunkhound (pyproject.toml)
 pytest-timeout==2.4.0
     # via chunkhound (pyproject.toml)
+python-dateutil==4.0.0
+    # via pandas
 python-dotenv==1.1.1
     # via pydantic-settings
 python-multipart==0.0.20
     # via mcp
 pytokens==0.1.10
     # via black
+pywin32==312
+    # via mcp
 pyyaml==6.0.3
     # via
     #   chunkhound (pyproject.toml)
@@ -429,12 +436,9 @@ truststore==0.10.5
     #   httpx2
 typing-extensions==4.16.0
     # via
-    #   aiosignal
     #   anthropic
-    #   anyio
     #   beautifulsoup4
     #   google-genai
-    #   httpx2
     #   huggingface-hub
     #   langchain-core
     #   mcp
@@ -444,15 +448,16 @@ typing-extensions==4.16.0
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core
-    #   pytest-asyncio
-    #   referencing
-    #   starlette
     #   typing-inspection
 typing-inspection==0.4.5
     # via
     #   mcp
     #   pydantic
     #   pydantic-settings
+tzdata==2026.6
+    # via
+    #   pandas
+    #   python-dateutil
 urllib3==2.5.0
     # via requests
 uvicorn==0.37.0
@@ -467,6 +472,8 @@ websockets==17.4
     # via
     #   google-genai
     #   zendriver
+win32-setctime==1.2.1
+    # via loguru
 wrapt==2.5.2
     # via deprecated
 xxhash==3.6.0

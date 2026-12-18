@@ -90,6 +90,10 @@ dependencies = [
     "tree-sitter-php>=0.24.0",
     "tree-sitter-sql>=0.3.0",
     "tree-sitter-toml>=0.7.0",
+    # DuckDB's Python client binds embedding vectors through pandas at
+    # runtime: with pandas absent, insert_embeddings_batch wedges (a native
+    # access violation on Windows, a 30s executor timeout elsewhere).
+    "pandas>=2.3.0",
     "voyageai>=0.2.0",
     "httpx>=0.28.1",
     "pymupdf>=1.27.0",
