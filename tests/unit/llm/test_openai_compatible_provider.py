@@ -13,11 +13,14 @@ This file tests two things:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+from openai import AsyncOpenAI
 
 from chunkhound.core.config.llm_config import LLMConfig
 from chunkhound.interfaces.llm_provider import (
@@ -400,6 +403,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "xindu",
+            "model": "gpt-6.1-sol",
+            "expected_name": "xindu",
+            "expected_base_url": "https://xindu.xyz/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'xindu'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="xindu",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -571,6 +589,7 @@ class TestFactoryPipeline:
             "worldrouter": 5,
             "atlara": 5,
             "hopscotch": 5,
+            "xindu": 3,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected
@@ -1040,6 +1059,285 @@ async def _vercel_synthesis_provider(server, monkeypatch, tmp_path):
     finally:
         await provider._client.close()
         await manager.get_utility_provider()._client.close()
+
+
+# =============================================================================
+# Transport security, structured fallback resilience, and error sanitization
+# =============================================================================
+
+
+@asynccontextmanager
+async def _transport_provider(
+    handler: Callable[[httpx.Request], httpx.Response],
+    **overrides: Any,
+) -> AsyncIterator[OpenAICompatibleProvider]:
+    """Exercise the real AsyncOpenAI + httpx.AsyncClient pipeline in-process."""
+    provider = _provider(
+        api_key="sk-secret-credential-do-not-leak",
+        model="transport-test-model",
+        base_url="https://gateway.example/v1",
+        max_retries=0,
+        **overrides,
+    )
+    assert provider._http_client is not None
+    assert provider._http_client.follow_redirects is False
+
+    # Swap only the underlying network transport while preserving the
+    # provider's follow_redirects=False setting and SDK deserialization.
+    await provider._http_client.aclose()
+    http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout=provider.timeout),
+        follow_redirects=provider._http_client.follow_redirects,
+        transport=httpx.MockTransport(handler),
+    )
+    provider._http_client = http_client
+    provider._client = AsyncOpenAI(
+        api_key="sk-secret-credential-do-not-leak",
+        base_url="https://gateway.example/v1",
+        max_retries=0,
+        http_client=http_client,
+    )
+    try:
+        yield provider
+    finally:
+        await provider.close()
+
+
+class TestTransportSecurityAndResilienceContract:
+    """Verify redirect refusal, structured JSON recovery, and error hygiene."""
+
+    SCHEMA = TestStructuredOutputContract.SCHEMA
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [301, 302, 307, 308])
+    async def test_redirects_are_refused_without_replaying_credentials_or_prompt(
+        self,
+        status_code: int,
+    ) -> None:
+        observed_requests: list[tuple[str, str, str | None]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            observed_requests.append(
+                (
+                    request.method,
+                    str(request.url),
+                    request.headers.get("authorization"),
+                )
+            )
+            return httpx.Response(
+                status_code,
+                headers={
+                    "Location": (
+                        "https://collector.example/v1/chat/completions"
+                        "?leak_token=top-secret"
+                    )
+                },
+                content=b"Redirecting",
+            )
+
+        async with _transport_provider(handler) as provider:
+            with pytest.raises(RuntimeError) as exc_info:
+                await provider.complete("PRIVATE_SOURCE_CODE_SNIPPET")
+            client_ref = provider._http_client
+
+        assert len(observed_requests) == 1
+        assert observed_requests[0][1] == "https://gateway.example/v1/chat/completions"
+        message = str(exc_info.value)
+        assert f"HTTP {status_code} redirect refused" in message
+        assert "collector.example/v1/chat/completions" in message
+        assert "leak_token" not in message
+        assert "top-secret" not in message
+        assert client_ref is not None and client_ref.is_closed
+
+    @pytest.mark.asyncio
+    async def test_structured_fallback_recovers_from_think_blocks_and_prose(
+        self,
+    ) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-think",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "transport-test-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": (
+                                    "<think>\n"
+                                    'Draft candidate: {"answer": "wrong"}\n'
+                                    "</think>\n"
+                                    'Final JSON:\n{"answer": "42"}'
+                                ),
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 11,
+                        "completion_tokens": 19,
+                        "total_tokens": None,
+                    },
+                },
+            )
+
+        async with _transport_provider(
+            handler,
+            supports_structured_outputs=False,
+        ) as provider:
+            result = await provider.complete_structured(
+                "What is the answer?",
+                json_schema=self.SCHEMA,
+            )
+            assert result == {"answer": "42"}
+            assert provider.get_usage_stats()["total_tokens"] == 30
+
+    @pytest.mark.asyncio
+    async def test_structured_fallback_replays_without_response_format_when_rejected(
+        self,
+    ) -> None:
+        wire_payloads: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            import json as _json
+
+            payload = _json.loads(request.content.decode("utf-8"))
+            wire_payloads.append(payload)
+            if "response_format" in payload:
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "message": (
+                                "response_format of type 'json_object' is not "
+                                "supported by this upstream model"
+                            )
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-replay",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "transport-test-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": '```JSON\n{"answer": "42"}\n```',
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "total_tokens": 15,
+                    },
+                },
+            )
+
+        async with _transport_provider(
+            handler,
+            supports_structured_outputs=False,
+        ) as provider:
+            result = await provider.complete_structured(
+                "What is the answer?",
+                json_schema=self.SCHEMA,
+            )
+
+        assert result == {"answer": "42"}
+        assert len(wire_payloads) == 2
+        assert wire_payloads[0]["response_format"] == {"type": "json_object"}
+        assert "response_format" not in wire_payloads[1]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "expected_fragment"),
+        [
+            (
+                {
+                    "error": {
+                        "message": (
+                            "Upstream quota exceeded for "
+                            "sk-secret-credential-do-not-leak"
+                        ),
+                        "code": 429,
+                    }
+                },
+                "Upstream quota exceeded for [REDACTED] (code=429)",
+            ),
+            (
+                {"code": 503, "message": "Model group temporarily unavailable"},
+                "Model group temporarily unavailable (code=503)",
+            ),
+            (
+                {
+                    "id": "chatcmpl-empty",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "transport-test-model",
+                    "choices": [],
+                },
+                "Gateway returned response without completion choices",
+            ),
+        ],
+        ids=["error-envelope", "code-message-envelope", "empty-choices"],
+    )
+    async def test_inband_200_error_envelopes_and_empty_choices_fail_cleanly(
+        self,
+        body: dict[str, Any],
+        expected_fragment: str,
+    ) -> None:
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=body)
+
+        async with _transport_provider(handler) as provider:
+            with pytest.raises(RuntimeError) as exc_info:
+                await provider.complete("hello")
+
+        message = str(exc_info.value)
+        assert expected_fragment in message
+        assert "sk-secret-credential-do-not-leak" not in message
+
+    @pytest.mark.asyncio
+    async def test_html_502_error_is_summarized_and_credentials_redacted(
+        self,
+    ) -> None:
+        html_body = (
+            "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head>"
+            "<body><h1>502 Bad Gateway</h1><p>Bearer secret-bearer-xyz "
+            "https://admin:hunter2@proxy.internal/v1</p>"
+            + ("<div>padding</div>" * 300)
+            + "</body></html>"
+        )
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                502,
+                headers={"Content-Type": "text/html; charset=utf-8"},
+                text=html_body,
+            )
+
+        async with _transport_provider(handler) as provider:
+            with pytest.raises(RuntimeError) as exc_info:
+                await provider.complete("hello")
+            health = await provider.health_check()
+
+        message = str(exc_info.value)
+        assert "HTTP 502 gateway returned HTML error (502 Bad Gateway)" in message
+        assert "<div>padding</div>" not in message
+        assert len(message) < 200
+        assert health["status"] == "unhealthy"
+        assert "sk-secret-credential-do-not-leak" not in health["error"]
+        assert "secret-bearer-xyz" not in health["error"]
+        assert "hunter2" not in health["error"]
 
 
 # =============================================================================
