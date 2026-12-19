@@ -1026,6 +1026,22 @@ def test_hopscotch_llm_configurator_emits_model() -> None:
     assert config["model"] == "google-aistudio/gemini-4-neon"
 
 
+def test_xindu_configurator_includes_group_model_and_key_placeholder() -> None:
+    config = _build_chunkhound_config("voyageai", "xindu")
+    assert config["llm"] == {
+        "provider": "xindu",
+        "model": "gpt-6.1-sol",
+        "api_key": "<YOUR_XINDU_API_KEY>",
+    }
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_xindu_config_passes_research_validation(tmp_path, clean_environment) -> None:
+    errors = _validated_config_errors(tmp_path, "research", "voyageai", "xindu")
+
+    assert errors == []
+
+
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_gemini_llm_configurator_emits_model() -> None:
     config = _load_preset("llmProviders", "gemini")
@@ -1264,6 +1280,7 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "worldrouter": "claude-sonnet-4-6:value-lite",
         "atlara": "DeepSeek-V4.1-Flash",
         "hopscotch": "google-aistudio/gemini-4-neon",
+        "xindu": "gpt-6.1-sol",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",

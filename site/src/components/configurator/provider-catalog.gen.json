@@ -185,6 +185,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://www.worldrouter.ai/dashboard/api-keys"
+    },
+    {
+      "id": "xindu",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://xindu.xyz/login"
     }
   ],
   "embedding": [

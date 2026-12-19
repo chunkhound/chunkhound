@@ -298,4 +298,14 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://docs.hopscotchlabs.ai",
         auth_url="https://hopscotchlabs.ai",
     ),
+    # Keys select a group. Keep the model explicit and avoid requiring
+    # structured output or reasoning parameters across different vendors.
+    "xindu": OpenAICompatibleSpec(
+        name="xindu",
+        default_base_url="https://xindu.xyz/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        docs_url="https://xindu.xyz/docs",
+        auth_url="https://xindu.xyz/login",
+    ),
 }

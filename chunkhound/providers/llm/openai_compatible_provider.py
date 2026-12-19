@@ -10,7 +10,9 @@ Subclass overrides of _get_provider_name() / _get_default_base_url() are optiona
 
 import asyncio
 import copy
+import inspect
 import json
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -26,6 +28,7 @@ from chunkhound.core.utils.structured_reasoning_diagnostics import (
     structured_reasoning_failure_key,
 )
 from chunkhound.core.utils.token_utils import estimate_tokens_llm
+from chunkhound.core.utils.url_redaction import url_for_log
 from chunkhound.interfaces.llm_provider import (
     LLMProvider,
     LLMResponse,
@@ -62,6 +65,81 @@ _EMPTY_STRUCTURED_WARNING_KEY: set[str] = set()
 # Report only empty failures observed within this window so a single historical
 # failure cannot keep the health signal alive forever.
 _EMPTY_STRUCTURED_HEALTH_WINDOW_SECONDS = 60 * 60
+
+_BEARER_TOKEN_PATTERN = re.compile(r"(?i)\bBearer\s+[^\s,;\"')\]}]+")
+_URL_WITH_USERINFO_PATTERN = re.compile(r"https?://[^\s,;\"')\]}>]*@[^\s,;\"')\]}>]+")
+_HTML_MARKER_PATTERN = re.compile(r"(?is)<\s*(?:!doctype\s+html|html\b)")
+_HTML_TITLE_OR_H1_PATTERN = re.compile(
+    r"(?is)<\s*(?:title|h1)\b[^>]*>(.*?)</\s*(?:title|h1)\s*>"
+)
+_HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
+
+
+def _optional_token_int(value: Any) -> int | None:
+    """Return value only when it is a plain non-boolean integer."""
+    return value if type(value) is int else None
+
+
+def _extract_usage_counts(usage: Any) -> tuple[int, int, int]:
+    """Extract (prompt_tokens, completion_tokens, total_tokens) safely.
+
+    OpenAI-compatible gateways sometimes omit or null-out ``total_tokens`` (or
+    individual token counters) on valid responses. Coercing missing fields to 0
+    prevents TypeError during usage accumulation and truncation diagnostics.
+    """
+    if not usage:
+        return 0, 0, 0
+    prompt_tokens = _optional_token_int(getattr(usage, "prompt_tokens", None)) or 0
+    completion_tokens = (
+        _optional_token_int(getattr(usage, "completion_tokens", None)) or 0
+    )
+    raw_total = _optional_token_int(getattr(usage, "total_tokens", None))
+    total_tokens = (
+        raw_total if raw_total is not None else prompt_tokens + completion_tokens
+    )
+    return prompt_tokens, completion_tokens, total_tokens
+
+
+def _extract_inband_gateway_error(response: Any) -> str | None:
+    """Extract error details from HTTP 200 gateway error payloads."""
+    extra = getattr(response, "__pydantic_extra__", None)
+    payload: Mapping[str, Any] = extra if isinstance(extra, Mapping) else {}
+
+    error_obj = payload.get("error")
+    if error_obj is None:
+        direct_error = getattr(response, "error", None)
+        if isinstance(direct_error, (Mapping, str)):
+            error_obj = direct_error
+
+    if isinstance(error_obj, str) and error_obj.strip():
+        return error_obj.strip()
+    if isinstance(error_obj, Mapping):
+        msg = error_obj.get("message") or error_obj.get("msg")
+        code = error_obj.get("code") or error_obj.get("type")
+        if isinstance(msg, str) and msg.strip():
+            return f"{msg.strip()} (code={code})" if code is not None else msg.strip()
+        if code is not None:
+            return f"code={code}"
+
+    top_msg = payload.get("message") or payload.get("msg")
+    top_code = payload.get("code")
+    if isinstance(top_msg, str) and top_msg.strip():
+        return (
+            f"{top_msg.strip()} (code={top_code})"
+            if top_code is not None
+            else top_msg.strip()
+        )
+    return None
+
+
+def _validate_chat_completion_response(response: Any) -> None:
+    """Reject in-band HTTP 200 gateway errors and responses without choices."""
+    choices = getattr(response, "choices", None)
+    if choices is None or (isinstance(choices, (list, tuple)) and len(choices) == 0):
+        gateway_error = _extract_inband_gateway_error(response)
+        if gateway_error:
+            raise ValueError(f"Gateway returned error payload: {gateway_error}")
+        raise ValueError("Gateway returned response without completion choices")
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -169,6 +247,8 @@ class OpenAICompatibleProvider(LLMProvider):
         )
 
         # Initialize OpenAI-compatible client
+        self._api_key = api_key if api_key else None
+        self._http_client: httpx.AsyncClient | None = None
         api_key_value = api_key
         if not is_official_openai_endpoint(effective_base_url) and not api_key_value:
             # The OpenAI SDK still expects a string even for local/custom backends
@@ -181,12 +261,30 @@ class OpenAICompatibleProvider(LLMProvider):
         }
         if effective_base_url:
             client_kwargs["base_url"] = effective_base_url
-            if not ssl_verify:
-                client_kwargs["http_client"] = httpx.AsyncClient(
-                    timeout=httpx.Timeout(timeout=timeout),
-                    verify=False,
-                )
-        self._client = AsyncOpenAI(**client_kwargs)
+            # Always disable automatic HTTP redirect following on explicit and
+            # registry-backed endpoints: openai's DefaultAsyncHttpxClient enables
+            # follow_redirects=True, which replays POST synthesis prompts (with
+            # repository source code) on 307/308 redirects and follows cross-host
+            # or scheme-downgrade redirects automatically.
+            http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout=timeout),
+                verify=ssl_verify,
+                follow_redirects=False,
+            )
+            self._http_client = http_client
+            client_kwargs["http_client"] = http_client
+        try:
+            self._client = AsyncOpenAI(**client_kwargs)
+        except Exception:
+            if (
+                self._http_client is not None
+                and isinstance(self._http_client, httpx.AsyncClient)
+                and not self._http_client.is_closed
+            ):
+                # Best-effort sync/async cleanup is unnecessary for an unopened
+                # pool, so drop the reference cleanly if client init fails.
+                self._http_client = None
+            raise
 
         # Usage tracking
         self._requests_made = 0
@@ -279,6 +377,79 @@ class OpenAICompatibleProvider(LLMProvider):
         """Request timeout in seconds."""
         return self._timeout
 
+    async def close(self) -> None:
+        """Close the underlying OpenAI SDK client and owned HTTP transport."""
+        close_client = getattr(self._client, "close", None)
+        if callable(close_client):
+            maybe_awaitable = close_client()
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+        if (
+            self._http_client is not None
+            and isinstance(self._http_client, httpx.AsyncClient)
+            and not self._http_client.is_closed
+        ):
+            await self._http_client.aclose()
+
+    def _redact_error_text(self, text: str) -> str:
+        """Redact configured API keys, Bearer tokens, and URL userinfo."""
+        redacted = text
+        if self._api_key and self._api_key != "not-required":
+            redacted = redacted.replace(self._api_key, "[REDACTED]")
+        redacted = _BEARER_TOKEN_PATTERN.sub("Bearer [REDACTED]", redacted)
+        redacted = _URL_WITH_USERINFO_PATTERN.sub(
+            lambda match: url_for_log(match.group(0)),
+            redacted,
+        )
+        return redacted
+
+    def _format_provider_error(self, error: Exception) -> str:
+        """Format and sanitize provider exceptions for logs and RuntimeError."""
+        response = getattr(error, "response", None)
+        status_code = getattr(response, "status_code", None) or getattr(
+            error, "status_code", None
+        )
+        headers = getattr(response, "headers", None)
+        header_getter = getattr(headers, "get", None)
+
+        if isinstance(status_code, int) and 300 <= status_code < 400:
+            location = header_getter("location") if callable(header_getter) else None
+            if isinstance(location, str) and location.strip():
+                safe_location = url_for_log(location.strip())
+                return self._redact_error_text(
+                    f"HTTP {status_code} redirect refused "
+                    f"(Location: {safe_location}) — configure the target "
+                    "endpoint directly in llm.base_url"
+                )
+            return self._redact_error_text(
+                f"HTTP {status_code} redirect refused — configure the target "
+                "endpoint directly in llm.base_url"
+            )
+
+        content_type = (
+            header_getter("content-type", "") if callable(header_getter) else ""
+        )
+        response_text = getattr(response, "text", None)
+        html_source = response_text if isinstance(response_text, str) else str(error)
+        is_html = (
+            isinstance(content_type, str) and "text/html" in content_type.lower()
+        ) or bool(_HTML_MARKER_PATTERN.search(html_source))
+        if is_html:
+            prefix = f"HTTP {status_code} " if isinstance(status_code, int) else ""
+            match = _HTML_TITLE_OR_H1_PATTERN.search(html_source)
+            summary = ""
+            if match:
+                summary = " ".join(_HTML_TAG_PATTERN.sub(" ", match.group(1)).split())[
+                    :120
+                ]
+            if summary:
+                return self._redact_error_text(
+                    f"{prefix}gateway returned HTML error ({summary})"
+                )
+            return self._redact_error_text(f"{prefix}gateway returned HTML error page")
+
+        return self._redact_error_text(str(error))
+
     async def _create_chat_completion(self, **kwargs: Any) -> Any:
         """Single instrumented chokepoint for chat.completions.create(),
         used by every caller. Retries are SDK-internal (max_retries= on the
@@ -292,18 +463,28 @@ class OpenAICompatibleProvider(LLMProvider):
         path, not a bug."""
         try:
             response = await self._client.chat.completions.create(**kwargs)
+            _validate_chat_completion_response(response)
         except Exception as exc:
             ch_analytics.record_provider_call(
                 "llm", self.name, self._model, False, error_type=type(exc).__name__
             )
             raise
+        usage = getattr(response, "usage", None)
         ch_analytics.record_provider_call(
             "llm",
             self.name,
             self._model,
             True,
-            input_tokens=response.usage.prompt_tokens if response.usage else None,
-            output_tokens=response.usage.completion_tokens if response.usage else None,
+            input_tokens=(
+                _optional_token_int(getattr(usage, "prompt_tokens", None))
+                if usage
+                else None
+            ),
+            output_tokens=(
+                _optional_token_int(getattr(usage, "completion_tokens", None))
+                if usage
+                else None
+            ),
         )
         return response
 
@@ -346,14 +527,16 @@ class OpenAICompatibleProvider(LLMProvider):
             )
 
             self._requests_made += 1
+            prompt_tokens, completion_tokens, tokens = _extract_usage_counts(
+                response.usage
+            )
             if response.usage:
-                self._prompt_tokens += response.usage.prompt_tokens
-                self._completion_tokens += response.usage.completion_tokens
-                self._tokens_used += response.usage.total_tokens
+                self._prompt_tokens += prompt_tokens
+                self._completion_tokens += completion_tokens
+                self._tokens_used += tokens
 
             # Extract response content
             content = response.choices[0].message.content
-            tokens = response.usage.total_tokens if response.usage else 0
             finish_reason = response.choices[0].finish_reason
 
             # Check for truncation FIRST (fix C2) so token-limit diagnostics
@@ -362,8 +545,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 usage_info = ""
                 if response.usage:
                     usage_info = (
-                        f" (prompt={response.usage.prompt_tokens:,}, "
-                        f"completion={response.usage.completion_tokens:,})"
+                        f" (prompt={prompt_tokens:,}, completion={completion_tokens:,})"
                     )
 
                 raise RuntimeError(
@@ -405,8 +587,9 @@ class OpenAICompatibleProvider(LLMProvider):
         except RuntimeError:
             raise
         except Exception as e:
-            logger.error(f"{self.name} completion failed: {e}")
-            raise RuntimeError(f"LLM completion failed: {e}") from e
+            formatted = self._format_provider_error(e)
+            logger.error(f"{self.name} completion failed: {formatted}")
+            raise RuntimeError(f"LLM completion failed: {formatted}") from e
 
     async def _create_structured_completion(self, kwargs: dict[str, Any]) -> Any:
         """Create a structured completion with sticky payload negotiation."""
@@ -469,7 +652,22 @@ class OpenAICompatibleProvider(LLMProvider):
     @staticmethod
     def _is_payload_rejection(error: Exception) -> bool:
         response = getattr(error, "response", None)
-        return getattr(response, "status_code", None) in {400, 422}
+        status_code = getattr(response, "status_code", None) or getattr(
+            error, "status_code", None
+        )
+        return status_code in {400, 422}
+
+    @classmethod
+    def _is_response_format_rejection(cls, error: Exception) -> bool:
+        """Return True when a 400/422 error explicitly rejects response_format."""
+        if not cls._is_payload_rejection(error):
+            return False
+        fragments = [str(error)]
+        body = getattr(error, "body", None)
+        if body is not None:
+            fragments.append(str(body))
+        combined = " ".join(fragments).lower()
+        return "response_format" in combined or "json_object" in combined
 
     def _expire_capability_if_due(self) -> None:
         """Reset expired in-memory capability decisions without writing."""
@@ -625,20 +823,35 @@ class OpenAICompatibleProvider(LLMProvider):
                     {"role": "user", "content": prompt},
                 ]
 
-                response = await self._create_structured_completion(
-                    self._build_chat_completion_kwargs(
-                        messages,
-                        resolved_max_tokens,
-                        request_timeout,
-                        response_format={"type": "json_object"},
-                    )
+                fallback_kwargs = self._build_chat_completion_kwargs(
+                    messages,
+                    resolved_max_tokens,
+                    request_timeout,
+                    response_format={"type": "json_object"},
                 )
+                try:
+                    response = await self._create_structured_completion(fallback_kwargs)
+                except Exception as error:
+                    if not self._is_response_format_rejection(error):
+                        raise
+                    logger.debug(
+                        f"{self.name}: endpoint rejected response_format=json_object; "
+                        "retrying with prompt-only schema enforcement"
+                    )
+                    unformatted_kwargs = dict(fallback_kwargs)
+                    unformatted_kwargs.pop("response_format", None)
+                    response = await self._create_structured_completion(
+                        unformatted_kwargs
+                    )
 
             self._requests_made += 1
+            prompt_tokens, completion_tokens, total_tokens = _extract_usage_counts(
+                response.usage
+            )
             if response.usage:
-                self._prompt_tokens += response.usage.prompt_tokens
-                self._completion_tokens += response.usage.completion_tokens
-                self._tokens_used += response.usage.total_tokens
+                self._prompt_tokens += prompt_tokens
+                self._completion_tokens += completion_tokens
+                self._tokens_used += total_tokens
 
             content = response.choices[0].message.content
             finish_reason = response.choices[0].finish_reason
@@ -650,8 +863,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 usage_info = ""
                 if response.usage:
                     usage_info = (
-                        f" (prompt={response.usage.prompt_tokens:,}, "
-                        f"completion={response.usage.completion_tokens:,})"
+                        f" (prompt={prompt_tokens:,}, completion={completion_tokens:,})"
                     )
 
                 raise RuntimeError(
@@ -701,8 +913,9 @@ class OpenAICompatibleProvider(LLMProvider):
         except RuntimeError:
             raise
         except Exception as e:
-            logger.error(f"{self.name} structured completion failed: {e}")
-            raise RuntimeError(f"LLM structured completion failed: {e}") from e
+            formatted = self._format_provider_error(e)
+            logger.error(f"{self.name} structured completion failed: {formatted}")
+            raise RuntimeError(f"LLM structured completion failed: {formatted}") from e
 
     async def batch_complete(
         self,
@@ -733,7 +946,7 @@ class OpenAICompatibleProvider(LLMProvider):
             return {
                 "status": "unhealthy",
                 "provider": self.name,
-                "error": str(e),
+                "error": self._redact_error_text(str(e)),
             }
 
     def get_usage_stats(self) -> dict[str, Any]:

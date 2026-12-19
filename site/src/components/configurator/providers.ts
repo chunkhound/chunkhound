@@ -33,6 +33,7 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  XINDU_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -540,6 +541,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.hopscotchApiKey],
     recommendation:
       "<strong>Gemini 4 Neon</strong>, through Hopscotch's OpenAI-compatible API. Model IDs name the serving provider (<code>provider/model</code>).",
+  },
+  {
+    id: "xindu",
+    name: "Xindu",
+    svg: XINDU_SVG,
+    description: "Chat Completions with a group-specific model",
+    config: { provider: "xindu", model: "gpt-6.1-sol" },
+    apiKeyPlaceholder: "<YOUR_XINDU_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.xinduApiKey],
+    recommendation:
+      "Replace <code>gpt-6.1-sol</code> with a Chat Completions model from the list returned by <code>GET /v1/models</code> for this key. Image-only keys cannot run synthesis.",
   },
   {
     id: "anthropic",
