@@ -1216,6 +1216,16 @@ class IndexingCoordinator(BaseService):
             # Test DB fakes may not expose db_path — fall through to Python
             # before the cleanup gate fires so orphan cleanup isn't skipped.
             return False
+        if str(self._db.db_path) == ":memory:":
+            # The Rust pipeline opens its own connection, so an in-memory DB
+            # would not be the provider's and its data would vanish; and
+            # pipeline_bridge resolves paths, so the sentinel would not even
+            # reach Rust. Keep :memory: on the Python path.
+            if log_reason:
+                logger.info(
+                    "Rust pipeline skipped — in-memory database; using Python path"
+                )
+            return False
         return True
 
     async def process_directory(
