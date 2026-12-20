@@ -129,17 +129,23 @@ const command = "uv tool install chunkhound";
 <script>
   import "../scripts/copy-handler.js";
 
-  const syncOverflow = (button) => {
-    const code = button.querySelector("code");
+  // resolveCode is the single source of truth for the <code> lookup; the
+  // element is optional because querySelector may miss it.
+  const resolveCode = (button: HTMLButtonElement) => button.querySelector("code");
+
+  const syncOverflow = (button: HTMLButtonElement) => {
+    const code = resolveCode(button);
+    if (!code) return;
     const remaining = code.scrollWidth - code.clientWidth - code.scrollLeft;
     button.toggleAttribute("data-overflow-start", code.scrollLeft > 1);
     button.toggleAttribute("data-overflow-end", remaining > 1);
   };
 
-  const buttons = [...document.querySelectorAll(".install-command")];
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>(".install-command")];
   const observer = new ResizeObserver(() => buttons.forEach(syncOverflow));
   for (const button of buttons) {
-    const code = button.querySelector("code");
+    const code = resolveCode(button);
+    if (!code) continue;
     code.addEventListener("scroll", () => syncOverflow(button), { passive: true });
     observer.observe(code);
     syncOverflow(button);
