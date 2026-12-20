@@ -99,16 +99,18 @@ indistinguishable from every file having been deleted, and downstream cleanup
 treats an empty scan as license to delete every DB row. The same fail-closed
 pattern is applied to compaction crash recovery (`db/duckdb_backend/recovery.rs`).
 
-## 4. Feature flag & fallback layers
+## 4. Backend and fallback layers
 
-`CHUNKHOUND_USE_RUST` defaults to on (`chunkhound/utils/rust_pipeline_flag.py`).
-This is a deliberate, settled decision, not an experimental opt-in —
-`chunkhound_native` is imported eagerly as a hard dependency. Don't re-raise
-"should this default to off" in review; see the module's own docstring for the
-rationale.
+The Rust pipeline is the only bulk-index path. `CHUNKHOUND_USE_RUST` no longer
+exists, and the coordinator makes no capability decision: `process_directory`
+hands every discovered directory to `run_rust_indexing_phase`. This is a
+deliberate, settled decision — don't re-raise "should there be a Python
+fallback" in review. The single-file writer (`IndexingCoordinator.process_file`)
+is still Python and serves realtime only. `chunkhound_native` is imported
+eagerly as a hard dependency.
 
-There are two independent, narrower fallback layers. The write layer is a
-pre-run capability check, not runtime-exception recovery:
+Two narrower paths remain worth knowing about: scanning has no Python fallback
+at all, and embedding provider selection is the one remaining fallback layer.
 
 **Scanning has no Python fallback.** `chunkhound/utils/file_patterns.py::walk_directory_tree`
 always enumerates with `chunkhound_native.scan_files`. It used to fall back to a
@@ -131,14 +133,7 @@ declined to the Python fallback for the anchored case; the fallback is gone, so
 the skip list itself carries the rule. Regression test:
 `tests/test_rust_scanner.py::test_anchored_include_keeps_a_heavy_dir_subtree`.
 
-1. **Writes** (`chunkhound/services/indexing_coordinator.py`,
-   `resolve_rust_pipeline_decision()`): downgrades to the Python write pipeline
-   when the DB provider doesn't declare `supports_rust_pipeline` (LanceDB
-   doesn't — only `DuckDBProvider` does), has no `db_path`, or the DB filename
-   isn't literally `chunks.db` (the Rust backend hardcodes this). Regression
-   test: `tests/integration/test_rust_pipeline_lancedb_fallback.py`.
-
-2. **Embedding provider selection** (`embed/factory.rs`): OpenAI/Azure OpenAI
+1. **Embedding provider selection** (`embed/factory.rs`): OpenAI/Azure OpenAI
    and VoyageAI use native Rust adapters; unknown or unsupported provider names
    use the Python callback supplied for the run. Python always supplies both
    the native configuration and that fallback, so this is selected per-run in
@@ -154,7 +149,7 @@ Call chain for reference: `IndexingCoordinator.process_directory()` →
 
 | Gap | Status | Evidence |
 |---|---|---|
-| Rust pipeline is DuckDB-only | Deliberate. Previously caused a real bug (disconnected a live LanceDB provider and handed Rust a `db_path` it can't use) before the `supports_rust_pipeline` capability gate was added. | `tests/integration/test_rust_pipeline_lancedb_fallback.py` |
+| Rust pipeline is DuckDB-only | Deliberate. The pipeline indexes the configured DuckDB file whatever its name, with no capability gate or Python fallback; an in-memory (`:memory:`) provider is rejected before the handoff. | `tests/contracts/test_bulk_path_is_rust_only.py`, `tests/contracts/test_rust_custom_db_filename.py` |
 | Fast scanner only covers simple glob patterns | Deliberate, and no longer a functional gap: complex include patterns are scanned with `include_all` and filtered by the include matcher on the one path. | `chunkhound/utils/file_patterns.py`; §4 |
 | DuckDB FK / `ON CONFLICT DO UPDATE` two-phase write pattern | Inherent DuckDB limitation (can't `ON CONFLICT DO UPDATE` on an FK parent row), worked around with a two-phase pre-transaction delete/insert; documented atomicity gap between the phases. | `db/duckdb_backend/write.rs` |
 | Cross-process DB reopen (open pipeline's DB in a separate process after close) | Verify current status before relying on it — the test is phrased as a hard guard, suggesting this was, or may still be, an unmet requirement. | `tests/contracts/test_reopen_after_close.py` |
