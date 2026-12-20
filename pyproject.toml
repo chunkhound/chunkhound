@@ -166,8 +166,6 @@ include = [
     "chunkhound/**/*.py",
     "chunkhound/py.typed",
     "chunkhound/code_mapper/prompts/*.md",
-    "chunkhound/autodoc/prompts/*.txt",
-    "chunkhound/autodoc/assets/**/*",
     "chunkhound/watchman_runtime/README.md",
     "chunkhound/watchman_runtime/platforms/*/manifest.json",
     "tests/fixtures/yaml/**/*",
