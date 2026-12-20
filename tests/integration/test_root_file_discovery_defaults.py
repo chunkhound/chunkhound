@@ -140,7 +140,7 @@ async def test_explicit_unsupported_extension_pattern_is_still_discovered(tmp_pa
     index_unknown_files — that's a deliberate, specific request, distinct
     from a directory wildcard that sweeps up every extension incidentally.
     Parity with the existing "Unknown file type" skip-recording path
-    (batch_processor.py), exercised by tests/integration/test_lancedb_skip_parity.py.
+    (batch_processor.py).
     """
     db = DuckDBProvider(":memory:", base_directory=tmp_path)
     db.connect()

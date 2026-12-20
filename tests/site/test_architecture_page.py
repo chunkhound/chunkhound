@@ -66,10 +66,7 @@ def test_architecture_page_states_how_the_index_is_built_accurately() -> None:
     assert "Parse ∥ store" in text
     assert "written in Rust" in text
     assert "Default DuckDB write pipeline" in text
-    assert (
-        "LanceDB uses the Python write pipeline; file discovery can still use Rust."
-        in text
-    )
+    assert "DuckDB is the only supported index backend." in text
     # Parsing is still called back into Python; native embeddings are Rust.
     assert "tree-sitter" in text
     assert "embedding fallback" in text

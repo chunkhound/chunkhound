@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Breaking Changes
+- **LanceDB is removed; DuckDB is the only supported database backend.** The LanceDB connector, its `provider: "lancedb"` setting, `CHUNKHOUND_DATABASE__PROVIDER=lancedb`, `--database-provider lancedb`, and the `database.lancedb_index_type` / `database.lancedb_optimize_fragment_threshold` options are gone. Any other provider value now fails at startup with an "Unsupported database provider" error instead of falling back to DuckDB. An existing `.lancedb` index directory — or a project that still has one beside the new index — is rejected rather than silently re-indexed: delete it and run `chunkhound index` to build a DuckDB index. That re-index re-parses and re-embeds everything, so budget for the embedding cost. The `lancedb`, `pylance`, and `pyarrow` dependencies are no longer installed, which also retires the Windows `pyarrow<24` pin and its CI workaround. `pandas` stays: it is not LanceDB-only — DuckDB's Python client binds embedding vectors through it at runtime.
 
 ### Added
 
