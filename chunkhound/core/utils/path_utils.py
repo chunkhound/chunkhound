@@ -52,6 +52,28 @@ def get_relative_path_safe(path: Path, base_dir: Path) -> Path:
     return relative_path
 
 
+def cleanup_scope_for(directory: Path, base_directory: Path) -> str | None:
+    """Return the DB-path prefix a run of *directory* may delete rows under.
+
+    The Rust differ's orphan removal is global over the database; the Python
+    bulk path scoped it to the directory being processed. This restores that
+    scoping: ``None`` means "the whole index" (the run covers
+    *base_directory*), and a non-empty string is the POSIX-relative prefix
+    (e.g. ``"pkg"``) under which rows may be removed.
+
+    Args:
+        directory: The directory this indexing run processes.
+        base_directory: The provider's base directory (the DB key namespace).
+    """
+    try:
+        if Path(directory).resolve() == Path(base_directory).resolve():
+            return None
+        relative = get_relative_path_safe(Path(directory), Path(base_directory))
+    except (ValueError, OSError):
+        return None
+    return "/".join(relative.parts) or None
+
+
 def normalize_path_for_lookup(
     input_path: str | Path, base_dir: Path | None = None
 ) -> str:

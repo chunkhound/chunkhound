@@ -309,6 +309,7 @@ async def run_rust_indexing_phase(
     progress: Progress | None,
     files_to_process: list[tuple[Path, str | None]],
     directory: Path,
+    cleanup_scope: str | None,
     force_reindex: bool,
     do_cleanup: bool,
     diff_task: TaskID | None,
@@ -465,10 +466,14 @@ async def run_rust_indexing_phase(
             # connection — release_for_rust_pipeline()'s docstring requires
             # this. Still falls through to the reconnect attempt below.
             raise release_error
+        base_directory = (
+            db.get_base_directory() if hasattr(db, "get_base_directory") else directory
+        )
         rust_stats = await run_rust_pipeline(
             files_to_process,
             db_path=db_path,
-            project_root=directory,
+            project_root=base_directory,
+            cleanup_scope=cleanup_scope,
             force_reindex=force_reindex,
             skip_embeddings=skip_embeddings,
             do_cleanup=do_cleanup,

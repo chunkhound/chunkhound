@@ -20,7 +20,6 @@ import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from datetime import datetime
 from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path
@@ -38,7 +37,7 @@ from chunkhound.core.exceptions import DiskUsageLimitExceededError, RustPipeline
 from chunkhound.core.models import Chunk, File
 from chunkhound.core.types.common import FilePath, Language
 from chunkhound.core.utils import estimate_tokens_chunking
-from chunkhound.core.utils.path_utils import get_relative_path_safe
+from chunkhound.core.utils.path_utils import cleanup_scope_for, get_relative_path_safe
 from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.interfaces.embedding_provider import APIEmbeddingProvider
 from chunkhound.parsers.chunk_splitter import (
@@ -738,7 +737,7 @@ class IndexingCoordinator(BaseService):
                 file_mtime=file_mtime,
                 status="skipped",
                 error=skip,
-                content_hash=content_hash,
+                content_hash=None,
             )
         if error is not None:
             if error.startswith("parse timed out after"):
@@ -1367,26 +1366,23 @@ class IndexingCoordinator(BaseService):
             )
             self._root_identity_validated = True
 
-        # Detect Rust pipeline early so we can skip DB-queried phases below.
-        from chunkhound.utils.rust_pipeline_flag import _get_use_rust
-
-        # Discovery (file scanning) has no DB-specific constraints, so it
-        # always follows the raw flag; the write pipeline (_use_rust below)
-        # can still be downgraded to Python for test fakes or custom
-        # providers that do not declare Rust support.
-        _rust_flag = _get_use_rust()
-        _use_rust = self.resolve_rust_pipeline_decision()
-        logger.info(
-            "Indexing backend: discovery={} pipeline={}",
-            "rust" if _rust_flag else "python",
-            "rust" if _use_rust else "python",
-        )
+        # The Rust pipeline cannot open an in-memory database (it opens its
+        # own connection, so the data would vanish with the run). `:memory:`
+        # is not user-reachable — Config.model_post_init resolves the path —
+        # so this only guards direct programmatic construction.
+        provider_db_path = getattr(self._db, "db_path", None)
+        if provider_db_path is not None and str(provider_db_path) == ":memory:":
+            raise ValueError(
+                "In-memory databases (`:memory:`) are not supported for bulk "
+                "indexing: the Rust pipeline opens its own DuckDB connection "
+                "and cannot share an in-memory database. Use a file-backed "
+                "DuckDB path (e.g. `--db ./index.duckdb`)."
+            )
 
         try:
             import time as _t
 
             _t0 = _t.perf_counter()
-            _t2 = _t3 = _t4 = _t5 = None
 
             discovery_task: TaskID | None = None
             if self.progress:
@@ -1395,7 +1391,7 @@ class IndexingCoordinator(BaseService):
                 )
 
             _diff_task: TaskID | None = None
-            if _use_rust and self.progress:
+            if self.progress:
                 _diff_task = self.progress.add_task(
                     "  └─ Checking for changes",
                     total=1,
@@ -1424,21 +1420,6 @@ class IndexingCoordinator(BaseService):
                 f"(backend={getattr(self, '_resolved_discovery_backend', 'n/a')})"
             )
 
-            # The Rust pipeline must see an empty discovered-file list when a
-            # previously indexed directory has been emptied. Its incremental
-            # diff uses that list to discover and delete all orphaned DB rows.
-            # Keep the legacy Python fast return; Rust has its own fresh-DB
-            # empty-input short circuit in IndexingPipeline.run().
-            if not files and not _use_rust:
-                if _diff_task is not None and self.progress:
-                    self.progress.remove_task(_diff_task)
-                return {
-                    "status": "no_files",
-                    "files_processed": 0,
-                    "total_chunks": 0,
-                    "pipeline": "rust" if _use_rust else "python",
-                }
-
             # Phase 2: Reconciliation - Ensure database consistency by removing orphaned files.
             # Runs regardless of which pipeline (Python or Rust) processes this
             # directory: it executes here, before either path touches the DB
@@ -1449,16 +1430,9 @@ class IndexingCoordinator(BaseService):
             do_cleanup = True
             if self.config and getattr(self.config, "indexing", None) is not None:
                 do_cleanup = bool(getattr(self.config.indexing, "cleanup", True))
-            if do_cleanup and not _use_rust:
-                _t2 = _t.perf_counter()
-                cleaned_files = self._cleanup_orphaned_files(
-                    directory, files, patterns, exclude_patterns
-                )
-                _t3 = _t.perf_counter()
-            else:
-                if not do_cleanup:
-                    logger.debug("Skipping orphaned file cleanup (cleanup disabled)")
-                # else: Rust pipeline owns orphan cleanup via its own diff
+            if not do_cleanup:
+                logger.debug("Skipping orphaned file cleanup (cleanup disabled)")
+            # else: the Rust pipeline owns orphan cleanup via its own diff
 
             logger.debug(
                 f"Directory consistency: {len(files)} files discovered, {cleaned_files} orphaned files cleaned"
@@ -1475,228 +1449,38 @@ class IndexingCoordinator(BaseService):
             except Exception:
                 force_reindex = False
 
-            files_to_process: list[Path] | list[tuple[Path, str | None]] = list(files)
+            files_to_process: list[tuple[Path, str | None]] = [
+                (p, None) for p in files
+            ]
             skipped_unchanged = 0
-            if _use_rust:
-                # Rust pipeline: convert plain paths to (path, None) tuples
-                # matching run_rust_pipeline's expected signature. Built from
-                # `files` (known list[Path]) rather than `files_to_process`
-                # (the union-typed variable) so mypy can verify the element
-                # type without treating it as Path | tuple[Path, str | None].
-                # The explicit annotation matters too: list is invariant, so
-                # without it mypy infers list[tuple[Path, None]] (from the
-                # bare `None` literal) rather than list[tuple[Path, str |
-                # None]], and rejects the assignment below.
-                rust_files: list[tuple[Path, str | None]] = [(p, None) for p in files]
-                files_to_process = rust_files
-            elif not force_reindex:
-                _t4 = _t.perf_counter()
-                change_task: TaskID | None = None
-                if self.progress:
-                    change_task = self.progress.add_task(
-                        "  └─ Scanning changes", total=len(files), speed="", info=""
-                    )
-
-                debug_skip = bool(os.getenv("CHUNKHOUND_DEBUG_SKIP"))
-                reasons = {"not_found": 0, "size": 0, "mtime": 0, "ok": 0, "error": 0}
-                # Configurable tolerances
-                mtime_eps = 0.01
-                try:
-                    if self.config and getattr(self.config, "indexing", None):
-                        mtime_eps = float(
-                            getattr(self.config.indexing, "mtime_epsilon_seconds", 0.01)
-                            or 0.01
-                        )
-                except Exception:
-                    mtime_eps = 0.01
-
-                files_to_process_with_hashes: list[tuple[Path, str | None]] = []
-                # Batch-fetch DB metadata once to avoid per-file lookups
-                db_meta_map: dict[str, tuple[int | None, float | None, str | None]] = {}
-                try:
-                    # Prefer content_hash if available but tolerate schema variance
-                    try:
-                        rows = self._db.execute_query(
-                            "SELECT path, size, modified_time, content_hash FROM files",
-                            [],
-                        )
-                    except Exception:
-                        rows = self._db.execute_query(
-                            "SELECT path, size, modified_time FROM files",
-                            [],
-                        )
-                    for r in rows or []:
-                        p = r.get("path") if isinstance(r, dict) else None
-                        if not p:
-                            continue
-                        sz = r.get("size") if isinstance(r, dict) else None
-                        mt = r.get("modified_time") if isinstance(r, dict) else None
-                        try:
-                            if isinstance(mt, datetime):
-                                mtv = float(mt.timestamp())
-                            elif mt is not None:
-                                mtv = float(mt)
-                            else:
-                                mtv = None
-                        except Exception:
-                            mtv = None
-                        ch = r.get("content_hash") if isinstance(r, dict) else None
-                        db_meta_map[str(p)] = (
-                            int(sz) if sz is not None else None,
-                            mtv,
-                            ch,
-                        )
-                except Exception:
-                    db_meta_map = {}
-                precomputed_hashes: dict[str, str] = {}
-                # (stored path, current st_mtime, confirmed content_hash) per
-                # file confirmed unchanged by hash; its stored mtime is
-                # refreshed so the next run does not hash it again.
-                mtime_refresh: list[tuple[str, float, str]] = []
-                for f in files:
-                    try:
-                        rel = self._get_relative_path(f).as_posix()
-                        db_tuple = db_meta_map.get(rel)
-                        if db_tuple is None:
-                            # Fallback for providers without execute_query() (e.g., fake or limited providers)
-                            try:
-                                rec = await self._db.get_file_by_path_async(
-                                    rel, as_model=False
-                                )
-                                if rec:
-                                    sz = (
-                                        rec.get("size")
-                                        if isinstance(rec, dict)
-                                        else None
-                                    )
-                                    mt = (
-                                        rec.get("modified_time")
-                                        if isinstance(rec, dict)
-                                        else None
-                                    )
-                                    try:
-                                        if isinstance(mt, datetime):
-                                            mtv = float(mt.timestamp())
-                                        elif mt is not None:
-                                            mtv = float(mt)
-                                        else:
-                                            mtv = None
-                                    except Exception:
-                                        mtv = None
-                                    ch = (
-                                        rec.get("content_hash")
-                                        if isinstance(rec, dict)
-                                        else None
-                                    )
-                                    db_tuple = (
-                                        int(sz) if sz is not None else None,
-                                        mtv,
-                                        ch,
-                                    )
-                            except Exception:
-                                logger.debug(
-                                    "change-detection fallback failed for {}",
-                                    rel,
-                                    exc_info=True,
-                                )
-                                db_tuple = None
-                        st = f.stat()
-                        if db_tuple is not None:
-                            db_size, stored_mtime, db_hash = db_tuple
-                            db_size = int(db_size) if db_size is not None else -1
-                            same_size = db_size == int(st.st_size)
-                            smt = (
-                                float(stored_mtime)
-                                if stored_mtime is not None
-                                else -1.0
-                            )
-                            same_mtime = abs(smt - float(st.st_mtime)) <= mtime_eps
-                            if same_size and same_mtime:
-                                # Fast skip - trust filesystem metadata (mtime+size match)
-                                skipped_unchanged += 1
-                                reasons["ok"] += 1
-                            else:
-                                # Size or mtime changed - verify if content actually changed via checksum
-                                cur_hash = self._compute_hash_with_fallback(f)
-
-                                if db_hash and cur_hash and db_hash == cur_hash:
-                                    # False positive - metadata changed but content didn't
-                                    skipped_unchanged += 1
-                                    reasons["ok"] += 1
-                                    mtime_refresh.append(
-                                        (rel, float(st.st_mtime), db_hash)
-                                    )
-                                else:
-                                    # Content actually changed (or hash unavailable) - reindex
-                                    precomputed_hashes[str(f.resolve())] = cur_hash
-                                    files_to_process_with_hashes.append((f, cur_hash))
-                                    if not same_size:
-                                        reasons["size"] += 1
-                                    elif not same_mtime:
-                                        reasons["mtime"] += 1
-                                    if cur_hash is None:
-                                        reasons["error"] += 1
-                        else:
-                            # New file not in DB - compute hash for skip optimization on next run
-                            cur_hash = self._compute_hash_with_fallback(f)
-                            precomputed_hashes[str(f.resolve())] = cur_hash
-                            files_to_process_with_hashes.append((f, cur_hash))
-                            if cur_hash is None:
-                                reasons["error"] += 1
-                            else:
-                                reasons["not_found"] += 1
-                    except Exception:
-                        files_to_process_with_hashes.append((f, None))
-                        reasons["error"] += 1
-                    finally:
-                        if change_task is not None and self.progress:
-                            self.progress.advance(change_task, 1)
-
-                if change_task is not None and self.progress:
-                    task = self.progress.tasks[change_task]
-                    if task.total:
-                        self.progress.update(change_task, completed=task.total)
-                files_to_process = files_to_process_with_hashes
-                mtimes_refreshed = 0
-                if mtime_refresh:
-                    try:
-                        mtimes_refreshed = await self._db.refresh_file_mtimes_async(
-                            mtime_refresh
-                        )
-                    except Exception as e:
-                        # Costs only a re-hash on the next run.
-                        logger.warning(f"Could not refresh stored mtimes: {e}")
-                _t5 = _t.perf_counter()
-                logger.info(
-                    f"Change scan: {len(files_to_process)}/{len(files)} to process "
-                    f"in {(_t5 - _t4) * 1000:.0f}ms ({skipped_unchanged} unchanged, "
-                    f"{mtimes_refreshed} mtimes refreshed)"
-                )
-                if debug_skip:
-                    logger.warning(
-                        f"Skip-check summary: ok={reasons['ok']} not_found={reasons['not_found']} "
-                        f"size_mismatch={reasons['size']} mtime_mismatch={reasons['mtime']} error={reasons['error']} "
-                        f"mtime_eps={mtime_eps} files_to_process={len(files_to_process)} total={len(files)}"
-                    )
 
             # Phase 2.6 (Rust only): decide on Python's own connection whether
             # the Rust run has anything to write, BEFORE the database is handed
             # to Rust -- the handoff refuses every reader until Rust returns.
             # See chunkhound/services/rust_incremental_precheck.py.
+            base_directory = (
+                self._db.get_base_directory()
+                if hasattr(self._db, "get_base_directory")
+                else self._base_directory
+            )
+            cleanup_scope = cleanup_scope_for(directory, base_directory)
             rust_plan: RustRunPlan | None = None
             rust_do_cleanup = do_cleanup
-            if _use_rust and not force_reindex:
+            if not force_reindex:
                 from chunkhound.pipeline_bridge import rust_mtime_epsilon
 
                 rust_plan = await plan_rust_run(
                     self._db,
                     files,
-                    directory,
+                    base_directory,
                     rust_mtime_epsilon(self.config),
                     do_cleanup=do_cleanup,
                     files_to_process=files_to_process,
+                    cleanup_scope=cleanup_scope,
                 )
-                files_to_process = rust_plan.files_to_process
+                files_to_process = _normalize_to_path_tuples(
+                    rust_plan.files_to_process
+                )
                 rust_do_cleanup = rust_plan.do_cleanup
             skip_rust = rust_plan is not None and rust_plan.skip
 
@@ -1715,10 +1499,10 @@ class IndexingCoordinator(BaseService):
                 # their real total to a reset() once Rust reports it.
                 parse_task = self.progress.add_task(
                     "  └─ Parsing files",
-                    total=1 if _use_rust else len(files_to_process),
+                    total=1,
                     speed="",
                     info="",
-                    start=not _use_rust,
+                    start=False,
                 )
                 store_task = self.progress.add_task(
                     "  └─ Handling files",
@@ -1759,19 +1543,18 @@ class IndexingCoordinator(BaseService):
                     "current_size_mb": _pre_disk_error.current_size_mb,
                     "limit_mb": _pre_disk_error.limit_mb,
                     "error": str(_pre_disk_error),
-                    "pipeline": "rust" if _use_rust else "python",
+                    "pipeline": "rust",
                 }
 
-            # Skip coordinator-side compaction only for this call's Rust run —
+            # Skip coordinator-side compaction for this call's Rust run —
             # the Rust pipeline runs its own compaction via
             # DbBackend::run_compaction() internally. Set unconditionally
-            # (not just inside the `if _use_rust` branch below) since
-            # `self` is a cached/reused coordinator: without a reset here, a
-            # later Python-path call on the same instance would inherit a
-            # stale `True` from a prior Rust run and skip compaction forever.
-            self._skip_compaction = _use_rust
+            # since `self` is a cached/reused coordinator: without a reset
+            # here, a later call on the same instance would inherit a stale
+            # `True` and skip compaction forever.
+            self._skip_compaction = True
 
-            # ── Rust path (CHUNKHOUND_USE_RUST=1) ─────────────────
+            # ── Rust path (the only bulk-index path) ─────────────────
             # Detected at top of process_directory to gate cleanup + change detection.
             if skip_rust:
                 # Nothing to write or remove: the database is never handed to
@@ -1794,7 +1577,7 @@ class IndexingCoordinator(BaseService):
                     "mtimes refreshed); Rust pipeline not started"
                 )
 
-            elif _use_rust:
+            else:
                 # The Rust pipeline handles parse → embed → write in one call.
                 from chunkhound.services.rust_pipeline_runner import (
                     run_rust_indexing_phase,
@@ -1815,6 +1598,7 @@ class IndexingCoordinator(BaseService):
                     progress=self.progress,
                     files_to_process=_normalize_to_path_tuples(files_to_process),
                     directory=directory,
+                    cleanup_scope=cleanup_scope,
                     force_reindex=force_reindex,
                     do_cleanup=rust_do_cleanup,
                     diff_task=_diff_task,
@@ -1875,75 +1659,15 @@ class IndexingCoordinator(BaseService):
                 # the majority (mtime-matched) are not counted in any Rust stat.
                 skipped_unchanged = len(files) - agg_total_files
 
-            else:
-                # ── Python path (existing) ─────────────────────────
-
-                store_progress_counters = {
-                    "chunks": 0,
-                    "files": 0,
-                    "stored": 0,
-                    "skipped": 0,
-                    "errors": 0,
-                }
-
-                async def _on_batch_store(batch: list[ParsedFileResult]) -> None:
-                    nonlocal \
-                        agg_total_files, \
-                        agg_total_chunks, \
-                        agg_errors, \
-                        agg_skipped, \
-                        agg_skipped_timeout, \
-                        agg_skipped_paths
-                    # Update skip counters from parse results
-                    for r in batch:
-                        if r.status == "skipped":
-                            agg_skipped += 1
-                            if (r.error or "").lower() == "timeout":
-                                agg_skipped_timeout.append(str(r.file_path))
-
-                    # Store this batch immediately
-                    stats_part = await self._store_parsed_results(
-                        batch, store_task, cumulative_counters=store_progress_counters
-                    )
-
-                    agg_total_files += stats_part.get("total_files", 0)
-                    agg_total_chunks += stats_part.get("total_chunks", 0)
-                    agg_errors.extend(stats_part.get("errors", []))
-                    agg_skipped_paths.extend(stats_part.get("skipped_paths", []))
-
-                # Parse files (streaming progress as batches complete and store concurrently)
-                # Pass files_to_process directly - preserves hash for each file
-                # Results flow to storage via on_batch=_on_batch_store; return value unused.
-                await self._process_files_in_batches(
-                    files_to_process,
-                    config_file_size_threshold_kb,
-                    parse_task,
-                    on_batch=_on_batch_store,
-                )
-
-                # Mark parse task complete
-                if parse_task is not None and self.progress:
-                    task = self.progress.tasks[parse_task]
-                    if task.total:
-                        self.progress.update(parse_task, completed=task.total)
-
             # Record startup profile if enabled (before heavy parse+store dominates totals)
             try:
-                # _t0/_t1 are set unconditionally above; _t2.._t5 stay None when
-                # the Rust pipeline runs or cleanup/change-scan is skipped, so
-                # those phases fall back to 0.0 rather than dropping the profile.
+                # Cleanup and change-scan are Rust-owned now (their Python
+                # phases are gone), so the profile reports them as 0 rather
+                # than dropping keys run.py's --profile-startup prints.
                 self._startup_profile = {
                     "discovery_ms": round((_t1 - _t0) * 1000.0, 3),
-                    "cleanup_ms": round(
-                        ((_t3 - _t2) if (_t3 is not None and _t2 is not None) else 0.0)
-                        * 1000.0,
-                        3,
-                    ),
-                    "change_scan_ms": round(
-                        ((_t5 - _t4) if (_t5 is not None and _t4 is not None) else 0.0)
-                        * 1000.0,
-                        3,
-                    ),
+                    "cleanup_ms": 0.0,
+                    "change_scan_ms": 0.0,
                     "files_discovered": len(files),
                     "orphaned_cleaned": cleaned_files,
                     "files_after_change_scan": len(files_to_process),
@@ -2010,7 +1734,7 @@ class IndexingCoordinator(BaseService):
                         "current_size_mb": error["current_size_mb"],
                         "limit_mb": error["limit_mb"],
                         "error": error["error"],
-                        "pipeline": "rust" if _use_rust else "python",
+                        "pipeline": "rust",
                     }
 
             return {
@@ -2023,7 +1747,7 @@ class IndexingCoordinator(BaseService):
                 "skipped_due_to_timeout": skipped_due_to_timeout,
                 "skipped_unchanged": skipped_unchanged,
                 "skipped_filtered": skipped_filtered,
-                "pipeline": "rust" if _use_rust else "python",
+                "pipeline": "rust",
                 "compaction_ran": _compact_ran,
                 "compaction_size_before": _compact_size_before,
                 "compaction_size_after": _compact_size_after,
@@ -2042,7 +1766,7 @@ class IndexingCoordinator(BaseService):
                     "current_size_mb": e.current_size_mb,
                     "limit_mb": e.limit_mb,
                     "error": str(e),
-                    "pipeline": "rust" if _use_rust else "python",
+                    "pipeline": "rust",
                 }
             elif isinstance(e, RustPipelineError):
                 return {
@@ -2056,7 +1780,7 @@ class IndexingCoordinator(BaseService):
                 return {
                     "status": "error",
                     "error": str(e),
-                    "pipeline": "rust" if _use_rust else "python",
+                    "pipeline": "rust",
                     # A worker died in a process pool this run created (the
                     # Python path's parse pool); the next run creates another.
                     "transient": isinstance(e, BrokenProcessPool),

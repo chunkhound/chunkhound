@@ -36,7 +36,7 @@ class _DummyConfig:
 @pytest.mark.asyncio
 async def test_directory_service_indexes_root_file(tmp_path: Path):
     # Arrange: in-memory DB, Python parser, default include patterns
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
+    db = DuckDBProvider(tmp_path / "root_indexing.duckdb", base_directory=tmp_path)
     db.connect()
 
     parser = create_parser_for_language(Language.PYTHON)

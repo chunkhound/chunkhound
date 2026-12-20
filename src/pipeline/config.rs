@@ -83,6 +83,10 @@ pub(crate) struct PipelineConfig {
 
     // Orphan cleanup (mirrors config.indexing.cleanup on the Python side)
     pub do_cleanup: bool,
+    /// POSIX-relative subdirectory under the DB key root whose rows this run
+    /// may delete; `None` means the whole index. Restores the scoped cleanup
+    /// the Python bulk path did — the differ's removal is otherwise global.
+    pub cleanup_scope: Option<String>,
 
     // Feature toggles
     pub skip_embeddings: bool,
@@ -127,6 +131,7 @@ impl PipelineConfig {
 
             mtime_epsilon_seconds: extract_or(dict, "mtime_epsilon_seconds", 0.01)?,
             do_cleanup: extract_or(dict, "do_cleanup", true)?,
+            cleanup_scope: extract_opt(dict, "cleanup_scope")?,
             skip_embeddings: extract_or(dict, "skip_embeddings", false)?,
 
             per_file_timeout_secs: extract_or(dict, "per_file_timeout_secs", 3.0)?,

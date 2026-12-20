@@ -892,6 +892,7 @@ async def run_rust_pipeline(
     *,
     db_path: Path,
     project_root: Path,
+    cleanup_scope: str | None = None,
     force_reindex: bool = False,
     skip_embeddings: bool = False,
     do_cleanup: bool = True,
@@ -909,7 +910,10 @@ async def run_rust_pipeline(
         files_to_process: List of (path, content_hash) tuples from change detection.
         db_path: The database file the pipeline writes, whatever its name
             (e.g. ``.../chunks.db`` or an explicit ``--db foo.duckdb``).
-        project_root: Root directory being indexed.
+        project_root: Root directory being indexed (used as the DB key
+            namespace).
+        cleanup_scope: POSIX-relative subdirectory under ``project_root``
+            whose rows this run may delete; ``None`` means the whole index.
         force_reindex: Skip incremental diff — re-index every file.
         skip_embeddings: Skip embedding generation (e.g. --no-embeddings).
         config: Coordinator config object (for extracting indexing/embedding settings).
@@ -995,6 +999,7 @@ async def run_rust_pipeline(
         "embed_batch_size": embed_batch_size,
         "mtime_epsilon_seconds": mtime_eps,
         "do_cleanup": do_cleanup,
+        "cleanup_scope": cleanup_scope,
         "skip_embeddings": skip_embeddings,
         "per_file_timeout_secs": parse_cfg.per_file_timeout_secs,
         "per_file_timeout_min_size_kb": parse_cfg.per_file_timeout_min_size_kb,

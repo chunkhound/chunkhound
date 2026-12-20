@@ -67,6 +67,24 @@ const DIFF_TICK_INTERVAL: usize = 200;
 /// produced by a prior stat pass (e.g. the TZ-offset pass in `compute_diff_blocking`).
 /// When present, `compute_diff` reuses those values instead of calling `stat` again.
 /// `on_tick`, if provided, is called periodically with `(files_scanned, total)`.
+/// Whether a DB path is eligible for orphan removal by a run with this
+/// cleanup scope. `None` means the whole index (the caller indexed the DB key
+/// root); `Some(prefix)` limits removal to that subdirectory, matching the
+/// scoped cleanup the Python bulk path used to perform.
+fn path_in_cleanup_scope(path: &str, cleanup_scope: Option<&str>) -> bool {
+    match cleanup_scope {
+        None => true,
+        Some(scope) => {
+            let scope = scope.trim_matches('/');
+            scope.is_empty() || path == scope || path.starts_with(&format!("{scope}/"))
+        }
+    }
+}
+
+// Mirrors the diff phase's inputs one-for-one; `cleanup_scope` is the run's
+// orphan-removal prefix, threaded separately so the rest of the signature is
+// unchanged. Bundling these into a struct would churn every caller and test.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_diff_cancellable(
     db_file_entries: &[DbFileEntry],
     files_on_disk: &[PathBuf],
@@ -75,6 +93,7 @@ pub(crate) fn compute_diff_cancellable(
     precomputed_stats: Option<&HashMap<PathBuf, (u64, f64)>>,
     mut on_tick: Option<&mut dyn FnMut(usize, usize)>,
     stop: &crate::cancellation::StopToken,
+    cleanup_scope: Option<&str>,
 ) -> Result<DiffResult, crate::error::DbError> {
     stop.check()?;
     // Build a lookup: DB path → stored mtime (None if the column is NULL).
@@ -329,6 +348,7 @@ pub(crate) fn compute_diff_cancellable(
     let removed: Vec<String> = db_paths
         .difference(&disk_paths)
         .map(|s| (*s).to_string())
+        .filter(|p| path_in_cleanup_scope(p, cleanup_scope))
         .collect();
     stop.check()?;
 
@@ -359,6 +379,28 @@ pub(crate) fn compute_diff(
         precomputed_stats,
         on_tick,
         &crate::cancellation::StopToken::default(),
+        None,
+    )
+    .expect("fresh token cannot cancel")
+}
+
+#[cfg(test)]
+fn compute_diff_in_scope(
+    db_file_entries: &[DbFileEntry],
+    files_on_disk: &[PathBuf],
+    rel_keys: &HashMap<PathBuf, String>,
+    mtime_epsilon: f64,
+    cleanup_scope: Option<&str>,
+) -> DiffResult {
+    compute_diff_cancellable(
+        db_file_entries,
+        files_on_disk,
+        rel_keys,
+        mtime_epsilon,
+        None,
+        None,
+        &crate::cancellation::StopToken::default(),
+        cleanup_scope,
     )
     .expect("fresh token cannot cancel")
 }
@@ -641,6 +683,36 @@ mod tests {
             mtime, 42.0,
             "mtime must be the sentinel from precomputed_stats"
         );
+    }
+
+    #[test]
+    fn test_removed_files_are_scoped_to_cleanup_scope() {
+        let db = vec![
+            DbFileEntry {
+                id: 1,
+                path: "pkg/gone.py".into(),
+                mtime: Some(1.0),
+                size_bytes: None,
+                content_hash: None,
+            },
+            DbFileEntry {
+                id: 2,
+                path: "other/keep.py".into(),
+                mtime: Some(1.0),
+                size_bytes: None,
+                content_hash: None,
+            },
+        ];
+        let no_files: Vec<PathBuf> = Vec::new();
+        let no_rel_keys = HashMap::new();
+
+        // Scoped run: only rows under the processed subdirectory are removed.
+        let scoped = compute_diff_in_scope(&db, &no_files, &no_rel_keys, 0.01, Some("pkg"));
+        assert_eq!(scoped.removed, vec!["pkg/gone.py".to_string()]);
+
+        // Unscoped run keeps the global behaviour for a whole-root index.
+        let global = compute_diff_in_scope(&db, &no_files, &no_rel_keys, 0.01, None);
+        assert_eq!(global.removed_count(), 2);
     }
 
     #[test]

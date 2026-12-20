@@ -448,6 +448,7 @@ impl IndexingPipeline {
         let compaction_min_size_bytes = self.config.compaction_min_size_mb * 1024 * 1024;
         let insert_batch_size = self.config.db_batch_size.max(1);
         let mtime_epsilon = self.config.mtime_epsilon_seconds;
+        let cleanup_scope = self.config.cleanup_scope.clone();
 
         let result = py.allow_threads(|| -> Result<DiffResult, DbError> {
             let db_config = DbConfig {
@@ -502,6 +503,7 @@ impl IndexingPipeline {
                     emit_progress_gil(&progress_cb, "diff", current as u64, total as u64);
                 }),
                 stop,
+                cleanup_scope.as_deref(),
             )
         })?;
 
@@ -1424,10 +1426,17 @@ impl IndexingPipeline {
                 language,
                 file_size,
                 mtime,
-                // Computed by the diff phase (`differ::compute_diff`), which
-                // already read this file's bytes once to decide it needed
-                // reprocessing — reused here instead of hashing again.
-                content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
+                // Parse-time skip rows carry no content_hash, matching the
+                // Python bulk path (skip reasons: unknown type, binary, an
+                // oversized structured config). Only successfully parsed and
+                // error rows keep the diff phase's hash, so a later mtime
+                // bump on a skipped file re-parses it rather than trusting a
+                // digest the parser never actually consumed.
+                content_hash: if skip_reason.is_some() {
+                    String::new()
+                } else {
+                    new_hashes.get(path).cloned().unwrap_or_default()
+                },
                 chunks,
                 skip_reason,
                 error: None,

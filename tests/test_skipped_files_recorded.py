@@ -18,7 +18,9 @@ _PATTERNS = ["**/*"]  # discover all files; binary/unknown filtering happens in 
 
 @pytest.fixture
 def coordinator(tmp_path):
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
+    db = DuckDBProvider(
+        tmp_path.parent / f"{tmp_path.name}_skipped.duckdb", base_directory=tmp_path
+    )
     db.connect()
     parser = create_parser_for_language(Language.PYTHON)
     return IndexingCoordinator(db, tmp_path, None, {Language.PYTHON: parser})
