@@ -5,19 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from chunkhound.core.models import File
 from chunkhound.core.types.common import Language
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-
-try:
-    from chunkhound.providers.database.lancedb_provider import LanceDBProvider
-
-    LANCEDB_AVAILABLE = True
-except Exception:  # pragma: no cover - optional dependency
-    LANCEDB_AVAILABLE = False
-
 
 def _seed(provider: Any, paths: list[str]) -> None:
     for path in paths:
@@ -141,59 +131,3 @@ def test_duckdb_list_file_paths_escapes_percent_metacharacter(
         provider.disconnect()
 
 
-@pytest.mark.skipif(not LANCEDB_AVAILABLE, reason="lancedb not installed")
-def test_lancedb_list_file_paths_returns_chunkless_rows(tmp_path: Path) -> None:
-    """LanceDB provider must implement the same enumeration contract."""
-    base = tmp_path / "repo"
-    base.mkdir()
-    db_path = tmp_path / "list.lancedb"
-    provider = LanceDBProvider(db_path, base)
-    provider.connect()
-    try:
-        _seed(
-            provider,
-            [
-                "sub/a.txt",
-                "sub/b.bin",
-                "sub/nested/c.py",
-                "other/d.txt",
-            ],
-        )
-
-        results = provider.list_file_paths_under_directory("sub")
-        assert sorted(results) == sorted(
-            ["sub/a.txt", "sub/b.bin", "sub/nested/c.py"]
-        )
-        assert "other/d.txt" not in results
-    finally:
-        provider.disconnect()
-
-
-@pytest.mark.skipif(not LANCEDB_AVAILABLE, reason="lancedb not installed")
-def test_lancedb_list_file_paths_escapes_metacharacters(tmp_path: Path) -> None:
-    """LanceDB impl must not overmatch on ``_`` or ``%`` in directory names."""
-    base = tmp_path / "repo"
-    base.mkdir()
-    db_path = tmp_path / "list_meta.lancedb"
-    provider = LanceDBProvider(db_path, base)
-    provider.connect()
-    try:
-        _seed(
-            provider,
-            [
-                "sub_dir/a.py",
-                "subXdir/b.py",
-                "sub%dir/c.py",
-                "subYdir/d.py",
-            ],
-        )
-
-        under_score = provider.list_file_paths_under_directory("sub_dir")
-        assert under_score == ["sub_dir/a.py"]
-        assert "subXdir/b.py" not in under_score
-
-        percent = provider.list_file_paths_under_directory("sub%dir")
-        assert percent == ["sub%dir/c.py"]
-        assert "subYdir/d.py" not in percent
-    finally:
-        provider.disconnect()

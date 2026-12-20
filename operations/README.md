@@ -4,16 +4,14 @@ Operations experiments and diagnostics
 The ``operations`` directory contains ad-hoc experiments and operational
 documentation that are **not** part of the main ChunkHound library API.
 
-- ``database_concurrency.md`` – notes and conclusions from DuckDB/LanceDB
-  concurrency probes, including the single-owner / SerialDatabaseProvider
+- ``database_concurrency.md`` – notes and conclusions from the DuckDB
+  concurrency probe, including the single-owner / SerialDatabaseProvider
   policy enforced by ChunkHound.
 - ``watchman_live_indexing.md`` – operator playbook for the private Watchman
   sidecar, fail-fast startup behavior, `daemon_status` health fields, and the
   rollout gate/default posture now that Watchman is the primary backend.
 - ``experiments/duckdb_concurrency_probe.py`` – standalone script that
   demonstrates DuckDB lock failures under multi-process access.
-- ``experiments/lancedb_concurrency_probe.py`` – standalone script that
-  explores LanceDB behaviour under one-writer / many-reader scenarios.
 
 These scripts are intended for local investigation and validation of
 operational assumptions; they should not be imported by production code.

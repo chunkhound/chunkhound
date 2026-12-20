@@ -60,6 +60,23 @@ def test_confirm_autorun_exits_on_prereq_failure(
     assert "- missing database" in excinfo.value.errors
 
 
+def test_autorun_database_prereqs_report_leftover_lancedb_message(
+    clean_environment,
+    tmp_path: Path,
+) -> None:
+    """A leftover LanceDB index reports its own message, not a generic one."""
+    db_dir = tmp_path / ".chunkhound" / "db"
+    db_dir.mkdir(parents=True)
+    (db_dir / "lancedb.lancedb").mkdir()
+    cfg = Config(target_dir=tmp_path, database={"path": db_dir, "provider": "duckdb"})
+
+    missing, details = autorun._code_mapper_autorun_database_prereqs(cfg)
+
+    assert missing == ["database"]
+    assert any("lancedb.lancedb" in detail for detail in details)
+    assert not any("not configured" in detail for detail in details)
+
+
 def test_autorun_llm_prereqs_accept_local_openai_compatible_llm_without_api_key(
     clean_environment,
     tmp_path: Path,

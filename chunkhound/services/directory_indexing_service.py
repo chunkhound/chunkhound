@@ -140,9 +140,8 @@ class DirectoryIndexingService:
             # Rust pipeline embeds before write — skip redundant embed pass.
             # Gated on the coordinator's *actual* resolved decision
             # (process_result["pipeline"]), not the raw feature flag: the
-            # coordinator falls back to Python for non-DuckDB providers
-            # (e.g. LanceDB) and non-standard DB filenames even when the
-            # flag requests Rust, and that fallback still needs this
+            # coordinator falls back to Python for non-standard DB filenames
+            # even when the flag requests Rust, and that fallback still needs this
             # embed pass — using the raw flag here would silently skip
             # embedding generation for those projects.
             #
@@ -200,10 +199,11 @@ class DirectoryIndexingService:
         # Rust pipeline handles HNSW internally when it actually ends up
         # running for this provider/db_path — use the coordinator's resolved
         # decision (same check process_directory() will make), not the raw
-        # feature flag, so a fallback run (e.g. LanceDB, non-chunks.db path)
-        # still gets its indexes pre-dropped instead of paying per-batch HNSW
-        # maintenance overhead during the bulk Python insert. log_reason=False
-        # since process_directory() logs the same resolution shortly after.
+        # feature flag, so a fallback run (non-chunks.db path or a custom
+        # provider) still gets its indexes pre-dropped instead of paying
+        # per-batch HNSW maintenance overhead during the bulk Python insert.
+        # log_reason=False since process_directory() logs the same resolution
+        # shortly after.
         if self.indexing_coordinator.resolve_rust_pipeline_decision(log_reason=False):
             return
         db = getattr(self.indexing_coordinator, "_db", None)
@@ -232,9 +232,9 @@ class DirectoryIndexingService:
                 for this run (`process_result["pipeline"] == "rust"`), not
                 the raw feature flag. The Rust pipeline handles HNSW
                 internally when it actually ran — but on the fallback path
-                (non-DuckDB provider or non-standard db filename) this must
-                still run, otherwise a newly-created embedding table from
-                that fallback run never gets its HNSW index built.
+                (test fakes, custom providers, or a non-standard db filename)
+                this must still run, otherwise a newly-created embedding table
+                from that fallback run never gets its HNSW index built.
         """
         if used_rust_pipeline:
             return

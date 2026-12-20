@@ -257,3 +257,24 @@ def test_create_validated_config_research_ignores_cleanup_only_override_requirem
     _config, errors = asyncio.run(create_validated_config(args, "research"))
 
     assert errors == []
+
+
+def test_create_validated_config_reports_leftover_lancedb_index(tmp_path) -> None:
+    """A leftover legacy LanceDB index surfaces as a clean config error."""
+    db_dir = tmp_path / ".chunkhound" / "db"
+    db_dir.mkdir(parents=True)
+    (db_dir / "lancedb.lancedb").mkdir()
+
+    args = SimpleNamespace(
+        command="index",
+        config=None,
+        path=str(tmp_path),
+        no_embeddings=True,
+        debug=False,
+        verbose=False,
+    )
+
+    _config, errors = asyncio.run(create_validated_config(args, "index"))
+
+    assert any("lancedb.lancedb" in error for error in errors)
+    assert any("Unsupported database provider 'lancedb'" in error for error in errors)

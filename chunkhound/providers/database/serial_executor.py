@@ -126,9 +126,10 @@ def _should_sample_auto_compaction(operation_name: str) -> bool:
 class SerialDatabaseExecutor:
     """Thread-safe executor for single-threaded database operations.
 
-    This executor serializes all database work through one thread, which is
-    required for databases like DuckDB and LanceDB that do not support
-    concurrent access from multiple threads.
+    This executor serializes all database work through one thread. ChunkHound
+    drives DuckDB's Python bindings from a single connection/thread rather
+    than relying on DuckDB's own concurrency control, keeping locking and
+    checkpointing predictable.
     """
 
     def __init__(self, execute_timeout_seconds: float | None = None) -> None:
