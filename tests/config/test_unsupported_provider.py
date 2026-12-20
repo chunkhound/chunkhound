@@ -5,7 +5,6 @@ from pydantic import ValidationError
 
 from chunkhound.core.config.config import Config
 
-
 MESSAGE_FRAGMENT = "Unsupported database provider 'lancedb'"
 
 
@@ -27,20 +26,31 @@ def test_environment_provider_is_rejected(tmp_path, monkeypatch):
 
 def test_unknown_legacy_lancedb_knobs_are_ignored(tmp_path):
     """A stale config keeps working when the provider itself is DuckDB."""
-    config = Config(
-        target_dir=tmp_path,
-        database={
-            "provider": "duckdb",
-            "lancedb_index_type": "ivf_rq",
-            "lancedb_optimize_fragment_threshold": 11,
-        },
-    )
+    with pytest.warns(DeprecationWarning, match="Legacy LanceDB settings"):
+        config = Config(
+            target_dir=tmp_path,
+            database={
+                "provider": "duckdb",
+                "lancedb_index_type": "ivf_rq",
+                "lancedb_optimize_fragment_threshold": 11,
+            },
+        )
     assert config.database.provider == "duckdb"
 
 
 def test_duckdb_is_accepted(tmp_path):
     config = Config(target_dir=tmp_path, database={"provider": "duckdb"})
     assert config.database.provider == "duckdb"
+
+
+def test_non_lancedb_provider_message_is_generic(tmp_path):
+    """A typo like 'postgres' must not blame LanceDB or mention .lancedb."""
+    with pytest.raises(ValidationError) as excinfo:
+        Config(target_dir=tmp_path, database={"provider": "postgres"})
+    message = str(excinfo.value)
+    assert "Unsupported database provider 'postgres'" in message
+    assert "LanceDB support was removed" not in message
+    assert ".lancedb" not in message
 
 
 def test_cli_flag_reaches_the_validator(tmp_path):

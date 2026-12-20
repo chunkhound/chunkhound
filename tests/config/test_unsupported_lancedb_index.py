@@ -36,3 +36,10 @@ def test_nested_layout_with_leftover_index_is_rejected(tmp_path: Path) -> None:
     config = DatabaseConfig(path=tmp_path / "db", provider="duckdb")
     with pytest.raises(UnsupportedDatabaseError):
         config.get_db_path()
+
+
+def test_unrelated_lancedb_directory_is_ignored(tmp_path: Path) -> None:
+    """Only the exact legacy 'lancedb.lancedb' layout is rejected."""
+    (tmp_path / "vectors.lancedb").mkdir()
+    config = DatabaseConfig(path=tmp_path, provider="duckdb")
+    assert config.get_db_path() == tmp_path / "chunks.db"

@@ -6,10 +6,11 @@ multiple database providers and storage backends.
 
 import argparse
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _EXPLICIT_DB_SUFFIXES = {".db", ".duckdb"}
 _CHUNKS_DB_FILENAME = "chunks.db"
@@ -25,6 +26,8 @@ class DatabaseConfig(BaseModel):
     - CLI arguments
     - Default values
     """
+
+    model_config = ConfigDict(validate_assignment=True)
 
     # Database location
     path: Path | None = Field(default=None, description="Path to database directory")
@@ -123,7 +126,32 @@ class DatabaseConfig(BaseModel):
             raise UnsupportedDatabaseError(v)
         return v
 
-    def get_db_path(self) -> Path:
+    @model_validator(mode="before")
+    @classmethod
+    def _warn_legacy_lancedb_keys(cls, data: Any) -> Any:
+        """Emit a deprecation warning for legacy LanceDB settings.
+
+        These keys were removed along with the LanceDB provider; keeping
+        them in a config file should warn the operator rather than fail
+        silently.
+        """
+        if isinstance(data, dict):
+            legacy_keys = [
+                "lancedb_index_type",
+                "lancedb_optimize_fragment_threshold",
+            ]
+            found = [key for key in legacy_keys if key in data]
+            if found:
+                warnings.warn(
+                    f"Legacy LanceDB settings are ignored and will become errors: "
+                    f"{', '.join(sorted(found))}. "
+                    "Remove them from your config; ChunkHound supports DuckDB only.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+        return data
+
+    def get_db_path(self, create_dirs: bool = True) -> Path:
         """Return the database location, rejecting a pre-7.0.0 LanceDB index.
 
         See ``_reject_leftover_lancedb_index``: a project indexed with LanceDB
@@ -141,12 +169,21 @@ class DatabaseConfig(BaseModel):
             from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
             raise UnsupportedDatabaseError("lancedb", index_path=configured)
-        resolved = self._resolve_db_path()
+        resolved = self._resolve_db_path(create_dirs=create_dirs)
         self._reject_leftover_lancedb_index(resolved)
         return resolved
 
+    def validate_db_path(self) -> Path:
+        """Validate the database path without creating directories.
+
+        Used during config validation so leftover-LanceDB detection runs
+        once and surfaces as a structured config error instead of escaping
+        from a later ``get_db_path()`` call.
+        """
+        return self.get_db_path(create_dirs=False)
+
     def _reject_leftover_lancedb_index(self, resolved: Path) -> None:
-        """Raise UnsupportedDatabaseError if a LanceDB store is in play."""
+        """Raise UnsupportedDatabaseError for the exact legacy LanceDB layout."""
         from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
         if str(resolved) == ":memory:":
@@ -155,12 +192,8 @@ class DatabaseConfig(BaseModel):
         candidate = parent / "lancedb.lancedb"
         if candidate.is_dir():
             raise UnsupportedDatabaseError("lancedb", index_path=candidate)
-        if parent.is_dir():
-            for extra in sorted(parent.glob("*.lancedb")):
-                if extra.is_dir():
-                    raise UnsupportedDatabaseError("lancedb", index_path=extra)
 
-    def _resolve_db_path(self) -> Path:
+    def _resolve_db_path(self, create_dirs: bool = True) -> Path:
         """Get the actual database location for the configured provider.
 
         Returns the final path used by the provider, including all
@@ -204,11 +237,11 @@ class DatabaseConfig(BaseModel):
             # Path ends with a known DB extension (.db / .duckdb) — treat as an explicit
             # database file rather than a directory layout. Create the parent and return as-is.
             if self.path.suffix.lower() in _EXPLICIT_DB_SUFFIXES:
-                if not self.read_only:
+                if create_dirs and not self.read_only:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
                 return self.path
 
-        if not is_memory and not self.read_only:
+        if create_dirs and not is_memory and not self.read_only:
             # For directory-style layouts, ensure the base path exists.
             self.path.mkdir(parents=True, exist_ok=True)
 

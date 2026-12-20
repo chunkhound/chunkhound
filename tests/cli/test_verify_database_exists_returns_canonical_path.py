@@ -6,6 +6,7 @@ import pytest
 
 from chunkhound.api.cli.utils.database import verify_database_exists
 from chunkhound.core.config.config import Config
+from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
 
 def test_verify_database_exists_returns_transformed_duckdb_path(tmp_path: Path) -> None:
@@ -76,3 +77,18 @@ def test_get_db_path_keeps_chunks_db_for_directory_without_index(
     cfg = Config(target_dir=tmp_path, database={"path": db_dir, "provider": "duckdb"})
 
     assert cfg.database.get_db_path() == db_dir / "chunks.db"
+
+
+def test_verify_database_exists_rejects_leftover_lancedb_index(
+    tmp_path: Path,
+) -> None:
+    """A leftover lancedb.lancedb directory surfaces as a clean error."""
+    db_dir = tmp_path / ".chunkhound" / "db"
+    db_dir.mkdir(parents=True)
+    (db_dir / "lancedb.lancedb").mkdir()
+
+    cfg = Config(target_dir=tmp_path, database={"path": db_dir, "provider": "duckdb"})
+
+    with pytest.raises(UnsupportedDatabaseError) as excinfo:
+        verify_database_exists(cfg)
+    assert "lancedb.lancedb" in str(excinfo.value)

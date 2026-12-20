@@ -1192,15 +1192,13 @@ class IndexingCoordinator(BaseService):
         if not _get_use_rust():
             return False
         # The Rust pipeline (chunkhound_native.IndexingPipeline) only
-        # implements a DuckDB backend (DuckDbHnswBackend) — running it
-        # against a non-DuckDB project would disconnect the live
-        # provider and then hand Rust a db_path it can't use. Check
-        # the *actual* provider instance's declared capability (not
-        # self.config, which may be None or out of sync with self._db) so a
-        # non-DuckDB provider falls back to the Python path cleanly instead
-        # of breaking partway through. Uses getattr rather than isinstance
-        # against a concrete class so IndexingCoordinator stays coupled only
-        # to the DatabaseProvider interface, not one backend.
+        # implements a DuckDB backend (DuckDbHnswBackend). Production
+        # configs only support DuckDB, but the capability check stays
+        # here so test fakes and any future custom provider fall back to
+        # the Python path cleanly instead of breaking partway through.
+        # Uses getattr rather than isinstance against a concrete class so
+        # IndexingCoordinator stays coupled only to the DatabaseProvider
+        # interface, not one backend.
         if not getattr(self._db, "supports_rust_pipeline", False):
             if log_reason:
                 logger.info(
@@ -1266,7 +1264,8 @@ class IndexingCoordinator(BaseService):
 
         # Discovery (file scanning) has no DB-specific constraints, so it
         # always follows the raw flag; the write pipeline (_use_rust below)
-        # can still be downgraded to Python for a non-DuckDB provider.
+        # can still be downgraded to Python for test fakes or custom
+        # providers that do not declare Rust support.
         _rust_flag = _get_use_rust()
         _use_rust = self.resolve_rust_pipeline_decision()
         logger.info(

@@ -57,16 +57,19 @@ class UnsupportedDatabaseError(ChunkHoundError, ValueError):
     """
 
     def __init__(self, provider: str, index_path: Path | None = None):
-        message = (
-            f"Unsupported database provider '{provider}'. "
-            "ChunkHound supports only DuckDB. "
-            "LanceDB support was removed. "
-        )
-        if index_path is not None:
-            message += f"Found a LanceDB index at '{index_path}'. "
-        message += (
-            "Delete the existing .lancedb index directory and re-index with DuckDB."
-        )
+        message = f"Unsupported database provider '{provider}'. "
+        if provider == "lancedb":
+            message += (
+                "ChunkHound supports only DuckDB. "
+                "LanceDB support was removed. "
+            )
+            if index_path is not None:
+                message += f"Found a LanceDB index at '{index_path}'. "
+            message += (
+                "Delete the existing .lancedb index directory and re-index with DuckDB."
+            )
+        else:
+            message += "ChunkHound supports only DuckDB."
         super().__init__(message, context={"provider": provider})
         self.provider = provider
         self.index_path = index_path

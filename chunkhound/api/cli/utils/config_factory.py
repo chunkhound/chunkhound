@@ -70,6 +70,15 @@ async def create_validated_config(
         return _fallback_config(args), [str(exc)]
 
     validation_errors = config.validate_for_command(command, args)
+
+    # Surface leftover-LanceDB / explicit .lancedb path errors as structured
+    # config errors rather than letting them escape from a later get_db_path()
+    # call with an unhandled traceback.
+    try:
+        config.database.validate_db_path()
+    except ValueError as exc:
+        validation_errors.append(str(exc))
+
     return config, validation_errors
 
 

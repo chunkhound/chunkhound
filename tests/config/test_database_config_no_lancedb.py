@@ -3,8 +3,10 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from chunkhound.core.config.database_config import DatabaseConfig
+from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
 
 def test_lancedb_settings_are_not_configurable(tmp_path: Path) -> None:
@@ -14,10 +16,12 @@ def test_lancedb_settings_are_not_configurable(tmp_path: Path) -> None:
 
 
 def test_non_duckdb_provider_is_rejected_at_construction(tmp_path: Path) -> None:
-    # Task A3 replaces pydantic's wording here with UnsupportedDatabaseError's;
-    # both are ValueErrors, so this test keeps holding across that change.
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError) as excinfo:
         DatabaseConfig(path=tmp_path, provider="lancedb")
+    errors = excinfo.value.errors()
+    assert len(errors) == 1
+    assert errors[0]["type"] == "value_error"
+    assert isinstance(errors[0]["ctx"]["error"], UnsupportedDatabaseError)
 
 
 def test_lancedb_environment_settings_are_not_read(monkeypatch, tmp_path: Path) -> None:
