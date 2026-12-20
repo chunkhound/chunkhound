@@ -51,7 +51,6 @@ def _config(root: Path, db_dir: Path) -> Config:
 
 
 def test_unchanged_reindex_never_takes_the_database_from_readers(tmp_path, monkeypatch):
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -110,7 +109,6 @@ def test_editing_one_file_reindexes_it_and_keeps_every_other_file(
     """With nothing removed, Rust is handed only the changed files. It must
     run with cleanup off: with cleanup on, Rust treats every row missing from
     the list it was given as a deleted file."""
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -201,7 +199,6 @@ def test_precheck_agrees_with_the_rust_differ(
     """The precheck re-implements src/pipeline/differ.rs::compute_diff: for the
     same files and rows it must call a file changed exactly when the Rust run,
     handed the full file list, re-indexes it."""
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -287,7 +284,6 @@ def test_unchanged_reindex_restores_an_hnsw_index_a_crash_left_missing(
 ):
     """A run that never hands the database to Rust must still recreate the
     HNSW index a crashed earlier run left missing, as Rust's open() would."""
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -354,7 +350,6 @@ def _index_then_touch(root: Path, config: Config) -> None:
 def test_precheck_refreshes_the_mtime_of_a_hash_confirmed_file(tmp_path, monkeypatch):
     """A file the precheck confirms unchanged by hash gets its stored mtime
     refreshed, so the next start does not hash it again."""
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()

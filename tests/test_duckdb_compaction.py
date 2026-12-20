@@ -1524,11 +1524,12 @@ class TestIndexFlowCompaction:
         )
         coordinator = SimpleNamespace(
             compact_database_with_metrics=AsyncMock(side_effect=_compact_database_with_metrics),
-            resolve_rust_pipeline_decision=lambda log_reason=True: False,
         )
 
+        # The Rust pipeline embeds before write; the Python embed pass now runs
+        # only for an explicit retry request, which is what this exercises.
         stats = await _Service(coordinator, config).process_directory(
-            tmp_path, no_embeddings=False
+            tmp_path, no_embeddings=False, check_missing_embeddings=True
         )
 
         assert events == ["chunk", "compact", "embed", "compact"]
@@ -3006,7 +3007,7 @@ class TestRustPipelineGuard:
         file is stored."""
         import asyncio
 
-        from chunkhound.services.batch_processor import ParsedFileResult
+        from chunkhound.services.parsed_file_result import ParsedFileResult
 
         monkeypatch.setattr(
             "chunkhound.providers.database.serial_executor.COMPACT_SAMPLE_INTERVAL", 0

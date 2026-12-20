@@ -49,7 +49,6 @@ def _fake_rust_result(error_message: str) -> RustPhaseResult:
 
 
 def _run_with_fake_rust_result(tmp_path, monkeypatch, error_message: str):
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()

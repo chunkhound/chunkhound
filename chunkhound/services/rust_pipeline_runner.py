@@ -309,7 +309,7 @@ async def run_rust_indexing_phase(
     progress: Progress | None,
     files_to_process: list[tuple[Path, str | None]],
     directory: Path,
-    cleanup_scope: str | None,
+    cleanup_scope: str | None = None,
     force_reindex: bool,
     do_cleanup: bool,
     diff_task: TaskID | None,

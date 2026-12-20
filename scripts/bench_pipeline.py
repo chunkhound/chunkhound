@@ -23,7 +23,6 @@ Usage:
   uv run python scripts/bench_pipeline.py --repo /path/to/repo --runs 5 \\
       --scenarios cold,warm
   uv run python scripts/bench_pipeline.py --repo /path/to/repo --embeddings
-  uv run python scripts/bench_pipeline.py --repo /path/to/repo --python-only
 """
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ from typing import Any
 
 _MARKER = "##BENCH_RESULT##"
 _SCENARIOS = ("cold", "warm", "incremental")
-_BACKENDS = ("python", "rust")
+_BACKENDS = ("rust",)
 
 # Extensions preferred as the mutation target for the incremental scenario —
 # editing one of these is representative of a real code change.
@@ -80,7 +79,6 @@ _CODE_EXTENSIONS = {
 async def _child_run(
     project_root: Path, db_dir: Path, *, backend: str, skip_embeddings: bool
 ) -> dict[str, Any]:
-    os.environ["CHUNKHOUND_USE_RUST"] = "1" if backend == "rust" else "0"
     os.environ["CHUNKHOUND_NO_RICH"] = "1"
 
     from chunkhound.core.config.config import Config
@@ -428,7 +426,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--embeddings", action="store_true", help="Enable embeddings (default: skipped)"
     )
-    p.add_argument("--python-only", action="store_true", help="Skip the Rust backend")
     p.add_argument("--rust-only", action="store_true", help="Skip the Python backend")
     p.add_argument(
         "--json", metavar="PATH", help="Write raw per-run results as JSON to PATH"
@@ -486,9 +483,7 @@ def main() -> None:
             sys.exit(2)
 
     backends = list(_BACKENDS)
-    if args.python_only:
-        backends = ["python"]
-    elif args.rust_only:
+    if args.rust_only:
         backends = ["rust"]
     if "rust" in backends and not _rust_available():
         print(

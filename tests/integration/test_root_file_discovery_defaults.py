@@ -229,7 +229,6 @@ async def test_explicit_pattern_carveout_is_case_insensitive(tmp_path, monkeypat
     carve-out in `_filter_unsupported_extensions` must not then drop it for
     being a case-sensitive mismatch against the pattern as literally written.
     """
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     db = DuckDBProvider(":memory:", base_directory=tmp_path)
     db.connect()

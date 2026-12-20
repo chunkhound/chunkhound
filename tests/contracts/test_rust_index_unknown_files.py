@@ -18,7 +18,6 @@ from tests.contracts.pipeline_harness import disconnect_registry_db
 
 
 def test_rust_pipeline_splits_unknown_files_when_flag_on(tmp_path, monkeypatch):
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()

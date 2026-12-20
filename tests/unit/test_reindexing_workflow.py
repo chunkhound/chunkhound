@@ -15,16 +15,6 @@ from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 
 
-@pytest.fixture(autouse=True)
-def _force_python_bulk_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests exercise the Python bulk path's own logic.
-
-    Since any DuckDB filename now selects the Rust pipeline (not just
-    ``chunks.db``), opt out explicitly to keep testing the Python path.
-    """
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-
-
 @pytest.fixture
 def real_components(tmp_path):
     """Real system components for testing."""
