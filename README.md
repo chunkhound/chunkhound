@@ -90,7 +90,7 @@ ChunkHound does not stop at ranked matches. Its deep-research pipeline combines 
 
 - **Current code** — trace behavior and call paths across the repository.
 - **Git history** — investigate commits, diffs, branches, tags, and ranges with the same research pipeline. Git diff research currently has a hard cap; [streaming git research is proposed in #336](https://github.com/chunkhound/chunkhound/issues/336), not shipped.
-- **Technical web pages and documents** — bring cited external evidence into the same workflow. Web discovery and fetching contact DuckDuckGo, Bing and source websites.
+- **Technical web pages and documents** — bring cited external evidence into the same workflow. Web discovery contacts the configured search engines (DuckDuckGo and Bing by default); fetching contacts source websites.
 
 ## Proof at scale
 
@@ -103,7 +103,7 @@ ChunkHound was created by engineers at [Applied Materials](https://www.appliedma
 - **Cost control** — the software is free and open source, with no mandatory ChunkHound license, seat, query, or index fee.
 - **Provider transparency** — remote model providers receive the content required for their requests; external APIs and hardware may cost money.
 
-Indexing and research run on your machine. Remote embedding, reranking, and LLM providers receive request content. Web research also contacts DuckDuckGo and source websites.
+Indexing and research run on your machine. Remote embedding, reranking, and LLM providers receive request content. Web research discovers pages via the configured search engines (DuckDuckGo and Bing by default) and fetches source websites.
 
 ## What you can ask
 

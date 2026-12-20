@@ -25,7 +25,7 @@ const groups = [
     questions: [
       {
         q: "Where does ChunkHound run? Is my code private?",
-        a: `<p>By default, indexing and research run entirely on your machine; your code stays local. The stack is fully local (CLI, MCP server, index, and runtime). Most people run ChunkHound locally while using remote model inference: any remote model provider you configure (embeddings, reranking, LLMs) receives only the content relevant to its requests. If you need zero code-egress, choose local providers (next question). Web research is the one explicit boundary: it always contacts DuckDuckGo, Bing and target websites, which is inherent to web search. (<a href="/docs/configuration/">configuration</a>)</p>`,
+        a: `<p>By default, indexing and research run entirely on your machine; your code stays local. The stack is fully local (CLI, MCP server, index, and runtime). Most people run ChunkHound locally while using remote model inference: any remote model provider you configure (embeddings, reranking, LLMs) receives only the content relevant to its requests. If you need zero code-egress, choose local providers (next question). Web research is the one explicit boundary: discovery contacts the configured search engines (DuckDuckGo and Bing by default) and fetching contacts target websites, which is inherent to web search. (<a href="/docs/configuration/">configuration</a>)</p>`,
       },
       {
         q: "Can I run ChunkHound fully locally?",
@@ -76,7 +76,7 @@ const groups = [
       },
       {
         q: "How is ChunkHound different from web-search solutions like Brave Search or Tavily?",
-        a: `<p>Web-search APIs return ranked results or the text of individual pages; your agent still has to stitch the answer together. <strong>Choose a web-search API</strong> when you want to build your own summarization and need only raw results: it is simpler and often cheaper per call. ChunkHound's web research runs the same deep-research pipeline end to end: it discovers pages via DuckDuckGo and Bing, fetches them with a headless browser, chunks and embeds the content, reranks it, and synthesizes a cited answer in one call. It is optimized for engineering contexts and for grounding agents, rather than chat-app-style summaries. <strong>Choose ChunkHound</strong> when you want engineering-focused, cited research results directly, with fewer tokens spent assembling them. (<a href="/docs/architecture/">architecture</a>, <a href="/docs/cli-reference/">CLI reference</a>)</p>`,
+        a: `<p>Web-search APIs return ranked results or the text of individual pages; your agent still has to stitch the answer together. <strong>Choose a web-search API</strong> when you want to build your own summarization and need only raw results: it is simpler and often cheaper per call. ChunkHound's web research runs the same deep-research pipeline end to end: it discovers pages via the configured search engines (DuckDuckGo and Bing by default), fetches them with a headless browser, chunks and embeds the content, reranks it, and synthesizes a cited answer in one call. It is optimized for engineering contexts and for grounding agents, rather than chat-app-style summaries. <strong>Choose ChunkHound</strong> when you want engineering-focused, cited research results directly, with fewer tokens spent assembling them. (<a href="/docs/architecture/">architecture</a>, <a href="/docs/cli-reference/">CLI reference</a>)</p>`,
       },
       {
         q: "How is ChunkHound's fetchurl tool different?",
