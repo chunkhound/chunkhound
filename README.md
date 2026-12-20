@@ -158,7 +158,7 @@ chunkhound research "What changed in billing since v2.4?" --commit-range v2.4..H
 ## Install
 
 ```bash
-uv tool install --python 3.14 chunkhound
+uv tool install chunkhound
 ```
 
 ## Try it
