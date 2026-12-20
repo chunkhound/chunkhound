@@ -1,4 +1,4 @@
-import svg from "../../public/logo.svg?raw";
+import svg from "../../../brand/logo.svg?raw";
 
 // The logo ships as one standalone SVG for README and brand use. The site
 // inlines its path once per page instead of fetching the SVG file: corporate

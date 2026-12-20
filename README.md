@@ -2,8 +2,8 @@
     <a href="https://chunkhound.ai">
     <picture>
         <source media="(prefers-color-scheme: dark)"
-        srcset="site/public/logo-light.svg">
-        <img src="site/public/logo.svg"
+        srcset="brand/logo-light.svg">
+        <img src="brand/logo.svg"
         alt="ChunkHound" width="140">
     </picture>
     </a>
