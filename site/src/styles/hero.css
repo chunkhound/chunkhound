@@ -287,6 +287,7 @@
 }
 
 .agent-grid {
+    container-type: inline-size;
     display: grid;
     gap: var(--flow-gap);
     grid-area: agents;
@@ -309,13 +310,28 @@
     border: var(--border-w-default) solid var(--charge-border);
     border-radius: var(--radius-md);
     display: flex;
-    gap: var(--space-3);
+    flex-direction: column;
+    gap: var(--space-2);
+    justify-content: center;
     min-height: 64px;
     padding: var(--space-3);
+    text-align: center;
     --charge-bg: color-mix(in srgb, var(--code-text) 3%, transparent);
     --charge-border: var(--hero-border);
     --row-delay: 0s;
     --slot: 0;
+}
+
+/* The row layout needs headroom for the longest label (OpenCode) beside the
+   mark. Keep stacked tiles until the row also clears the tile padding. */
+@container (min-width: 440px) {
+    .agent-card {
+        flex-direction: row;
+        gap: var(--space-3);
+        justify-content: flex-start;
+        padding: var(--space-3);
+        text-align: start;
+    }
 }
 
 .agent-card:nth-child(n + 4):nth-child(-n + 6) {
