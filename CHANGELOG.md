@@ -8,12 +8,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Breaking Changes
 - **LanceDB is removed; DuckDB is the only supported database backend.** The LanceDB connector, its `provider: "lancedb"` setting, `CHUNKHOUND_DATABASE__PROVIDER=lancedb`, `--database-provider lancedb`, and the `database.lancedb_index_type` / `database.lancedb_optimize_fragment_threshold` options are gone. Any other provider value now fails at startup with an "Unsupported database provider" error instead of falling back to DuckDB. An existing `.lancedb` index directory — or a project that still has one beside the new index — is rejected rather than silently re-indexed: delete it and run `chunkhound index` to build a DuckDB index. That re-index re-parses and re-embeds everything, so budget for the embedding cost. The `lancedb`, `pylance`, and `pyarrow` dependencies are no longer installed, which also retires the Windows `pyarrow<24` pin and its CI workaround. `pandas` stays: it is not LanceDB-only — DuckDB's Python client binds embedding vectors through it at runtime.
+
+### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [6.3.0] - 2026-12-20
+
+### Breaking Changes
 - **Custom `indexing.include` lists now merge with (not replace) the built-in default patterns.** A user-supplied include list — via CLI `--include`, `CHUNKHOUND_INDEXING__INCLUDE`, or `indexing.include` in config files — extends the default pattern set (all supported file types, defaults first, then user patterns, deduplicated) instead of replacing it. A project can no longer restrict indexing to only its own patterns by passing `--include`; use `--exclude` for the complementary restriction. An explicit empty include list now indexes the default supported file types rather than nothing. Files with unrecognised extensions still require `--index-unknown-files` to be indexed.
 - **Python 3.14 is the only supported version.** Python 3.13 and older are unsupported. An existing install on an older interpreter stays on the last release that supports it until `uv tool upgrade --python 3.14 chunkhound`. A new install is `uv tool install --python 3.14 chunkhound`. The daemon and the Watchman Python bridge always start with `-P`. TOML parsing uses `tomllib`. Realtime indexing requires watchdog 7.1.1.
 
 ### Added
 - **bf16.ai LLM provider** — Set `CHUNKHOUND_LLM_PROVIDER=bf16` and an explicit model ID from `GET https://api.bf16.ai/v1/models`. The configurator preselects `deepseek/deepseek-v4.1-flash-uncensored`.
 - **Kunavo LLM provider** — Set `CHUNKHOUND_LLM_PROVIDER=kunavo` and an explicit chat model ID. The configurator preselects `claude-haiku-4-5`.
+- **Hopscotch LLM provider** — OpenAI-compatible provider at `https://api.hopscotchlabs.ai/v1`; set `CHUNKHOUND_LLM_PROVIDER=hopscotch` and choose a model ID.
+- **Atlara LLM provider** — OpenAI-compatible provider at `https://api.atlara.ai/v1`; set `CHUNKHOUND_LLM_PROVIDER=atlara` and choose a model ID.
+- **WorldRouter LLM provider** — OpenAI-compatible provider at `https://inference-api.worldrouter.ai/v1`; set `CHUNKHOUND_LLM_PROVIDER=worldrouter` and choose a model ID.
+- **airub LLM provider** — OpenAI-compatible provider at `https://api.airub.ru/v1`; set `CHUNKHOUND_LLM_PROVIDER=airub` and choose a model ID.
+- **Infer LLM provider** — OpenAI-compatible provider at `https://infer.flow7.org/v1`; set `CHUNKHOUND_LLM_PROVIDER=infer` and choose a model ID.
+- **Morse LLM provider** — OpenAI-compatible provider at `https://inference.trymorse.ai/v1`; set `CHUNKHOUND_LLM_PROVIDER=morse` and choose a model ID.
+- **TeamoRouter LLM provider** — OpenAI-compatible provider at `https://api.teamorouter.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=teamorouter` and choose a model ID.
+- **LLMTR LLM provider** — OpenAI-compatible provider at `https://llmtr.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=llmtr` and choose a model ID.
+- **Antigravity CLI provider** — Research via the local `agy` / `antigravity` CLI binary; set `CHUNKHOUND_LLM_PROVIDER=antigravity-cli`.
 - **Native database coordination API** — `chunkhound_native` exposes cross-process `DatabaseLease`/`InstallLease` (`acquire_database_lease`, `acquire_install_lease`), an interruption-safe install transaction, typed `Database*Error` exceptions, and `PipelineCancellationToken`/`PipelineCancelledError`. DuckDB `open()` and `read_file_states()` now hold a shared lease. Nothing in Python calls the new API yet. Both now create the index directory and a `.chunkhound.lock` sidecar next to the database before reading, so read-only index locations are no longer supported by the native pipeline.
 - **Native pipeline cancellation** — `IndexingPipeline.run()` takes an optional `cancellation_token` (`PipelineCancellationToken`, single-use). Cancelling it stops the diff, parse, embed and store stages and raises `PipelineCancelledError`; replacements already prepared are committed, indexes are restored, and `token.cleanup_complete` reports whether the database was closed cleanly. Embedding retries and backoff sleeps stop at cancellation instead of finishing first; a request already in flight is not interrupted, so cancellation can take up to the provider request timeout, and a Python embed callback is never interrupted. `run()` now holds a shared database lease for the whole run, so it fails with `DatabaseBusyError` while an install lease is held. A token is consumed by the first `run()` that receives it, even one that then fails with `DatabaseBusyError`, so retry with a new token. A Python embed callback error now appears in `report.errors` as `embedding provider error: <message>`. Nothing in Python passes a token yet.
 - **Multi-engine websearch with failover** — `websearch` no longer depends on a single DuckDuckGo scraping path. Engines are configurable via the `websearch` config section (or `CHUNKHOUND_WEBSEARCH_*` env vars): `backends` (ordered list, default `["duckduckgo","bing"]`), `selection` (`priority` or `random_healthy`), and `cooldown_seconds` (default 900). A refused engine (challenge/bot wall) now fails over to the next healthy engine instead of failing the whole search; a query with no hits reports "no results" distinctly from a refusal. New CLI flags `--websearch-backends`, `--websearch-selection`, and `--websearch-cooldown-seconds` mirror the env vars; `pydantic-settings>=2.7.0` is now required. Engine (search) requests moved to `curl_cffi` (libcurl TLS fingerprint), which presents a browser TLS fingerprint; page fetching still uses urllib.
@@ -22,6 +47,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Vercel AI Gateway LLM provider** — Vercel AI Gateway is now supported as an OpenAI-compatible LLM provider (`provider: vercel` or `CHUNKHOUND_LLM_PROVIDER=vercel`). Like every registry provider it requires an explicit `model`; the configurator's Vercel preset defaults to `deepseek/deepseek-v4.1-flash`. The gateway documents `max_tokens` as optional, so provider-managed synthesis omits the cap as it does for OpenRouter, and structured calls probe the same reasoning-disable payload.
 - **FAQ page** — The `/docs/faq/` guide answers common privacy, deployment, language-support, and license questions, compares ChunkHound with competing code-search and research tools, and emits JSON-LD `FAQPage` schema derived from the same copy. It sits in the docs sidebar and the top nav like the other featured guides; the retired `/faq/` route redirects there.
 - **Build-time language catalog** — The site build derives its supported-language figures from the backend `Language` enum via `scripts/generate_site_language_catalog.py`, so the FAQ cannot drift from what the parsers support.
+- **Improved Objective-C parsing** — The parser now extracts superclass, adopted protocols, and category names, and captures `@implementation` ivars, `@synthesize`, and `@dynamic` declarations.
+- **Improved Swift parsing** — Protocols are now typed as `INTERFACE` with the `protocol` keyword removed from their symbol, and the parser records `async`, `inherits`, and `conforms_to` metadata.
 
 ### Changed
 - **DuckDB runtime artifacts are excluded by default.** `*.duckdb`, `*.duckdb.wal`, and the indexed-root sidecar `*.duckdb.root.json` join the built-in safe exclude set. These are internal database state, never source — and with include patterns now merging into the defaults, a custom `--include` can no longer be relied on to filter them out by omission.
@@ -74,6 +101,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **`fetchurl` validates redirect destinations** — A redirect from a public URL to a private, loopback or link-local address was followed, because only the initial URL was checked. Every urllib redirect hop is now validated before it is requested, and the Chrome branch validates the final URL before returning its content, as websearch already did. A blocked hop raises `SsrfBlockedError` and is not retried (#478).
 - **VoyageAI semantic search ranks better** — Search queries are now embedded with Voyage `input_type="query"` instead of `"document"`. Voyage models embed queries and documents differently, and a query embedded as a document was matched as one document against another, which pushed relevant code far down the results. Indexed chunks were always embedded as documents and still are, so no re-index is needed. Other providers are unchanged.
 - **A hung Rust indexing run is reported** — `daemon_status` reads `stalled` (aggregate `degraded`) when a Rust run holds the database with no progress for 10 minutes (22 for a compaction or index-build step, or before the run first writes), instead of `idle` or `initializing`. A hung native run still cannot be stopped from Python; it is reported so it can be restarted.
+- **Oversized minified chunks split at delimiters** — Emergency chunk splitting now searches only the prefix that fits both the token and size limits, so it prefers the longest fitting delimiter instead of falling back to halving and cutting identifiers in two.
 
 ### Removed
 - **The Python ignore engine and the `os.walk` discovery fallback removed.** With the native matcher serving every `gitignore_backend`, `IgnoreEngine`, `build_ignore_engine`, `RepoAwareIgnoreEvaluator`, `RepoAwareLibgit2Evaluator` and `_try_build_libgit2_repo_aware` are gone, along with the `chunkhound.utils.ignore_shadow` development hook and the Python `os.walk` fallback in `chunkhound.utils.file_patterns`. Directory discovery always runs through `chunkhound_native.scan_files`; `gitignore_backend` keeps its name, its default and its meaning.
@@ -981,7 +1009,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 For more information, visit: https://github.com/chunkhound/chunkhound
 
-[Unreleased]: https://github.com/chunkhound/chunkhound/compare/v6.2.0...HEAD
+[Unreleased]: https://github.com/chunkhound/chunkhound/compare/v6.3.0...HEAD
+[6.3.0]: https://github.com/chunkhound/chunkhound/compare/v6.2.0...v6.3.0
 [6.2.0]: https://github.com/chunkhound/chunkhound/compare/v6.1.0...v6.2.0
 [6.1.0]: https://github.com/chunkhound/chunkhound/compare/v6.0.0...v6.1.0
 [6.0.0]: https://github.com/chunkhound/chunkhound/compare/v5.2.1...v6.0.0
