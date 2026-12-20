@@ -37,3 +37,29 @@ def test_second_run_skips_unchanged_files(tmp_path: Path) -> None:
     assert first["files_processed"] == 1, first
     assert second["files_processed"] == 0, second
     assert second["skipped_unchanged"] == 1, second
+
+
+def test_deleted_files_are_removed_from_the_index(tmp_path: Path) -> None:
+    """Rust's diff owns orphan cleanup now that the Python one is gone."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    keeper = root / "keeper.py"
+    doomed = root / "doomed.py"
+    keeper.write_text("def keeper():\n    return 1\n", encoding="utf-8")
+    doomed.write_text("def doomed():\n    return 2\n", encoding="utf-8")
+    configure_registry(_config(root, tmp_path / "custom.duckdb"))
+    coordinator = create_indexing_coordinator()
+
+    asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
+    )
+    doomed.unlink()
+    second = asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
+    )
+
+    assert second["pipeline"] == "rust", second
+    paths = {
+        row["file_path"] for row in coordinator._db.get_all_chunks_with_metadata()
+    }
+    assert not any("doomed.py" in p for p in paths), paths

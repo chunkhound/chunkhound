@@ -237,7 +237,7 @@ def _new_parse_pool_locked(max_workers: int) -> ProcessPoolExecutor:
     # finishes. The global start method set by
     # indexing_coordinator._ensure_mp_start_method() does not cover this
     # pool: the realtime/MCP path can create it first. Same choice as
-    # batch_processor and the per-file timeout worker below.
+    # the removed Python bulk path and the per-file timeout worker below.
     return ProcessPoolExecutor(
         max_workers=max(1, max_workers),
         mp_context=multiprocessing.get_context("spawn"),
@@ -406,11 +406,11 @@ def parse_file_callback(
     Args:
         config_file_size_threshold_kb: Structured config files (JSON, YAML,
             etc.) larger than this are skipped entirely. <= 0 disables the
-            gate (matches chunkhound.services.batch_processor's convention).
+            gate (matches the removed Python bulk path's convention).
 
     Returns:
         (language_value, chunks, skip_reason). skip_reason is None on a
-        successful parse. Skip tokens match batch_processor: ``Unknown file
+        successful parse. Skip tokens match the removed Python bulk path: ``Unknown file
         type``, ``binary_file``, ``large_config_file``. Empty language plus
         empty chunks without a skip token is not used — OSError on read/stat
         is raised so ``_parse_one_file`` records it as a parse error.
@@ -421,7 +421,7 @@ def parse_file_callback(
     lang = detect_language(Path(file_path))
 
     # NUL check only for unrecognized extensions opted in as text, matching
-    # batch_processor. A known language such as PDF is parsed as that language.
+    # the removed Python bulk path. A known language such as PDF is parsed as that language.
     if lang is None or lang == Language.UNKNOWN:
         if not index_unknown_files:
             return ("", [], "Unknown file type")
@@ -613,7 +613,7 @@ def _parse_file_worker_for_timeout(
     wall-clock timeout by terminating this process outright — a hung
     ProcessPoolExecutor task can't be selectively cancelled in place, only
     the process running it can be killed. Mirrors
-    chunkhound.services.batch_processor._parse_file_worker's approach,
+    the removed Python bulk path's _parse_file_worker approach,
     adapted to call parse_file_callback() (which already does language
     detection + the binary guard + the config-file size gate) instead of
     parsing directly.
@@ -946,7 +946,7 @@ async def run_rust_pipeline(
     parse_cfg = parse_pool_config_from_config(config)
     mtime_eps = rust_mtime_epsilon(config)
     # Rust's config_file_size_threshold_kb is a u32 — a negative value (the
-    # documented "<=0 disables the gate" convention, see batch_processor.py)
+    # documented "<=0 disables the gate" convention, see the removed Python bulk path)
     # would overflow PyO3's u64 extraction and crash pipeline construction.
     # parse_pool_config_from_config() clamps it to 0 (which disables the gate
     # the same way) before it crosses.

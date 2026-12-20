@@ -7,7 +7,7 @@ fully self-contained given plain values (Progress/TaskID/Path/bool/dict), so
 neither needs the coordinator instance itself. Kept in chunkhound/services/
 (not chunkhound/) because run_rust_indexing_phase() produces
 process_directory()-shaped output, matching chunkhound/services/
-batch_processor.py's precedent for a DB-free, plain function/class service
+the removed Python bulk path's precedent for a DB-free, plain function/class service
 module.
 
 Used by:

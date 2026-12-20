@@ -1,6 +1,6 @@
 """Parsed-file result shared by the realtime writer.
 
-Extracted from batch_processor.py so the dataclass outlives the removed
+Extracted so the dataclass outlives the removed
 Python bulk-index path.
 """
 

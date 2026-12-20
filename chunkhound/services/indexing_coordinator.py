@@ -14,8 +14,6 @@
 """
 
 import asyncio
-import inspect
-import math
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -48,7 +46,6 @@ from chunkhound.parsers.chunk_splitter import (
     universal_to_chunk,
 )
 from chunkhound.parsers.universal_parser import UniversalParser
-from chunkhound.providers.database.like_utils import escape_like_pattern
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
@@ -66,11 +63,9 @@ from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.utils.parent_watch import exit_when_parent_dies
 
 from .base_service import BaseService
-from .batch_processor import process_file_batch
 from .chunk_cache_service import ChunkCacheService
 from .parsed_file_result import ParsedFileResult
 from .progress_utils import _update_speed_field
-from .realtime_path_filter import RealtimePathFilter, RealtimePathFilterSettings
 from .rust_incremental_precheck import RustRunPlan, plan_rust_run
 
 
@@ -102,40 +97,8 @@ def _mem_available_bytes() -> int:
     return 0
 
 
-# Performance tuning constants for parallel operations
-# RATIONALE: Balance parallelism overhead vs throughput for different workload sizes
-
-# File parsing batch sizes
-SMALL_FILE_COUNT_THRESHOLD = (
-    100  # Below this: use minimal workers (overhead not worth it)
-)
-MEDIUM_FILE_COUNT_THRESHOLD = 1000  # Above this: scale up for enterprise monorepos
-MAX_WORKERS_SMALL_BATCH = 4  # Worker cap for small file batches
-MAX_WORKERS_MEDIUM_BATCH = 8  # Worker cap for medium file batches (original behavior)
-MAX_WORKERS_LARGE_BATCH = (
-    16  # Worker cap for large file batches (prevents resource exhaustion)
-)
-
 # Fallback CPU count when os.cpu_count() returns None
 DEFAULT_CPU_COUNT = 4
-
-
-def _calculate_worker_count(file_count: int, cpu_count: int) -> int:
-    """Calculate optimal worker count based on file count and available CPUs.
-
-    Args:
-        file_count: Number of files to process
-        cpu_count: Number of available CPU cores
-
-    Returns:
-        Optimal number of workers (capped based on workload size)
-    """
-    if file_count < SMALL_FILE_COUNT_THRESHOLD:
-        return min(cpu_count, MAX_WORKERS_SMALL_BATCH, file_count)
-    elif file_count < MEDIUM_FILE_COUNT_THRESHOLD:
-        return min(cpu_count, MAX_WORKERS_MEDIUM_BATCH, file_count)
-    else:
-        return min(cpu_count, MAX_WORKERS_LARGE_BATCH, file_count)
 
 
 def _normalize_to_path_tuples(
@@ -143,7 +106,7 @@ def _normalize_to_path_tuples(
 ) -> list[tuple[Path, str | None]]:
     """Normalize a bare-path-or-tuple file list to the tuple form.
 
-    Callers accept either representation (see `_process_files_in_batches`),
+    Callers accept either representation (see `run_rust_pipeline`),
     but `run_rust_pipeline` and similar single-shape consumers need one
     concrete type. An isinstance check here (rather than relying on static
     narrowing of a union-typed variable across branches) is what actually
@@ -712,7 +675,7 @@ class IndexingCoordinator(BaseService):
     ) -> ParsedFileResult:
         """Map the shared parser's 4-tuple onto the store contract.
 
-        Parity rules (previously batch_processor's): skip tokens are
+        Parity rules (previously the Python bulk path's): skip tokens are
         `Unknown file type`, `binary_file`, `large_config_file`; a timeout is
         recorded as `timeout`, not as the parser's `parse timed out after Ns`
         wording, because the DB skip row and the CLI's timeout prompt key on
@@ -772,201 +735,6 @@ class IndexingCoordinator(BaseService):
             status="success",
             content_hash=content_hash,
         )
-
-    async def _process_files_in_batches(
-        self,
-        files: list[tuple[Path, str | None]] | list[Path],
-        config_file_size_threshold_kb: int = 20,
-        parse_task: TaskID | None = None,
-        on_batch: Any | None = None,
-    ) -> list[ParsedFileResult]:
-        """Process files in parallel batches across CPU cores.
-
-        # PARALLELIZATION_STRATEGY:
-        #   - File parsing: CPU-bound tree-sitter operations (parallelizable)
-        #   - Batch processing: Each worker handles multiple files independently
-        #   - Result aggregation: Collected in main thread for serial storage
-        # CRITICAL: Only parsing is parallel, database operations remain single-threaded
-
-        Each CPU core receives a batch of files and performs the complete
-        read→parse→chunk pipeline independently before returning results.
-
-        Args:
-            files: List of file paths to process
-            config_file_size_threshold_kb: Skip structured config files (JSON/YAML/TOML) larger than this (KB)
-
-        Returns:
-            List of ParsedFileResult objects with parsed chunks and metadata
-        """
-        if not files:
-            return []
-
-        # Calculate optimal worker count based on file count
-        cpu_count = os.cpu_count() or DEFAULT_CPU_COUNT
-        file_count = len(files)
-
-        # Determine timeout settings early to adjust worker count and batch sizing
-        timeout_s_probe = 0.0
-        try:
-            if self.config and getattr(self.config, "indexing", None):
-                timeout_s_probe = float(
-                    getattr(self.config.indexing, "per_file_timeout_seconds", 0.0)
-                    or 0.0
-                )
-        except Exception:
-            timeout_s_probe = 0.0
-
-        min_timeout_kb = 128
-        try:
-            if self.config and getattr(self.config, "indexing", None):
-                min_timeout_kb = int(
-                    getattr(self.config.indexing, "per_file_timeout_min_size_kb", 128)
-                )
-        except Exception:
-            min_timeout_kb = 128
-
-        # Inspect explicit concurrency override
-        max_concurrent = 0
-        try:
-            if self.config and getattr(self.config, "indexing", None):
-                max_concurrent = int(
-                    getattr(self.config.indexing, "max_concurrent", 0) or 0
-                )
-        except Exception:
-            max_concurrent = 0
-
-        detect_embedded_sql = getattr(
-            getattr(self.config, "indexing", None), "detect_embedded_sql", True
-        )
-
-        # Default behavior:
-        # - If timeouts are enabled and no explicit max_concurrent given,
-        #   auto-scale to cpu_count (clamped to a safe upper bound).
-        # - Otherwise, use heuristic based on file count with existing caps.
-        SAFE_MAX = 32
-        if timeout_s_probe > 0 and max_concurrent <= 0:
-            num_workers = max(1, min(cpu_count, SAFE_MAX))
-        else:
-            num_workers = _calculate_worker_count(file_count, cpu_count)
-            if max_concurrent > 0:
-                num_workers = max(1, min(num_workers, max_concurrent))
-
-        logger.debug(
-            f"Parsing {file_count} files with {num_workers} workers (timeout={timeout_s_probe}s, max_concurrent={max_concurrent or 'auto'})"
-        )
-
-        # Fast path for single-file processing: avoid creating a ProcessPoolExecutor
-        # This eliminates sporadic BrokenProcessPool errors seen in CI on tiny files
-        # and removes overhead when there is nothing to parallelize.
-        if file_count == 1:
-            # Build the same config dict as the parallel branch uses
-            timeout_s = timeout_s_probe
-
-            config_dict = {
-                "config_file_size_threshold_kb": config_file_size_threshold_kb,
-                "per_file_timeout_seconds": timeout_s,
-                "per_file_timeout_min_size_kb": min_timeout_kb,
-                # Cap concurrent timeout children to avoid resource exhaustion
-                "max_concurrent_timeouts": min(max(1, num_workers) * 2, 32),
-                "detect_embedded_sql": detect_embedded_sql,
-            }
-
-            # Normalize to the batch-processor input format
-            single_batch_norm: list[tuple[Path, str | None]] = []
-            for item in files:
-                if isinstance(item, tuple):
-                    single_batch_norm.append(item)
-                else:
-                    single_batch_norm.append((item, None))
-
-            # Keep the event loop responsive during realtime shutdown by
-            # offloading even single-file parse work off-thread.
-            results = await asyncio.to_thread(
-                process_file_batch, single_batch_norm, config_dict
-            )
-
-            # Stream directly to storage to keep behavior consistent with the
-            # parallel path where batches are stored as they complete.
-            if on_batch is not None and results:
-                try:
-                    if inspect.iscoroutinefunction(on_batch):
-                        await on_batch(results)
-                    else:
-                        on_batch(results)
-                except Exception as e:
-                    logger.warning(f"on_batch handler failed: {e}")
-
-            return results
-
-        # Heuristic: increase batch granularity when per-file timeouts are enabled to avoid long silent stalls
-        # (long stalls happen when large batches contain many files that each hit the timeout)
-        dynamic_factor = 8 if timeout_s_probe > 0 else 4
-        target_batches = max(num_workers * dynamic_factor, 1)
-        # Compute base size from target_batches then clamp to [MIN_BATCH, file_count]
-        # Use smaller minimum when timeouts are enabled to surface progress more frequently
-        MIN_BATCH = 16 if timeout_s_probe > 0 else 128
-        base = max(1, math.ceil(len(files) / target_batches))
-        batch_size = min(len(files), max(MIN_BATCH, base))
-        # Additional clamp: target ~60s worst-case batch wall time when timeouts are enabled
-        if timeout_s_probe > 0:
-            target_secs = 60.0
-            per_file_cap = max(4, int(target_secs / max(0.001, timeout_s_probe)))
-            batch_size = min(batch_size, per_file_cap)
-        # Normalize input to list[tuple[Path, str|None]]
-        normalized_files = _normalize_to_path_tuples(files)
-        file_batches = [
-            normalized_files[i : i + batch_size]
-            for i in range(0, len(normalized_files), batch_size)
-        ]
-
-        # Process batches in parallel using ProcessPoolExecutor
-        loop = asyncio.get_running_loop()
-        with ProcessPoolExecutor(
-            max_workers=num_workers,
-            mp_context=multiprocessing.get_context("spawn"),
-            initializer=exit_when_parent_dies,
-        ) as executor:
-            # Submit all batches for concurrent processing
-            # Pass config for structured file size filtering (JSON/YAML/TOML)
-            timeout_s = timeout_s_probe
-            config_dict = {
-                "config_file_size_threshold_kb": config_file_size_threshold_kb,
-                "per_file_timeout_seconds": timeout_s,
-                "per_file_timeout_min_size_kb": min_timeout_kb,
-                # Cap concurrent timeout children to avoid resource exhaustion
-                "max_concurrent_timeouts": min(num_workers * 2, 32),
-                "detect_embedded_sql": detect_embedded_sql,
-            }
-            futures = [
-                loop.run_in_executor(executor, process_file_batch, batch, config_dict)
-                for batch in file_batches
-            ]
-
-            # Consume results as they complete to stream progress
-            all_results: list[ParsedFileResult] = []
-            completed_files = 0
-            for fut in asyncio.as_completed(futures):
-                batch_result = await fut
-                all_results.extend(batch_result)
-                # Update parse progress
-                if parse_task is not None and self.progress:
-                    inc = len(batch_result)
-                    completed_files += inc
-                    self.progress.advance(parse_task, inc)
-                    _update_speed_field(self.progress, parse_task, "files/min")
-                    self.progress.update(parse_task, info=f"{completed_files} parsed")
-                # Stream results to storage if callback provided
-                if on_batch is not None:
-                    try:
-                        if inspect.iscoroutinefunction(on_batch):
-                            await on_batch(batch_result)
-                        else:
-                            on_batch(batch_result)
-                    except Exception:
-                        # Re-raise all exceptions from on_batch to propagate disk limit errors
-                        raise
-
-        return all_results
 
     def _check_disk_usage_limit(self) -> DiskUsageLimitExceededError | None:
         """Check if database size exceeds configured limit.
@@ -3227,234 +2995,3 @@ class IndexingCoordinator(BaseService):
 
         return files
 
-    def _build_cleanup_path_filter(
-        self,
-        include_patterns: list[str] | None,
-        exclude_patterns: list[str] | None,
-        *,
-        root_path: Path | None = None,
-    ) -> RealtimePathFilter:
-        settings = RealtimePathFilterSettings.from_config(
-            self.config,
-            include_patterns=include_patterns,
-        )
-        if settings is None:
-            settings = RealtimePathFilterSettings(
-                include_patterns=(
-                    tuple(include_patterns) if include_patterns is not None else None
-                ),
-                ignore_sources=("config",) if exclude_patterns else (),
-                config_excludes=tuple(exclude_patterns or ()),
-            )
-
-        return RealtimePathFilter(
-            config=None,
-            root_path=root_path or self._base_directory,
-            settings=settings,
-        )
-
-    def _classify_cleanup_candidate(
-        self,
-        db_relative_path: str,
-        current_file_paths: set[str],
-        path_filter: RealtimePathFilter,
-    ) -> str | None:
-        if db_relative_path in current_file_paths:
-            return None
-
-        full_path = self._base_directory / Path(db_relative_path)
-        if not full_path.exists():
-            return "missing_on_disk"
-
-        if path_filter.is_degraded:
-            # The exclusion oracle cannot be trusted; preserving the row is
-            # the only safe choice. The next healthy pass will catch up on
-            # policy-excluded deletes.
-            return "degraded_filter_skipped"
-
-        if not path_filter.should_index(full_path):
-            # should_index() can lazily build the ignore engine and flip
-            # is_degraded on the first call, so re-check before treating
-            # a False as a confirmed exclusion.
-            if path_filter.is_degraded:
-                return "degraded_filter_skipped"  # type: ignore[unreachable]
-            return "excluded_by_current_policy"
-
-        return None
-
-    def _cleanup_orphaned_files(
-        self,
-        directory: Path,
-        current_files: list[Path],
-        include_patterns: list[str] | None,
-        exclude_patterns: list[str] | None = None,
-    ) -> int:
-        """Remove database entries for files that no longer exist in the directory.
-
-        Args:
-            directory: Directory being processed
-            current_files: List of files currently in the directory
-            include_patterns: Active include patterns used during discovery
-            exclude_patterns: Optional list of exclude patterns to check against
-
-        Returns:
-            Number of orphaned files cleaned up
-        """
-        try:
-            # Create set of relative paths for fast lookup
-            base_dir = (
-                self._base_directory
-                if self._base_directory.is_absolute()
-                else self._base_directory.absolute()
-            )
-            directory = directory if directory.is_absolute() else base_dir / directory
-            current_file_paths = {
-                self._get_relative_path(file_path).as_posix()
-                for file_path in current_files
-            }
-
-            # Restrict cleanup to the indexed subtree so sibling rows survive
-            # narrower reindex runs and are left for a later broader scan.
-            relative_directory = self._get_relative_path(directory)
-            if relative_directory == Path("."):
-                query = """
-                    SELECT id, path
-                    FROM files
-                """
-                query_params: list[str] = []
-            else:
-                directory_prefix = relative_directory.as_posix()
-                escaped_prefix = escape_like_pattern(directory_prefix)
-                query = """
-                    SELECT id, path
-                    FROM files
-                    WHERE path = ? OR path LIKE ? ESCAPE '\\'
-                """
-                query_params = [directory_prefix, escaped_prefix + "/%"]
-            db_files = self._db.execute_query(query, query_params)
-
-            # Find DB entries that are now missing on disk or excluded by the
-            # same effective scope rules used by discovery/realtime admission.
-            orphaned_files: list[tuple[str, str]] = []
-            cleanup_reason_counts = {
-                "missing_on_disk": 0,
-                "excluded_by_current_policy": 0,
-                "degraded_filter_skipped": 0,
-            }
-            cleanup_filter = self._build_cleanup_path_filter(
-                include_patterns,
-                exclude_patterns,
-                root_path=directory,
-            )
-
-            for db_file in db_files:
-                file_path = db_file["path"]
-                cleanup_reason = self._classify_cleanup_candidate(
-                    file_path,
-                    current_file_paths,
-                    cleanup_filter,
-                )
-                if cleanup_reason is None:
-                    continue
-
-                if cleanup_reason == "degraded_filter_skipped":
-                    # Surface the preserved volume in the summary log but do
-                    # not enqueue the row for delete.
-                    cleanup_reason_counts["degraded_filter_skipped"] += 1
-                    continue
-
-                orphaned_files.append((file_path, cleanup_reason))
-                cleanup_reason_counts[cleanup_reason] += 1
-
-            # Remove orphaned files with progress tracking
-            orphaned_count = 0
-            if orphaned_files:
-                cleanup_task: TaskID | None = None
-                if self.progress:
-                    cleanup_task = self.progress.add_task(
-                        "  └─ Cleaning orphaned files",
-                        total=len(orphaned_files),
-                        speed="",
-                        info="",
-                    )
-
-                cleanup_reason_order = (
-                    "missing_on_disk",
-                    "excluded_by_current_policy",
-                )
-                for cleanup_reason in cleanup_reason_order:
-                    reason_paths = [
-                        file_path
-                        for file_path, file_reason in orphaned_files
-                        if file_reason == cleanup_reason
-                    ]
-                    for batch_start in range(
-                        0, len(reason_paths), self._ORPHAN_CLEANUP_BATCH_SIZE
-                    ):
-                        batch_paths = reason_paths[
-                            batch_start : batch_start + self._ORPHAN_CLEANUP_BATCH_SIZE
-                        ]
-                        if not batch_paths:
-                            continue
-
-                        try:
-                            deleted_count = self._db.delete_files_batch(batch_paths)
-                        except Exception as e:
-                            raise RuntimeError(
-                                "orphan/excluded cleanup delete failed "
-                                f"for {batch_paths[0]} "
-                                f"(reason={cleanup_reason}, "
-                                f"batch_count={len(batch_paths)}): {e}"
-                            ) from e
-
-                        if deleted_count != len(batch_paths):
-                            raise RuntimeError(
-                                "orphan/excluded cleanup delete returned false "
-                                f"for {batch_paths[0]} "
-                                f"(reason={cleanup_reason}, "
-                                f"deleted_count={deleted_count}, "
-                                f"batch_count={len(batch_paths)})"
-                            )
-
-                        orphaned_count += len(batch_paths)
-                        for file_path in batch_paths:
-                            self._cleanup_file_lock(Path(file_path))
-
-                        if cleanup_task is not None and self.progress:
-                            self.progress.advance(cleanup_task, len(batch_paths))
-
-                # Complete the cleanup progress bar
-                if cleanup_task is not None and self.progress:
-                    task = self.progress.tasks[cleanup_task]
-                    if task.total:
-                        self.progress.update(cleanup_task, completed=task.total)
-
-                logger.info(
-                    "Cleaned up "
-                    f"{orphaned_count} orphaned files from database "
-                    "("
-                    f"missing_on_disk={cleanup_reason_counts['missing_on_disk']}, "
-                    "excluded_by_current_policy="
-                    f"{cleanup_reason_counts['excluded_by_current_policy']}, "
-                    "degraded_filter_skipped="
-                    f"{cleanup_reason_counts['degraded_filter_skipped']}"
-                    ")"
-                )
-            elif cleanup_reason_counts["degraded_filter_skipped"] > 0:
-                logger.warning(
-                    "Cleanup preserved "
-                    f"{cleanup_reason_counts['degraded_filter_skipped']} rows "
-                    "because the realtime path filter is degraded "
-                    "(missing_on_disk=0, excluded_by_current_policy=0, "
-                    "degraded_filter_skipped="
-                    f"{cleanup_reason_counts['degraded_filter_skipped']})"
-                )
-
-            return orphaned_count
-
-        except Exception as e:
-            message = str(e)
-            if not message.startswith("Storage reconciliation cleanup failed:"):
-                message = f"Storage reconciliation cleanup failed: {message}"
-            logger.error(message)
-            raise RuntimeError(message) from e

@@ -29,7 +29,6 @@ from chunkhound.providers.database.serial_database_provider import (
 from chunkhound.registry import configure_registry, create_indexing_coordinator
 from chunkhound.services import indexing_coordinator as coordinator_module
 from chunkhound.services.directory_indexing_service import DirectoryIndexingService
-from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.rust_incremental_precheck import (
     RustIncrementalWork,
     RustRunPlan,
@@ -240,7 +239,14 @@ def test_precheck_agrees_with_the_rust_differ(
     # Rust's verdict: the precheck bypassed, Rust gets the full list and
     # runs its own diff.
     async def _hand_everything_to_rust(
-        db, files, project_root, mtime_epsilon, *, do_cleanup, files_to_process
+        db,
+        files,
+        project_root,
+        mtime_epsilon,
+        *,
+        do_cleanup,
+        files_to_process,
+        cleanup_scope=None,
     ) -> RustRunPlan:
         return RustRunPlan(
             files_to_process=files_to_process,
@@ -369,40 +375,3 @@ def test_precheck_refreshes_the_mtime_of_a_hash_confirmed_file(tmp_path, monkeyp
     assert second.skipped_by_hash == 0
 
 
-def test_python_change_scan_refreshes_the_mtime_of_a_hash_confirmed_file(
-    tmp_path, monkeypatch
-):
-    """Phase 2.5 of the Python pipeline: a file confirmed unchanged by hash
-    gets its stored mtime refreshed, so the next run does not hash it again."""
-    # Unset means Rust ON, which bypasses Phase 2.5.
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-
-    root = tmp_path / "repo"
-    root.mkdir()
-    for name in ("alpha.py", "beta.py", "gamma.py"):
-        (root / name).write_text(f"def {name[:-3]}_marker():\n    return 1\n")
-    config = _config(root, tmp_path / "db")
-    _index_then_touch(root, config)
-
-    hashed: list[Path] = []
-    original = IndexingCoordinator._compute_hash_with_fallback
-
-    def _spy(self: IndexingCoordinator, file_path: Path) -> str | None:
-        hashed.append(file_path)
-        return original(self, file_path)
-
-    monkeypatch.setattr(IndexingCoordinator, "_compute_hash_with_fallback", _spy)
-
-    hashes_per_run: list[int] = []
-    for _ in range(2):
-        hashed.clear()
-        configure_registry(config)
-        asyncio.run(
-            DirectoryIndexingService(
-                indexing_coordinator=create_indexing_coordinator(), config=config
-            ).process_directory(root, no_embeddings=True)
-        )
-        disconnect_registry_db()
-        hashes_per_run.append(len(hashed))
-
-    assert hashes_per_run == [3, 0]

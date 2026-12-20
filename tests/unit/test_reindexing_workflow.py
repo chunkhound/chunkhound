@@ -36,7 +36,7 @@ def real_components(tmp_path):
 
 
 def test_subtree_reindex_keeps_sibling_rows_outside_active_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ):
     import asyncio
 
@@ -61,11 +61,6 @@ def test_subtree_reindex_keeps_sibling_rows_outside_active_directory(
     )
 
     coordinator = IndexingCoordinator(provider, tmp_path)
-
-    async def _skip_processing(*args, **kwargs):
-        return []
-
-    monkeypatch.setattr(coordinator, "_process_files_in_batches", _skip_processing)
 
     result = asyncio.run(
         coordinator.process_directory(
