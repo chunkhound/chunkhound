@@ -41,12 +41,6 @@
   --code-text: #d3d3d3;
   --code-muted: #9b9b9b;
   --code-accent: #22d3ee;
-  /* The hero's annotation surface. A luminance step off --code-bg, not a
-     border, so an annotation reads as the same object raised — and a literal
-     token (not a color-mix) so the contrast matrix in tests/site actually
-     covers it. Its ceiling is a contrast contract: at 12% --code-muted drops
-     to 4.3:1 and fails AA, so this must not be lightened. */
-  --code-note-bg: #2e2e2e;
   --logo-ink: #f4f6f1;
 
   /* Brand surface — the sanctioned backdrop for the hound mark and the page's
@@ -159,7 +153,6 @@
   --code-text: #d3d3d3;
   --code-muted: #9b9b9b;
   --code-accent: #22d3ee;
-  --code-note-bg: #2e2e2e;
   --logo-ink: #21221e;
   --brand-surface: #21221e;
   --on-brand-surface: #f4f4f4;
@@ -207,7 +200,6 @@
     --code-text: #d3d3d3;
     --code-muted: #9b9b9b;
     --code-accent: #22d3ee;
-    --code-note-bg: #2e2e2e;
     --logo-ink: #21221e;
     --brand-surface: #21221e;
     --on-brand-surface: #f4f4f4;
