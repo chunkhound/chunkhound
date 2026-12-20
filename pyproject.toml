@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "chunkhound"
 dynamic = ["version", "dependencies"]
-description = "Free, open-source engineering research for code, git history, rendered web pages, and technical documents—local-first, enterprise-scale, and cited."
+description = "Local-first engineering research for coding agents: an automatically maintained semantic index plus deep research built for code."
 readme = "README.md"
 keywords = [
     "code search",

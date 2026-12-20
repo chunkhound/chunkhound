@@ -5,7 +5,7 @@ Agent-executable brand specification. All values are final computed tokens — a
 ## Brand Identity
 
 - **Wordmark:** "ChunkHound" in Inter 700, trailing cyan accent dot (circle, `#22d3ee`)
-- **Headline:** "Enterprise-scale engineering research. On your laptop." (source: `site/src/lib/positioning.json`)
+- **Headline:** "Every agent needs a hound." (source: `site/src/lib/positioning.json`)
 - **Personality:** Exciting + likeable. Cutting-edge but approachable.
 - **PAD Profile:** Pleasure High, Arousal High, Dominance Medium
 - **Logo:** SVG service dog illustration. Min clearspace = logo width around all sides. Use on `--brand-surface` or the light page surface (`--bg-page` in light mode) only.
@@ -78,6 +78,7 @@ Semantic backgrounds: color at `12%` opacity (light) / `18%` opacity (dark). Sem
 | `--text-muted` | `#707070` |
 | `--border-color` | `#d3d3d3` (neutral-200) |
 | `--border-subtle` | `#e8e8e8` (neutral-100) |
+| `--border-separator` | `rgba(0, 0, 0, 0.10)` |
 | `--primary` | `#0e7490` (primary-600) |
 | `--primary-bright` | `#22d3ee` (primary-400) |
 | `--primary-bg` | `#cffafe` (primary-100) |
@@ -104,6 +105,7 @@ Semantic backgrounds: color at `12%` opacity (light) / `18%` opacity (dark). Sem
 | `--text-muted` | `#949494` |
 | `--border-color` | `#4f4f4f` (neutral-700) |
 | `--border-subtle` | `#3c3c3c` (neutral-800) |
+| `--border-separator` | `rgba(255, 255, 255, 0.07)` |
 | `--primary` | `#22d3ee` (primary-400) |
 | `--primary-bright` | `#0891b2` (primary-500) |
 | `--primary-bg` | `#164e63` (primary-800) |
@@ -244,13 +246,22 @@ lands on, which is how the nav toggles got squared and the CTA needed a radius p
 
 | Token | Width | Use |
 |-------|-------|-----|
-| `--border-w-subtle` | 1px (low opacity) | Separators, inner lines |
+| `--border-w-subtle` | 1px | Separators, inner lines — paint `--border-separator` |
 | `--border-w-default` | 1px | Cards, inputs, table rules |
 | `--border-w-emphasis` | 2px | Active/focus states, hero callout |
 | `--border-w-strong` | 2px (high contrast) | Section dividers |
 | `--border-w-accent` | 3px | Accent indicators, progress bars |
 
 Max ~4 visible borders per viewport section. Prefer spacing and surface tone over borders.
+
+Separators are a tone, not a width. Every line that divides content paints
+`--border-separator`: a translucent ink (`rgba(0, 0, 0, 0.10)` light,
+`rgba(255, 255, 255, 0.07)` dark) that composites to ~1.25:1 on the page, the
+band, and raised cards. A fixed hex cannot do this: a tone tuned for the band
+reads ~1.39:1 on the dark page and ~1.08:1 on a dark card. The ink stays one
+step below `--border-color` on the same surface. Figure strokes, table rules,
+component outlines, and control borders are geometry, not seams, and keep their
+own tokens; on a code surface a separator takes the code-surface ink.
 
 ### Target Sizes — WCAG compliant (Fitts' law)
 
@@ -270,14 +281,15 @@ Max ~4 visible borders per viewport section. Prefer spacing and surface tone ove
 - Grid gap: `space-5` (24px) default
 - Container: `max-width: var(--container-max); margin: 0 auto`
 - Large desktops (>=1600px): type scale tokens increase ~118% for viewing distance
-- Hero: one full-bleed terminal surface (`--code-bg`) carrying a single **centered column** — the `h1` leads that column (typography only: no eyebrow, no subheadline, no logo; the running demo is the explanation), then the install action, the run's **window** — a hairline frame (a theme-stable code token: the surface is theme-stable, so the frame must be; flat, never a shadow) around the titlebar (the decorative session-dot seam plus the session control, chrome bracketed to the run's own measure) with the live run and the fixed harness composer, so the frame ends where the copy ends and the terminal reads as a window on the surface. The column IS the terminal's measure plus its inline gutter, centered in the section: the frame's edges are the content edges, so the terminal never leaves its slack on one side. The hero band is the surface the window sits on: no separate intro band, and the window's separation is its frame plus the surface left around it — never a shadow or a second tone (an annotation already steps up off `--code-bg`, and that step is a contrast ceiling). Each engine beat's copy is an **annotation over the run** (`.anchor` holds its beat's `.line.call` + `.line.evidence` and then the `aside.note` that annotates them, so DOM order IS the visual order: call → receipt → note), so reading order and screen-reader order match and the no-JS render is the same DOM. Placement is CSS's, keyed to the card's inline size, never a script's: the note hangs inline below its call + receipt at every card width, railed, connected up to the receipt by the rail continued through the block-start gap, and indented to the copy column (past the role + glyph columns, both derived from the run's own `--hero-role-col` token) — capped below the run's own measure so it never stretches into a band. One width tier is keyed to the card, not the viewport: **narrow** (<=479px card) collapses the transcript's visible 10ch role column (role text stays sr-only; the seam's glyph key carries the mapping) and the composer's. An annotation is marked by grammar the run never uses: a **3px rail** that brackets the note (leading edge plus bottom edge) and **draws itself in as the beat is raised** — the leading edge strokes down from the receipt (the note's copy revealing with it), then the bottom edge fills left-to-right like a progress bar for the beat's own lifetime — then rests invisible, taking the accent only while its beat is live, an **indent** out of the run's measure column, a small mono **ordinal chip**, and **Inter prose** against the terminal's monospace — on `--code-note-bg`, so the annotation reads as a layer above the run, not a matching block inside it. The conditions and the interfaces moved to the scale section as a **terms rail** (see Layout): a note's `data-condition` still maps each beat to the value prop it demonstrates, but nothing in the hero tracks the run. (This reverses four earlier hero decisions — the removed leading rail, the shared band/note surface, the flush no-offset note, and the removed pointing leaders — deliberately; do not re-add the old grammar silently. The margin placement, the in-row band and the band ordinal chip were then dropped too: the note is inline at every width, so the terminal rows carry no highlight band and the rail is the only live mark.) Reduced motion and JS-off render the whole run and all three notes at once, unemphasised. The brand lockup is not repeated in the hero — the nav wordmark carries it — but the CTA does carry the hound as a decorative **micro-mark**: an `aria-hidden` mask of `logo-light.svg` filled with `--code-text` at 1.25em, leading `Build your hound`. The mark sits **outside the link** in its own `nowrap` cluster and holds a fixed tone — no hover state, no hit area — so it stays decoration beside the control, never part of it. It is a mark, not the lockup, so the inline clearspace rule does not apply (as with the watermark and the diagram's `layer-mark`); the words carry the accessible name, and the "no logo" clause above is superseded for this one element.
-- Scale section (`#scale`): the origin story and the proof receipt (`.proof-grid`), then the engine lede ("…a single engine, running on your machine…"). Below that lede sits the **terms rail** — the conditions (free & open-source · local-first · nothing leaves your machine · your models, your bill) then the interfaces (CLI · MCP · GitHub + the live star count). Icon-led and chip-free, so a promise reads as a term, never as a control; the 4+3 seam is the section's one hairline grammar — a 1px `|` at the text's height between the two groups, 16px either side against 8px between items — dropped in the tier where the section's rows stack, exactly as the receipt drops its column dividers; two wrap units (the conditions, then the interfaces + repo) peel apart rather than splitting the interface pair; always lit (nothing tracks the run); marketing-surface tokens only (`--primary` accents at 16px, labels at the body tier — `--text-base`/500/`--text-secondary`, below the section's lead prose and above its labels — with a `--text-tertiary` star count). Relocated from the hero, where the window alone now closes the surface.
-- Alignment: one left-anchored system after the hero. Section intros (eyebrow + `h2` + body), stats receipts, quotes, and the footer's claims share the hero copy column's left edge — centered section headers are retired. Center only short, isolated accent bars (<=2 lines); never alternate alignment section-to-section.
+- Hero: one full-bleed code surface (`--code-bg`). The `h1` and lead subhead lead it, then the action row — the quiet star link (`Star on GitHub` with the live count), then the primary text CTA (`Build your hound`) — then the **index-to-agents flow** (`HeroFlow.astro`). The flow makes the product boundary visible in one direction: the ChunkHound mark, labelled `ChunkHound / local index`, feeds a 3×3 grid of the nine supported agents, imported from the configurator's `editors` list so the hero cannot drift from what the setup supports. Three hairlines — one per grid row, never one per agent — pulse .6s apart (0 / .6s / 1.2s); each landing gives one tile of that row a faint receipt, and the next landing hands it to the next tile of the same row (three-wave loop per row, shuffled order). Narrow tiers stack the picture and swap the hairlines for one trunk. The agent grid is a labelled list; a dashed tile beneath it states the open set — any other agent that connects via MCP or the CLI — without inventing a tenth logo; it takes the same faint receipt one beat after the third row, once per loop. Beams, trunk and mark are decorative. The mark's halo breathes on its own slow cycle — far slower than the hairline wave — so the source reads as ambient light, never as a beat marker. Motion is decoration only and reduced motion freezes it (the halo returns to its resting tone). The terminal transcript moved to the lower `#full-run` proof inside the research story.
+- Scale section (`#scale`): one community plate (`ContributorMap.astro`) states the origin and its people. Wide viewports (>=1100px) split the figure asymmetrically — a 5fr left rail anchored to the page's left axis and a 7fr map column, separated by a 48px gap with no seam rule (distinct from the deployment equal halves). The rail opens with the live GitHub star receipt: the GitHub mark, the count in large mono (it joins the shared count-up on first reveal via the live-fetch announcement, settling to the exact compact value), its label, and one compact `Star on GitHub` CTA on the shared page-button recipe. Beneath it sits the **facts cloud** — one flat product record in narrative order: license (free & open), deployment (local-first), interfaces (CLI · MCP), then outcomes (your index stays private · control your costs). The facts are bare accent-icon text at the body tier (`--text-base`/500/`--text-secondary`, `--primary` icons), laid out in one even two-column field (single column below 600px) with no chip chrome, border, padding, or divider; always lit. The icons carry their angle: an open lock for free/open access, a laptop for local-first, terminal/plugs for the interfaces, a shield for privacy, and a currency mark for cost control. The engine link and one compact inline disclaimer label + text close the rail, so the figure border closes the section. The right column owns the generated contributor count directly above the map (replacing the old legend), then the map, then the date caption link, which closes the figure as its last direct child. The old `1 dot = 1 contributor`, `placed by public profile`, and `No public location` labels plus the hollow cohort row are gone; profiles with no location stay only in the screen-reader text alternative. Below 1100px the figure stacks in reading order (star receipt, contributor count, map, notes, caption). The lead states the 180-million-line, 24-year origin; the plate states the community, so no duplicate scale stats repeat the lead. The land is a 100×40 equirectangular grain (structure ink, one dot per cell); each contributor the data can place is one accent dot. The grain and the dots share one SVG viewBox, so the map keeps its own scale at every width and fills its column without the factory 34rem cap. Hairline figure borders, one accent, no card chrome. The disclaimer composes `.disclaimer` with its `.eyebrow` label and muted text inline.
+- Alignment: one left-anchored system after the hero. Section intros (eyebrow + `h2` + body), proof strips, quotes, and the footer's claims share the hero copy column's left edge — centered section headers are retired. Center only short, isolated accent bars (<=2 lines); never alternate alignment section-to-section.
 - Alignment width: section content spans the container so it meets both page margins (no per-section measure caps); `text-wrap: balance` on headings, `pretty` on paragraphs.
-- Shared section recipes: intros compose the `.intro` shell (eyebrow + `h2` + lead paragraph), labelled fine-print notices (legal or privacy) use `.disclaimer`, unlabelled caveat footnotes use `.boundary`, peer rows use `.card-grid` + `.card-tile`. A component owns only its deviations — never re-declare header, footnote, or heading typography.
+- Shared section recipes: intros compose the `.intro` shell (eyebrow + `h2` + optional lead paragraph), labelled fine-print notices (legal or privacy) use `.disclaimer`, unlabelled caveat footnotes use `.boundary`, peer rows use `.card-grid` + `.card-tile`. A section that must carry several value pillars *and* an audience index draws them instead (`Factory.astro`): one band per pillar, the claim on the page's left axis and a static figure at the right edge, so the page repeats neither a tile grid nor an essay. The figure grammar lives in `styles/factory-figures.css` — hairline lanes and borders (never `background`, per the contrast contract), one mono label voice, cyan nodes with a knocked-out check as the only accent, and no numbers. Every figure is a `<figure>` with a visible `figcaption` plus an `.sr-only` text alternative that states the relationships; its drawing body is `aria-hidden`, so the picture never becomes the only copy. Figures cap at 34rem, which is also the wide-tier column measure, so a stacked tier does not stretch a diagram and a split band never widens one; the scale map is the sole exception, filling its right column in the asymmetric split. A component owns only its deviations — never re-declare header, footnote, or heading typography.
 - Primary actions use the shared `.btn` recipe (global.css) — see Component Patterns → Buttons.
-- Closing section: the last landing section sits on the brand surface (`--brand-surface`) — the page's dark bookend with the hero — and is the one section exempt from positional banding. It is the page's single activation moment: exactly one `.btn--brand` action and no second link; the install command is the quiet button variant, not a second action. It carries the hound watermark (see Brand Identity). Its copy states the *act* (what happens next), never a restatement of the hero claim; the ownership claim stays in the footer sign-off so the close and the footer cannot duplicate each other.
-- Closing row: a `--target-lg` quiet copy button + the `--target-xl` CTA, `--space-4` apart; the size inset is deliberate — it renders a field, not a second action.
+- Closing section: the last landing section sits on the brand surface (`--brand-surface`) — the page's dark bookend with the hero — and is the one section exempt from positional banding. It is the page's open-source close: exactly one `.btn--brand` action, the star link to the repository, which carries the GitHub mark and the shared live count inside the fill. The install command stays the quiet copy variant, and the setup guide is a muted text link — two tiers, never two actions. It carries the hound watermark (see Brand Identity). Its copy states the *act* (what happens next) and says plainly that the project is free and open source; the ownership claim stays in the footer sign-off so the close and the footer cannot duplicate each other.
+- Closing row: a `--target-lg` quiet copy button + the `--target-xl` star CTA, `--space-4` apart; the size inset is deliberate — it renders a field, not a second action. The muted setup-guide link sits one step below the row (`--space-4`), at the copy tier.
+- Closing brand ink: the section re-points `--link*` to the brand tones (muted resting/visited, surface-tone hover and focus), and the filled star CTA re-points them again to `--on-brand-cta` — the prose-link recipe matches every anchor, and a surface tone would be unreadable on the `--brand-cta` fill. Same reasoning as the hero's code-surface link family.
 
 ## Surface Hierarchy
 
@@ -308,9 +320,10 @@ Cyan (--primary) is a structural accent only — never a text color on interacti
 Text links use dedicated `--link*` tokens. On `--primary-bg` or primary-tinted surfaces, use
 `--link-on-primary-bg*` tokens rather than `--primary`. A permanently-dark surface
 (`--code-bg`, `--brand-surface`) re-points the whole `--link*` family to its own highlight: on
-`--code-bg` that is `--code-accent`, so the hero's main CTA reads as the page's one action. The
+`--code-bg` that is `--code-accent`, so the hero's primary CTA reads as the page's one action. The
 prose-link recipe is element + pseudo (0,1,1), so it outranks a lone class (0,1,0) — the surface,
-never the control, owns the palette.
+never the control, owns the palette. A secondary hero link (the star CTA) opts out of that family:
+muted, with its own `:hover`/`:visited` restated; only the primary may carry the surface accent.
 
 ### Buttons
 
@@ -344,7 +357,9 @@ colour.
 Buttons are pills (`--radius-full`); `--radius-control` is for the other controls
 (inputs, selects, toggles, option rows). One primary button per section — a second
 equal-weight action splits the decision, which is why a copy control beside the
-CTA takes the quiet variant.
+CTA takes the quiet variant. The same rule governs a secondary link beside a
+filled CTA: it is text at the CTA's size, muted rather than accent, and never a
+second filled or pill control.
 
 The variants own their palette, so a filled control cannot drift from the one
 already shipping. Each filled variant must restate its foreground for `:hover`
@@ -415,18 +430,24 @@ radius: radius-sm
 font: JetBrains Mono, 0.8em relative to parent
 ```
 
-### Stats Receipt
+### Proof Strip
 
-A short accent row of 2–4 figures. Lay it on the `.card-grid` columns so its
-edges land on the same grid as the tile rows; each figure centers inside its
-column and the row shares one baseline.
+One horizontal story in three stations, joined by a hairline rail. Use it for
+origin → outcome → present. Do not box the stations, and do not make them equal
+cards: the result station is wider because it carries the bars.
 
 ```
-layout:     .card-grid columns + gutters (full container width)
-figure:     --text-2xl / --lh-2xl, JetBrains Mono 600, tabular-nums, --primary
-label:      --text-sm / --lh-sm, --text-secondary
-divider:    border-w-default solid --border-color between columns
-stack:      single column before the row can no longer share one baseline
+layout:   three columns 0.9fr / 1.4fr / 0.9fr, one field height
+label:    --text-xs, JetBrains Mono 600, .12em, --text-tertiary
+value:    --text-2xl / --lh-2xl, JetBrains Mono 600, tabular-nums, --text-primary
+note:     --text-sm / --lh-sm, --text-secondary
+bars:     two thick rules on one left axis; before --border-color, after
+          --primary (width = the real ratio, with a visible minimum); the
+          labels carry the exact ranges
+source:   --text-sm / --lh-sm, --text-secondary, margin-top space-5
+caption:  --text-base / --lh-base, --text-secondary; the one link
+draw:     hairline strokes or SVG only; drawing bodies aria-hidden
+stack:    one column below 1000; hide the rail, keep a hairline separator
 ```
 
 ### Quote / Testimonial
