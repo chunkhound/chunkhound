@@ -11,6 +11,7 @@ import {
   BF16_SVG,
   WORLDROUTER_SVG,
   ATLARA_SVG,
+  HOPSCOTCH_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -336,5 +337,11 @@ export const requirements = {
     label: "Atlara API key",
     provider: "atlara",
     svg: ATLARA_SVG,
+  }),
+  hopscotchApiKey: apiKeyRequirement({
+    id: "hopscotch-api-key",
+    label: "Hopscotch API key",
+    provider: "hopscotch",
+    svg: HOPSCOTCH_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;
