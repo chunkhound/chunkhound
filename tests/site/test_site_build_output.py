@@ -495,9 +495,7 @@ def test_cli_reference_and_configuration_docs_render_expected_content() -> None:
         encoding="utf-8"
     )
 
-    assert "chunkhound autodoc map-output/ --out-dir docs-site/" in cli_reference
-    assert "chunkhound autodoc --assets-only --out-dir docs-site/" in cli_reference
-    assert "chunkhound autodoc --out-dir site/" not in cli_reference
+    assert "chunkhound autodoc" not in cli_reference
     assert "Complete reference for all ChunkHound CLI commands" in cli_reference
     assert (
         "embedding providers, database backends, and indexing behavior" in configuration

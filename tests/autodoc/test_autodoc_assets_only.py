@@ -1,57 +1,7 @@
-import argparse
 import json
 from pathlib import Path
 
-from chunkhound.api.cli.parsers.autodoc_parser import add_autodoc_subparser
 from chunkhound.autodoc.site_writer import write_astro_assets_only
-
-
-def test_autodoc_parser_accepts_assets_only_flag() -> None:
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    add_autodoc_subparser(subparsers)
-
-    args = parser.parse_args(["autodoc", ".", "--out-dir", "site", "--assets-only"])
-
-    assert args.command == "autodoc"
-    assert args.assets_only is True
-
-
-def test_autodoc_parser_defaults_audience_to_balanced() -> None:
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    add_autodoc_subparser(subparsers)
-
-    args = parser.parse_args(["autodoc", ".", "--out-dir", "site"])
-
-    assert args.command == "autodoc"
-    assert args.audience == "balanced"
-
-
-def test_autodoc_parser_accepts_audience_numeric_and_named_values() -> None:
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    add_autodoc_subparser(subparsers)
-
-    base = ["autodoc", ".", "--out-dir", "site", "--audience"]
-
-    assert parser.parse_args([*base, "1"]).audience == "technical"
-    assert parser.parse_args([*base, "technical"]).audience == "technical"
-    assert parser.parse_args([*base, "2"]).audience == "balanced"
-    assert parser.parse_args([*base, "balanced"]).audience == "balanced"
-    assert parser.parse_args([*base, "3"]).audience == "end-user"
-    assert parser.parse_args([*base, "end-user"]).audience == "end-user"
-    assert parser.parse_args([*base, "end_user"]).audience == "end-user"
-
-def test_autodoc_parser_accepts_map_audience() -> None:
-    parser = argparse.ArgumentParser()
-    subparsers = parser.add_subparsers(dest="command")
-    add_autodoc_subparser(subparsers)
-
-    args = parser.parse_args(
-        ["autodoc", ".", "--out-dir", "site", "--map-audience", "3"]
-    )
-    assert args.map_audience == "end-user"
 
 
 def test_write_astro_assets_only_preserves_topic_pages(tmp_path: Path) -> None:
