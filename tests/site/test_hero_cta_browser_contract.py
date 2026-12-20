@@ -10,7 +10,11 @@ compete with the primary.
 import pytest
 
 from tests.site.browser_helpers import homepage_probe
-from tests.site.contrast_helpers import contrast_ratio
+from tests.site.contrast_helpers import (
+    assert_text_state_meets_aa,
+    assert_visited_matches_resting,
+    contrast_ratio,
+)
 
 
 @pytest.fixture(scope="module")
@@ -24,6 +28,14 @@ const result = await homepageProbe(['light', 'dark'], async page => ({
 console.log(JSON.stringify(result));
 """
     )
+
+
+def test_hero_cta_text_meets_aa(cta_states) -> None:
+    for theme, links in cta_states.items():
+        for name, states in links.items():
+            for state in ("normal", "hover"):
+                assert_text_state_meets_aa(theme, f"{name}/{state}", states[state])
+            assert_visited_matches_resting(theme, f"{name}/normal", states["normal"])
 
 
 def test_hero_cta_keyboard_focus_is_visible(cta_states) -> None:

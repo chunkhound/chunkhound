@@ -12,7 +12,11 @@ from __future__ import annotations
 import pytest
 
 from tests.site.browser_helpers import homepage_probe
-from tests.site.contrast_helpers import contrast_ratio
+from tests.site.contrast_helpers import (
+    assert_text_state_meets_aa,
+    assert_visited_matches_resting,
+    contrast_ratio,
+)
 
 
 @pytest.fixture(scope="module")
@@ -35,6 +39,19 @@ const result = await homepageProbe(['light', 'dark'], async page => {
 console.log(JSON.stringify(result));
 """
     )
+
+
+def test_closing_cta_text_meets_aa(closing_states) -> None:
+    for theme, states in closing_states.items():
+        assert_text_state_meets_aa(theme, "count", states["count"])
+        for name in ("star", "guide"):
+            for state in ("normal", "hover"):
+                assert_text_state_meets_aa(
+                    theme, f"{name}/{state}", states[name][state]
+                )
+            assert_visited_matches_resting(
+                theme, f"{name}/normal", states[name]["normal"]
+            )
 
 
 def test_closing_cta_keyboard_focus_is_visible(closing_states) -> None:

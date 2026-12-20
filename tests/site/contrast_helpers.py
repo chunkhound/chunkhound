@@ -84,3 +84,27 @@ def contrast_ratio(foreground: str, background: str) -> float:
     lighter = max(foreground_luminance, background_luminance)
     darker = min(foreground_luminance, background_luminance)
     return (lighter + 0.05) / (darker + 0.05)
+
+
+def assert_text_state_meets_aa(theme: str, label: str, colors: dict) -> None:
+    """Assert one rendered link state and its winning visited colour clear AA."""
+    overrides = colors.get("visitedBackgrounds", ())
+    assert not overrides, (
+        f"{theme}/{label}: visited rule changes the measured background: {overrides}"
+    )
+    ratio = contrast_ratio(colors["color"], colors["background"])
+    assert ratio >= 4.5, f"{theme}/{label}: text contrast {ratio:.2f}:1"
+    for visited in colors.get("visited", ()):
+        assert visited["color"], f"{theme}/{label}: unresolved visited colour"
+        ratio = contrast_ratio(visited["color"], colors["background"])
+        assert ratio >= 4.5, f"{theme}/{label}/visited: text contrast {ratio:.2f}:1"
+
+
+def assert_visited_matches_resting(theme: str, label: str, colors: dict) -> None:
+    """Assert the winning visited colour keeps the link's resting colour."""
+    visited = colors.get("visited", ())
+    assert visited, f"{theme}/{label}: no :visited rule matched"
+    assert visited[-1]["color"] == colors["color"], (
+        f"{theme}/{label}: visited colour {visited[-1]['color']} differs from "
+        f"resting {colors['color']}"
+    )

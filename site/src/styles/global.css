@@ -513,11 +513,14 @@ a:hover {
    derive from the surface behind the control. :hover / :visited restate the
    foreground and cancel the underline because the class + pseudo (0,2,0) must
    outrank the prose-link recipe (0,1,1). */
+.btn--brand {
+  background: var(--brand-cta);
+}
+
 .btn--brand,
 .btn--brand:visited,
 .btn--brand:hover {
   --focus-ring: var(--link-focus);
-  background: var(--brand-cta);
   color: var(--on-brand-cta);
   text-decoration: none;
 }
@@ -540,11 +543,14 @@ a:hover {
 /* Colour variant — page surface. --primary is theme-adaptive: a dark teal fill
    with white text in light mode, cyan with the dark on-colour in dark mode, so
    the label is always the correct on-colour for the fill it sits on. */
+.btn--page {
+  background: var(--primary);
+}
+
 .btn--page,
 .btn--page:visited,
 .btn--page:hover {
   --focus-ring: var(--link-focus);
-  background: var(--primary);
   color: var(--on-primary);
   text-decoration: none;
 }
