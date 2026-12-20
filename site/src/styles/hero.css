@@ -1,0 +1,601 @@
+/* Hero: one claim, one primary action, one picture.
+ *
+ * The picture is the product boundary in a single direction: ChunkHound's local
+ * index feeds the agents the reader already uses. Copy leads on the left; the
+ * flow sits on the right; both stack in reading order on narrow screens.
+ *
+ * The flow is a 3x3 agent grid with one hairline per row, not one per agent:
+ * nine spokes would be soup, three say "every row is fed". Motion is one pulse
+ * travelling outward — decoration, never content, and frozen under reduced
+ * motion. The source halo breathes on its own slow cycle, so the mark feels
+ * alive without competing with the wave it feeds.
+ * No script is involved, so the no-JS render is the same DOM. */
+.hero {
+    background: var(--code-bg);
+    color: var(--code-text);
+    padding: var(--space-8) 0 var(--space-8);
+    text-align: start;
+    /* The permanently-dark surface re-points the link recipe to the code
+       surface's highlight. The surface, not the CTA class, owns the family:
+       the prose-link recipe outranks a lone class. */
+    --link: var(--code-accent);
+    --link-hover: var(--code-accent);
+    --link-visited: var(--code-accent);
+    --link-focus: var(--code-accent);
+    --hero-hound-fill: var(--code-text);
+    --hero-border: color-mix(in srgb, var(--code-muted) 42%, transparent);
+    --flow-gap: var(--space-4);
+}
+
+.hero-inner {
+    align-items: center;
+    display: grid;
+    gap: var(--space-7);
+    grid-template-columns: minmax(0, 1fr);
+}
+
+/* Copy and flow share the hero's single row so the hound can sit on the hero's
+   horizontal axis. The copy stops one gap short of the hound's radius, and the
+   flow pads by its beam column to offset the beams' width on the right. */
+.hero-head,
+.hero-flow {
+    grid-area: 1 / 1;
+    align-self: center;
+}
+
+.hero-head {
+    max-inline-size: min(34rem, calc(50% - 84px - var(--space-7)));
+    z-index: 1;
+}
+
+.headline {
+    color: var(--code-text);
+    font-size: var(--text-4xl);
+    line-height: var(--lh-4xl);
+    margin: 0;
+    max-inline-size: 30ch;
+    text-wrap: balance;
+}
+
+.hero-subhead {
+    color: var(--code-muted);
+    font-size: var(--text-lg);
+    line-height: var(--lh-lg);
+    margin: var(--space-4) 0 0;
+    max-inline-size: 68ch;
+}
+
+.hero-actions {
+    align-items: center;
+    display: flex;
+    /* Star first, primary second (user-chosen order): the accent, not the
+       position, makes the primary dominant. The row wraps at 320px, where the
+       two labels cannot share a line. */
+    flex-wrap: wrap;
+    gap: var(--space-3) var(--space-5);
+    margin: var(--space-5) 0 0;
+}
+
+.hero-setup-link,
+.hero-star-link {
+    align-items: center;
+    display: inline-flex;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    gap: var(--space-2);
+    padding: var(--space-1) 0;
+}
+
+/* The surface accent belongs to the primary alone: the star is the quiet
+   secondary, so it opts out of the --link* family. Every state is restated —
+   the prose-link recipe (a:visited / a:hover, 0,1,1) outranks this lone class
+   (0,1,0) and would otherwise turn the star cyan on revisit. */
+.hero-star-link,
+.hero-star-link:visited {
+    color: var(--code-muted);
+}
+
+.hero-star-link:hover {
+    color: var(--code-text);
+}
+
+.hero-setup-link:focus-visible,
+.hero-star-link:focus-visible {
+    outline: var(--border-w-emphasis) solid var(--link-focus);
+    outline-offset: 3px;
+}
+
+/* The proof rides inside the secondary control as a split segment. It is empty
+   until Base.astro's shared fetch fills it, so no placeholder dash can flash;
+   :empty also drops the gap and the rule. */
+.hero-star-count {
+    border-inline-start: var(--border-w-default) solid var(--hero-border);
+    font-variant-numeric: tabular-nums;
+    padding-inline-start: var(--space-2);
+}
+
+.hero-star-count:empty {
+    display: none;
+}
+
+.hero-star-link ph-star {
+    display: block;
+}
+
+/* The flow: source | beams | agents. The open-set tile owns the second row
+   so the beams stretch against the agent grid alone — hairlines that hit the
+   grid's row centers. */
+.hero-flow {
+    display: grid;
+    grid-template-areas:
+        ".      source beams   agents"
+        ".      .      .       any";
+    grid-template-columns: minmax(0, 1fr) 168px var(--space-7) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    padding-inline-start: var(--space-7);
+    row-gap: var(--flow-gap);
+}
+
+/* The mark is a circle on the grid's own row and 168px wide, so all three
+   hairlines start on its rim: a fan, not lines floating past the hub. */
+.flow-mark {
+    align-items: center;
+    align-self: center;
+    background: radial-gradient(
+        circle at center,
+        color-mix(in srgb, var(--code-accent) 26%, transparent),
+        transparent 72%
+    );
+    border: var(--border-w-default) solid var(--hero-border);
+    border-radius: var(--radius-full);
+    display: grid;
+    grid-area: source;
+    height: 168px;
+    justify-self: center;
+    place-items: center;
+    position: relative;
+    width: 168px;
+}
+
+.flow-mark-mark {
+    color: var(--hero-hound-fill);
+    height: 71px;
+    position: relative;
+    width: 92px;
+    z-index: 1;
+}
+
+/* The source halo. Ambient light, not a beat marker: the hound breathes on its
+   own slow cycle (5.9s, over two waves), far slower than the hairlines it
+   feeds, so it never competes with them. A symmetric swell rises to the crest
+   and falls back, with no hold at peak. Peak scale is 1, so the glow fills the
+   disc and never spills past the rim. Opacity and transform only: the layer
+   stays on the compositor. A separate layer, not a background animation,
+   because gradients do not interpolate. */
+.flow-mark::after {
+    animation: flow-mark-glow 5.9s ease-in-out infinite;
+    background: radial-gradient(
+        circle at center,
+        color-mix(in srgb, var(--code-accent) 46%, transparent),
+        transparent 66%
+    );
+    border-radius: inherit;
+    content: "";
+    inset: 0;
+    opacity: 0;
+    position: absolute;
+    transform: scale(.9);
+    z-index: 0;
+}
+
+.flow-beams {
+    /* Rim-attached fan shared by both orientations: beams start on the hound's
+       rim at 60deg off the feeding axis and end at the three target row or
+       column centers. --fan-run is the outer target center offset from the
+       axis: (container cross-size + grid gap) / 3. */
+    --fan-inset: 42px;
+    --fan-offset: 73px;
+    --fan-run: calc((100% + var(--flow-gap)) / 3);
+    display: block;
+    grid-area: beams;
+    position: relative;
+    width: 100%;
+}
+
+.flow-beam {
+    position: absolute;
+}
+
+/* Pulses travel along each wrapper's box; per-beam custom props pick the start
+   and end coordinates, so one keyframe drives every beam in both orientations. */
+.flow-beam::after {
+    animation: flow-fan-pulse 2.8s cubic-bezier(.4, 0, .2, 1) infinite;
+    background: currentColor;
+    border-radius: var(--radius-full);
+    color: var(--code-accent);
+    content: "";
+    height: 5px;
+    left: var(--pulse-x0);
+    opacity: 0;
+    position: absolute;
+    top: var(--pulse-y0);
+    translate: -50% -50%;
+    width: 5px;
+}
+
+.flow-beam-path {
+    display: block;
+    height: 100%;
+    overflow: visible;
+    width: 100%;
+}
+
+.flow-beam-path line {
+    fill: none;
+    stroke-width: 1px;
+}
+
+.flow-beam-line--stacked {
+    display: none;
+}
+
+.flow-beam-stop-start {
+    stop-color: color-mix(in srgb, var(--code-accent) 45%, var(--hero-border));
+}
+
+/* Landscape: hound left, three parallel beams run from the hound's side to
+   the grid's left edge, one per agent row. */
+.flow-beam:nth-child(1) {
+    height: 1px;
+    left: 0;
+    top: calc(50% - var(--fan-run) - .5px);
+    width: 100%;
+    --pulse-x0: 0%;
+    --pulse-x1: 100%;
+    --pulse-y0: 50%;
+    --pulse-y1: 50%;
+}
+
+.flow-beam:nth-child(2) {
+    height: 1px;
+    left: 0;
+    top: calc(50% - .5px);
+    width: 100%;
+    --pulse-x0: 0%;
+    --pulse-x1: 100%;
+    --pulse-y0: 50%;
+    --pulse-y1: 50%;
+}
+
+.flow-beam:nth-child(3) {
+    height: 1px;
+    left: 0;
+    top: calc(50% + var(--fan-run) - .5px);
+    width: 100%;
+    --pulse-x0: 0%;
+    --pulse-x1: 100%;
+    --pulse-y0: 50%;
+    --pulse-y1: 50%;
+}
+
+.flow-beam:nth-child(2)::after {
+    animation-delay: .6s;
+}
+
+.flow-beam:nth-child(3)::after {
+    animation-delay: 1.2s;
+}
+
+.agent-grid {
+    display: grid;
+    gap: var(--flow-gap);
+    grid-area: agents;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+/* Each row has its own delivery wave: rows start .6s apart (0 / .6s / 1.2s),
+   so a pulse lands on a row every .6s. One tile in that row takes the receipt,
+   and the next wave hands it to the next tile of the same row: a three-wave
+   (8.4s) shuffled loop per row. The charge is a faint tint and border, never a
+   status light. */
+.agent-card {
+    align-items: center;
+    animation: agent-charge 8.4s linear
+        calc(var(--row-delay) + 2.5s + var(--slot) * 2.8s) infinite;
+    background: var(--charge-bg);
+    border: var(--border-w-default) solid var(--charge-border);
+    border-radius: var(--radius-md);
+    display: flex;
+    gap: var(--space-3);
+    min-height: 64px;
+    padding: var(--space-3);
+    --charge-bg: color-mix(in srgb, var(--code-text) 3%, transparent);
+    --charge-border: var(--hero-border);
+    --row-delay: 0s;
+    --slot: 0;
+}
+
+.agent-card:nth-child(n + 4):nth-child(-n + 6) {
+    --row-delay: .6s;
+}
+
+.agent-card:nth-child(n + 7) {
+    --row-delay: 1.2s;
+}
+
+/* Receipt order per row, not the grid order: row 1 OpenCode → Claude Code →
+   Codex; row 2 VS Code → Pi → Cursor; row 3 Roo Code → Windsurf → Zed. */
+.agent-card:nth-child(1) {
+    --slot: 1;
+}
+
+.agent-card:nth-child(2) {
+    --slot: 2;
+}
+
+.agent-card:nth-child(3) {
+    --slot: 0;
+}
+
+.agent-card:nth-child(4) {
+    --slot: 1;
+}
+
+.agent-card:nth-child(5) {
+    --slot: 2;
+}
+
+.agent-card:nth-child(6) {
+    --slot: 0;
+}
+
+.agent-card:nth-child(7) {
+    --slot: 2;
+}
+
+.agent-card:nth-child(8) {
+    --slot: 0;
+}
+
+.agent-card:nth-child(9) {
+    --slot: 1;
+}
+
+/* The catalog is open: the dashed slot continues the tile language without
+   inventing a tenth logo. It is a statement, not an agent. */
+.agent-any {
+    align-items: center;
+    animation: agent-charge 8.4s linear
+        calc(var(--row-delay) + 2.5s + var(--slot) * 2.8s) infinite;
+    border: var(--border-w-default) dashed var(--charge-border);
+    border-radius: var(--radius-md);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+    grid-area: any;
+    margin: 0;
+    min-height: 64px;
+    padding: var(--space-3) var(--space-4);
+    /* The implied fourth row: after the three real rows, once per loop. */
+    --charge-bg: transparent;
+    --charge-border: color-mix(in srgb, var(--code-muted) 50%, transparent);
+    --row-delay: 1.8s;
+    --slot: 0;
+}
+
+.agent-any-title {
+    color: var(--code-text);
+    font-size: var(--text-base);
+}
+
+.agent-any-note {
+    color: var(--code-muted);
+    font-size: var(--text-sm);
+}
+
+.agent-logo {
+    color: var(--code-text);
+    display: inline-grid;
+    flex: 0 0 auto;
+    height: 28px;
+    opacity: .82;
+    place-items: center;
+    width: 28px;
+}
+
+.agent-logo svg {
+    height: 100%;
+    width: 100%;
+}
+
+.agent-name {
+    color: var(--code-text);
+    font-size: var(--text-sm);
+    line-height: 1.25;
+}
+
+@keyframes flow-mark-glow {
+    0%,
+    100% {
+        opacity: 0;
+        transform: scale(.9);
+    }
+    50% {
+        opacity: .75;
+        transform: scale(1);
+    }
+}
+
+@keyframes agent-charge {
+    0%,
+    10.8%,
+    100% {
+        background: var(--charge-bg);
+        border-color: var(--charge-border);
+    }
+    3.6% {
+        background: color-mix(in srgb, var(--code-accent) 4%, transparent);
+        border-color: color-mix(in srgb, var(--code-accent) 35%, var(--hero-border));
+    }
+}
+
+/* Fan pulses travel along each wrapper's box in both orientations. */
+@keyframes flow-fan-pulse {
+    0% {
+        left: var(--pulse-x0);
+        opacity: 0;
+        top: var(--pulse-y0);
+    }
+    15%,
+    70% {
+        opacity: 1;
+    }
+    100% {
+        left: var(--pulse-x1);
+        opacity: 0;
+        top: var(--pulse-y1);
+    }
+}
+
+@media (max-width: 960px) {
+    .hero-head,
+    .hero-flow {
+        grid-area: auto;
+    }
+
+    .hero-head {
+        max-inline-size: 68ch;
+    }
+
+    .hero-flow {
+        grid-template-areas:
+            "source"
+            "beams"
+            "agents"
+            "any";
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: center;
+        padding-inline-start: 0;
+        row-gap: 0;
+    }
+
+    /* Stacked fan: three beams start on the hound's lower rim (60deg either
+       side of bottom) and end at the three column centers on the grid's top
+       edge. --fan-run is the side column center offset: (flow width + gap) / 3. */
+    .flow-beams {
+        --fan-height: clamp(76px, 10vw, 96px);
+        height: var(--fan-height);
+        justify-self: stretch;
+    }
+
+    .flow-beam-line--landscape {
+        display: none;
+    }
+
+    .flow-beam-line--stacked {
+        display: block;
+    }
+
+    .flow-beam:nth-child(1) {
+        height: calc(var(--fan-height) + var(--fan-inset));
+        left: calc(50% - var(--fan-run));
+        top: calc(-1 * var(--fan-inset));
+        width: calc(var(--fan-run) - var(--fan-offset));
+        --pulse-x0: 100%;
+        --pulse-x1: 0%;
+        --pulse-y0: 0%;
+        --pulse-y1: 100%;
+    }
+
+    .flow-beam:nth-child(2) {
+        height: var(--fan-height);
+        left: calc(50% - .5px);
+        top: 0;
+        width: 1px;
+        --pulse-x0: 50%;
+        --pulse-x1: 50%;
+        --pulse-y0: 0%;
+        --pulse-y1: 100%;
+    }
+
+    .flow-beam:nth-child(3) {
+        height: calc(var(--fan-height) + var(--fan-inset));
+        left: calc(50% + var(--fan-offset));
+        top: calc(-1 * var(--fan-inset));
+        width: calc(var(--fan-run) - var(--fan-offset));
+        --pulse-x0: 0%;
+        --pulse-x1: 100%;
+        --pulse-y0: 0%;
+        --pulse-y1: 100%;
+    }
+
+    .agent-grid {
+        width: 100%;
+    }
+
+    .agent-any {
+        margin-block-start: var(--flow-gap);
+    }
+}
+
+@media (max-width: 600px) {
+    .hero {
+        padding: var(--space-5) 0 var(--space-6);
+    }
+
+    .flow-beams {
+        --fan-height: 64px;
+        --fan-inset: 28px;
+        --fan-offset: 48px;
+    }
+
+    .flow-mark {
+        height: 112px;
+        width: 112px;
+    }
+
+    .flow-mark-mark {
+        height: 51px;
+        width: 65px;
+    }
+
+    .agent-card {
+        flex-direction: column;
+        gap: var(--space-2);
+        justify-content: center;
+        min-height: 72px;
+        padding: var(--space-3) var(--space-1);
+        text-align: center;
+    }
+
+    .agent-logo {
+        height: 24px;
+        width: 24px;
+    }
+
+    .agent-name {
+        font-size: var(--text-xs);
+    }
+
+    .agent-any {
+        margin-block-start: var(--space-3);
+        min-height: 56px;
+        padding: var(--space-3);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .agent-any,
+    .agent-card {
+        animation: none;
+    }
+
+    .flow-beam::after,
+    .flow-mark::after {
+        animation: none;
+        opacity: 0;
+    }
+}

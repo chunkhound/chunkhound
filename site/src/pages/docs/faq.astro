@@ -53,12 +53,26 @@ const groups = [
     ],
   },
   {
+    id: "outcomes",
+    title: "Outcomes and factory scale",
+    questions: [
+      {
+        q: "How does ChunkHound help a software factory scale?",
+        a: `<p>Coding agents can generate changes faster than a human can supply context. ChunkHound moves that work to the agent: an automatically maintained local index gives it the repository as it changes, and engineering deep research investigates each task and returns cited evidence. That is designed to reduce manual grounding and wrong assumptions, so a factory can add agents without adding an operator for every one. Each workstation or CI job keeps its own local index; there is no hosted ChunkHound index service or per-seat fee. Research adds model calls, so total cost still depends on your providers and task mix. (<a href="/docs/architecture/">architecture</a>, <a href="/docs/enterprise/">enterprise</a>)</p>`,
+      },
+      {
+        q: "Does ChunkHound reduce cost or improve accuracy?",
+        a: `<p>Those are design goals, not a published comparative benchmark. ChunkHound targets them by retrieving focused context instead of stuffing the repository into a prompt, and by returning cited evidence instead of an unexplained answer. Accuracy and total cost depend on the task, model, configuration, retries, and human review time; measure them against your own baseline. Research also adds model calls, so compare cost per successful task, not cost per individual call. (<a href="/docs/architecture/">architecture</a>)</p>`,
+      },
+    ],
+  },
+  {
     id: "differences",
     title: "How is it different?",
     questions: [
       {
         q: "What makes ChunkHound different from other semantic search tools?",
-        a: `<p>Semantic search alone ranks chunks by meaning, and on a large codebase that is rarely enough: it misses exact names, symbols, and patterns that only an exact or structural match finds. <strong>Choose a plain semantic search tool</strong> when your corpus is small and meaning-based ranking is all you need. ChunkHound does not stop at retrieval: its deep-research pipeline combines semantic search with exact regex search, symbol and code-structure awareness, and an LLM that guides the exploration until it converges, then synthesizes one cited answer across code, git history, web pages, and documents. <strong>Choose ChunkHound</strong> when you need precise, cited answers at production scale, not just a list of matches. (<a href="/docs/architecture/">architecture</a>)</p>`,
+        a: `<p>Semantic search alone ranks chunks by meaning, and on a large codebase that is rarely enough: it misses exact names, symbols, and patterns that only an exact or structural match finds. <strong>Choose a plain semantic search tool</strong> when your corpus is small and meaning-based ranking is all you need. ChunkHound maintains a local semantic and structural index automatically, then goes beyond retrieval: its deep-research pipeline combines semantic search with exact regex search, symbol and code-structure awareness, and an LLM that guides the exploration until it converges, then synthesizes one cited answer across code, git history, web pages, and documents. <strong>Choose ChunkHound</strong> when you need precise, cited answers at production scale, not just a list of matches. (<a href="/docs/architecture/">architecture</a>)</p>`,
       },
       {
         q: "How is ChunkHound different from web-search solutions like Brave Search or Tavily?",
@@ -278,7 +292,7 @@ const faqSchema = {
     overflow: hidden;
   }
   .faq-item .faq-answer-inner {
-    border-top: var(--border-w-subtle) solid var(--border-subtle);
+    border-top: var(--border-w-subtle) solid var(--border-separator);
     color: var(--text-secondary);
     font-size: var(--text-sm);
     line-height: var(--lh-sm);

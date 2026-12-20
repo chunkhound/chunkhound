@@ -1,0 +1,30 @@
+---
+// Deployment size is an either/or, not a migration: the same product inside one
+// device, or the same devices repeated with one store they share. The seam
+// separates the two pictures; no connector implies that a laptop joins a fleet.
+import MachineFigure from "./scale/MachineFigure.astro";
+import FleetFigure from "./scale/FleetFigure.astro";
+import "../styles/deploy-figures.css";
+---
+
+<section id="deployments" class="deploy" aria-labelledby="deploy-heading">
+  <div class="container">
+    <header class="intro">
+      <p class="eyebrow">DEPLOYMENT</p>
+      <h2 id="deploy-heading">Runs on one laptop. Scales to a fleet.</h2>
+      <p>
+        Start with a local index. For a fleet, manage settings from one object
+        store you control—no extra services or coordination between machines.
+        <a href="/docs/enterprise/">Explore fleet setup <span aria-hidden="true">→</span></a>
+      </p>
+    </header>
+    <div class="ds-halves">
+      <div class="ds-half">
+        <MachineFigure />
+      </div>
+      <div class="ds-half">
+        <FleetFigure />
+      </div>
+    </div>
+  </div>
+</section>

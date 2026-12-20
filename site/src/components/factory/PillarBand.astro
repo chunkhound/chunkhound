@@ -1,0 +1,86 @@
+---
+// One pillar band of the factory ledger: a drawn figure and the claim it makes.
+// The figure leads on wide tiers and the copy follows it; narrow tiers read in
+// DOM order (claim, then picture), so the heading always comes first.
+interface Props {
+  ordinal: string;
+  label: string;
+  title: string;
+  detail: string;
+}
+
+const { ordinal, label, title, detail } = Astro.props;
+---
+
+<li class="band">
+  <div class="band-body">
+    <div class="band-copy">
+      <p class="kicker"><span>{ordinal}</span> / {label}</p>
+      <h3>{title}</h3>
+      <p class="detail">{detail}</p>
+    </div>
+    <div class="band-figure"><slot /></div>
+  </div>
+</li>
+
+<style>
+  /* The band owns its top rule: the ledger's only separator, one per claim.
+     --border-separator keeps it a seam; --border-color would read as a hard
+     divider that competes with the figures' own hairlines. */
+  .band + .band {
+    border-top: var(--border-w-subtle) solid var(--border-separator);
+    margin-top: var(--space-7);
+    padding-top: var(--space-7);
+  }
+
+  .band-body {
+    display: grid;
+    gap: var(--space-5);
+  }
+
+  .band-figure {
+    min-width: 0;
+  }
+
+  .kicker {
+    color: var(--text-tertiary);
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    margin: 0 0 var(--space-3);
+    text-transform: uppercase;
+  }
+
+  .kicker span {
+    color: var(--primary);
+  }
+
+  h3 {
+    color: var(--text-primary);
+    font-size: var(--text-xl);
+    line-height: var(--lh-xl);
+    margin: 0 0 var(--space-3);
+    text-wrap: balance;
+  }
+
+  .detail {
+    color: var(--text-secondary);
+    font-size: var(--text-base);
+    line-height: var(--lh-base);
+    margin: 0;
+    max-width: 52ch;
+    text-wrap: pretty;
+  }
+
+  /* Wide: the claim holds the page's left axis and the picture keeps a fixed
+     measure at the right edge. The track is the figure's own cap, so the
+     drawing never floats in dead space. */
+  @media (min-width: 1024px) {
+    .band-body {
+      align-items: start;
+      gap: var(--space-8) var(--space-9);
+      grid-template-columns: minmax(0, 1fr) minmax(0, min(34rem, 50%));
+    }
+  }
+</style>

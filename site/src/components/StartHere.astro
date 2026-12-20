@@ -10,48 +10,90 @@
 //
 // The fine print answers the objections the sections above raise but never close
 // on — cost, privacy, licence. Reassurance, not another action.
+//
+// The close asks for the open-source signal, not another setup step: the star
+// CTA is the section's one filled action, the install command stays a copy
+// field, and the setup guide drops to a muted text link. Starring needs a GitHub
+// account, so the link opens the repository rather than promising one click.
+import BrandMark from "./BrandMark.astro";
 import InstallCommand from "./InstallCommand.astro";
+import PhosphorIcon from "./PhosphorIcon.astro";
 ---
 
 <section id="start" class="start-here brand-surface" aria-labelledby="start-heading">
   <!-- Decorative brand motif: the standing hound, cropped at the page edge.
-       A mask rather than an <img> so one asset paints the silhouette and the
-       colour comes from a token. aria-hidden + pointer-events:none: texture. -->
-  <span class="start-hound" aria-hidden="true"></span>
+       Inline SVG keeps the silhouette in the document and inherits the surface
+       tone. aria-hidden + pointer-events:none: texture. -->
+  <BrandMark class="start-hound" />
 
   <div class="container">
-    <header class="intro" data-reveal>
-      <p class="eyebrow">START HERE</p>
-      <h2 id="start-heading">Your first cited answer is one command away.</h2>
-      <p>Install once, index the repo you are already in, and ask your agent a question that needs the whole system.</p>
+    <header class="intro">
+      <p class="eyebrow">OPEN SOURCE</p>
+      <h2 id="start-heading">Take the hound home.</h2>
+      <p>ChunkHound is free, with agents writing every line. Star the repo to follow the work, then index the checkout you are already in.</p>
     </header>
 
     <!-- One row: the quiet command field, then the one loud action. The field
-         copies (a <button>); the CTA navigates (the section's only <a>). -->
-    <div class="start-action" data-reveal>
+         copies (a <button>); the CTA navigates (the filled action). -->
+    <div class="start-action">
       <InstallCommand variant="quiet" />
-      <!-- The page's single action, and a navigable link rather than a copy
-           control: the reader has already decided. .btn--brand carries the fill
-           and its foreground (including the link-state overrides). -->
-      <a class="btn btn--xl btn--brand" href="/docs/getting-started/">
-        Get started <span aria-hidden="true">&rarr;</span>
+      <!-- The page's single filled action. The live count rides inside it as a
+           split segment: the same shared fetch that fills the hero and the
+           terms rail (Base.astro) supplies it, so the close adds no request. -->
+      <a class="btn btn--xl btn--brand start-star" href="https://github.com/chunkhound/chunkhound">
+        <PhosphorIcon name="ph-github-logo" size="18" weight="duotone" aria-hidden="true" />
+        <span>Star on GitHub</span>
+        <span class="start-star-count" data-star-count></span>
       </a>
     </div>
 
-    <!-- NothingLeaves.astro explains the separate provider and web boundary. -->
-    <p class="start-facts" data-reveal>No license or per-seat fee &middot; Your index stays on your machine &middot; MIT licensed</p>
+    <!-- Secondary tier beside the filled action: muted text link, never a
+         second control (DESIGN_SYSTEM, Buttons). -->
+    <p class="start-guide">
+      <a href="/docs/getting-started/">Setup guide <span aria-hidden="true">&rarr;</span></a>
+    </p>
+
+    <!-- The page promises a local index above, so it must also name the
+         provider and web boundary. Fine print closes the objection; it never
+         competes with the single action. -->
+    <p class="start-facts">No license or per-seat fee &middot; Your index stays on your machine &middot; MIT licensed</p>
+    <p class="start-facts start-boundary">Remote embedding, reranking, and LLM providers receive request content. Web research also contacts external sites and services: discovery and fetching contact DuckDuckGo and source websites. Full model-processing privacy requires local embedding, reranking, and LLM providers.</p>
+
+    <!-- Quiet social bar closes the surface. GitHub already owns the filled
+         star CTA, so the bar carries the two distribution/community links.
+         PyPI has no Phosphor mark; its Simple Icons path inherits currentColor. -->
+    <nav class="start-social" aria-label="Community links">
+      <a href="https://pypi.org/project/chunkhound/">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true" focusable="false"><path d="M23.922 13.58v3.912L20.55 18.72l-.078.055.052.037 3.45-1.256.026-.036v-3.997l-.053-.036-.025.092z M23.621 5.618l-3.04 1.107v3.912l3.339-1.215V5.509zM23.92 13.457V9.544l-3.336 1.215v3.913zM20.47 14.71V10.8L17.17 12v3.913zM17.034 19.996v-3.912l-3.313 1.206v3.912zM17.17 16.057v3.868l3.314-1.206V14.85l-3.314 1.206zm2.093 1.882c-.367.134-.663-.074-.663-.463s.296-.814.663-.947c.365-.133.662.075.662.464s-.297.814-.662.946z M13.225 9.315l.365-.132-3.285-1.197-3.323 1.21.102.037 3.184 1.16zM20.507 10.664V6.751L17.17 7.965v3.913zM17.058 11.918V8.005l-3.302 1.202v3.912zM13.643 9.246l-3.336 1.215v3.913l3.336-1.215zM6.907 13.165l3.322 1.209v-3.913L6.907 9.252z M10.34 7.873l3.281 1.193V5.198l-3.28-1.193zM20.507 2.715L17.19 3.922v3.913l3.317-1.207zM16.95 3.903L13.724 2.73l-3.269 1.19 3.225 1.174zM15.365 4.606l-1.624.592v3.868l3.317-1.207V3.991l-1.693.615zm-.391 2.778c-.367.134-.662-.074-.662-.464s.295-.813.662-.946c.366-.133.663.074.663.464s-.297.813-.663.946z M10.229 18.41v-3.914l-3.322-1.209V17.2zM13.678 17.182v-3.913l-3.371 1.227v3.913z M13.756 17.154l3.3-1.2V12.04l-3.3 1.2zM13.678 21.217l-3.371 1.227v-3.912h-.078v3.912l-3.322-1.209v-3.913l-.053-.058-.025-.06-3.336-1.21v-3.948l.034.013 3.287 1.196.015-.078-3.261-1.187 3.26-1.187v-.109L3.876 9.62l-.307-.112 3.26-1.188v.877l.079-.055V6.769l3.257 1.185.058-.061L7.084 6.75l-.102-.037 3.24-1.179v-.083L6.854 6.677v.018l-.025.018v1.523L3.44 9.47v.02l-.025.017v4.007l-3.39 1.233v.019L0 14.784v3.995l.025.037 3.4 1.237.008-.006.007.01 3.4 1.238.008-.006.006.01 3.4 1.237.014-.009.012.01 3.45-1.256.026-.037-.078-.027zM3.493 9.563l3.257 1.185-3.257 1.187V9.562zM3.4 19.96L.078 18.752v-3.913l2.361.86.96.349v3.913zm.015-3.99L.335 14.85l-.182-.066 3.262-1.187v2.374zm3.399 5.231l-3.321-1.209v-3.912l3.321 1.209v3.912zM23.791 5.434l-3.21-1.17v2.338zM20.387 2.643l-3.24-1.18-3.27 1.19 3.247 1.182z"/></svg>
+        <span>PyPI</span>
+      </a>
+      <a href="https://discord.gg/BAepHEXXnX">
+        <PhosphorIcon name="ph-discord-logo" size="18" weight="duotone" aria-hidden="true" />
+        <span>Discord</span>
+      </a>
+    </nav>
   </div>
 </section>
 
 <script>
-  import "../scripts/count-reveal.ts";
+  import "@phosphor-icons/webcomponents/PhGithubLogo";
+  import "@phosphor-icons/webcomponents/PhDiscordLogo";
 </script>
 
 <style>
   /* The section owns the brand surface; the global `.brand-surface` recipe
      paints it and re-tints the shared intro/footnote recipes. overflow:hidden
      clips the bleeding motif so it can never add horizontal scroll. */
+  /* The brand surface keeps the page's accent link family out (the same rule
+     the hero applies on the code surface): links here are muted, never accent.
+     Re-pointing the family once gives the guide link correct resting, hover,
+     visited, and focus tones without per-state overrides, and stops the generic
+     `a:visited` recipe painting --link-visited on a surface that never uses it. */
   .start-here {
+    --link: var(--on-brand-muted);
+    --link-hover: var(--on-brand-surface);
+    --link-visited: var(--on-brand-muted);
+    --link-focus: var(--on-brand-surface);
     overflow: hidden;
     padding: var(--space-10) 0;
     position: relative;
@@ -67,28 +109,54 @@ import InstallCommand from "./InstallCommand.astro";
   /* 10% opacity and a page-edge crop keep it a texture, never an object; it
      never reaches the CTA column. Height/width are the mark's box, not the
      logo's clearspace lockup — this is a watermark, not the logo. */
-  .start-hound {
+  :global(.start-hound) {
     /* currentColor inherits the brand surface's text tone, so the motif can
-       never drift from the surface it is painted on (and a background that is
-       not a bare token stays out of the contrast matrix's surface list). */
-    background: currentColor;
-    -webkit-mask: url("/logo-light.svg") right center / contain no-repeat;
-    mask: url("/logo-light.svg") right center / contain no-repeat;
+       never drift from the surface it is painted on. */
+    color: currentColor;
     height: 78%;
     opacity: .1;
     pointer-events: none;
     position: absolute;
-    right: calc(-1 * var(--space-10));
+    /* Fully inside the page shell: the motif's right edge meets the container's
+       content edge (the max() keeps the gutter once the shell stops growing),
+       so the hound is never cut by the viewport. */
+    right: max(var(--space-6), calc((100% - var(--container-max)) / 2 + var(--space-6)));
     top: 11%;
+    /* The brand mark's viewBox carries a 4-unit inset on each side (4/301.6).
+       Shift by that share of the box so the visible glyph edge, not the
+       viewBox edge, aligns with the page margin opposite the social links. */
+    transform: translateX(calc(4 / 301.6 * 100%));
     width: min(46%, 560px);
   }
 
-  /* Below 900px the copy needs the full width; the motif is the first thing to
-     go. */
-  @media (max-width: 900px) {
-    .start-hound {
-      display: none;
+  /* The motif holds the right edge only where the action row cannot reach it:
+     the row is ~718px wide, so its right edge plus the motif's width needs about
+     1360px. Below that the hound becomes a watermark behind the fine print,
+     bottom-aligned to the social row. bottom matches the section's --space-10
+     vertical padding; right matches the shared container gutter. */
+  @media (max-width: 1360px) {
+    :global(.start-hound) {
+      bottom: var(--space-10);
+      height: auto;
+      right: var(--space-6);
+      top: auto;
+      /* Center the mark on the 23px social row: translate its center from the
+         row's bottom edge down by half its height minus half the row height. */
+      transform: translateX(calc(4 / 301.6 * 100%)) translateY(calc(50% - 11.5px));
+      width: clamp(150px, 45vw, 200px);
     }
+  }
+
+  @media (max-width: 600px) {
+    :global(.start-hound) {
+      right: var(--space-4);
+    }
+  }
+
+  /* Caps the lead at the page's 68ch measure (the hero's): a readable line
+     length, and at wide tiers the copy never runs into the watermark. */
+  .start-here .intro > p:last-child {
+    max-inline-size: 68ch;
   }
 
   /* The field and the action share one row and wrap together on narrow
@@ -100,6 +168,54 @@ import InstallCommand from "./InstallCommand.astro";
     gap: var(--space-4);
   }
 
+  .start-star {
+    /* The filled pill re-points the link family to its own foreground: the
+       prose recipe (`a:visited` / `a:hover`) matches every anchor, and the
+       section's muted tone would be unreadable on a --brand-cta fill. */
+    --link: var(--on-brand-cta);
+    --link-hover: var(--on-brand-cta);
+    --link-visited: var(--on-brand-cta);
+    --link-focus: var(--on-brand-surface);
+  }
+
+  .start-star ph-github-logo {
+    display: block;
+  }
+
+  /* Split segment inside the filled pill. The divider is decorative, so it is
+     derived from the label colour; the digits stay --on-brand-cta for AA on
+     --brand-cta. min-width reserves the digits' box so the pill does not reflow
+     when the shared fetch lands, and :empty hides the segment if it never does. */
+  .start-star-count {
+    border-inline-start: var(--border-w-default) solid
+      color-mix(in srgb, var(--on-brand-cta) 30%, transparent);
+    font-variant-numeric: tabular-nums;
+    min-width: 4ch;
+    padding-inline-start: var(--space-2);
+  }
+
+  .start-star-count:empty {
+    display: none;
+  }
+
+  .start-guide {
+    font-size: var(--text-sm);
+    line-height: var(--lh-sm);
+    margin: var(--space-4) 0 0;
+  }
+
+  /* Weight and the resting state only: colour comes from the local link family
+     above; hover underline and visited colour are the shared link recipes. */
+  .start-guide a {
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .start-guide a:focus-visible {
+    outline: var(--border-w-emphasis) solid var(--link-focus);
+    outline-offset: 3px;
+  }
+
   /* One Gestalt tier below the controls it qualifies (between groups:
      space-5–space-6). Licence and privacy fine print never shrink below
      --text-sm, so this is deliberately NOT the --text-xs .boundary footnote. */
@@ -108,5 +224,43 @@ import InstallCommand from "./InstallCommand.astro";
     font-size: var(--text-sm);
     line-height: var(--lh-sm);
     margin: var(--space-5) 0 0;
+  }
+
+  /* The boundary is a second fine-print paragraph: same tier as the facts row,
+     tighter gap, so the pair reads as one footnote block. */
+  .start-boundary {
+    margin-block-start: var(--space-3);
+    max-inline-size: 92ch;
+  }
+
+  /* Quiet social bar closes the text block with the same group spacing as the
+     facts row above it; no separator, spacing owns the hierarchy. */
+  .start-social {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3) var(--space-5);
+    margin-block-start: var(--space-5);
+  }
+
+  .start-social a {
+    align-items: center;
+    display: inline-flex;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    gap: var(--space-2);
+    line-height: var(--lh-sm);
+    text-decoration: none;
+  }
+
+  .start-social a svg,
+  .start-social a ph-discord-logo {
+    display: block;
+    flex: none;
+  }
+
+  .start-social a:focus-visible {
+    outline: var(--border-w-emphasis) solid var(--link-focus);
+    outline-offset: 3px;
   }
 </style>
