@@ -314,10 +314,6 @@ async def async_main() -> None:
             from .commands.code_mapper import code_mapper_command
 
             await code_mapper_command(args, config)
-        elif args.command == "autodoc":
-            from .commands.autodoc import autodoc_command
-
-            await autodoc_command(args, config)
         elif args.command == "calibrate":
             # Dynamic import to avoid early chunkhound module loading
             from .commands.calibrate import calibrate_command

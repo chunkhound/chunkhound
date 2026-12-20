@@ -131,7 +131,6 @@ def test_config_model_flags_are_not_repeated_in_command_tables(parser):
 def test_usage_shows_required_output_options(parser):
     lines = gen.render_page(TEMPLATE, parser).splitlines()
     assert "chunkhound map [path] --out OUT [options]" in lines
-    assert "chunkhound autodoc [map-in] --out-dir OUT_DIR [options]" in lines
 
 
 def test_calibrate_batch_size_flags_show_one_or_more_values(parser):
@@ -253,7 +252,7 @@ def test_top_level_options_are_separate_from_shared_command_options(parser):
 def test_default_values_are_stated_in_help_for_the_documented_flags(parser):
     # argparse keeps the default on the action; the reference must show it too.
     page = gen.render_page(TEMPLATE, parser)
-    assert "(default: 4096)" in page
+    assert "(default: 500)" in page
     assert "(default: 32 64 128 256 512)" in page
     assert "(default: text)" in page
 
@@ -270,13 +269,9 @@ def test_websearch_and_fetchurl_notes_link_to_their_setup_sections(parser):
     assert "(/docs/configuration/#fetch-url)" in page
 
 
-def test_autodoc_does_not_claim_scripts_can_run_map_automatically(parser):
-    # Non-interactive autodoc fails when there is no index. The page must not
-    # promise that --map-out-dir makes a script run map on its own.
+def test_unregistered_autodoc_is_absent_from_cli_reference(parser):
     page = gen.render_page(TEMPLATE, parser)
-    autodoc = page.split("## `chunkhound autodoc`", 1)[1].split("\n## ", 1)[0]
-    assert "In scripts, run `chunkhound map` first" in autodoc
-    assert "In scripts, pass a `map-in` folder" not in autodoc
+    assert "## `chunkhound autodoc`" not in page
 
 
 def test_cors_help_says_it_needs_http_transport_and_a_token(parser):
@@ -291,13 +286,6 @@ def test_simulate_note_describes_parent_directory_database_behavior(parser):
     assert "in-memory database" in page
     assert "parent of the configured database path does not exist" in page
     assert "initialize the database on disk" in page
-
-
-def test_autodoc_force_only_required_for_noninteractive_replacement(parser):
-    page = gen.render_page(TEMPLATE, parser)
-    autodoc = page.split("## `chunkhound autodoc`", 1)[1].split("\n## ", 1)[0]
-    assert "If src/pages/topics exists" in autodoc
-    assert "not needed for initial generation" in autodoc
 
 
 def test_database_flag_describes_directory_default(parser):
@@ -331,7 +319,7 @@ def test_placeholders_are_the_names_a_reader_types(parser):
     page = gen.render_page(TEMPLATE, parser)
     # Numeric values read N; other values use the flag's own words.
     assert "`--last-n N`" in page
-    assert "`--out-dir OUT_DIR`" in page
+    assert "`--output-file OUTPUT_FILE`" in page
     # The internal dest name must not leak into the placeholder.
     assert "LAST_N_COMMITS" not in page
     assert "INDEX_PATTERNS" not in page

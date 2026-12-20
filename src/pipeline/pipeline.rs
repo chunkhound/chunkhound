@@ -64,6 +64,20 @@ fn emit_progress_gil_chunks(
     }
 }
 
+/// Resolve the database file this run indexes.
+///
+/// The configured path is used verbatim: a caller may point at any DuckDB
+/// filename (`--db ./foo.duckdb`). Only the empty and `:memory:` sentinels
+/// are normalized. File-vs-directory shape and lease identity are enforced
+/// separately by `database_coordination::lease`.
+pub(crate) fn requested_db_file(db_path: &Path) -> PathBuf {
+    if db_path.as_os_str().is_empty() || db_path.as_os_str() == ":memory:" {
+        PathBuf::from(":memory:")
+    } else {
+        db_path.to_path_buf()
+    }
+}
+
 /// Result of the store thread in the 3-stage streaming pipeline.
 struct StoreOutcome {
     chunks_written: u64,
@@ -150,13 +164,7 @@ impl IndexingPipeline {
                 "indexing cancelled",
             ));
         }
-        let requested_db_file = if self.config.db_path.as_os_str().is_empty()
-            || self.config.db_path.as_os_str() == ":memory:"
-        {
-            PathBuf::from(":memory:")
-        } else {
-            self.config.db_path.join("chunks.db")
-        };
+        let requested_db_file = requested_db_file(&self.config.db_path);
         let run_lease = match py.allow_threads(move || {
             crate::database_coordination::lease::acquire_shared(&requested_db_file)
         }) {
@@ -1990,5 +1998,32 @@ mod tests {
         // into an error at this point; the post-write check reports it.
         let backend = backend_with_compaction(None);
         assert!(!IndexingPipeline::can_skip_hnsw_bracket(&backend, false).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod requested_db_file_tests {
+    use super::requested_db_file;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn uses_the_configured_path_verbatim() {
+        assert_eq!(
+            requested_db_file(Path::new("/tmp/custom.duckdb")),
+            PathBuf::from("/tmp/custom.duckdb")
+        );
+        assert_eq!(
+            requested_db_file(Path::new("/tmp/chunks.db")),
+            PathBuf::from("/tmp/chunks.db")
+        );
+    }
+
+    #[test]
+    fn keeps_the_memory_sentinel_for_empty_and_memory_paths() {
+        assert_eq!(
+            requested_db_file(Path::new(":memory:")),
+            PathBuf::from(":memory:")
+        );
+        assert_eq!(requested_db_file(Path::new("")), PathBuf::from(":memory:"));
     }
 }
