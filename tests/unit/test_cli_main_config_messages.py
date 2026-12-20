@@ -141,9 +141,6 @@ def test_create_validated_config_reports_custom_llm_endpoint_missing_model(
         llm_map_hyde_provider=None,
         llm_map_hyde_model=None,
         llm_map_hyde_reasoning_effort=None,
-        llm_autodoc_cleanup_provider=None,
-        llm_autodoc_cleanup_model=None,
-        llm_autodoc_cleanup_reasoning_effort=None,
     )
 
     config, errors = asyncio.run(create_validated_config(args, "research"))
@@ -154,21 +151,6 @@ def test_create_validated_config_reports_custom_llm_endpoint_missing_model(
         in error
         for error in errors
     )
-
-
-def test_create_validated_config_allows_autodoc_assets_only_without_llm() -> None:
-    args = SimpleNamespace(
-        command="autodoc",
-        config=None,
-        path=None,
-        assets_only=True,
-        debug=False,
-        verbose=False,
-    )
-
-    _config, errors = asyncio.run(create_validated_config(args, "autodoc"))
-
-    assert "No LLM provider configured" not in errors
 
 
 def test_create_validated_config_allows_map_overview_only_without_llm() -> None:
@@ -249,9 +231,6 @@ def test_create_validated_config_research_ignores_cleanup_only_override_requirem
         llm_map_hyde_provider=None,
         llm_map_hyde_model=None,
         llm_map_hyde_reasoning_effort=None,
-        llm_autodoc_cleanup_provider="anthropic",
-        llm_autodoc_cleanup_model="claude-haiku",
-        llm_autodoc_cleanup_reasoning_effort=None,
     )
 
     _config, errors = asyncio.run(create_validated_config(args, "research"))
