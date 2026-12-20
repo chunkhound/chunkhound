@@ -213,9 +213,10 @@ class DatabaseConfig(BaseModel):
     def _find_lancedb_leftover(resolved: Path) -> Path | None:
         """Return the leftover LanceDB path for ``resolved``, or None.
 
-        Matches the exact legacy sibling ``<parent>/lancedb.lancedb`` and any
-        nested layout whose ancestor directory is named ``*.lancedb`` (for
-        example ``--db ./lancedb.lancedb/chunks.db``).
+        Matches the exact legacy sibling ``<parent>/lancedb.lancedb``, the
+        default nested layout ``<parent>/db/lancedb.lancedb``, and any layout
+        whose ancestor directory is named ``*.lancedb`` (for example
+        ``--db ./lancedb.lancedb/chunks.db``).
         """
         if str(resolved) == ":memory:":
             return None
@@ -223,6 +224,12 @@ class DatabaseConfig(BaseModel):
         sibling = parent / "lancedb.lancedb"
         if sibling.is_dir():
             return sibling
+        # A directory-style ``--db <root>`` resolves to ``<root>/chunks.db``,
+        # but a former LanceDB index lived at ``<root>/db/lancedb.lancedb``.
+        if resolved.name == _CHUNKS_DB_FILENAME:
+            nested = resolved.parent / _LEGACY_DB_FILENAME / "lancedb.lancedb"
+            if nested.is_dir():
+                return nested
         for ancestor in resolved.parents:
             if ancestor.name.lower().endswith(".lancedb"):
                 return ancestor

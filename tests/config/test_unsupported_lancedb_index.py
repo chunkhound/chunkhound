@@ -38,6 +38,19 @@ def test_nested_layout_with_leftover_index_is_rejected(tmp_path: Path) -> None:
         config.get_db_path()
 
 
+def test_parent_layout_with_nested_leftover_index_is_rejected(tmp_path: Path) -> None:
+    """``--db <root>`` resolves to ``<root>/chunks.db``, so the leftover lives
+    one level down at ``<root>/db/lancedb.lancedb`` and must still be caught."""
+    root = tmp_path / ".chunkhound"
+    (root / "db" / "lancedb.lancedb").mkdir(parents=True)
+
+    config = DatabaseConfig(path=root, provider="duckdb")
+
+    with pytest.raises(UnsupportedDatabaseError) as excinfo:
+        config.get_db_path()
+    assert "lancedb.lancedb" in str(excinfo.value)
+
+
 def test_unrelated_lancedb_directory_is_ignored(tmp_path: Path) -> None:
     """Only the exact legacy 'lancedb.lancedb' layout is rejected."""
     (tmp_path / "vectors.lancedb").mkdir()
@@ -67,3 +80,36 @@ def test_lancedb_segment_in_nested_db_path_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(UnsupportedDatabaseError):
         config.get_db_path()
+
+
+@pytest.mark.asyncio
+async def test_only_index_opening_commands_run_the_leftover_guard(
+    tmp_path: Path,
+) -> None:
+    """Commands that never open the project index must not be blocked by a
+    leftover LanceDB directory (fetchurl, ``autodoc --assets-only``)."""
+    from types import SimpleNamespace
+
+    from chunkhound.api.cli.utils.config_factory import create_validated_config
+
+    db_dir = tmp_path / ".chunkhound" / "db"
+    db_dir.mkdir(parents=True)
+    (db_dir / "lancedb.lancedb").mkdir()
+
+    def _args() -> SimpleNamespace:
+        return SimpleNamespace(
+            path=tmp_path,
+            no_embeddings=False,
+            assets_only=True,
+            verbose=False,
+        )
+
+    for command in ("fetchurl", "autodoc"):
+        _, errors = await create_validated_config(_args(), command)
+        assert not any("lancedb" in error.lower() for error in errors), (
+            command,
+            errors,
+        )
+
+    _, search_errors = await create_validated_config(_args(), "search")
+    assert any("lancedb" in error.lower() for error in search_errors)

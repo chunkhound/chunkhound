@@ -1,10 +1,5 @@
 """Unit tests for chunk ID generation using content-based hashing."""
 
-import pytest
-from pathlib import Path
-
-from chunkhound.core.models.chunk import Chunk
-from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.utils.chunk_hashing import generate_chunk_id
 
 

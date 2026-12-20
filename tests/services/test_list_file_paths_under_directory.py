@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from chunkhound.core.models import File
 from chunkhound.core.types.common import Language
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
