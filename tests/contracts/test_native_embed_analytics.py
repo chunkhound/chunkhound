@@ -86,7 +86,7 @@ def _run_pipeline(tmp_path: Path, server: _EmbeddingServer, recorder, handle) ->
     file_path.write_text("def one():\n    return 1\n\ndef two():\n    return 2\n")
     pipeline = IndexingPipeline(
         {
-            "db_path": str(tmp_path / "db"),
+            "db_path": str(tmp_path / "db" / "chunks.db"),
             "db_batch_size": 100,
             "compaction_threshold": None,
             "compaction_min_size_mb": 10,
