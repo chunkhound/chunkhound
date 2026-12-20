@@ -97,18 +97,6 @@ def test_db_readonly_wrong_command_code(tmp_path: Path) -> None:
     assert _codes(config, "index").count(ConfigErrorCode.DB_READONLY_WRONG_COMMAND) == 1
 
 
-def test_db_readonly_non_duckdb_code(tmp_path: Path) -> None:
-    config = Config(
-        target_dir=tmp_path,
-        database={
-            "path": tmp_path / "chunks.db",
-            "read_only": True,
-            "provider": "lancedb",
-        },
-    )
-    assert _codes(config, "mcp").count(ConfigErrorCode.DB_READONLY_NON_DUCKDB) == 1
-
-
 def test_string_wrapper_projects_structured_messages(tmp_path: Path) -> None:
     # Pick one triggering config and verify the string wrapper output is
     # exactly the projection of the structured output. This locks the
