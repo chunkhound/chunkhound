@@ -1177,8 +1177,11 @@ class IndexingCoordinator(BaseService):
 
     def resolve_rust_pipeline_decision(self, *, log_reason: bool = True) -> bool:
         """Resolve whether the Rust write pipeline will actually run for this
-        DB provider, downgrading to Python for providers/paths it can't
-        handle.
+        DB provider, downgrading to Python for providers it can't handle.
+
+        The decision is provider capability only: any DuckDB provider uses the
+        Rust pipeline regardless of the database filename (the pipeline writes
+        exactly the configured file — see src/pipeline/pipeline.rs).
 
         Depends only on the CHUNKHOUND_USE_RUST env var and self._db (not on
         any state process_directory computes), so it's safe to call before
@@ -1211,15 +1214,14 @@ class IndexingCoordinator(BaseService):
             # Test DB fakes may not expose db_path — fall through to Python
             # before the cleanup gate fires so orphan cleanup isn't skipped.
             return False
-        if Path(str(self._db.db_path)).name != "chunks.db":
-            # Rust pipeline hardcodes appending "chunks.db" to the directory
-            # it receives, so it can only write to a file named chunks.db.
-            # Fall back to Python for any other DB filename.
+        if str(self._db.db_path) == ":memory:":
+            # The Rust pipeline opens its own connection, so an in-memory DB
+            # would not be the provider's and its data would vanish; and
+            # pipeline_bridge resolves paths, so the sentinel would not even
+            # reach Rust. Keep :memory: on the Python path.
             if log_reason:
                 logger.info(
-                    "Rust pipeline skipped — db_path '{}' is not named chunks.db; "
-                    "using Python path",
-                    self._db.db_path,
+                    "Rust pipeline skipped — in-memory database; using Python path"
                 )
             return False
         return True

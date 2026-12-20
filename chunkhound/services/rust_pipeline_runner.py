@@ -325,7 +325,9 @@ async def run_rust_indexing_phase(
     DiskUsageLimitExceededError, etc.) propagate uncaught — the caller's own
     exception handling is unchanged by this extraction.
     """
-    db_path = Path(str(db.db_path)).parent
+    # The Rust pipeline indexes exactly this file; it no longer appends
+    # "chunks.db" to a directory (see src/pipeline/pipeline.rs).
+    db_path = Path(str(db.db_path))
     embeddings_disabled_by_config = (
         config.embeddings_disabled
         if config and hasattr(config, "embeddings_disabled")

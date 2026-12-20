@@ -8,6 +8,16 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 
+@pytest.fixture(autouse=True)
+def _force_python_bulk_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise the Python bulk path's own logic.
+
+    Since any DuckDB filename now selects the Rust pipeline (not just
+    ``chunks.db``), opt out explicitly to keep testing the Python path.
+    """
+    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
+
+
 def test_duckdb_as_model_mtime_roundtrip(tmp_path: Path):
     from chunkhound.core.models.file import File
     from chunkhound.core.types.common import Language

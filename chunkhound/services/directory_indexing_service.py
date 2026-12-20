@@ -199,11 +199,11 @@ class DirectoryIndexingService:
         # Rust pipeline handles HNSW internally when it actually ends up
         # running for this provider/db_path — use the coordinator's resolved
         # decision (same check process_directory() will make), not the raw
-        # feature flag, so a fallback run (non-chunks.db path or a custom
-        # provider) still gets its indexes pre-dropped instead of paying
-        # per-batch HNSW maintenance overhead during the bulk Python insert.
-        # log_reason=False since process_directory() logs the same resolution
-        # shortly after.
+        # feature flag, so a fallback run (e.g. a non-DuckDB provider or an
+        # in-memory database) still gets its indexes pre-dropped instead of
+        # paying per-batch HNSW maintenance overhead during the bulk Python
+        # insert. log_reason=False since process_directory() logs the same
+        # resolution shortly after.
         if self.indexing_coordinator.resolve_rust_pipeline_decision(log_reason=False):
             return
         db = getattr(self.indexing_coordinator, "_db", None)
