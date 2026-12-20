@@ -39,14 +39,6 @@ class DatabaseProvider(Protocol):
         ...
 
     @property
-    def supports_rust_pipeline(self) -> bool:
-        """Whether this provider's backend can be driven by the Rust indexing
-        pipeline (chunkhound_native.IndexingPipeline), which only implements
-        a DuckDB backend.
-        """
-        ...
-
-    @property
     def supports_embedding_sql_queries(self) -> bool:
         """Whether targeted chunk/file/embedding SQL queries are supported."""
         ...
@@ -55,7 +47,7 @@ class DatabaseProvider(Protocol):
         """Release this provider's connection so the Rust pipeline can take
         write ownership of the database file.
 
-        Only called when `supports_rust_pipeline` is True. Implementations
+        Only called for providers the Rust pipeline can drive. Implementations
         must leave themselves able to `connect()` again afterward, since the
         coordinator always reconnects once the Rust pipeline finishes
         (success or failure) so the process doesn't end up permanently

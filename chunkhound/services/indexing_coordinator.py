@@ -1048,57 +1048,6 @@ class IndexingCoordinator(BaseService):
             stats["file_id"] = file_ids[0]
         return stats
 
-    def resolve_rust_pipeline_decision(self, *, log_reason: bool = True) -> bool:
-        """Resolve whether the Rust write pipeline will actually run for this
-        DB provider, downgrading to Python for providers it can't handle.
-
-        The decision is provider capability only: any DuckDB provider uses the
-        Rust pipeline regardless of the database filename (the pipeline writes
-        exactly the configured file — see src/pipeline/pipeline.rs).
-
-        Depends only on the CHUNKHOUND_USE_RUST env var and self._db (not on
-        any state process_directory computes), so it's safe to call before
-        process_directory actually runs — e.g. DirectoryIndexingService uses
-        this to decide whether to pre-drop HNSW indexes, since the Rust
-        pipeline handles HNSW internally only when it actually ends up
-        running.
-        """
-        from chunkhound.utils.rust_pipeline_flag import _get_use_rust
-
-        if not _get_use_rust():
-            return False
-        # The Rust pipeline (chunkhound_native.IndexingPipeline) only
-        # implements a DuckDB backend (DuckDbHnswBackend). Production
-        # configs only support DuckDB, but the capability check stays
-        # here so test fakes and any future custom provider fall back to
-        # the Python path cleanly instead of breaking partway through.
-        # Uses getattr rather than isinstance against a concrete class so
-        # IndexingCoordinator stays coupled only to the DatabaseProvider
-        # interface, not one backend.
-        if not getattr(self._db, "supports_rust_pipeline", False):
-            if log_reason:
-                logger.info(
-                    "Rust pipeline requested but database provider is '{}' "
-                    "(Rust pipeline only supports DuckDB) — using Python path",
-                    type(self._db).__name__,
-                )
-            return False
-        if not hasattr(self._db, "db_path"):
-            # Test DB fakes may not expose db_path — fall through to Python
-            # before the cleanup gate fires so orphan cleanup isn't skipped.
-            return False
-        if str(self._db.db_path) == ":memory:":
-            # The Rust pipeline opens its own connection, so an in-memory DB
-            # would not be the provider's and its data would vanish; and
-            # pipeline_bridge resolves paths, so the sentinel would not even
-            # reach Rust. Keep :memory: on the Python path.
-            if log_reason:
-                logger.info(
-                    "Rust pipeline skipped — in-memory database; using Python path"
-                )
-            return False
-        return True
-
     async def process_directory(
         self,
         directory: Path,

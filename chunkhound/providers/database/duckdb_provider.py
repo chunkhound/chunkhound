@@ -352,12 +352,6 @@ class DuckDBProvider(SerialDatabaseProvider):
         return self._connection_manager.db_path
 
     @property
-    def supports_rust_pipeline(self) -> bool:
-        """The Rust pipeline (chunkhound_native.IndexingPipeline) implements
-        a DuckDB backend."""
-        return True
-
-    @property
     def supports_embedding_sql_queries(self) -> bool:
         """DuckDB supports targeted joins over chunks, files, and embeddings."""
         return True

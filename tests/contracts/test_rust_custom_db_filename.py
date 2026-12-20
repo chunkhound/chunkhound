@@ -53,7 +53,6 @@ def test_memory_database_is_rejected_for_bulk_indexing(tmp_path: Path) -> None:
     root, _ = _repo(tmp_path)
     db = DuckDBProvider(":memory:", base_directory=root)
     db.connect()
-    assert db.supports_rust_pipeline, "precondition: DuckDB would otherwise use Rust"
     coordinator = IndexingCoordinator(db, root)
 
     with pytest.raises(ValueError, match="In-memory databases"):
