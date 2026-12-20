@@ -55,9 +55,6 @@ function handleClick() {
 """
         chunks = parser.parse_content(content)
 
-        # Verify chunks were created
-        assert len(chunks) > 0
-
         # Verify all sections are represented
         sections = set(c.metadata.get('vue_section') for c in chunks if c.metadata)
         assert 'script' in sections
@@ -73,17 +70,21 @@ function handleClick() {
         ]
         assert len(cross_ref_chunks) > 0
 
-        # Verify specific references (at least one should be found)
         all_refs = set()
         for chunk in cross_ref_chunks:
             all_refs.update(chunk.metadata['script_references'])
 
-        # At least some references should be detected
-        assert len(all_refs) > 0
-        # Common references that might be found
-        possible_refs = ['title', 'description', 'handleClick']
-        found_refs = [ref for ref in possible_refs if ref in all_refs]
-        assert len(found_refs) > 0
+        # The interpolation links back to the script symbol it reads
+        assert 'title' in all_refs, (
+            f"Expected 'title' in script_references, got {all_refs}"
+        )
+
+        # Script symbols are extracted by name
+        script_symbols = {
+            c.symbol for c in chunks
+            if c.metadata and c.metadata.get('vue_section') == 'script'
+        }
+        assert {'import_vue', 'handleClick'} <= script_symbols, script_symbols
 
     def test_sfc_chunk_count_expectations(self, parser):
         """Test that chunk counts meet expectations for different SFC structures."""
@@ -98,8 +99,9 @@ const message = ref('Hello')
 </script>
 """
         simple_chunks = parser.parse_content(simple_sfc)
-        # Should have at least: 1 template chunk (const declarations may not create chunks)
-        assert len(simple_chunks) >= 1
+        # The simple SFC yields exactly the {{ message }} interpolation
+        assert [c.symbol for c in simple_chunks] == ['{{ message }}']
+        assert simple_chunks[0].metadata.get('interpolation_expression') == 'message'
 
         # Complex SFC with many elements
         complex_sfc = """
@@ -131,6 +133,11 @@ function handleClick() {
         # Should have more chunks due to more elements
         assert len(complex_chunks) > len(simple_chunks)
 
+        # The extra chunks are the script function and the template directives
+        complex_symbols = {c.symbol for c in complex_chunks}
+        expected_symbols = {'handleClick', 'v-if_isVisible', 'v-for_item_in_items'}
+        assert expected_symbols <= complex_symbols, complex_symbols
+
     def test_metadata_completeness(self, parser):
         """Test that all chunks have complete metadata."""
         content = """
@@ -151,6 +158,9 @@ button { padding: 10px; }
 </style>
 """
         chunks = parser.parse_content(content)
+
+        sections = {c.metadata.get('vue_section') for c in chunks if c.metadata}
+        assert sections == {'script', 'template', 'style'}, sections
 
         for chunk in chunks:
             # All chunks should have metadata
@@ -182,7 +192,7 @@ const message = ref('Hello')
         chunks = parser.parse_file(vue_file, FileId(42))
 
         # All chunks should have the correct file_id
-        assert len(chunks) > 0
+        assert [c.symbol for c in chunks] == ['{{ message }}']
         assert all(chunk.file_id == FileId(42) for chunk in chunks)
 
         # All chunks should have file_path set
@@ -222,16 +232,24 @@ div { color: red; }
         regex_sections = mapping.extract_sections(content)
         ts_sections = mapping.extract_sections_ts(content)
 
-        # Compare section counts
-        assert len(regex_sections['script']) == len(ts_sections['script'])
-        assert len(regex_sections['template']) == len(ts_sections['template'])
-        assert len(regex_sections['style']) == len(ts_sections['style'])
+        # Each section is found exactly once by both extractors, so the
+        # comparisons below can't pass on two empty lists
+        for section in ('script', 'template', 'style'):
+            assert len(regex_sections[section]) == 1, (section, regex_sections[section])
+            assert len(ts_sections[section]) == 1, (section, ts_sections[section])
 
-        # Compare content (normalized)
-        for (r_attrs, r_content, _), (ts_attrs, ts_content, _) in zip(
-            regex_sections['script'], ts_sections['script']
-        ):
-            assert r_content.strip() == ts_content.strip()
+        # Compare content and attributes (normalized)
+        for section in ('script', 'template', 'style'):
+            r_attrs, r_content, r_line = regex_sections[section][0]
+            ts_attrs, ts_content, ts_line = ts_sections[section][0]
+            assert r_content.strip() == ts_content.strip(), section
+            assert r_attrs == ts_attrs, (section, r_attrs, ts_attrs)
+            assert r_line == ts_line, (section, r_line, ts_line)
+
+        assert regex_sections['script'][0][0] == 'setup lang="ts"'
+        assert 'const x = 1' in ts_sections['script'][0][1]
+        assert '<div>Test content</div>' in ts_sections['template'][0][1]
+        assert 'div { color: red; }' in ts_sections['style'][0][1]
 
     def test_chunk_count_equivalence(self, parser):
         """Test that tree-sitter produces similar chunk counts."""
@@ -261,9 +279,10 @@ function handleClick() {
             c for c in chunks if c.metadata and c.metadata.get('vue_section') == 'template'
         ]
 
-        # Basic sanity checks
-        assert len(script_chunks) >= 1  # At least function (const may not create chunk)
-        assert len(template_chunks) >= 1  # At least one template chunk
+        # The script function and the template interpolation are both extracted
+        assert [c.symbol for c in script_chunks] == ['handleClick']
+        assert [c.symbol for c in template_chunks] == ['{{ message }}']
+        assert template_chunks[0].metadata.get('script_references') == ['message']
 
 
 class TestTemplateDirectiveExtraction:
@@ -290,10 +309,20 @@ class TestTemplateDirectiveExtraction:
                 if 'directive_type' in chunk.metadata:
                     directive_types.add(chunk.metadata['directive_type'])
 
-        # Should have extracted various directive types
-        # Note: The exact types depend on how VueTemplateMapping categorizes them
-        # At minimum, we should have some directives extracted
-        assert len(directive_types) > 0
+        # Every directive kind used in the fixture should show up
+        expected_types = {
+            'v-if',
+            'v-for',
+            'v-model',
+            'event_handler',
+            'property_binding',
+            'interpolation',
+            'component_usage',
+            'slot',
+        }
+        assert expected_types <= directive_types, (
+            f"Missing directive types: {expected_types - directive_types}"
+        )
 
     def test_conditional_directives(self, parser):
         """Test v-if/v-else-if/v-else chain extraction."""
@@ -321,8 +350,28 @@ const status = ref('loading')
             )
         ]
 
-        # Should have extracted conditional directives
-        assert len(conditional_chunks) >= 0  # May be merged into template chunk
+        # v-if and v-else-if are extracted with their directive type and condition
+        by_type = {
+            c.metadata.get('directive_type'): c
+            for c in conditional_chunks
+            if c.metadata
+        }
+        assert 'v-if' in by_type, [c.symbol for c in conditional_chunks]
+        assert 'v-else-if' in by_type, [c.symbol for c in conditional_chunks]
+        v_if_condition = by_type['v-if'].metadata.get('condition', '')
+        assert v_if_condition.startswith("status === 'success"), v_if_condition
+        v_else_if_condition = by_type['v-else-if'].metadata.get('condition', '')
+        assert v_else_if_condition.startswith("status === 'loading"), (
+            v_else_if_condition
+        )
+
+        # The v-if element body is kept as its own block
+        assert any(
+            c.metadata
+            and c.metadata.get('block_type') == 'v-if'
+            and 'Success!' in c.code
+            for c in chunks
+        )
 
     def test_loop_directives(self, parser):
         """Test v-for loop extraction with iteration context."""
@@ -355,9 +404,14 @@ const array = ref([])
             if c.metadata and ('loop_iterable' in c.metadata or 'loop_variable' in c.metadata)
         ]
 
-        # Should have extracted loop information
-        # May be merged, so just verify parsing succeeded
-        assert len(chunks) > 0
+        # v-for loops must be captured with their iteration context
+        assert loop_chunks, (
+            f"No chunks carry loop metadata; got: "
+            f"{[(c.symbol, c.metadata) for c in chunks]}"
+        )
+        assert any(
+            (c.metadata or {}).get("loop_iterable") == "items" for c in loop_chunks
+        ), f"'items' iterable not captured; got: {[c.metadata for c in loop_chunks]}"
 
     def test_event_handlers(self, parser):
         """Test @event and v-on: event handler extraction."""
@@ -388,21 +442,33 @@ function handleVOn() {}
             if c.metadata and ('handler_expression' in c.metadata or 'event_name' in c.metadata)
         ]
 
-        # Verify parsing succeeded and cross-references added
-        template_chunks = [
-            c for c in chunks
-            if c.metadata and c.metadata.get('vue_section') == 'template'
-        ]
-        refs_found = any(
-            'script_references' in c.metadata
-            for c in template_chunks
-            if c.metadata
-        )
-        assert refs_found or len(template_chunks) > 0
+        # The handler chunk records the first handler and links it to the script
+        assert event_chunks, "No event handler chunks extracted"
+        handler = event_chunks[0]
+        assert handler.metadata.get('directive_type') == 'event_handler'
+        assert handler.metadata.get('event_name') == 'click'
+        assert handler.metadata.get('handler_expression') == 'handleClick'
+        assert handler.metadata.get('script_references') == ['handleClick']
+
+        # Both @ and v-on: forms, with and without modifiers, end up in the chunk
+        for attr in (
+            '@click="handleClick"',
+            '@click.prevent="handlePrevent"',
+            '@submit.prevent="handleSubmit"',
+            '@input="handleInput"',
+            'v-on:click="handleVOn"',
+        ):
+            assert attr in handler.code, (
+                f"{attr} missing from handler chunk: {handler.code!r}"
+            )
 
         # Minimal tight assertion for modifier handling (prevents regression of .prevent leaking into name)
         event_names = [c.metadata.get("event_name") for c in chunks if c.metadata and c.metadata.get("directive_type") == "event_handler"]
-        assert all(en and "." not in en for en in event_names if en), f"event_name must be clean (no modifiers like 'click.prevent'): {event_names}"
+        assert event_names, "No event_handler chunks with an event_name"
+        assert all(en and "." not in en for en in event_names), (
+            "event_name must be clean (no modifiers like 'click.prevent'): "
+            f"{event_names}"
+        )
 
     def test_property_bindings(self, parser):
         """Test :prop and v-bind: property binding extraction."""
@@ -445,7 +511,12 @@ const baz = ref(1)
         ]
 
         # Should have found property bindings
-        assert len(binding_chunks) > 0
+        bound_props = {c.metadata.get('property_name') for c in binding_chunks}
+        assert {'src', 'title', 'style', 'foo'} <= bound_props, bound_props
+        binding_exprs = {c.metadata.get('binding_expression') for c in binding_chunks}
+        assert {'imageUrl', 'linkTitle', 'dynamicStyle', 'baz'} <= binding_exprs, (
+            binding_exprs
+        )
 
         # Assert that modifier stripping works: we have dotted cases in input, and all extracted property_names are clean (no dots)
         dotted_inputs = [c for c in binding_chunks if c.metadata.get("property_name") in ("class", "foo")]
@@ -487,6 +558,20 @@ const selected = ref('a')
 
         # Should find at least one v-model chunk
         assert len(vmodel_chunks) >= 1
+        assert vmodel_chunks[0].metadata.get('model_binding') == 'text'
+        assert vmodel_chunks[0].metadata.get('script_references') == ['text']
+
+        # The other v-model inputs, including the modified ones, stay in the chunk
+        vmodel_code = "\n".join(c.code for c in vmodel_chunks)
+        for attr in (
+            'v-model.trim="trimmedText"',
+            'v-model.number="numberValue"',
+            'v-model="description"',
+            'v-model="selected"',
+        ):
+            assert attr in vmodel_code, (
+                f"{attr} missing from v-model chunk: {vmodel_code!r}"
+            )
 
         # Check that v-model chunks have correct metadata
         for chunk in vmodel_chunks:
@@ -538,8 +623,19 @@ function handleClick() {}
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        # Should reference component props
-        assert 'currentUser' in refs or 'tableData' in refs
+        # Component tags are detected by name
+        component_names = {
+            c.metadata.get('component_name')
+            for c in template_chunks
+            if c.metadata.get('directive_type') == 'component_usage'
+        }
+        assert 'UserProfile' in component_names, component_names
+
+        # Props passed to components link back to the script
+        assert 'tableData' in refs, refs
+        template_code = "\n".join(c.code for c in template_chunks)
+        for attr in (':user="currentUser"', ':columns="columns"', ':data="data"'):
+            assert attr in template_code, f"{attr} missing from template chunks"
 
     def test_interpolations(self, parser):
         """Test {{ }} interpolation extraction."""
@@ -574,9 +670,24 @@ const user = ref({ name: 'John', email: 'john@example.com' })
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        # Should have interpolated variables referenced (at least some)
-        # Note: Template chunks may merge interpolations
-        assert len(chunks) > 0  # At least parsed successfully
+        # Each interpolation is captured with its expression
+        expressions = {
+            c.metadata.get('interpolation_expression')
+            for c in template_chunks
+            if c.metadata.get('directive_type') == 'interpolation'
+        }
+        assert {'title', 'user.email'} <= expressions, expressions
+
+        # The interpolations merged into the first chunk are still in its code
+        template_code = "\n".join(c.code for c in template_chunks)
+        merged_exprs = (
+            '{{ description }}', '{{ count }}', '{{ count * 2 }}', '{{ user.name }}'
+        )
+        for expr in merged_exprs:
+            assert expr in template_code, f"{expr} missing from template chunks"
+
+        # Only names that appear in the template may be linked
+        assert refs <= {'title', 'description', 'count', 'user'}, refs
 
     def test_slot_usage(self, parser):
         """Test v-slot and #shorthand slot extraction."""
@@ -613,12 +724,28 @@ function closeModal() {
             c for c in chunks
             if c.metadata and c.metadata.get('vue_section') == 'template'
         ]
-        assert len(template_chunks) > 0
+        assert any(
+            c.metadata.get('component_name') == 'Modal' for c in template_chunks
+        ), [c.symbol for c in template_chunks]
 
         # Minimal tight assertion for bare named slots (v-slot:header and #footer without =)
         slot_chunks = [c for c in template_chunks if c.metadata and c.metadata.get("directive_type") == "slot"]
-        has_named_slot = any(c.metadata.get("slot_name") in ("header", "default", "footer") for c in slot_chunks)
-        assert has_named_slot, "Bare v-slot:header / #footer / #default must produce directive_type=slot + slot_name"
+        assert any(c.metadata.get("slot_name") == "header" for c in slot_chunks), (
+            "v-slot:header must produce slot_name=header; "
+            f"got {[c.metadata for c in slot_chunks]}"
+        )
+        slot_code = "\n".join(c.code for c in slot_chunks)
+        slot_markers = (
+            '#default',
+            '#footer',
+            '{{ modalTitle }}',
+            '{{ modalContent }}',
+            '@click="closeModal"',
+        )
+        for marker in slot_markers:
+            assert marker in slot_code, (
+                f"{marker} missing from slot chunk: {slot_code!r}"
+            )
 
 
 class TestCrossReferenceLinking:
@@ -657,9 +784,14 @@ const count = ref(0)
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        # Variables should be referenced if they're used in interpolations
-        # Note: refs() declarations may not create chunks themselves
-        assert 'message' in refs or 'count' in refs or len(template_chunks) > 0
+        # Both interpolated variables are captured as interpolation expressions
+        assert [c.symbol for c in template_chunks] == ['{{ message }}']
+        assert template_chunks[0].metadata.get('directive_type') == 'interpolation'
+        assert template_chunks[0].metadata.get('interpolation_expression') == 'message'
+        assert '{{ count }}' in template_chunks[0].code
+
+        # Whatever gets linked must be one of the interpolated variables
+        assert refs <= {'message', 'count'}, refs
 
     def test_function_event_handler_linking(self, parser):
         """Test that functions in event handlers link to script symbols."""
@@ -693,7 +825,10 @@ function handleSubmit() {
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        assert 'handleClick' in refs or 'handleSubmit' in refs
+        # The click handler is linked to its script function
+        assert 'handleClick' in refs, refs
+        handler_code = "\n".join(c.code for c in template_chunks)
+        assert '@submit="handleSubmit"' in handler_code, handler_code
 
     def test_props_binding_linking(self, parser):
         """Test that props in bindings link to script symbols."""
@@ -723,9 +858,19 @@ const linkUrl = ref('https://example.com')
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        # Should have references to bound variables (if chunks were created)
-        # Note: Simple const declarations may not create chunks
-        assert len(template_chunks) > 0  # At least template was parsed
+        # Each binding is extracted with its property and bound expression
+        bindings = {
+            c.metadata.get('property_name'): c.metadata.get('binding_expression')
+            for c in template_chunks
+            if c.metadata and c.metadata.get('directive_type') == 'property_binding'
+        }
+        assert bindings.get('src') == 'imageUrl', bindings
+        binding_code = "\n".join(c.code for c in template_chunks)
+        assert ':alt="imageAlt"' in binding_code, binding_code
+        assert ':href="linkUrl"' in binding_code, binding_code
+
+        # Whatever gets linked must be one of the bound variables
+        assert refs <= {'imageUrl', 'imageAlt', 'linkUrl'}, refs
 
     def test_composable_reference_linking(self, parser):
         """Test that composables in expressions link to script symbols."""
@@ -745,10 +890,33 @@ const linkUrl = ref('https://example.com')
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        # Should reference composable-provided variables
-        composable_refs = ['user', 'count', 'isAuthenticated']
-        found_refs = [ref for ref in composable_refs if ref in refs]
-        assert len(found_refs) > 0
+        # The v-if conditions link to the computed composable value
+        assert 'isAuthenticated' in refs, refs
+        conditions = {
+            c.metadata.get('condition')
+            for c in template_chunks
+            if c.metadata and c.metadata.get('condition')
+        }
+        assert {'isAuthenticated', '!isAuthenticated'} <= conditions, conditions
+
+        # Handlers and interpolations using composable values stay in the chunks
+        template_code = "\n".join(c.code for c in template_chunks)
+        for marker in (
+            '{{ user.name }}',
+            '{{ count }}',
+            '@click="handleLogin"',
+            '@click="handleIncrement"',
+        ):
+            assert marker in template_code, f"{marker} missing from template chunks"
+
+        # The composables themselves are recorded on the script chunks
+        composables = {
+            name
+            for c in chunks
+            if c.metadata and c.metadata.get('vue_section') == 'script'
+            for name in c.metadata.get('vue_composables', [])
+        }
+        assert composables == {'useUser', 'useCounter'}, composables
 
     def test_undefined_references_detected(self, parser):
         """Test that undefined references are detected."""
@@ -782,9 +950,24 @@ function definedFunc() {
             if chunk.metadata and 'undefined_references' in chunk.metadata:
                 undefined_refs.update(chunk.metadata['undefined_references'])
 
-        # Should detect undefined references or at least parse successfully
-        # Note: Undefined references are only detected for identifiers that aren't in symbol table
-        assert len(template_chunks) > 0  # At least template was parsed
+        # The defined variable is linked to the script
+        defined_refs = set()
+        for chunk in template_chunks:
+            if chunk.metadata and 'script_references' in chunk.metadata:
+                defined_refs.update(chunk.metadata['script_references'])
+        assert 'definedVar' in defined_refs, defined_refs
+        assert not ({'undefinedVar', 'undefinedFunc'} & defined_refs), defined_refs
+
+        # The undefined names are still present in the parsed template
+        template_code = "\n".join(c.code for c in template_chunks)
+        assert '{{ undefinedVar }}' in template_code, template_code
+        assert '@click="undefinedFunc"' in template_code, template_code
+        assert '@click="definedFunc"' in template_code, template_code
+
+        # Known gap: undefinedVar/undefinedFunc are not reported in
+        # undefined_references for this input, so only check that nothing
+        # defined is flagged as undefined.
+        assert not ({'definedVar', 'definedFunc'} & undefined_refs), undefined_refs
 
 
 class TestComplexRealWorldScenarios:
@@ -867,10 +1050,22 @@ fetchUser(props.userId)
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        # Should reference variables and functions
-        expected = ['user', 'handleUpdate', 'handleDelete', 'title']
-        found = [ref for ref in expected if ref in refs]
-        assert len(found) >= 2
+        # Template usage links back to the computed title and the user from useAuth
+        expected = {'user', 'handleUpdate', 'handleDelete', 'title'}
+        assert {'title', 'user'} <= refs, refs
+        assert refs <= expected, refs
+
+        script_chunks = [
+            c for c in chunks
+            if c.metadata and c.metadata.get('vue_section') == 'script'
+        ]
+        macros = {m for c in script_chunks for m in c.metadata.get('vue_macros', [])}
+        assert {'defineProps', 'defineEmits'} <= macros, macros
+        composables = {
+            m for c in script_chunks for m in c.metadata.get('vue_composables', [])
+        }
+        assert composables == {'useAuth'}, composables
+        assert 'handleUpdate' in {c.symbol for c in script_chunks}
 
     def test_complex_template_logic(self, parser):
         """Test component with complex template logic (nested v-if, v-for)."""
@@ -879,9 +1074,6 @@ fetchUser(props.userId)
             pytest.skip("template_directives.vue fixture not found")
 
         chunks = parser.parse_file(fixture_path, FileId(1))
-
-        # Verify parsing succeeded
-        assert len(chunks) > 0
 
         # Verify cross-references exist
         template_chunks = [
@@ -895,6 +1087,22 @@ fetchUser(props.userId)
             if c.metadata
         )
         assert refs_found
+
+        refs = set()
+        for c in template_chunks:
+            if c.metadata and 'script_references' in c.metadata:
+                refs.update(c.metadata['script_references'])
+        assert {'isLoggedIn', 'items', 'currentUser'} <= refs, refs
+
+        directive_types = {
+            c.metadata.get('directive_type')
+            for c in template_chunks
+            if c.metadata and c.metadata.get('directive_type')
+        }
+        assert {'v-if', 'v-for'} <= directive_types, directive_types
+        assert any(
+            (c.metadata or {}).get('loop_iterable') == 'items' for c in template_chunks
+        )
 
     def test_multiple_script_blocks(self, parser):
         """Test component with multiple script blocks (setup + regular)."""
@@ -931,7 +1139,16 @@ function increment() {
             if c.metadata and c.metadata.get('vue_section') == 'script'
         ]
 
-        assert len(script_chunks) > 0
+        # Both the regular script (export default) and the setup script are parsed
+        script_symbols = {c.symbol for c in script_chunks}
+        assert {'export_default', 'import_vue', 'increment'} <= script_symbols, (
+            script_symbols
+        )
+        setup_flags = {
+            c.symbol: c.metadata.get('vue_script_setup') for c in script_chunks
+        }
+        assert setup_flags['export_default'] is False, setup_flags
+        assert setup_flags['increment'] is True, setup_flags
 
         # Check for cross-references
         template_chunks = [
@@ -944,7 +1161,8 @@ function increment() {
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        assert 'count' in refs or 'increment' in refs
+        assert 'count' in refs, refs
+        assert '@click="increment"' in "\n".join(c.code for c in template_chunks)
 
     def test_vue3_script_setup_features(self, parser):
         """Test Vue 3 features (script setup, defineProps, etc.)."""
@@ -982,25 +1200,30 @@ defineExpose({
 """
         chunks = parser.parse_content(content)
 
-        # Verify Vue 3 features are parsed
-        assert len(chunks) > 0
-
         # Check for macro detection
         script_chunks = [
             c for c in chunks
             if c.metadata and c.metadata.get('vue_section') == 'script'
         ]
 
-        # Note: TypeScript parser may not create chunks for all declarations
-        # The important thing is that the file parsed without errors
-        # and template chunks were created
+        # All script setup macros used in the component are detected
+        assert script_chunks, "No script chunks extracted"
+        macros = {m for c in script_chunks for m in c.metadata.get('vue_macros', [])}
+        expected_macros = {'defineProps', 'defineEmits', 'defineExpose', 'withDefaults'}
+        assert expected_macros <= macros, macros
+        assert 'defineExpose' in {c.symbol for c in script_chunks}
+        assert all(c.metadata.get('vue_script_setup') is True for c in script_chunks)
+
         template_chunks = [
             c for c in chunks
             if c.metadata and c.metadata.get('vue_section') == 'template'
         ]
 
-        # At least template should be parsed
-        assert len(template_chunks) > 0
+        # Template interpolations and the slot binding are extracted
+        assert [c.symbol for c in template_chunks] == ['{{ title }}']
+        template_code = template_chunks[0].code
+        assert '{{ description }}' in template_code, template_code
+        assert ':data="slotData"' in template_code, template_code
 
 
 class TestPerformanceBenchmarks:
@@ -1029,7 +1252,7 @@ const message = ref('Hello')
 
         # Should parse quickly (< 100ms)
         assert elapsed < 0.1
-        assert len(chunks) > 0
+        assert {c.symbol for c in chunks} == {'import_vue', '{{ message }}'}
 
     def test_medium_file_performance(self, parser):
         """Test parsing performance with medium file (100-300 lines)."""
@@ -1043,7 +1266,9 @@ const message = ref('Hello')
 
         # Should parse reasonably fast (< 200ms)
         assert elapsed < 0.2
-        assert len(chunks) > 0
+        sections = {c.metadata.get('vue_section') for c in chunks if c.metadata}
+        assert sections == {'script', 'template', 'style'}, sections
+        assert 'v-for_item_in_items' in {c.symbol for c in chunks}
 
     def test_phase2_overhead_acceptable(self, parser):
         """Test that Phase 2 features don't add excessive overhead."""
@@ -1095,7 +1320,10 @@ function loadMore() {
 
         # Average should be reasonable (< 150ms)
         assert avg_time < 0.15
-        assert len(chunks) > 0
+        symbols = {c.symbol for c in chunks}
+        assert {'selectItem', 'v-for_item_in_items'} <= symbols, symbols
+        assert any((c.metadata or {}).get('loop_iterable') == 'items' for c in chunks)
+        assert any('v-if="isVisible"' in c.code for c in chunks)
 
 
 class TestErrorHandling:
@@ -1135,7 +1363,9 @@ const message = ref('Hello')
 </template>
 """
         chunks = parser.parse_content(template_only)
-        assert len(chunks) > 0
+        assert len(chunks) == 1
+        assert chunks[0].metadata.get('vue_section') == 'template'
+        assert '<div>Static content</div>' in chunks[0].code
 
         # Script only
         script_only = """
@@ -1144,7 +1374,8 @@ const x = 1
 </script>
 """
         chunks = parser.parse_content(script_only)
-        assert len(chunks) >= 0  # May have no chunks if template is required
+        assert [c.symbol for c in chunks] == ['x']
+        assert chunks[0].metadata.get('vue_section') == 'script'
 
     def test_invalid_directives(self, parser):
         """Test parsing with invalid/unknown directives."""
@@ -1164,7 +1395,14 @@ const value = ref(3)
 """
         # Should not crash on unknown directives
         chunks = parser.parse_content(content)
-        assert len(chunks) >= 0
+        assert len(chunks) == 1
+        assert chunks[0].metadata.get('vue_section') == 'template'
+        for attr in (
+            'v-unknown="someValue"',
+            'v-invalid:arg="expression"',
+            'v-fake.modifier="value"',
+        ):
+            assert attr in chunks[0].code, f"{attr} missing from {chunks[0].code!r}"
 
     def test_empty_file(self, parser):
         """Test parsing empty file."""
@@ -1178,7 +1416,7 @@ const value = ref(3)
         """Test parsing file with only whitespace."""
         content = "\n\n   \n\t\n"
         chunks = parser.parse_content(content)
-        assert isinstance(chunks, list)
+        assert chunks == []
 
 
 class TestFixturesParsing:
@@ -1232,7 +1470,15 @@ class TestFixturesParsing:
             c for c in chunks
             if c.metadata and c.metadata.get('vue_section') == 'script'
         ]
-        assert len(script_chunks) > 0
+        assert [c.symbol for c in script_chunks] == ['increment']
+        macros = {m for c in script_chunks for m in c.metadata.get('vue_macros', [])}
+        assert {'defineProps', 'defineEmits'} <= macros, macros
+
+        template_symbols = {
+            c.symbol for c in chunks
+            if c.metadata and c.metadata.get('vue_section') == 'template'
+        }
+        assert {'{{ title }}', '{{ count }}'} <= template_symbols, template_symbols
 
     def test_with_composables_fixture(self, parser):
         """Test parsing with_composables.vue fixture."""
@@ -1255,9 +1501,10 @@ class TestFixturesParsing:
             if chunk.metadata and 'script_references' in chunk.metadata:
                 refs.update(chunk.metadata['script_references'])
 
-        composable_vars = ['user', 'count', 'isAuthenticated']
-        found = [v for v in composable_vars if v in refs]
-        assert len(found) > 0
+        assert 'isAuthenticated' in refs, refs
+        template_code = "\n".join(c.code for c in template_chunks)
+        assert '{{ user.name }}' in template_code, template_code
+        assert '{{ count }}' in template_code, template_code
 
     def test_template_directives_fixture(self, parser):
         """Test parsing template_directives.vue fixture."""
@@ -1274,7 +1521,17 @@ class TestFixturesParsing:
             c for c in chunks
             if c.metadata and c.metadata.get('vue_section') == 'template'
         ]
-        assert len(template_chunks) > 0
+        directive_types = {
+            c.metadata.get('directive_type')
+            for c in template_chunks
+            if c.metadata.get('directive_type')
+        }
+        assert {
+            'v-if', 'v-for', 'v-model', 'event_handler',
+            'property_binding', 'interpolation', 'component_usage', 'slot',
+        } <= directive_types, directive_types
+        components = {c.metadata.get('component_name') for c in template_chunks}
+        assert {'UserProfile', 'BaseButton', 'Modal'} <= components, components
 
     def test_cross_reference_fixture(self, parser):
         """Test parsing cross_reference.vue fixture."""
@@ -1302,5 +1559,6 @@ class TestFixturesParsing:
                     undefined.update(chunk.metadata['undefined_references'])
 
         # Should have both defined and undefined references
-        assert len(refs) > 0
-        assert len(undefined) > 0
+        assert {'title', 'user', 'items', 'increment', 'searchQuery'} <= refs, refs
+        assert 'undefinedVariable' in undefined, undefined
+        assert 'undefinedVariable' not in refs

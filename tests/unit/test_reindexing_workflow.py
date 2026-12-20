@@ -700,9 +700,17 @@ def function2():
         result1 = await coordinator.process_file(test_file)
         result2 = await coordinator.process_file(test_file)
 
-        # Should have chunks
-        chunks = db.get_chunks_by_file_id(result1["file_id"], as_model=True)
-        assert len(chunks) > 0, "Should have chunks for original file"
+        # Re-indexing identical content must preserve, not duplicate, chunks
+        assert result1["status"] == "success"
+        assert result2["status"] == "success"
+        assert result2["file_id"] == result1["file_id"]
+
+        chunks1 = db.get_chunks_by_file_id(result1["file_id"], as_model=True)
+        chunks2 = db.get_chunks_by_file_id(result2["file_id"], as_model=True)
+        assert len(chunks1) > 0, "Should have chunks for original file"
+        assert len(chunks2) == len(chunks1), (
+            f"Identical re-index changed chunk count: {len(chunks1)} -> {len(chunks2)}"
+        )
 
     @pytest.mark.asyncio
     async def test_file_content_updates_correctly(self, real_components, tmp_path):
@@ -883,9 +891,16 @@ class TestIndexingCoordinatorOperations:
 
         result = await coordinator.process_file(test_file)
         assert result["status"] == "success", "File should be processed successfully"
+        assert result["chunks"] == 1, f"Expected one chunk, got: {result}"
 
         chunks = db.get_chunks_by_file_id(result["file_id"], as_model=True)
-        assert len(chunks) > 0, "File should be processed"
+        assert [c.symbol for c in chunks] == ["simple_test"], (
+            "Expected one FUNCTION chunk for simple_test, got: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
+        assert chunks[0].chunk_type == ChunkType.FUNCTION
+        assert chunks[0].language == Language.PYTHON
+        assert chunks[0].code == "def simple_test(): return True"
 
     @pytest.mark.asyncio
     async def test_remove_file_operation(self, real_components, tmp_path):
@@ -928,9 +943,16 @@ class TestIndexingCoordinatorOperations:
             results.append(result)
 
         # Verify all processed
+        assert [r["status"] for r in results] == ["success"] * len(files)
+        assert len({r["file_id"] for r in results}) == len(files), (
+            "Each batch file should get its own file row"
+        )
         for i, result in enumerate(results):
             chunks = db.get_chunks_by_file_id(result["file_id"], as_model=True)
-            assert len(chunks) > 0, f"Batch file {i} should be processed"
+            assert [c.symbol for c in chunks] == [f"batch_function_{i}"], (
+                f"Batch file {i} should yield one chunk for batch_function_{i}, got: "
+                f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+            )
 
     @pytest.mark.asyncio
     async def test_file_locking_prevention(self, real_components, tmp_path):
@@ -948,5 +970,15 @@ class TestIndexingCoordinatorOperations:
             results.append(result)
 
         # Final operation should succeed
+        assert [r["status"] for r in results] == ["success"] * 3
+        assert len({r["file_id"] for r in results}) == 1, (
+            "Repeated processing of one file must reuse a single file row"
+        )
+
         final_chunks = db.get_chunks_by_file_id(results[-1]["file_id"], as_model=True)
-        assert len(final_chunks) > 0, "Final operation should succeed"
+        assert [c.symbol for c in final_chunks] == ["concurrent_function"], (
+            "Repeated processing must leave exactly one chunk per function, got: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in final_chunks]}"
+        )
+        assert final_chunks[0].chunk_type == ChunkType.FUNCTION
+        assert final_chunks[0].code == "def concurrent_function(): return True"

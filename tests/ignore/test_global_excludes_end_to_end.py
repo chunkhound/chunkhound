@@ -1,6 +1,7 @@
 """core.excludesFile end to end: real git config, real files, real discovery.
 
-tests/unit/test_global_gitignore.py mocks the git-config lookup. These tests
+tests/unit/test_global_gitignore.py (deleted in Phase 6) used to mock the
+git-config lookup. These tests
 point GIT_CONFIG_GLOBAL and HOME at a real gitconfig and check what ChunkHound
 does with it today.
 
@@ -99,7 +100,9 @@ def _plain_dir(tmp_path: Path) -> Path:
     return plain
 
 
-def _realtime_admitted_in_fresh_interpreter(root: Path, home: Path) -> set[str]:
+def _realtime_admitted_in_fresh_interpreter(
+    root: Path, home: Path, backend: str
+) -> set[str]:
     """Run the libgit2 realtime check in a new process (clean pygit2 config)."""
     script = (
         "import json,sys\n"
@@ -108,11 +111,11 @@ def _realtime_admitted_in_fresh_interpreter(root: Path, home: Path) -> set[str]:
         "from tests.ignore.test_global_excludes_end_to_end import "
         "_realtime_admitted\n"
         "with git_config_home(Path(sys.argv[2])):\n"
-        "    admitted = _realtime_admitted(Path(sys.argv[1]), 'libgit2')\n"
+        "    admitted = _realtime_admitted(Path(sys.argv[1]), sys.argv[3])\n"
         "print(json.dumps(sorted(admitted)))\n"
     )
     proc = subprocess.run(
-        [sys.executable, "-c", script, str(root), str(home)],
+        [sys.executable, "-c", script, str(root), str(home), backend],
         capture_output=True,
         text=True,
         check=True,
@@ -209,9 +212,6 @@ async def test_batch_in_plain_dir_does_not_apply_core_excludes(
     build_repo_aware_ignore_engine only reads .gitignore and config excludes for
     a non-repo root. So all three files are kept on both backends.
     """
-    _backends.skip_unless_production_backend(
-        backend, "test_batch_in_plain_dir_does_not_apply_core_excludes"
-    )
     plain = _plain_dir(tmp_path)
     assert await batch_relpaths(plain, tmp_path, backend, index_unknown_files=True) == [
         "keep.py",
@@ -226,26 +226,29 @@ async def test_batch_in_plain_dir_does_not_apply_core_excludes(
 def test_realtime_admission_of_core_excludes_files_per_backend(
     tmp_path: Path, global_excludes: Path, backend: str
 ) -> None:
-    """Code today: realtime honors core.excludesFile only on the libgit2 backend.
+    """Realtime honors core.excludesFile only on the libgit2 (and rust-libgit2)
+    backend.
 
-    python: the engine (build_repo_aware_ignore_engine) reads .gitignore and
-    config excludes only, so all files are admitted.
-    libgit2: pygit2 reads $HOME/.gitconfig (the fixture sets HOME), so the
-    git-ignored files are dropped, matching git.
+    python / rust (python mode): the engine reads .gitignore and config excludes
+    only, so all files are admitted.
+    libgit2 / rust-libgit2 (libgit2 mode): the global file is read (the fixture
+    sets HOME), so the git-ignored files are dropped, matching git.
 
-    libgit2 is checked in a fresh interpreter. pygit2 caches the global config
-    per process, so an earlier libgit2 test (e.g. test_git_parity_slash_anchor)
-    would otherwise leave a stale HOME in effect and change this result.
+    The libgit2 paths are checked in a fresh interpreter. pygit2 caches the
+    global config per process, so an earlier libgit2 test (e.g.
+    test_git_parity_slash_anchor) would otherwise leave a stale HOME in effect
+    and change this result; the native matcher reads the same config, so it runs
+    the same way.
     """
-    _backends.skip_unless_production_backend(
-        backend, "test_realtime_admission_of_core_excludes_files_per_backend"
-    )
     repo = _git_repo(tmp_path)
-    if backend == "libgit2":
-        admitted = _realtime_admitted_in_fresh_interpreter(repo, global_excludes.parent)
+    libgit2_like = backend in ("libgit2", "rust-libgit2")
+    if libgit2_like:
+        admitted = _realtime_admitted_in_fresh_interpreter(
+            repo, global_excludes.parent, backend
+        )
     else:
         admitted = _realtime_admitted(repo, backend)
-    expected = {"keep.py"} if backend == "libgit2" else set(ALL_FILES)
+    expected = {"keep.py"} if libgit2_like else set(ALL_FILES)
     assert admitted == expected
 
 
@@ -254,7 +257,7 @@ def test_realtime_admission_of_core_excludes_files_per_backend(
     raises=AssertionError,
     reason=(
         "git ignores x.glob and scratch/a.py via core.excludesFile, but python "
-        "realtime admits both: the python engine (build_repo_aware_ignore_engine, "
+        "mode realtime admits both: python mode (build_repo_aware_ignore_engine, "
         "realtime_path_filter.py) has no global-excludes source"
     ),
 )

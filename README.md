@@ -90,7 +90,7 @@ ChunkHound does not stop at ranked matches. Its deep-research pipeline combines 
 
 - **Current code** — trace behavior and call paths across the repository.
 - **Git history** — investigate commits, diffs, branches, tags, and ranges with the same research pipeline. Git diff research currently has a hard cap; [streaming git research is proposed in #336](https://github.com/chunkhound/chunkhound/issues/336), not shipped.
-- **Technical web pages and documents** — bring cited external evidence into the same workflow. Web discovery and fetching contact DuckDuckGo and source websites.
+- **Technical web pages and documents** — bring cited external evidence into the same workflow. Web discovery and fetching contact DuckDuckGo, Bing and source websites.
 
 ## Proof at scale
 

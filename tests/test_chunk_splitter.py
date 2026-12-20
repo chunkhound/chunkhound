@@ -133,6 +133,23 @@ def test_emergency_split_minified_single_line() -> None:
         assert metrics.non_whitespace_chars <= splitter.config.max_chunk_size
 
 
+def test_emergency_split_prefers_delimiter_over_mid_token_cut() -> None:
+    """Minified code splits after a statement, not inside an identifier.
+
+    The last ';' in the search window lies past the size limit, so earlier
+    delimiters must still be considered rather than halving mid-token.
+    """
+    splitter = ChunkSplitter()
+    content = ";".join(f"var a{i}=function(x){{return x+{i}}}" for i in range(120))
+    result = splitter._emergency_split(_make_chunk(content))
+    assert "".join(part.content for part in result) == content
+    assert len(result) > 1
+    for part in result[:-1]:
+        assert part.content.endswith(";")
+        metrics = ChunkMetrics.from_content(part.content)
+        assert metrics.non_whitespace_chars <= splitter.config.max_chunk_size
+
+
 def test_emergency_split_no_split_chars() -> None:
     """Content with no split characters force-splits at character limit."""
     splitter = ChunkSplitter()

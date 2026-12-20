@@ -334,6 +334,7 @@ CONFIG_SECTION_TITLES: dict[str, str] = {
     "llm": "LLM providers",
     "fetchurl": "Fetch URL",
     "research": "Research",
+    "websearch": "Web Search",
 }
 
 # Docs-only links added to a shared flag's row. The help text stays plain.

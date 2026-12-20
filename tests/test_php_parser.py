@@ -191,6 +191,7 @@ def test_metadata_abstract(php_parser):
     # Find class with abstract metadata
     abstract_classes = [c for c in chunks if c.metadata and c.metadata.get("is_abstract")]
     assert len(abstract_classes) > 0, "No abstract classes found"
+    assert any("AbstractClass" in (c.symbol or "") for c in abstract_classes)
 
 
 def test_metadata_final(php_parser):
@@ -204,6 +205,7 @@ def test_metadata_final(php_parser):
     # Find class with final metadata
     final_classes = [c for c in chunks if c.metadata and c.metadata.get("is_final")]
     assert len(final_classes) > 0, "No final classes found"
+    assert any("FinalClass" in (c.symbol or "") for c in final_classes)
 
 
 def test_metadata_parameters(php_parser):
@@ -219,6 +221,7 @@ def test_metadata_parameters(php_parser):
     # Find function with parameters
     funcs_with_params = [c for c in chunks if c.metadata and "parameters" in c.metadata]
     assert len(funcs_with_params) > 0, "No functions with parameters found"
+    assert any("myFunc" in (c.symbol or "") for c in funcs_with_params)
 
     # Check parameter structure
     params = funcs_with_params[0].metadata["parameters"]
@@ -238,6 +241,8 @@ def test_metadata_return_type(php_parser):
     # Find function with return type
     funcs_with_return = [c for c in chunks if c.metadata and "return_type" in c.metadata]
     assert len(funcs_with_return) > 0, "No functions with return type found"
+    assert any("myFunc" in (c.symbol or "") for c in funcs_with_return)
+    assert funcs_with_return[0].metadata["return_type"] == "bool"
 
 
 def test_parse_comments(php_parser):
@@ -256,9 +261,15 @@ def test_parse_comments(php_parser):
 
     chunks = php_parser.parse_content(code, Path("test.php"), file_id=1)
 
-    # Should have comment chunks
+    # The block comment is emitted as its own COMMENT chunk
     comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
-    assert len(comment_chunks) > 0, "No comment chunks found"
+    assert comment_chunks, (
+        f"No COMMENT chunks; got: {[(c.chunk_type, c.symbol) for c in chunks]}"
+    )
+    combined = " ".join(c.code for c in comment_chunks)
+    assert "Block comment" in combined, (
+        f"Block comment not captured; comment code: {combined!r}"
+    )
 
 
 def test_parse_namespaces(php_parser):
@@ -273,9 +284,15 @@ def test_parse_namespaces(php_parser):
 
     chunks = php_parser.parse_content(code, Path("test.php"), file_id=1)
 
-    # Should extract namespace/use statements
-    # These might be in metadata or as separate chunks
-    assert len(chunks) > 0, "No chunks extracted from namespaced code"
+    # Namespace/use statements are emitted as IMPORT chunks
+    import_chunks = [c for c in chunks if c.chunk_type == ChunkType.IMPORT]
+    assert import_chunks, (
+        f"No IMPORT chunk for namespaced code; got: "
+        f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+    )
+    assert any("App" in (c.symbol or "") for c in import_chunks), (
+        f"Namespace/use statement not captured; symbols: {[c.symbol for c in import_chunks]}"
+    )
 
 
 def test_comprehensive_file(php_parser, comprehensive_php):

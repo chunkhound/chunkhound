@@ -61,10 +61,39 @@ async def test_walk_directory_tree_prunes_wildcard_dir_segments(tmp_path: Path):
         patterns=include,
         exclude_patterns=exclude,
         parent_gitignores={},
-        use_inode_ordering=False,
     )
 
     rels = sorted([f.relative_to(tmp_path).as_posix() for f in files])
     # Only the src/a.py file should be present
+    assert rels == ["src/a.py"], f"unexpected files discovered: {rels}"
+
+
+def test_walk_directory_tree_does_not_prune_a_heavy_named_scan_root(tmp_path: Path):
+    """A scan root named like a HEAVY_DIRS entry is still walked.
+
+    The skip list prunes subtrees *below* the scan root by name; applying it to
+    the root itself made ``chunkhound index ~/proj/build`` (likewise dist,
+    target, venv) report an empty scan for the whole workspace, which the
+    pipeline treats as permission to delete every existing row for that
+    directory.
+    """
+    root = tmp_path / "build"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "a.py").write_text("print('ok')\n", encoding="utf-8")
+
+    # A HEAVY_DIRS-named subtree below the root is still pruned.
+    heavy = root / "node_modules"
+    heavy.mkdir()
+    (heavy / "b.py").write_text("# vendored\n", encoding="utf-8")
+
+    files, _ = walk_directory_tree(
+        start_path=root,
+        root_directory=root,
+        patterns=["**/*.py"],
+        exclude_patterns=[],
+        parent_gitignores={},
+    )
+
+    rels = sorted(f.relative_to(root).as_posix() for f in files)
     assert rels == ["src/a.py"], f"unexpected files discovered: {rels}"
 

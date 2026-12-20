@@ -548,6 +548,13 @@ def test_vllm_generated_config_passes_research_validation(
         ("runcrate", "runcrate", "deepseek-ai/DeepSeek-V4.1-Flash"),
         ("cheapaimodel", "cheapaimodel", "deepseek-v4-1-flash"),
         ("uberllm", "uberllm", "deepseek/deepseek-v4.1-flash"),
+        ("kunavo", "kunavo", "claude-haiku-4-5"),
+        ("bf16", "bf16", "deepseek/deepseek-v4.1-flash-uncensored"),
+        ("infer", "infer", "infer/gpt-6.2-sol:low-cost"),
+        ("airub", "airub", "claude-sonnet-5-5"),
+        ("worldrouter", "worldrouter", "claude-sonnet-4-6:value-lite"),
+        ("atlara", "atlara", "DeepSeek-V4.1-Flash"),
+        ("hopscotch", "hopscotch", "google-aistudio/gemini-4-neon"),
     ],
 )
 def test_every_supported_llm_preset_parses_through_backend_config(
@@ -632,6 +639,37 @@ def test_api_route_config_passes_research_validation(
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_kunavo_llm_configurator_emits_model_and_key_placeholder() -> None:
+    config = _build_chunkhound_config("voyageai", "kunavo")
+
+    assert config["llm"] == {
+        "provider": "kunavo",
+        "model": "claude-haiku-4-5",
+        "api_key": "<YOUR_KUNAVO_API_KEY>",
+    }
+
+
+def test_bf16_llm_configurator_emits_model_and_key_placeholder() -> None:
+    config = _build_chunkhound_config("voyageai", "bf16")
+
+    assert config["llm"] == {
+        "provider": "bf16",
+        "model": "deepseek/deepseek-v4.1-flash-uncensored",
+        "api_key": "<YOUR_BF16_API_KEY>",
+    }
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+def test_bf16_config_passes_research_validation(tmp_path, clean_environment) -> None:
+    errors = _validated_config_errors(tmp_path, "research", "voyageai", "bf16")
+
+    assert errors == []
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_deepseek_config_passes_research_validation(
     tmp_path, clean_environment
 ) -> None:
@@ -661,3 +699,87 @@ def test_requesty_config_passes_research_validation(
     errors = _validated_config_errors(tmp_path, "research", "voyageai", "requesty")
 
     assert errors == []
+def test_llm_providers_recommend_their_default_model() -> None:
+    """Every recommendation names a concrete fitted model, and the emitted
+    config uses that model, so the default is never a guess."""
+    script = """
+import { llmProviders } from './site/src/components/configurator/index.ts';
+console.log(JSON.stringify(llmProviders.map((provider) => ({
+  id: provider.id,
+  model: provider.config.model ?? null,
+  recommendation: provider.recommendation ?? null,
+}))));
+"""
+    rendered = run_tsx_json(script)
+    by_id = {row["id"]: row for row in rendered}
+
+    expected_models = {
+        "vercel": "deepseek/deepseek-v4.1-flash",
+        "openrouter": "deepseek/deepseek-v4.1-flash",
+        "orcarouter": "qwen/qwen3.7-flash",
+        "gemini": "gemini-3.5-flash",
+        "grok": "grok-4.3",
+        "deepseek": "deepseek-v4-flash",
+        "requesty": "deepseek/deepseek-v4.1-flash",
+        "api-route": "gemini-3.5-flash",
+        "opper": "claude-sonnet-5",
+        "obscurify-ai": "deepseek/deepseek-v4-flash",
+        "atlascloud": "deepseek-ai/deepseek-v4-flash",
+        "runcrate": "deepseek-ai/DeepSeek-V4.1-Flash",
+        "cheapaimodel": "deepseek-v4-1-flash",
+        "uberllm": "deepseek/deepseek-v4.1-flash",
+        "aigrow": "claude-haiku-5.5",
+        "teamorouter": "deepseek-v4-flash",
+        "llmtr": "qwen/qwen3.8-flash",
+        "morse": "deepseek/deepseek-v4.1-flash",
+        "infer": "infer/gpt-6.2-sol:low-cost",
+        "airub": "claude-sonnet-5-5",
+        "kunavo": "claude-haiku-4-5",
+        "bf16": "deepseek/deepseek-v4.1-flash-uncensored",
+        "worldrouter": "claude-sonnet-4-6:value-lite",
+        "atlara": "DeepSeek-V4.1-Flash",
+        "hopscotch": "google-aistudio/gemini-4-neon",
+        "ollama-llm": "qwen3-coder:30b",
+        "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+        "opencode-cli": "opencode/deepseek-v4.1-flash",
+    }
+    for provider_id, model in expected_models.items():
+        assert by_id[provider_id]["model"] == model, provider_id
+        assert by_id[provider_id]["recommendation"], provider_id
+
+    # Drift guard: `expected_models` must cover exactly the catalog rows that
+    # carry a fitted model (native/agent-backed providers omit `model` and
+    # defer to the product default). Adding a preset without pinning its model
+    # here would otherwise leave it unverified.
+    native_or_modeless = {
+        "anthropic",
+        "openai-llm",
+        "codex-cli",
+        "claude-code-cli",
+        "antigravity-cli",
+    }
+    catalog_ids = {row["id"] for row in rendered}
+    assert set(expected_models) == catalog_ids - native_or_modeless, (
+        "expected_models drifted from the catalog's modelled providers: "
+        f"{sorted(set(expected_models) ^ (catalog_ids - native_or_modeless))}"
+    )
+
+    # Providers whose config omits `model` defer to the product default.
+    for provider_id in ("anthropic", "openai-llm"):
+        assert by_id[provider_id]["model"] is None
+
+    # The default route's rationale must state the default is not a compromise.
+    assert "not a compromise" in by_id["vercel"]["recommendation"]
+
+    # The rationale must not claim unverified cost or latency wins: catalog
+    # prices show cheaper text routes and no catalog publishes latency.
+    banned = re.compile(r"\b(cheap|cost|fast|stronger|strongest|better|best)")
+    for pid in ("vercel", "openrouter"):
+        assert not banned.search(by_id[pid]["recommendation"].lower()), pid
+
+    # Both gateway presets must name the model they pin, so a reader sees the
+    # exact ID without opening the emitted config block.
+    for provider_id in ("vercel", "openrouter"):
+        assert by_id[provider_id]["model"] in by_id[provider_id]["recommendation"], (
+            provider_id
+        )

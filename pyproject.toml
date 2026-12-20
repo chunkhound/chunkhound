@@ -50,7 +50,7 @@ dependencies = [
     "tree-sitter-markdown>=0.5.1",
     "tree-sitter-language-pack>=0.7.3,<1.0.0",
     "pydantic>=2.12.0",
-    "pydantic-settings>=2.0.0",
+    "pydantic-settings>=2.7.0",
     "loguru>=0.6.0",
     # SDK 2.x, constructor-callback API. All mcp imports live in
     # chunkhound/mcp_server/base.py (single dispatch point); enforced by
@@ -111,7 +111,6 @@ dependencies = [
     "scipy>=1.7.0",
     "numpy>=1.24.0",
     "pathspec>=0.12.1,<2",
-    "pygit2>=1.12.0",
     "google-genai>=1.51.0",
     "anthropic>=0.96.0,<1.0.0",
     "msgpack>=1.0",
@@ -130,6 +129,7 @@ dependencies = [
     # chunkhound/core/analytics/recorder.py calls on every analytics-wrapped
     # command; an older native satisfies a lower bound and then fails there.
     "chunkhound-native>=6.1.0",
+    "curl-cffi>=0.9.0",
 ]
 
 [project.optional-dependencies]
@@ -284,6 +284,9 @@ dev = [
     "mypy>=1.16.0",
     "nuitka>=2.7.7",
     "pillow>=11",
+    # Only the libgit2-backend ignore tests use pygit2 (via importorskip); the
+    # runtime ignore path no longer imports it.
+    "pygit2>=1.12.0",
     "pyinstaller>=6.14.1",
     "pytest>=8.4.0",
     "pytest-asyncio>=1.0.0",

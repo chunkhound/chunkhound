@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from chunkhound.core.detection import detect_language
-from chunkhound.core.types.common import FileId, Language
+from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
 from chunkhound.services.batch_processor import process_file_batch
 
@@ -166,13 +166,32 @@ class TestObjectiveCParsing:
             # Parse the file
             chunks = parser.parse_file(temp_path, FileId(1))
 
-            # Verify multiple chunks were created
-            assert len(chunks) > 0, "Should create at least one chunk"
+            assert all(c.language == Language.OBJC for c in chunks), (
+                f"Expected OBJC chunks, got: {[c.language for c in chunks]}"
+            )
 
-            # In a realistic scenario with proper ObjC parsing,
-            # we should get chunks for interface, implementation, methods, etc.
-            # For now, just verify parsing doesn't fail
-            print(f"Created {len(chunks)} chunks from ObjC file")
+            class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
+            assert [c.symbol for c in class_chunks] == ["Person"], (
+                "Expected the Person interface as a CLASS chunk, got: "
+                f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+            )
+            assert class_chunks[0].code.startswith("@interface Person : NSObject")
+
+            property_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+            assert len(property_chunks) == 1, (
+                "Expected the two @property lines as one PROPERTY chunk, got: "
+                f"{[c.code for c in property_chunks]}"
+            )
+            assert "NSString *name;" in property_chunks[0].code
+            assert "NSInteger age;" in property_chunks[0].code
+
+            method_chunks = [c for c in chunks if c.chunk_type == ChunkType.METHOD]
+            assert [c.symbol for c in method_chunks] == ["-initWithName:age:"], (
+                "Expected the initializer as a METHOD chunk, got: "
+                f"{[(c.chunk_type, c.symbol) for c in chunks]}"
+            )
+            assert "self = [super init]" in method_chunks[0].code
+            assert "- (void)greet" in method_chunks[0].code
 
         finally:
             temp_path.unlink()
@@ -211,11 +230,20 @@ class TestObjectiveCBatchProcessing:
                 f"File processing failed: {result.error}"
             assert result.language == Language.OBJC, \
                 f"Expected OBJC but got {result.language}"
-            assert len(result.chunks) > 0, \
-                "Should create at least one chunk"
-
-            print(f"Batch processor created {len(result.chunks)} chunks")
-            print(f"Language detected: {result.language}")
+            chunk_summary = [
+                (c["chunk_type"], c["symbol"]) for c in result.chunks
+            ]
+            assert chunk_summary == [
+                (ChunkType.CLASS.value, "Calculator"),
+                (ChunkType.METHOD.value, "-add:to:"),
+            ], f"Unexpected batch chunks for Calculator: {chunk_summary}"
+            assert all(
+                c["language"] == Language.OBJC.value for c in result.chunks
+            )
+            assert result.chunks[0]["code"].startswith(
+                "@interface Calculator : NSObject"
+            )
+            assert "return a + b;" in result.chunks[1]["code"]
 
         finally:
             temp_path.unlink()
