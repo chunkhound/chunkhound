@@ -281,9 +281,9 @@ own tokens; on a code surface a separator takes the code-surface ink.
 - Grid gap: `space-5` (24px) default
 - Container: `max-width: var(--container-max); margin: 0 auto`
 - Large desktops (>=1600px): type scale tokens increase ~118% for viewing distance
-- Hero: one full-bleed code surface (`--code-bg`). The `h1` and lead subhead lead it, then the action row — the quiet star link (`Star on GitHub` with the live count), then the primary text CTA (`Build your hound`) — then the **index-to-agents flow** (`HeroFlow.astro`). The flow makes the product boundary visible in one direction: the ChunkHound mark, labelled `ChunkHound / local index`, feeds a 3×3 grid of the nine supported agents, imported from the configurator's `editors` list so the hero cannot drift from what the setup supports. Three hairlines — one per grid row, never one per agent — pulse .6s apart (0 / .6s / 1.2s); each landing gives one tile of that row a faint receipt, and the next landing hands it to the next tile of the same row (three-wave loop per row, shuffled order). Narrow tiers stack the picture and swap the hairlines for one trunk. The agent grid is a labelled list; a dashed tile beneath it states the open set — any other agent that connects via MCP or the CLI — without inventing a tenth logo; it takes the same faint receipt one beat after the third row, once per loop. Beams, trunk and mark are decorative. The mark's halo breathes on its own slow cycle — far slower than the hairline wave — so the source reads as ambient light, never as a beat marker. Motion is decoration only and reduced motion freezes it (the halo returns to its resting tone). The terminal transcript moved to the lower `#full-run` proof inside the research story.
+- Hero: one full-bleed code surface (`--code-bg`). The `h1` and lead subhead lead it, then the action row — the quiet star link (`Star on GitHub` with the live count), then the primary text CTA (`Build your hound`) — then the **index-to-agents flow** (`HeroFlow.astro`). The flow makes the product boundary visible in one direction: the ChunkHound mark feeds a 3×3 grid of the nine supported agents, imported from the configurator's `editors` list so the hero cannot drift from what the setup supports. Three hairlines — one per grid row, never one per agent — pulse .6s apart (0 / .6s / 1.2s); each landing gives one tile of that row a faint receipt, and the next landing hands it to the next tile of the same row (three-wave loop per row, shuffled order). Narrow tiers stack the picture and fan the three beams downward from the mark. The agent grid is a labelled list; a dashed tile beneath it states the open set — any other agent that connects via MCP or the CLI — without inventing a tenth logo; it takes the same faint receipt one beat after the third row, once per loop. Beams and mark are decorative. The mark's halo breathes on its own slow cycle — far slower than the hairline wave — so the source reads as ambient light, never as a beat marker. Motion is decoration only and reduced motion freezes it (the halo returns to its resting tone).
 - Scale section (`#scale`): one community plate (`ContributorMap.astro`) states the origin and its people. Wide viewports (>=1100px) split the figure asymmetrically — a 5fr left rail anchored to the page's left axis and a 7fr map column, separated by a 48px gap with no seam rule (distinct from the deployment equal halves). The rail opens with the live GitHub star receipt: the GitHub mark, the count in large mono (it joins the shared count-up on first reveal via the live-fetch announcement, settling to the exact compact value), its label, and one compact `Star on GitHub` CTA on the shared page-button recipe. Beneath it sits the **facts cloud** — one flat product record in narrative order: license (free & open), deployment (local-first), interfaces (CLI · MCP), then outcomes (your index stays private · control your costs). The facts are bare accent-icon text at the body tier (`--text-base`/500/`--text-secondary`, `--primary` icons), laid out in one even two-column field (single column below 600px) with no chip chrome, border, padding, or divider; always lit. The icons carry their angle: an open lock for free/open access, a laptop for local-first, terminal/plugs for the interfaces, a shield for privacy, and a currency mark for cost control. The engine link and one compact inline disclaimer label + text close the rail, so the figure border closes the section. The right column owns the generated contributor count directly above the map (replacing the old legend), then the map, then the date caption link, which closes the figure as its last direct child. The old `1 dot = 1 contributor`, `placed by public profile`, and `No public location` labels plus the hollow cohort row are gone; profiles with no location stay only in the screen-reader text alternative. Below 1100px the figure stacks in reading order (star receipt, contributor count, map, notes, caption). The lead states the 180-million-line, 24-year origin; the plate states the community, so no duplicate scale stats repeat the lead. The land is a 100×40 equirectangular grain (structure ink, one dot per cell); each contributor the data can place is one accent dot. The grain and the dots share one SVG viewBox, so the map keeps its own scale at every width and fills its column without the factory 34rem cap. Hairline figure borders, one accent, no card chrome. The disclaimer composes `.disclaimer` with its `.eyebrow` label and muted text inline.
-- Alignment: one left-anchored system after the hero. Section intros (eyebrow + `h2` + body), proof strips, quotes, and the footer's claims share the hero copy column's left edge — centered section headers are retired. Center only short, isolated accent bars (<=2 lines); never alternate alignment section-to-section.
+- Alignment: one left-anchored system after the hero. Section intros (eyebrow + `h2` + body), plates, quotes, and the footer's claims share the hero copy column's left edge — centered section headers are retired. Center only short, isolated accent bars (<=2 lines); never alternate alignment section-to-section.
 - Alignment width: section content spans the container so it meets both page margins (no per-section measure caps); `text-wrap: balance` on headings, `pretty` on paragraphs.
 - Shared section recipes: intros compose the `.intro` shell (eyebrow + `h2` + optional lead paragraph), labelled fine-print notices (legal or privacy) use `.disclaimer`, unlabelled caveat footnotes use `.boundary`, peer rows use `.card-grid` + `.card-tile`. A section that must carry several value pillars *and* an audience index draws them instead (`Factory.astro`): one band per pillar, the claim on the page's left axis and a static figure at the right edge, so the page repeats neither a tile grid nor an essay. The figure grammar lives in `styles/factory-figures.css` — hairline lanes and borders (never `background`, per the contrast contract), one mono label voice, cyan nodes with a knocked-out check as the only accent, and no numbers. Every figure is a `<figure>` with a visible `figcaption` plus an `.sr-only` text alternative that states the relationships; its drawing body is `aria-hidden`, so the picture never becomes the only copy. Figures cap at 34rem, which is also the wide-tier column measure, so a stacked tier does not stretch a diagram and a split band never widens one; the scale map is the sole exception, filling its right column in the asymmetric split. A component owns only its deviations — never re-declare header, footnote, or heading typography.
 - Primary actions use the shared `.btn` recipe (global.css) — see Component Patterns → Buttons.
@@ -430,24 +430,22 @@ radius: radius-sm
 font: JetBrains Mono, 0.8em relative to parent
 ```
 
-### Proof Strip
+### Community Plate
 
-One horizontal story in three stations, joined by a hairline rail. Use it for
-origin → outcome → present. Do not box the stations, and do not make them equal
-cards: the result station is wider because it carries the bars.
+`ContributorMap.astro` is the shipped `#scale` plate: one dot per contributor
+on a hairline map. Use it for origin → community → evidence.
 
 ```
-layout:   three columns 0.9fr / 1.4fr / 0.9fr, one field height
-label:    --text-xs, JetBrains Mono 600, .12em, --text-tertiary
-value:    --text-2xl / --lh-2xl, JetBrains Mono 600, tabular-nums, --text-primary
-note:     --text-sm / --lh-sm, --text-secondary
-bars:     two thick rules on one left axis; before --border-color, after
-          --primary (width = the real ratio, with a visible minimum); the
-          labels carry the exact ranges
-source:   --text-sm / --lh-sm, --text-secondary, margin-top space-5
-caption:  --text-base / --lh-base, --text-secondary; the one link
-draw:     hairline strokes or SVG only; drawing bodies aria-hidden
-stack:    one column below 1000; hide the rail, keep a hairline separator
+figure:   hairline block borders (`--border-color`), no card chrome
+desktop:  >=1100px grid, 5fr left rail / 7fr map column, 48px column gap
+rail:     star receipt (`--primary` mark, `--text-3xl` mono count, `--text-4xl`
+          at >=1100px, label, compact `.btn--page` CTA), slot for the facts cloud
+          and fine print
+map:      generated contributor count above the map (`--text-3xl`, `--text-4xl`
+          at >=1100px), then the date caption; land dots `--border-color`,
+          contributor dots `--primary`
+stack:    below 1100px in reading order: star receipt, count, map, notes, caption
+caption:  right-aligned `--text-sm`, `--text-tertiary`, link `--link`
 ```
 
 ### Quote / Testimonial
