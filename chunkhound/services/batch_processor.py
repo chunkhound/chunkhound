@@ -7,7 +7,6 @@
 
 import multiprocessing
 import os
-from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from pathlib import Path
 from time import perf_counter
@@ -34,21 +33,8 @@ def _dbg_log(msg: str) -> None:
 
 
 from chunkhound.parsers.parser_factory import create_parser_for_language
+from chunkhound.services.parsed_file_result import ParsedFileResult
 from chunkhound.utils.parent_watch import exit_when_parent_dies
-
-
-@dataclass
-class ParsedFileResult:
-    """Result from processing a single file in a batch."""
-
-    file_path: Path
-    chunks: list[dict]
-    language: Language
-    file_size: int
-    file_mtime: float
-    status: str
-    error: str | None = None
-    content_hash: str | None = None
 
 
 def _parse_file_worker(

@@ -67,8 +67,9 @@ from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.utils.parent_watch import exit_when_parent_dies
 
 from .base_service import BaseService
-from .batch_processor import ParsedFileResult, process_file_batch
+from .batch_processor import process_file_batch
 from .chunk_cache_service import ChunkCacheService
+from .parsed_file_result import ParsedFileResult
 from .progress_utils import _update_speed_field
 from .realtime_path_filter import RealtimePathFilter, RealtimePathFilterSettings
 from .rust_incremental_precheck import RustRunPlan, plan_rust_run
@@ -567,8 +568,7 @@ class IndexingCoordinator(BaseService):
                 if Path(file_path).is_file()
                 else None
             )
-            single_file: list[tuple[Path, str | None]] = [(file_path, content_hash)]
-            parsed_results = await self._process_files_in_batches(single_file)
+            parsed_results = await self._parse_files([(file_path, content_hash)])
 
             if not parsed_results:
                 return {
@@ -667,6 +667,112 @@ class IndexingCoordinator(BaseService):
                     f"Store error for {file_path}: {return_dict.get('errors')}"
                 )
             return return_dict
+
+    async def _parse_files(
+        self, files: list[tuple[Path, str | None]]
+    ) -> list[ParsedFileResult]:
+        """Parse files through the same primitive the Rust parse thread uses.
+
+        Single-file today: the bulk path belongs to the Rust pipeline. Kept
+        list-shaped so the results/index pairing below cannot drift.
+        """
+        import asyncio
+
+        from chunkhound.pipeline_bridge import (
+            _parse_one_file,
+            parse_pool_config_from_config,
+        )
+
+        cfg = parse_pool_config_from_config(self.config)
+        results: list[ParsedFileResult] = []
+        for file_path, content_hash in files:
+            language_value, chunks, error, skip = await asyncio.to_thread(
+                _parse_one_file, (str(file_path), cfg)
+            )
+            results.append(
+                self._build_parsed_file_result(
+                    file_path=file_path,
+                    content_hash=content_hash,
+                    language_value=language_value,
+                    chunks=chunks,
+                    error=error,
+                    skip=skip,
+                )
+            )
+        return results
+
+    def _build_parsed_file_result(
+        self,
+        *,
+        file_path: Path,
+        content_hash: str | None,
+        language_value: str,
+        chunks: list[dict],
+        error: str | None,
+        skip: str | None,
+    ) -> ParsedFileResult:
+        """Map the shared parser's 4-tuple onto the store contract.
+
+        Parity rules (previously batch_processor's): skip tokens are
+        `Unknown file type`, `binary_file`, `large_config_file`; a timeout is
+        recorded as `timeout`, not as the parser's `parse timed out after Ns`
+        wording, because the DB skip row and the CLI's timeout prompt key on
+        it; skip rows carry the detected language, not UNKNOWN.
+        """
+        from chunkhound.core.detection import detect_language
+
+        try:
+            stat = file_path.stat()
+            file_size, file_mtime = stat.st_size, stat.st_mtime
+        except OSError:
+            file_size, file_mtime = 0, 0.0
+
+        detected = detect_language(file_path) or Language.UNKNOWN
+
+        if skip is not None:
+            return ParsedFileResult(
+                file_path=file_path,
+                chunks=[],
+                language=detected,
+                file_size=file_size,
+                file_mtime=file_mtime,
+                status="skipped",
+                error=skip,
+                content_hash=content_hash,
+            )
+        if error is not None:
+            if error.startswith("parse timed out after"):
+                return ParsedFileResult(
+                    file_path=file_path,
+                    chunks=[],
+                    language=detected,
+                    file_size=file_size,
+                    file_mtime=file_mtime,
+                    status="skipped",
+                    error="timeout",
+                    content_hash=content_hash,
+                )
+            return ParsedFileResult(
+                file_path=file_path,
+                chunks=[],
+                language=detected,
+                file_size=file_size,
+                file_mtime=file_mtime,
+                status="error",
+                error=error,
+                content_hash=content_hash,
+            )
+
+        language = Language.from_string(language_value) if language_value else detected
+        return ParsedFileResult(
+            file_path=file_path,
+            chunks=chunks,
+            language=language,
+            file_size=file_size,
+            file_mtime=file_mtime,
+            status="success",
+            content_hash=content_hash,
+        )
 
     async def _process_files_in_batches(
         self,

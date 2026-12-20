@@ -195,6 +195,34 @@ class _ParsePoolConfig:
 _DEFAULT_PARSE_CONFIG = _ParsePoolConfig()
 
 
+def parse_pool_config_from_config(config: Any) -> "_ParsePoolConfig":
+    """Single reader of the indexing knobs shared by both parse call sites.
+
+    ``run_rust_pipeline`` and the realtime single-file writer must agree on
+    these values or the two paths drift apart. An explicit ``0`` for either
+    timeout setting is honoured (it disables the gate, rather than falling
+    back to a default).
+    """
+    indexing_cfg = getattr(config, "indexing", None) if config else None
+    parse_concurrent = _cfg_or(indexing_cfg, "max_concurrent", 0, int)
+    return _ParsePoolConfig(
+        detect_embedded_sql=bool(getattr(indexing_cfg, "detect_embedded_sql", True)),
+        per_file_timeout_secs=_cfg_or(
+            indexing_cfg, "per_file_timeout_seconds", 0.0, float
+        ),
+        per_file_timeout_min_size_kb=_cfg_or(
+            indexing_cfg, "per_file_timeout_min_size_kb", 128, int
+        ),
+        config_file_size_threshold_kb=max(
+            0, _cfg_or(indexing_cfg, "config_file_size_threshold_kb", 20, int)
+        ),
+        parse_thread_pool_size=(
+            parse_concurrent if parse_concurrent > 0 else _default_parse_pool_workers()
+        ),
+        index_unknown_files=bool(getattr(indexing_cfg, "index_unknown_files", False)),
+    )
+
+
 def _new_parse_pool_locked(max_workers: int) -> ProcessPoolExecutor:
     """Create the parse pool. Caller holds _parse_pool_lock."""
     global _parse_pool_atexit_registered
@@ -911,19 +939,13 @@ async def run_rust_pipeline(
     embedding_cfg = getattr(config, "embedding", None) if config else None
     database_cfg = getattr(config, "database", None) if config else None
 
-    per_file_timeout = _cfg_or(indexing_cfg, "per_file_timeout_seconds", 0.0, float)
-    per_file_timeout_min = _cfg_or(
-        indexing_cfg, "per_file_timeout_min_size_kb", 128, int
-    )
+    parse_cfg = parse_pool_config_from_config(config)
     mtime_eps = rust_mtime_epsilon(config)
-    detect_sql = bool(getattr(indexing_cfg, "detect_embedded_sql", True))
     # Rust's config_file_size_threshold_kb is a u32 — a negative value (the
     # documented "<=0 disables the gate" convention, see batch_processor.py)
-    # would overflow PyO3's u64 extraction and crash pipeline construction,
-    # so clamp to 0 (which disables the gate the same way) before crossing.
-    config_file_threshold = max(
-        0, _cfg_or(indexing_cfg, "config_file_size_threshold_kb", 20, int)
-    )
+    # would overflow PyO3's u64 extraction and crash pipeline construction.
+    # parse_pool_config_from_config() clamps it to 0 (which disables the gate
+    # the same way) before it crosses.
     db_batch_size = _cfg_or(indexing_cfg, "db_batch_size", 100, int)
 
     # fragmentation_threshold_pct is a percentage (30.0 = 30%); Rust's
@@ -960,11 +982,6 @@ async def run_rust_pipeline(
     if max_concurrent <= 0 and not skip_embeddings:
         max_concurrent = _detect_embed_concurrency(embedding_cfg)
     max_concurrent = max_concurrent or 1
-    _parse_concurrent = _cfg_or(indexing_cfg, "max_concurrent", 0, int)
-    parse_thread_pool_size = (
-        _parse_concurrent if _parse_concurrent > 0 else _default_parse_pool_workers()
-    )
-    _index_unknown = bool(getattr(indexing_cfg, "index_unknown_files", False))
     disk_usage_limit_mb = getattr(database_cfg, "max_disk_usage_mb", None)
 
     config_dict = {
@@ -973,16 +990,16 @@ async def run_rust_pipeline(
         "compaction_threshold": compaction_threshold,
         "compaction_min_size_mb": 50,
         "parse_batch_size": 200,
-        "parse_thread_pool_size": parse_thread_pool_size,
+        "parse_thread_pool_size": parse_cfg.parse_thread_pool_size,
         "embed_thread_pool_size": max_concurrent,
         "embed_batch_size": embed_batch_size,
         "mtime_epsilon_seconds": mtime_eps,
         "do_cleanup": do_cleanup,
         "skip_embeddings": skip_embeddings,
-        "per_file_timeout_secs": per_file_timeout,
-        "per_file_timeout_min_size_kb": per_file_timeout_min,
-        "detect_embedded_sql": detect_sql,
-        "config_file_size_threshold_kb": config_file_threshold,
+        "per_file_timeout_secs": parse_cfg.per_file_timeout_secs,
+        "per_file_timeout_min_size_kb": parse_cfg.per_file_timeout_min_size_kb,
+        "detect_embedded_sql": parse_cfg.detect_embedded_sql,
+        "config_file_size_threshold_kb": parse_cfg.config_file_size_threshold_kb,
         "embedding_provider": embedding_provider,
         "embedding_model": embedding_model,
         "embedding_api_key": embedding_api_key,
@@ -1065,7 +1082,7 @@ async def run_rust_pipeline(
             files=file_entries,
             parse_batch_callback=functools.partial(
                 parse_batch_callback,
-                index_unknown_files=_index_unknown,
+                index_unknown_files=parse_cfg.index_unknown_files,
                 on_pool_broken=pool_breaks.append,
             ),
             embed_batch_callback=(
