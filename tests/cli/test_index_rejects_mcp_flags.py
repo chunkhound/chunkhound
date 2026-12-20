@@ -48,6 +48,21 @@ def test_mcp_still_accepts_its_server_flags() -> None:
 
 
 def test_changelog_announces_the_index_break() -> None:
+    """The announcement survives the entry moving out of [Unreleased].
+
+    Cutting a release moves its entries from [Unreleased] into the versioned
+    section above it, so read every release-notes bullet rather than only the
+    unreleased ones.
+    """
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-    assert "`chunkhound index` no longer accepts the MCP server flags" in unreleased
+    release_notes = changelog.split("\n## [")[1:]
+    entries = [
+        line
+        for section in release_notes
+        for line in section.splitlines()
+        if line.startswith("- ")
+    ]
+    assert any(
+        "`chunkhound index` no longer accepts the MCP server flags" in entry
+        for entry in entries
+    )
