@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  Ask the questions that matter. ChunkHound helps your agents track down answers across your code, project history, web pages, and documents—so you can understand your product and get things done without knowing where to look. Your code stays indexed locally.
+  Ask the questions that matter. ChunkHound helps your agents find answers across code, project history, web pages, and documents. Your code stays indexed locally.
 </p>
 
 <p align="center">
