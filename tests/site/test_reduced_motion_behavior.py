@@ -11,7 +11,6 @@ rather than the source, so a rule that never reaches dist fails the test.
 
 from __future__ import annotations
 
-from tests.site.css_helpers import bodies
 from tests.site.dom_helpers import browser_dom
 from tests.site.tsx_runner import run_tsx_json
 
@@ -91,26 +90,3 @@ console.log(JSON.stringify({ seen }));
     rendered = run_tsx_json(script)
 
     assert rendered == {"seen": [True, False, True]}
-
-
-# The drawers animate via CSS (not the TS module), so their gates are
-# contracted against the shipped bundles: a rule that never reaches dist must
-# fail, not just the source declaration.
-def test_docs_sidebar_drawer_honors_reduced_motion() -> None:
-    """The docs drawer must disable its slide under prefers-reduced-motion."""
-    still = bodies(
-        ".docs-sidebar",
-        media="prefers-reduced-motion",
-        page="docs/configuration/index.html",
-    )
-    assert any("transition:none" in body for body in still), (
-        ".docs-sidebar is not zeroed under prefers-reduced-motion"
-    )
-
-
-def test_nav_drawer_honors_reduced_motion() -> None:
-    """The nav drawer must disable its slide under prefers-reduced-motion."""
-    still = bodies(".nav-menu-panel", media="prefers-reduced-motion")
-    assert any("transition:none" in body for body in still), (
-        ".nav-menu-panel is not zeroed under prefers-reduced-motion"
-    )

@@ -123,10 +123,19 @@ export const pageProbe = (pagePath, widths, probe, fonts = false) =>
 
 export function paintedColors(element) {
   const style = getComputedStyle(element);
+  // Computed colours arrive in several spaces (rgb, oklab from color-mix). Fill
+  // a 1x1 canvas and read the pixel: the raster is the resolved sRGB value, so
+  // every space normalises through one path and translucency is visible.
   const hex = color => {
-    const channels = color.match(/^rgba?\(([^)]+)\)$/)?.[1].split(',').map(Number);
-    if (!channels || (channels.length === 4 && channels[3] !== 1)) throw new Error(`Expected opaque sRGB: ${color}`);
-    return '#' + channels.slice(0, 3).map(value => value.toString(16).padStart(2, '0')).join('');
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.fillStyle = '#000';
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+    if (alpha !== 255) throw new Error(`Expected opaque sRGB: ${color}`);
+    return '#' + [red, green, blue].map(v => v.toString(16).padStart(2, '0')).join('');
   };
   let surface = element;
   while (surface && getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)') surface = surface.parentElement;
@@ -156,23 +165,14 @@ export function visitedDeclarations(element) {
   return declarations;
 }
 
-export async function themeSnapshot(page) {
-  const toggle = page.getByRole('button', { name: /^Switch to (dark mode|system theme|light mode)$/ });
-  const icons = toggle.locator('ph-sun, ph-moon, ph-monitor');
-  const visible = [];
-  for (const icon of await icons.all()) {
-    if (await icon.isVisible()) visible.push(await icon.evaluate(element => element.localName));
-  }
-  return visible;
-}
 
-export async function ctaSnapshot(page) {
-  const cta = page.locator('.hero-setup-link');
+export async function ctaSnapshot(page, selector = '.hero-setup-link', anchorSelector = null) {
+  const cta = page.locator(selector);
   const normal = await ctaState(cta);
   await cta.hover();
   const hover = await ctaState(cta);
   await page.mouse.move(0, 0);
-  await keyboardFocus(page, cta);
+  await keyboardFocus(page, cta, anchorSelector);
   const focus = await cta.evaluate(paintedColors);
   return { normal, hover, focus };
 }
@@ -196,11 +196,19 @@ async function ctaState(cta) {
   return { ...await cta.evaluate(paintedColors), visited };
 }
 
-export async function keyboardFocus(page, target) {
+export async function keyboardFocus(page, target, anchorSelector = null) {
   await target.scrollIntoViewIfNeeded();
+  // A page that puts the CTA far down the tab order passes the control just
+  // before it: one Tab from there proves keyboard reachability without walking
+  // every interactive element above.
+  if (anchorSelector) {
+    await page.locator(anchorSelector).focus();
+    await page.keyboard.press('Tab');
+    if (await target.evaluate(element => element === document.activeElement)) return;
+  }
   for (let step = 0; step < 100; step++) {
     await page.keyboard.press('Tab');
     if (await target.evaluate(element => element === document.activeElement)) return;
   }
-  throw new Error('Hero CTA is not reachable with Tab');
+  throw new Error('CTA is not reachable with Tab');
 }

@@ -1,62 +1,13 @@
-"""Shared CSS token extraction and WCAG contrast math for site theme tests."""
+"""Shared WCAG contrast math for site browser tests.
+
+Only the math survives: the token-extraction surface (theme_tokens /
+extract_block / extract_tokens) fed now-deleted CSS-source tests and was
+removed with them. Consumers left are the hero/closing CTA keyboard-focus
+contracts, which measure rendered focus-ring contrast against a painted
+surface.
+"""
 
 from __future__ import annotations
-
-import re
-
-from tests.site.tsx_runner import ROOT
-
-GLOBAL_CSS = ROOT / "site" / "src" / "styles" / "global.css"
-HERO_CSS = ROOT / "site" / "src" / "styles" / "hero-terminal.css"
-
-
-def extract_block(css: str, selector: str) -> str:
-    """Body of the first rule whose selector is exactly `selector`.
-
-    Brace-matched, not anchored on a column-0 `}`: hero-terminal.css ships its
-    rules indented, so an anchor would read past the block it asked for.
-    """
-    match = re.search(rf"{re.escape(selector)}\s*\{{", css)
-    assert match, f"Missing CSS block for {selector}"
-    depth = 1
-    for index, char in enumerate(css[match.end() :], match.end()):
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return css[match.end() : index]
-    raise AssertionError(f"Unbalanced braces after {selector}")
-
-
-def extract_tokens(block: str) -> dict[str, str]:
-    return {
-        name: value
-        for name, value in re.findall(
-            r"(--[\w-]+):\s*(#[0-9a-fA-F]{6}|var\(--[\w-]+\))\s*;", block
-        )
-    }
-
-
-def theme_tokens() -> dict[str, dict[str, str]]:
-    """Return resolved hex tokens for the dark (default) and explicit-light themes."""
-    css = GLOBAL_CSS.read_text(encoding="utf-8")
-    themes = {
-        "dark": extract_tokens(extract_block(css, ":root")),
-        "light": extract_tokens(extract_block(css, '[data-theme="light"]')),
-    }
-    # Resolve one level of same-theme var() aliases, e.g. --on-primary-bg.
-    # Non-colour aliases (--radius-control -> --radius-md) do not resolve to a
-    # colour and must be skipped: this view carries colour tokens only.
-    for tokens in themes.values():
-        for name, value in list(tokens.items()):
-            if value.startswith("var("):
-                alias = tokens.get(value[4:-1])
-                if alias is None or alias.startswith("var("):
-                    tokens.pop(name)
-                else:
-                    tokens[name] = alias
-    return themes
 
 
 def _srgb_to_linear(channel: float) -> float:
