@@ -26,9 +26,9 @@ if TYPE_CHECKING:
 class SerialDatabaseProvider(ABC):
     """Base class for database providers requiring single-threaded execution.
 
-    This class provides the common serial execution pattern for databases like
-    DuckDB that require all operations to be serialized through
-    a single connection.
+    This class provides the common serial execution pattern for providers
+    whose connection must be driven from a single thread. ChunkHound drives
+    DuckDB this way so locking and checkpointing stay predictable.
 
     Subclasses must implement:
     - _create_connection(): Create and return a database connection
@@ -829,8 +829,9 @@ class SerialDatabaseProvider(ABC):
         Default returns False: assumes database self-manages optimization
         (e.g., DuckDB's WAL/MVCC automatic checkpointing).
 
-        Override in providers that require explicit optimization decisions
-        (e.g., a compaction threshold).
+        Override in providers that make an explicit optimization decision
+        (for example, DuckDB compaction once `fragmentation_threshold_pct`
+        is exceeded).
         """
         return False
 

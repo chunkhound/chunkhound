@@ -9,6 +9,7 @@ from pathlib import Path
 
 from chunkhound.core.config.config import Config
 from chunkhound.core.config.database_config import DatabaseConfig
+from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.core.config.mcp_config import MCPConfig
 from chunkhound.core.config.remote import run_remote_config_fetch
@@ -73,10 +74,12 @@ async def create_validated_config(
 
     # Surface leftover-LanceDB / explicit .lancedb path errors as structured
     # config errors rather than letting them escape from a later get_db_path()
-    # call with an unhandled traceback.
+    # call with an unhandled traceback. Catch only UnsupportedDatabaseError —
+    # a generic ValueError (e.g. an unset path) is not a config error for every
+    # command and must not newly abort startup.
     try:
         config.database.validate_db_path()
-    except ValueError as exc:
+    except UnsupportedDatabaseError as exc:
         validation_errors.append(str(exc))
 
     return config, validation_errors

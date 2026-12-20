@@ -129,11 +129,12 @@ class DatabaseConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _warn_legacy_lancedb_keys(cls, data: Any) -> Any:
-        """Emit a deprecation warning for legacy LanceDB settings.
+        """Warn about legacy LanceDB settings instead of silently ignoring them.
 
-        These keys were removed along with the LanceDB provider; keeping
-        them in a config file should warn the operator rather than fail
-        silently.
+        These keys were removed along with the LanceDB provider. UserWarning
+        (not DeprecationWarning) is used so the message is shown in normal CLI
+        runs; Python's default filter drops DeprecationWarning outside
+        ``__main__``, and this fires from a pydantic validator.
         """
         if isinstance(data, dict):
             legacy_keys = [
@@ -146,7 +147,7 @@ class DatabaseConfig(BaseModel):
                     f"Legacy LanceDB settings are ignored and will become errors: "
                     f"{', '.join(sorted(found))}. "
                     "Remove them from your config; ChunkHound supports DuckDB only.",
-                    DeprecationWarning,
+                    UserWarning,
                     stacklevel=2,
                 )
         return data
@@ -183,15 +184,49 @@ class DatabaseConfig(BaseModel):
         return self.get_db_path(create_dirs=False)
 
     def _reject_leftover_lancedb_index(self, resolved: Path) -> None:
-        """Raise UnsupportedDatabaseError for the exact legacy LanceDB layout."""
+        """Reject a leftover LanceDB index, unless a live DuckDB one exists.
+
+        The guard exists because resolving to ``chunks.db`` in a former LanceDB
+        project would silently create an empty index. When a usable DuckDB file
+        is already present, the legacy directory is stale rather than
+        load-bearing, so it is reported as a warning instead of blocking all
+        commands.
+        """
+        from loguru import logger
+
         from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
-        if str(resolved) == ":memory:":
+        candidate = self._find_lancedb_leftover(resolved)
+        if candidate is None:
             return
+        if resolved.exists():
+            logger.warning(
+                "Ignoring stale LanceDB directory '{}' — using the existing "
+                "DuckDB index '{}'. Delete the stale directory when convenient.",
+                candidate,
+                resolved,
+            )
+            return
+        raise UnsupportedDatabaseError("lancedb", index_path=candidate)
+
+    @staticmethod
+    def _find_lancedb_leftover(resolved: Path) -> Path | None:
+        """Return the leftover LanceDB path for ``resolved``, or None.
+
+        Matches the exact legacy sibling ``<parent>/lancedb.lancedb`` and any
+        nested layout whose ancestor directory is named ``*.lancedb`` (for
+        example ``--db ./lancedb.lancedb/chunks.db``).
+        """
+        if str(resolved) == ":memory:":
+            return None
         parent = resolved.parent if resolved.suffix else resolved
-        candidate = parent / "lancedb.lancedb"
-        if candidate.is_dir():
-            raise UnsupportedDatabaseError("lancedb", index_path=candidate)
+        sibling = parent / "lancedb.lancedb"
+        if sibling.is_dir():
+            return sibling
+        for ancestor in resolved.parents:
+            if ancestor.name.lower().endswith(".lancedb"):
+                return ancestor
+        return None
 
     def _resolve_db_path(self, create_dirs: bool = True) -> Path:
         """Get the actual database location for the configured provider.
@@ -270,9 +305,12 @@ class DatabaseConfig(BaseModel):
             required=required_path,
         )
 
+        # Intentionally no `choices`: a stale `lancedb` value must reach the
+        # validator so the user gets the migration message, not argparse's
+        # "invalid choice". `duckdb` is the only accepted value.
         parser.add_argument(
             "--database-provider",
-            help="Database provider to use (DuckDB only)",
+            help="Database provider to use. Only 'duckdb' is supported.",
         )
 
         parser.add_argument(
@@ -335,6 +373,23 @@ class DatabaseConfig(BaseModel):
                 config["execute_timeout_seconds"] = float(execute_timeout)
             except ValueError:
                 pass
+
+        legacy_lancedb_env = [
+            name
+            for name in (
+                "CHUNKHOUND_DATABASE__LANCEDB_INDEX_TYPE",
+                "CHUNKHOUND_DATABASE__LANCEDB_OPTIMIZE_FRAGMENT_THRESHOLD",
+            )
+            if os.getenv(name) is not None
+        ]
+        if legacy_lancedb_env:
+            warnings.warn(
+                "Legacy LanceDB environment settings are ignored and will "
+                f"become errors: {', '.join(sorted(legacy_lancedb_env))}. "
+                "Remove them; ChunkHound supports DuckDB only.",
+                UserWarning,
+                stacklevel=2,
+            )
         return config
 
     @classmethod

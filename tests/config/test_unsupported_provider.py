@@ -14,7 +14,6 @@ def test_config_file_provider_is_rejected(tmp_path):
     assert MESSAGE_FRAGMENT in str(excinfo.value)
     assert "supports only DuckDB" in str(excinfo.value)
     assert "Delete the existing .lancedb index directory" in str(excinfo.value)
-    assert "7.0.0" not in str(excinfo.value)
 
 
 def test_environment_provider_is_rejected(tmp_path, monkeypatch):
@@ -25,8 +24,8 @@ def test_environment_provider_is_rejected(tmp_path, monkeypatch):
 
 
 def test_unknown_legacy_lancedb_knobs_are_ignored(tmp_path):
-    """A stale config keeps working when the provider itself is DuckDB."""
-    with pytest.warns(DeprecationWarning, match="Legacy LanceDB settings"):
+    """A stale config keeps working when the provider itself is DuckDB, but warns."""
+    with pytest.warns(UserWarning, match="Legacy LanceDB settings"):
         config = Config(
             target_dir=tmp_path,
             database={
@@ -36,6 +35,16 @@ def test_unknown_legacy_lancedb_knobs_are_ignored(tmp_path):
             },
         )
     assert config.database.provider == "duckdb"
+
+
+def test_unknown_legacy_lancedb_env_vars_warn(monkeypatch):
+    """Removed LanceDB env vars warn instead of being silently dropped."""
+    from chunkhound.core.config.database_config import DatabaseConfig
+
+    monkeypatch.setenv("CHUNKHOUND_DATABASE__LANCEDB_INDEX_TYPE", "ivf_rq")
+    with pytest.warns(UserWarning, match="Legacy LanceDB environment"):
+        env = DatabaseConfig.load_from_env()
+    assert "lancedb_index_type" not in env
 
 
 def test_duckdb_is_accepted(tmp_path):

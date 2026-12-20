@@ -43,3 +43,27 @@ def test_unrelated_lancedb_directory_is_ignored(tmp_path: Path) -> None:
     (tmp_path / "vectors.lancedb").mkdir()
     config = DatabaseConfig(path=tmp_path, provider="duckdb")
     assert config.get_db_path() == tmp_path / "chunks.db"
+
+
+def test_stale_lancedb_dir_beside_live_chunks_db_is_not_fatal(tmp_path: Path) -> None:
+    """A leftover LanceDB dir next to a usable DuckDB index must not block it."""
+    db_dir = tmp_path / ".chunkhound" / "db"
+    db_dir.mkdir(parents=True)
+    (db_dir / "chunks.db").write_bytes(b"")
+    (db_dir / "lancedb.lancedb").mkdir()
+
+    config = DatabaseConfig(path=db_dir, provider="duckdb")
+
+    assert config.get_db_path() == db_dir / "chunks.db"
+
+
+def test_lancedb_segment_in_nested_db_path_is_rejected(tmp_path: Path) -> None:
+    """--db ./lancedb.lancedb/chunks.db is a leftover index even without a sibling."""
+    lancedb_dir = tmp_path / "lancedb.lancedb"
+    lancedb_dir.mkdir()
+    config = DatabaseConfig(
+        path=lancedb_dir / "chunks.db", provider="duckdb"
+    )
+
+    with pytest.raises(UnsupportedDatabaseError):
+        config.get_db_path()

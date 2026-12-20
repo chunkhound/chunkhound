@@ -5,7 +5,7 @@ This note captures the current, experiment-backed stance on database concurrency
 ## Summary
 
 - **DuckDB**: Designed for a single owning process per database file. When a second process attempts to connect to the same `.duckdb` file, DuckDB fails fast with a locking error.
-- **ChunkHound policy**: ChunkHound deliberately treats each database path as owned by a single process and routes all access through `SerialDatabaseProvider`. This is a project-level simplification for predictability and consistency, not a statement that every backend is unable to handle concurrency.
+- **ChunkHound policy**: ChunkHound deliberately treats each database path as owned by a single process and routes all access through `SerialDatabaseProvider` for predictability and consistency, rather than relying on each backend's own concurrency semantics.
 
 ## Experiments
 

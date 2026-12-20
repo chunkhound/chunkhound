@@ -1146,7 +1146,7 @@ async def test_rule_version_gated_is_skipped_rest_applies(
 
     data = _read_target(_target_path(_isolate))
     # Version-gated rule dropped.
-    assert data.get("database", {}).get("max_disk_usage_mb") != 4096
+    assert data.get("database", {}).get("max_disk_usage_mb") is None
     # Ungated rule applied.
     assert data["mcp"]["host"] == "127.0.0.1"
 

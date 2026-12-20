@@ -338,7 +338,6 @@ The delta-only gate above relies on structured error codes returned by `Config.v
 | `mcp_non_loopback_no_auth` | `mcp.host` binds to a non-loopback interface without `mcp.auth_token`. |
 | `mcp_cors_no_auth` | `mcp.cors` is enabled without `mcp.auth_token`. |
 | `db_readonly_wrong_command` | `database.read_only` is `true` for a command other than `mcp`. |
-| `db_readonly_non_duckdb` | During `mcp`, `database.read_only` is `true` with a non-DuckDB provider. (Non-`mcp` commands hit `db_readonly_wrong_command` first.) |
 
 ## Usage Analytics
 

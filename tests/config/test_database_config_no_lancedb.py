@@ -29,6 +29,7 @@ def test_lancedb_environment_settings_are_not_read(monkeypatch, tmp_path: Path) 
     monkeypatch.setenv(
         "CHUNKHOUND_DATABASE__LANCEDB_OPTIMIZE_FRAGMENT_THRESHOLD", "11"
     )
-    env = DatabaseConfig.load_from_env()
+    with pytest.warns(UserWarning, match="Legacy LanceDB environment"):
+        env = DatabaseConfig.load_from_env()
     assert "lancedb_index_type" not in env
     assert "lancedb_optimize_fragment_threshold" not in env
