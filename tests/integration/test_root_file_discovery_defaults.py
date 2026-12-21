@@ -223,7 +223,7 @@ async def test_explicit_unsupported_extension_pattern_with_directory_anchor_is_s
 async def test_explicit_pattern_carveout_is_case_insensitive(tmp_path, monkeypatch):
     """The explicit-pattern carve-out must match case-insensitively.
 
-    The Rust fast walker (`scan_files` in src/lib.rs) lowercases extensions
+    The Rust fast walker (`scan_files_with_errors` in src/lib.rs) lowercases extensions
     before comparing, so a pattern written as `*.xyzunk` already discovers a
     file with an upper-case extension via the Rust path (default: on). The
     carve-out in `_filter_unsupported_extensions` must not then drop it for

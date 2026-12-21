@@ -20,7 +20,7 @@ from chunkhound_native import (
     IndexingPipeline,
     ParseCallConfig,
     PipelineReport,
-    scan_files,
+    scan_files_with_errors,
 )
 
 _CONFIG_TEMPLATE = {
@@ -49,7 +49,7 @@ def main() -> None:
         root = Path(temp_dir)
         source_file = root / "sample.py"
         source_file.write_text("def sample():\n    return 1\n")
-        discovered = scan_files(str(root), ["py"])
+        discovered, _walk_errors = scan_files_with_errors(str(root), ["py"])
         assert str(source_file) in discovered
 
         ignored_dir = root / "vendor"

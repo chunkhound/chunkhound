@@ -35,11 +35,11 @@ def test_walk_directory_tree_with_repo_boundaries(tmp_path: Path, backend: str) 
 def test_walk_honors_call_time_exclude_patterns(tmp_path: Path, backend: str) -> None:
     """A pattern passed to walk_directory_tree reaches a native engine's walk.
 
-    The native matcher contributes its own config excludes to scan_files; the
+    The native matcher contributes its own config excludes to the scanner; the
     caller's ``exclude_patterns`` must be merged in too, or a pattern passed to
     the walk is silently dropped whenever the engine is native. Before Phase 6
     the default engine was the Python one, so the excludes still reached
-    scan_files; the cutover made the native matcher always-on and lost them.
+    the scanner; the cutover made the native matcher always-on and lost them.
     """
     root = tmp_path
     (root / "keep.py").write_text("x")

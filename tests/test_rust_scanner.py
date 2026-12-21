@@ -166,7 +166,7 @@ def test_walk_applies_exclude_patterns_like_a_direct_scan(tmp_path):
     """The walker transforms and forwards exclude_patterns, as a direct scan does.
 
     Kept as a wiring check, not as engine parity: there is one walker now, so the
-    two sides are the walker and a hand-built equivalent `scan_files` call. It
+    two sides are the walker and a hand-built equivalent native scanner call. It
     cannot judge `_fnmatch_to_gitignore` itself, because both sides call it —
     `test_fnmatch_to_gitignore.py` covers that transform directly.
     """
@@ -261,7 +261,7 @@ def test_native_extra_has_include_all():
 def test_max_files_is_a_deterministic_sorted_prefix(tmp_path):
     """max_files keeps a stable, sorted prefix — not an arbitrary walk slice.
 
-    scan_files walks in parallel and does not sort, so truncating the result
+    the scanner walks in parallel and does not sort, so truncating the result
     without sorting picks a subset that can differ between runs and is never the
     natural first-N. Callers like code_mapper/scope.py's max_scope_files need a
     reproducible result.

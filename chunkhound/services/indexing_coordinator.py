@@ -2869,7 +2869,7 @@ class IndexingCoordinator(BaseService):
                                 if skip:
                                     continue
                             # The walk already applied ``local_engine`` (the
-                            # native matcher reached scan_files), so files it
+                            # native matcher reached the scanner), so files it
                             # ignores are not in ``non_repo_files``; a second
                             # per-file check here would re-run the same matcher.
                             pruned_non_repo.append(fp)
@@ -2968,8 +2968,8 @@ class IndexingCoordinator(BaseService):
     ) -> list[Path]:
         """Walk ``directory`` for files matching the include patterns.
 
-        Enumeration runs through ``chunkhound_native.scan_files`` (via
-        ``walk_directory_tree``); include/exclude filtering, the ignore engine and
+        Enumeration runs through ``chunkhound_native.scan_files_with_errors``
+        (via ``walk_directory_tree``); include/exclude filtering, the ignore engine and
         the ``HEAVY_DIRS`` skip list are all applied by that one path.
 
         Args:
