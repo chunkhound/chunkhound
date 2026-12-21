@@ -33,6 +33,7 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  NODECODE_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -540,6 +541,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.hopscotchApiKey],
     recommendation:
       "<strong>Gemini 4 Neon</strong>, through Hopscotch's OpenAI-compatible API. Model IDs name the serving provider (<code>provider/model</code>).",
+  },
+  {
+    id: "nodecode",
+    name: "Nodecode",
+    svg: NODECODE_SVG,
+    description: "Recommended model: Cyber v1",
+    config: { provider: "nodecode", model: "nodecode-cyber-v1" },
+    apiKeyPlaceholder: "<YOUR_NODECODE_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.nodecodeApiKey],
+    recommendation:
+      "<strong>Cyber v1</strong> counts reasoning tokens toward the output limit. Choose a separate provider for embeddings.",
   },
   {
     id: "anthropic",
