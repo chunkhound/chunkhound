@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **LanceDB is removed; DuckDB is the only supported database backend.** The LanceDB connector, its `provider: "lancedb"` setting, `CHUNKHOUND_DATABASE__PROVIDER=lancedb`, `--database-provider lancedb`, and the `database.lancedb_index_type` / `database.lancedb_optimize_fragment_threshold` options are gone. Any other provider value now fails at startup with an "Unsupported database provider" error instead of falling back to DuckDB. An existing `.lancedb` index directory — or a project that still has one beside the new index — is rejected rather than silently re-indexed: delete it and run `chunkhound index` to build a DuckDB index. That re-index re-parses and re-embeds everything, so budget for the embedding cost. The `lancedb`, `pylance`, and `pyarrow` dependencies are no longer installed, which also retires the Windows `pyarrow<24` pin and its CI workaround. `pandas` stays: it is not LanceDB-only — DuckDB's Python client binds embedding vectors through it at runtime.
 
 ### Added
+- **`mcp.realtime_indexing` turns off realtime indexing in the MCP server.** Setting it to `false` was previously accepted and ignored, so stdio, HTTP and the daemon still watched the project, scanned it at startup and, with Watchman, could not start when the sidecar failed. With it off (also `CHUNKHOUND_MCP__REALTIME_INDEXING=false`), the server serves the existing index; while the index is empty, `daemon_status` says to stop the server and run `chunkhound index`. (#686)
 
 ### Changed
 
