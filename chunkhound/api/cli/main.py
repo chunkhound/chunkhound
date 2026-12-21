@@ -45,7 +45,6 @@ _ANALYTICS_WRAPPED_COMMANDS = frozenset(
         "websearch",
         "fetchurl",
         "map",
-        "autodoc",
         "calibrate",
     }
 )
