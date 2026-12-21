@@ -1328,7 +1328,7 @@ class TestHNSWCatalogAwareContracts:
             db.compact_database()
 
             remaining_indexes = _fetch_index_names(db.db_path)
-            assert "idx_hnsw_3" in remaining_indexes
+            assert "alt_live_idx" in remaining_indexes
         finally:
             db.disconnect()
 
