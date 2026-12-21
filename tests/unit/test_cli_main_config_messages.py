@@ -211,7 +211,7 @@ def test_create_validated_config_preserves_fallback_state_on_invalid_json(tmp_pa
     assert any("Invalid JSON in config file" in error for error in errors)
 
 
-def test_create_validated_config_research_ignores_cleanup_only_override_requirements() -> None:
+def test_create_validated_config_research_codex_cli_needs_no_explicit_models() -> None:
     args = SimpleNamespace(
         command="research",
         config=None,
