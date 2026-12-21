@@ -41,9 +41,9 @@ class TestTouchMtimeUnchanged:
 
         Contract:
         - Copy fixtures to temp dir (isolate from source)
-        - Full baseline index (Python, with real embeddings) → establish chunk rows
+        - Full baseline index (with real embeddings) → establish chunk rows
         - Touch main.py's mtime only — no byte changes
-        - Rust incremental re-index on the same DB
+        - Native incremental re-index on the same DB
         - Assert: zero embeddings generated, zero chunks written, and the
           existing chunk rows for main.py were not deleted+reinserted (ids
           stable) — content-hash confirms the file is unchanged despite the
@@ -53,7 +53,7 @@ class TestTouchMtimeUnchanged:
         work_dir = tmp_path / "fixtures"
         shutil.copytree(fixture_dir, work_dir)
 
-        # ── Step 1: Full baseline index (Python, with embeddings) ──
+        # ── Step 1: Full baseline index (with embeddings) ──
         db_dir = tmp_path / "db"
         db_dir.mkdir()
 

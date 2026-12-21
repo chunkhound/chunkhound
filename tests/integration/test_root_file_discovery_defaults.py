@@ -139,8 +139,8 @@ async def test_explicit_unsupported_extension_pattern_is_still_discovered(tmp_pa
     (e.g. `**/*.xyzunk`) must still be discovered even without
     index_unknown_files — that's a deliberate, specific request, distinct
     from a directory wildcard that sweeps up every extension incidentally.
-    Parity with the existing "Unknown file type" skip-recording path
-    (batch_processor.py).
+    The file is then recorded through the shared "Unknown file type" skip
+    path.
     """
     db = DuckDBProvider(":memory:", base_directory=tmp_path)
     db.connect()

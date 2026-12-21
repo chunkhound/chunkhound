@@ -1,7 +1,7 @@
 """Pipeline contract test harness.
 
-Compares output from the Python indexing pipeline (and eventually the Rust
-pipeline) to assert byte-identical chunk output.
+Indexing helpers for the contract tests: build an index through the service
+entry point or the native pipeline and compare their output.
 """
 
 from collections import Counter

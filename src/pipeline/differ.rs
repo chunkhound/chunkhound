@@ -50,6 +50,10 @@ const DIFF_TICK_INTERVAL: usize = 200;
 /// `None` means the whole index (the caller indexed the DB key root);
 /// `Some(prefix)` limits removal to that subdirectory, matching the scoped
 /// cleanup the retired bulk path performed.
+///
+/// Matching is case-sensitive: on a case-insensitive filesystem a row whose
+/// stored path differs only in case is left undeleted, which fails safe (a
+/// stale row, never a wrong deletion).
 fn path_in_cleanup_scope(path: &str, cleanup_scope: Option<&str>) -> bool {
     match cleanup_scope {
         None => true,

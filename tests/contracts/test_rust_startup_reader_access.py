@@ -230,6 +230,7 @@ def test_precheck_agrees_with_the_rust_differ(
                 sorted(root.glob("*.py")),
                 root,
                 rust_mtime_epsilon(config),
+                cleanup_scope=None,
             )
         )
 
@@ -361,8 +362,12 @@ def test_precheck_refreshes_the_mtime_of_a_hash_confirmed_file(tmp_path, monkeyp
     configure_registry(config)
     db = create_indexing_coordinator()._db
     files = sorted(root.iterdir())
-    first = asyncio.run(find_rust_incremental_work(db, files, root, 0.01))
-    second = asyncio.run(find_rust_incremental_work(db, files, root, 0.01))
+    first = asyncio.run(
+        find_rust_incremental_work(db, files, root, 0.01, cleanup_scope=None)
+    )
+    second = asyncio.run(
+        find_rust_incremental_work(db, files, root, 0.01, cleanup_scope=None)
+    )
     disconnect_registry_db()
 
     assert first.skipped_by_hash == len(files)

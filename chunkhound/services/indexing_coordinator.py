@@ -212,6 +212,13 @@ class IndexingCoordinator(BaseService):
         # Key: (root_path, tuple(sorted(cfg_excludes))) -> list[Path]
         self._repo_roots_cache: dict[tuple[str, tuple[str, ...]], list[Path]] = {}
 
+        # Set True by any discovery backend that could not enumerate the tree
+        # completely (native walk errors, git failures, worker errors).
+        # process_directory then skips orphan cleanup. Reset at the start of
+        # _discover_files, and initialized here so a direct
+        # _discover_files_parallel() / _discover_files_via_git() call works too.
+        self._discovery_incomplete: bool = False
+
         # SECTION: File_Level_Locking
         # CRITICAL: Prevents race conditions during concurrent file processing
         # PATTERN: Lazy lock creation within event loop context
@@ -676,15 +683,20 @@ class IndexingCoordinator(BaseService):
         wording, because the DB skip row and the CLI's timeout prompt key on
         it; skip rows carry the detected language, not UNKNOWN.
         """
-        from chunkhound.core.detection import detect_language
-
         try:
             stat = file_path.stat()
             file_size, file_mtime = stat.st_size, stat.st_mtime
         except OSError:
             file_size, file_mtime = 0, 0.0
 
-        detected = detect_language(file_path) or Language.UNKNOWN
+        # Reuse the parser's language instead of re-detecting: parse_file_callback
+        # returns ``lang.value`` for a successful parse and for a
+        # large_config_file skip, and an empty string for the binary/unknown
+        # skips (whose language is UNKNOWN anyway).
+        try:
+            detected = Language(language_value) if language_value else Language.UNKNOWN
+        except ValueError:
+            detected = Language.UNKNOWN
 
         if skip is not None:
             return ParsedFileResult(
@@ -1157,7 +1169,8 @@ class IndexingCoordinator(BaseService):
             # else: the Rust pipeline owns orphan cleanup via its own diff
 
             logger.debug(
-                f"Directory consistency: {len(files)} files discovered, {cleaned_files} orphaned files cleaned"
+                f"Directory consistency: {len(files)} files discovered; "
+                f"orphan cleanup {'enabled' if do_cleanup else 'disabled'}"
             )
 
             # Phase 2.5: Change detection (skip unchanged files unless force_reindex).
@@ -2144,7 +2157,7 @@ class IndexingCoordinator(BaseService):
         # discovered set may be incomplete. Record it so orphan cleanup is
         # disabled for this run rather than deleting rows for files we failed
         # to read.
-        self._discovery_incomplete = bool(all_errors)
+        self._discovery_incomplete |= bool(all_errors)
 
         # Scan files in the root directory itself (not in subdirs) using helper
         root_gitignore_patterns = parent_gitignores.get(directory, [])
@@ -2686,6 +2699,9 @@ class IndexingCoordinator(BaseService):
         except Exception as e:
             logger.debug(f"Repo root detection failed in git discovery: {e}")
             repo_roots = []
+            # Detection failing is not the same as "this is not a repo": the
+            # git listing may be partial, so fail closed on cleanup.
+            self._discovery_incomplete = True
         logger.debug(f"Git discovery repo roots: {repo_roots}")
         # Expose whether any repos were detected for caller decisions
         try:
@@ -2755,8 +2771,10 @@ class IndexingCoordinator(BaseService):
                     tot_capped = True
                 results.extend(repo_files)
             except Exception as e:
-                # If any repo fails, skip it (we'll still scan non-repo areas)
+                # If any repo fails, skip it (we'll still scan non-repo areas),
+                # but record the partial listing so orphan cleanup is disabled.
                 logger.debug(f"Git discovery failed for repo {rr}: {e}")
+                self._discovery_incomplete = True
                 continue
 
         # Scan non-repo areas by pruning repo subtrees during walk
@@ -2852,9 +2870,12 @@ class IndexingCoordinator(BaseService):
                     except Exception:
                         pruned_non_repo.append(fp)
                 results.extend(pruned_non_repo)
-            except Exception:
-                # Ignore non-repo scan errors; we still return repo files
-                pass
+            except Exception as e:
+                # Ignore non-repo scan errors; we still return repo files. The
+                # non-repo portion is now incomplete, so record it so orphan
+                # cleanup is disabled.
+                logger.debug(f"Non-repo walk failed in git discovery: {e}")
+                self._discovery_incomplete = True
 
         # Dedup and return
         seen = set()

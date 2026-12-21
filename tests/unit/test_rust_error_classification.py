@@ -56,7 +56,7 @@ def _run_with_fake_rust_result(tmp_path, monkeypatch, error_message: str):
     root.mkdir()
     (root / "real_code.py").write_text("def real_function():\n    return 42\n")
 
-    async def fake_run_rust_indexing_phase(**kwargs):
+    async def fake_run_rust_indexing_phase(**_kwargs):
         return _fake_rust_result(error_message)
 
     monkeypatch.setattr(

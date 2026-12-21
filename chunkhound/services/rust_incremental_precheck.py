@@ -89,7 +89,7 @@ def classify_files(
     files: list[Path],
     project_root: Path,
     mtime_epsilon: float,
-    cleanup_scope: str | None = None,
+    cleanup_scope: str | None,
 ) -> RustIncrementalWork:
     """Classify discovered files against the DB's file rows, as the Rust differ does."""
     db_state = {str(r["path"]): r for r in rows if r.get("path")}
@@ -148,7 +148,7 @@ async def find_rust_incremental_work(
     project_root: Path,
     mtime_epsilon: float,
     *,
-    cleanup_scope: str | None = None,
+    cleanup_scope: str | None,
 ) -> RustIncrementalWork:
     """Classify every discovered file against the DB's file rows.
 

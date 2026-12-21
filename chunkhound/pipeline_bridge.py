@@ -180,7 +180,7 @@ class _ParsePoolConfig:
     @classmethod
     def from_any(
         cls, parse_config: Any, *, index_unknown_files: bool = False
-    ) -> "_ParsePoolConfig":
+    ) -> _ParsePoolConfig:
         """Build a picklable config from whatever parse_batch_callback()
         received — the real Rust ParseCallConfig, a duck-typed stand-in
         (e.g. in tests), or None."""
@@ -444,7 +444,7 @@ def parse_file_callback(
             config_file_size_threshold_kb > 0
             and size_kb > config_file_size_threshold_kb
         ):
-            return ("", [], "large_config_file")
+            return (lang.value, [], "large_config_file")
 
     parser = create_parser_for_language(
         lang, detect_embedded_sql=detect_embedded_sql

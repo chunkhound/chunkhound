@@ -16,10 +16,8 @@ as one object Rust constructs once per `IndexingPipeline.run()` and passes
 to every `parse_batch_callback()` call, instead of a growing list of
 positional arguments. `_parse_one_file()` in `chunkhound/pipeline_bridge.py`
 now actually enforces the timeout (via `_parse_with_timeout()`, a dedicated
-killable child process — mirroring
-`chunkhound.services.batch_processor._parse_file_with_timeout`'s approach)
-and honors the configured config-file size threshold instead of a
-hardcoded 20 KB.
+killable child process) and honors the configured config-file size threshold
+instead of a hardcoded 20 KB.
 """
 
 from pathlib import Path
@@ -98,7 +96,7 @@ class TestConfigFileSizeThreshold:
             str(config_file), config_file_size_threshold_kb=1
         )
 
-        assert lang == ""
+        assert lang == "json"
         assert chunks == []
         assert skip == "large_config_file"
 
@@ -113,8 +111,7 @@ class TestConfigFileSizeThreshold:
         assert skip is None
 
     def test_threshold_disabled_when_non_positive(self, tmp_path):
-        """<= 0 disables the gate — matches
-        chunkhound.services.batch_processor's existing convention."""
+        """<= 0 disables the gate."""
         config_file = self._make_json_file(tmp_path)
 
         lang, chunks, skip = parse_file_callback(

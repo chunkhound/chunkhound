@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **A tolerated walk error no longer authorises orphan deletion.** The native scanner tolerates an unreadable subtree as long as other files were found. Batch indexing now records that discovery was incomplete (the native scan's walk-error count, or a git/non-repo enumeration failure) and skips orphan cleanup for the run, so a file that could not be read is never treated as deleted. Previously the Rust differ removed every in-scope DB row it did not discover. The startup profile's `orphaned_cleaned` and `cleanup_ms` now report Rust's real cleanup count and duration instead of a hardcoded `0`.
 
 ### Security
 

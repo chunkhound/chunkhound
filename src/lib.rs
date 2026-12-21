@@ -88,6 +88,9 @@ fn scan_files(
 /// zero files still raise `ScanError::Incomplete` from the counted impl, so
 /// that case fails closed as before.
 #[pyfunction]
+// PyO3 maps one Python parameter to one Rust argument, so this boundary
+// function cannot group them into a struct without changing the Python
+// signature (same reason as `scan_files` above).
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None, max_depth=None))]
 fn scan_files_with_errors(

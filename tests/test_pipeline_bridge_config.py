@@ -232,7 +232,7 @@ async def test_explicit_zero_config_file_threshold_disables_gate(
 ) -> None:
     """config_file_size_threshold_kb=0 (explicitly disabling the gate) must
     reach Rust as 0, not silently fall back to the default 20 -- matching
-    the Python path's documented "<= 0 disables the gate" contract.
+    the documented "<= 0 disables the gate" contract.
     """
     from chunkhound import pipeline_bridge
 

@@ -28,6 +28,18 @@ def test_second_run_skips_unchanged_files(tmp_path: Path) -> None:
     first = asyncio.run(
         coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )
+
+    # The no-change path never hands the DB to Rust, so it must still run the
+    # idempotent HNSW-index recovery a crashed earlier run may need.
+    recovery_calls: list[bool] = []
+    real_recovery = coordinator._db.ensure_all_hnsw_indexes_async
+
+    async def counted_recovery() -> None:
+        recovery_calls.append(True)
+        await real_recovery()
+
+    coordinator._db.ensure_all_hnsw_indexes_async = counted_recovery
+
     second = asyncio.run(
         coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )
@@ -37,6 +49,9 @@ def test_second_run_skips_unchanged_files(tmp_path: Path) -> None:
     assert first["files_processed"] == 1, first
     assert second["files_processed"] == 0, second
     assert second["skipped_unchanged"] == 1, second
+    assert recovery_calls == [True], (
+        "the no-change path must still run HNSW index recovery"
+    )
 
 
 def test_deleted_files_are_removed_from_the_index(tmp_path: Path) -> None:
@@ -113,6 +128,42 @@ def test_orphan_cleanup_is_scoped_to_the_processed_subdirectory(
         "a subdirectory run must not delete DB rows outside its cleanup scope: "
         f"{paths}"
     )
+
+
+def test_existing_but_excluded_file_is_dropped_from_the_index(
+    tmp_path: Path,
+) -> None:
+    """A file that still exists but is no longer discovered is a removal.
+
+    The Rust differ deletes in-scope rows it did not discover — the intended
+    behaviour for a newly excluded file (it lets an exclude change take effect
+    without ``--force-reindex``), not data loss. Pinned so the behaviour is a
+    decision, not an accident.
+    """
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "keeper.py").write_text("def keeper():\n    return 1\n", encoding="utf-8")
+    dropme = root / "dropme.py"
+    dropme.write_text("def dropme():\n    return 2\n", encoding="utf-8")
+    configure_registry(_config(root, tmp_path / "excluded.duckdb"))
+    coordinator = create_indexing_coordinator()
+
+    asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
+    )
+    # Exclude dropme.py while it still exists on disk.
+    second = asyncio.run(
+        coordinator.process_directory(
+            root, patterns=["**/*"], exclude_patterns=["**/dropme.py"]
+        )
+    )
+
+    assert second["pipeline"] == "rust", second
+    assert dropme.exists(), "the file must still be on disk"
+    paths = {
+        row["file_path"] for row in coordinator._db.get_all_chunks_with_metadata()
+    }
+    assert not any("dropme.py" in p for p in paths), paths
 
 
 def test_incomplete_discovery_disables_orphan_cleanup(

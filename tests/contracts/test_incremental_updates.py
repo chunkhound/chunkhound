@@ -61,7 +61,7 @@ class TestIncrementalUpdates:
         )
         assert result_initial.chunks_written > 0, "initial index should produce chunks"
 
-        # IMPORTANT: Disconnect the DuckDB provider so that when Rust DuckDB writes
+        # IMPORTANT: Disconnect the DuckDB provider so that when the native DuckDB writes
         # to the same DB file later (in the same process via py.allow_threads), the
         # Python DuckDB process-level cache does not return stale data (Invariant 18).
         # DuckDB maintains per-path connection state; if the provider still holds a
@@ -99,8 +99,8 @@ class TestIncrementalUpdates:
         )
 
         # ── Step 5: Assert identical final chunk set ──────────
-        # The Rust report.chunks_written counts only newly written chunks,
-        # while Python counts all chunks. Compare the actual DB content.
+        # The native report.chunks_written counts only newly written chunks,
+        # while the service result counts all chunks. Compare the actual DB content.
         assert_chunk_multiset_identical(
             result_service_full.chunk_tuples,
             result_rs_inc.chunk_tuples,

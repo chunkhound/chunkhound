@@ -1,24 +1,19 @@
-"""Contract test: orphan cleanup parity between the Rust and Python pipelines.
+"""Contract test: orphan cleanup runs on a forced full reindex.
 
-Covers a gap found during design review comparing the original pipeline
-design against the implementation: IndexingCoordinator.process_directory()
-unconditionally skipped Python's orphan cleanup once the Rust pipeline was
-selected.
+Covers a gap found during design review of the Rust pipeline:
+IndexingCoordinator.process_directory() skipped orphan cleanup on a forced
+full reindex, so a file deleted from disk kept its stale row forever.
 
-Note: a plain incremental Rust run already deletes DB rows for any file absent
-from the discovered-file list handed to it (whatever the cause -- deleted from
-disk, or excluded by a pattern change) via its own diff logic, so that case was
-never actually broken. The gap only surfaces with force_reindex=True: a forced
-full reindex still runs the diff (to keep content hashes / file ids) but used
-to skip applying ``diff.removed`` unless ``do_cleanup`` is on — and before the
-Rust-owns-cleanup fix, Python's ``_cleanup_orphaned_files()`` was *also*
-skipped whenever the Rust pipeline was active. So force_reindex=True + Rust
-used to mean zero orphan cleanup of any kind: a file deleted from disk kept
-its stale row forever.
+A plain incremental run already deletes DB rows for any file absent from the
+discovered-file list (deleted from disk, or excluded by a pattern change) via
+its own diff logic. The gap only surfaces with force_reindex=True: the forced
+reindex still runs the diff (to keep content hashes / file ids) but used to
+skip applying ``diff.removed``, and cleanup did not run anywhere else in that
+path either.
 
 This test drives that scenario through the real production entry point,
-IndexingCoordinator.process_directory() via DirectoryIndexingService, with the
-Rust pipeline forced on, and asserts the deleted file's row is still cleaned up.
+IndexingCoordinator.process_directory() via DirectoryIndexingService, and
+asserts the deleted file's row is still cleaned up.
 """
 
 from __future__ import annotations

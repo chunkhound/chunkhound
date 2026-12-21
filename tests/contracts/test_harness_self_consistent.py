@@ -1,8 +1,8 @@
 """Phase 0: Test harness self-consistency.
 
-Indexes the fixture directory twice with the Python pipeline and asserts
-byte-identical output. Proves the comparison harness is correct before
-any Rust code exists.
+Indexes the fixture directory twice through the service entry point and
+asserts byte-identical output. Proves the comparison harness is
+self-consistent.
 """
 
 import tempfile

@@ -1078,11 +1078,13 @@ impl IndexingPipeline {
                 if stop.is_cancelled() {
                     break;
                 }
-                files_removed += paths.len() as u64;
                 backend.prepare_write(&DbWriterBatch {
                     files: Vec::new(),
                     delete_paths: paths.to_vec(),
                 })?;
+                // Count only after the delete actually applied, so a failed
+                // prepare_write cannot be reported as a removed row.
+                files_removed += paths.len() as u64;
             }
             let cleanup_secs = t_cleanup.elapsed().as_secs_f64();
             progress("write-prepare", 0, batch_count_u64, None);
