@@ -37,6 +37,8 @@ def _fake_rust_result(error_message: str) -> RustPhaseResult:
         total_files=1,
         total_chunks=0,
         embeddings_generated=0,
+        files_removed=0,
+        cleanup_secs=0.0,
         errors=[{"file": "bad.py", "error": error_message}],
         files_skipped_unchanged=0,
         skipped_paths=[],

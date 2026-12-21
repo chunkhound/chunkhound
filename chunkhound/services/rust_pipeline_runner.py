@@ -290,6 +290,8 @@ class RustPhaseResult:
     total_files: int
     total_chunks: int
     embeddings_generated: int
+    files_removed: int
+    cleanup_secs: float
     errors: list[dict[str, Any]]
     files_skipped_unchanged: int
     skipped_paths: list[tuple[str, str]]
@@ -514,6 +516,8 @@ async def run_rust_indexing_phase(
         total_files=int(rust_stats.get("total_files", 0)),
         total_chunks=int(rust_stats.get("total_chunks", 0)),
         embeddings_generated=int(rust_stats.get("embeddings_generated", 0)),
+        files_removed=int(rust_stats.get("files_removed", 0)),
+        cleanup_secs=float(rust_stats.get("cleanup_secs", 0.0)),
         errors=list(rust_stats.get("errors", [])),
         files_skipped_unchanged=int(rust_stats.get("files_skipped_unchanged", 0)),
         skipped_paths=[

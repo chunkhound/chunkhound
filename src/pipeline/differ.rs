@@ -83,7 +83,6 @@ fn path_in_cleanup_scope(path: &str, cleanup_scope: Option<&str>) -> bool {
 /// produced by a prior stat pass (e.g. the TZ-offset pass in `compute_diff_blocking`).
 /// When present, `compute_diff` reuses those values instead of calling `stat` again.
 /// `on_tick`, if provided, is called periodically with `(files_scanned, total)`.
-
 // Mirrors the diff phase's inputs one-for-one; `cleanup_scope` is the run's
 // orphan-removal prefix, threaded separately so the rest of the signature is
 // unchanged. Bundling these into a struct would churn every caller and test.
@@ -705,17 +704,51 @@ mod tests {
                 size_bytes: None,
                 content_hash: None,
             },
+            DbFileEntry {
+                id: 3,
+                path: "pkg2/sibling.py".into(),
+                mtime: Some(1.0),
+                size_bytes: None,
+                content_hash: None,
+            },
         ];
         let no_files: Vec<PathBuf> = Vec::new();
         let no_rel_keys = HashMap::new();
 
         // Scoped run: only rows under the processed subdirectory are removed.
+        // "pkg2/sibling.py" must survive — "pkg" is a prefix of the string but
+        // not a path segment of the sibling directory.
         let scoped = compute_diff_in_scope(&db, &no_files, &no_rel_keys, 0.01, Some("pkg"));
         assert_eq!(scoped.removed, vec!["pkg/gone.py".to_string()]);
 
+        // A trailing slash is equivalent to the bare prefix.
+        let trailing = compute_diff_in_scope(&db, &no_files, &no_rel_keys, 0.01, Some("pkg/"));
+        assert_eq!(trailing.removed, vec!["pkg/gone.py".to_string()]);
+
         // Unscoped run keeps the global behaviour for a whole-root index.
         let global = compute_diff_in_scope(&db, &no_files, &no_rel_keys, 0.01, None);
-        assert_eq!(global.removed_count(), 2);
+        assert_eq!(global.removed_count(), 3);
+        // An empty scope is also the whole index.
+        let empty = compute_diff_in_scope(&db, &no_files, &no_rel_keys, 0.01, Some(""));
+        assert_eq!(empty.removed_count(), 3);
+    }
+
+    #[test]
+    fn test_cleanup_scope_matches_segment_boundaries() {
+        assert!(path_in_cleanup_scope("pkg/gone.py", Some("pkg")));
+        assert!(path_in_cleanup_scope("pkg", Some("pkg")));
+        // String prefixes that are not path segments must not match.
+        assert!(!path_in_cleanup_scope("pkg2/gone.py", Some("pkg")));
+        assert!(!path_in_cleanup_scope("pkgx", Some("pkg")));
+
+        // Surrounding slashes are trimmed before matching.
+        assert!(path_in_cleanup_scope("pkg/gone.py", Some("pkg/")));
+        assert!(path_in_cleanup_scope("pkg/gone.py", Some("/pkg/")));
+
+        // None and an empty scope both mean the whole index.
+        assert!(path_in_cleanup_scope("anything.py", None));
+        assert!(path_in_cleanup_scope("anything.py", Some("")));
+        assert!(path_in_cleanup_scope("anything.py", Some("/")));
     }
 
     #[test]

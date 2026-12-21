@@ -73,9 +73,8 @@ bounded channels provide backpressure since parsed/embedded batches are
 memory-heavy (source text, then float vectors). The caller must release the GIL
 before entering `.run()`; each thread re-acquires the GIL independently via
 `Python::with_gil()`. The store thread reuses the existing HNSW "bulk mode"
-bracket (`drop_all_hnsw_indexes()` → N incremental writes →
-`ensure_all_hnsw_indexes()`) that the Python path already used, so no new
-DB-layer mechanism was needed for this. A run with nothing to write, delete or
+bracket (native `drop_all_hnsw_indexes()` → N incremental writes →
+`ensure_all_hnsw_indexes()`), so no new DB-layer mechanism was needed for this. A run with nothing to write, delete or
 compact skips the bracket and leaves the indexes in place.
 
 **Error handling**: `DbError`/`ScanError` (`error.rs`) always convert to
@@ -84,7 +83,7 @@ Rust exception as `RustPipelineError` so callers can distinguish native-pipeline
 failures from other exceptions. There is **no automatic runtime fallback to
 Python on a mid-run Rust failure** — `indexing_coordinator.py` reports
 `{"status": "error", "pipeline": "rust", "rust_pipeline_error": True}` and stops;
-it does not retry on the Python path.
+it does not retry on a Python fallback.
 
 `PipelineError` covers provider authentication, request, retry, context-length,
 and response-validation failures. Its `is_fatal()` method means
@@ -124,6 +123,16 @@ existing include matcher, so there is no second walker. A `RuntimeError` from
 the Rust scanner (the fail-closed empty-result case) is still deliberately
 re-raised, not swallowed as "empty."
 
+A tolerated partial walk error is not silent either: `scan_files_with_errors`
+returns the native walk-error count, and any discovery backend that records one
+sets the coordinator's incomplete-discovery marker, so `process_directory`
+disables orphan cleanup for that run rather than treating an unreadable
+subtree's files as deleted (contract test:
+`tests/contracts/test_bulk_path_is_rust_only.py::test_incomplete_discovery_disables_orphan_cleanup`).
+That preserves the scanner's long-standing tolerance for an inaccessible
+subtree while removing the data-loss risk it would otherwise create for the
+incremental diff.
+
 `skip_dirs` is **anchor-aware** (`_heavy_dirs_to_skip()` in the same module): a
 `HEAVY_DIRS` name is left out of the skip list when an include pattern anchors
 into it (`node_modules/**/*.ts`), so a subtree the caller explicitly asked for is
@@ -133,11 +142,11 @@ declined to the Python fallback for the anchored case; the fallback is gone, so
 the skip list itself carries the rule. Regression test:
 `tests/test_rust_scanner.py::test_anchored_include_keeps_a_heavy_dir_subtree`.
 
-1. **Embedding provider selection** (`embed/factory.rs`): OpenAI/Azure OpenAI
-   and VoyageAI use native Rust adapters; unknown or unsupported provider names
-   use the Python callback supplied for the run. Python always supplies both
-   the native configuration and that fallback, so this is selected per-run in
-   Rust rather than by a Python pre-run capability gate.
+**Embedding provider selection** (`embed/factory.rs`): OpenAI/Azure OpenAI
+and VoyageAI use native Rust adapters; unknown or unsupported provider names
+use the Python callback supplied for the run. Python always supplies both
+the native configuration and that fallback, so this is selected per-run in
+Rust rather than by a Python pre-run capability gate.
 
 
 Call chain for reference: `IndexingCoordinator.process_directory()` →

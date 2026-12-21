@@ -21,6 +21,17 @@ pub(crate) struct PipelineReport {
     #[pyo3(get)]
     pub elapsed_secs: f64,
 
+    /// Number of orphaned DB rows the run removed during scoped cleanup.
+    /// Reported to Python so `process_directory` can populate
+    /// `orphaned_cleaned` (previously always 0 once Rust owned cleanup).
+    #[pyo3(get)]
+    pub files_removed: u64,
+
+    /// Wall-clock seconds the store thread spent applying orphan deletes,
+    /// reported to Python as the profile's `cleanup_ms`.
+    #[pyo3(get)]
+    pub cleanup_secs: f64,
+
     #[pyo3(get)]
     pub errors: Vec<String>,
 
@@ -52,6 +63,8 @@ impl PipelineReport {
             chunks_written: 0,
             embeddings_generated: 0,
             elapsed_secs: 0.0,
+            files_removed: 0,
+            cleanup_secs: 0.0,
             errors: Vec::new(),
             skipped_paths: Vec::new(),
             peak_rss_mb: None,

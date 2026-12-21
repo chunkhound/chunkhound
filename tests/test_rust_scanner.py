@@ -118,13 +118,13 @@ def test_index_unknown_files_sentinel_uses_rust_fast_path(tmp_path, monkeypatch)
     (tmp_path / "unknown.xyz").write_text("?")
 
     calls = []
-    real_scan_files = fp._rust_scan_files
+    real_scan_files = fp._rust_scan_files_counted
 
     def spy(*args, **kwargs):
         calls.append(kwargs)
         return real_scan_files(*args, **kwargs)
 
-    monkeypatch.setattr(fp, "_rust_scan_files", spy)
+    monkeypatch.setattr(fp, "_rust_scan_files_counted", spy)
 
     files, _ = fp.walk_directory_tree(
         tmp_path, tmp_path, ["**/*.py", "**/*"], [], {}

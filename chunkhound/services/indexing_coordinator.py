@@ -1144,6 +1144,16 @@ class IndexingCoordinator(BaseService):
                 do_cleanup = bool(getattr(self.config.indexing, "cleanup", True))
             if not do_cleanup:
                 logger.debug("Skipping orphaned file cleanup (cleanup disabled)")
+            elif getattr(self, "_discovery_incomplete", False):
+                # Fail closed: discovery tolerated a walk error (an unreadable
+                # subtree), so the file list is not trustworthy enough to treat
+                # every missing DB row as deleted.
+                logger.warning(
+                    "Discovery was incomplete (walk errors); skipping orphan "
+                    "cleanup for this run to avoid deleting rows for files "
+                    "that could not be read"
+                )
+                do_cleanup = False
             # else: the Rust pipeline owns orphan cleanup via its own diff
 
             logger.debug(
@@ -1232,6 +1242,7 @@ class IndexingCoordinator(BaseService):
             agg_skipped_timeout: list[str] = []
             agg_skipped_paths: list[tuple[str, str]] = []
             _diff_elapsed = 0.0
+            _cleanup_secs = 0.0
 
             # Compaction outcome for this run (Rust path only — the Python
             # path's compaction happens later, at the DirectoryIndexingService
@@ -1320,6 +1331,10 @@ class IndexingCoordinator(BaseService):
                 _compact_size_before = rust_result.compact_size_before
                 _compact_size_after = rust_result.compact_size_after
                 _compact_reduction_pct = rust_result.compact_reduction_pct
+                # Orphan cleanup is Rust-owned; take its real count/duration
+                # from the report instead of leaving the profile at 0.
+                cleaned_files = rust_result.files_removed
+                _cleanup_secs = rust_result.cleanup_secs
 
                 agg_total_files = rust_result.total_files
                 agg_total_chunks = rust_result.total_chunks
@@ -1375,12 +1390,12 @@ class IndexingCoordinator(BaseService):
 
             # Record startup profile if enabled (before heavy parse+store dominates totals)
             try:
-                # Cleanup and change-scan are Rust-owned now (their Python
-                # phases are gone), so the profile reports them as 0 rather
-                # than dropping keys run.py's --profile-startup prints.
+                # Cleanup is Rust-owned (its Python phase is gone); its own
+                # report supplies the real duration/count. Change-scan stays 0
+                # rather than dropping the key run.py's --profile-startup prints.
                 self._startup_profile = {
                     "discovery_ms": round((_t1 - _t0) * 1000.0, 3),
-                    "cleanup_ms": 0.0,
+                    "cleanup_ms": round(_cleanup_secs * 1000.0, 3),
                     "change_scan_ms": 0.0,
                     "files_discovered": len(files),
                     "orphaned_cleaned": cleaned_files,
@@ -2125,6 +2140,11 @@ class IndexingCoordinator(BaseService):
                 logger.error(f"  - {error}")
             if len(all_errors) > 5:
                 logger.error(f"  ... and {len(all_errors) - 5} more errors")
+        # Any worker error (or a native walk error surfaced as one) means the
+        # discovered set may be incomplete. Record it so orphan cleanup is
+        # disabled for this run rather than deleting rows for files we failed
+        # to read.
+        self._discovery_incomplete = bool(all_errors)
 
         # Scan files in the root directory itself (not in subdirs) using helper
         root_gitignore_patterns = parent_gitignores.get(directory, [])
@@ -2150,6 +2170,7 @@ class IndexingCoordinator(BaseService):
         # with the walker's for directory-anchored patterns (`src/**/*.py`
         # dropped a root-level `x.py` while keeping `docs/y.py`). One scanner,
         # one answer, whatever a file's depth.
+        root_error_sink: list[int] = []
         root_slice, _ = walk_directory_tree(
             directory,
             directory,
@@ -2158,8 +2179,11 @@ class IndexingCoordinator(BaseService):
             {directory: root_gitignore_patterns},
             ignore_engine=local_engine,
             max_depth=1,
+            error_sink=root_error_sink,
         )
         root_files = root_slice
+        if root_error_sink and root_error_sink[0] > 0:
+            self._discovery_incomplete = True
 
         if discovery_task_id is not None and self.progress is not None:
             self.progress.update(
@@ -2229,6 +2253,12 @@ class IndexingCoordinator(BaseService):
                 "patterns parameter is required for directory discovery. "
                 "Configuration layer must provide file patterns."
             )
+
+        # Reset the incomplete-discovery marker for this run. Any discovery
+        # backend that tolerates a walk error (native scanner permission
+        # errors, deferred subtrees) sets it, and process_directory then
+        # disables orphan cleanup.
+        self._discovery_incomplete = False
 
         # Default exclude patterns if not provided
         if not exclude_patterns:
@@ -2771,6 +2801,7 @@ class IndexingCoordinator(BaseService):
                     backend=_git_backend,
                     overlay=wr_only,
                 )
+                scan_error_sink: list[int] = []
                 non_repo_files, _ = _walk(
                     directory,
                     directory,
@@ -2778,7 +2809,10 @@ class IndexingCoordinator(BaseService):
                     exclude_patterns_local,
                     parent_gitignores,
                     ignore_engine=local_engine,
+                    error_sink=scan_error_sink,
                 )
+                if scan_error_sink and scan_error_sink[0] > 0:
+                    self._discovery_incomplete = True
 
                 # Remove any files that are inside detected repo roots to avoid duplicates
                 pruned_non_repo: list[Path] = []
@@ -2930,6 +2964,7 @@ class IndexingCoordinator(BaseService):
             parent_gitignores[directory] = []
 
         # Use shared directory traversal logic
+        scan_error_sink: list[int] = []
         files, _ = walk_directory_tree(
             directory,
             directory,
@@ -2937,7 +2972,12 @@ class IndexingCoordinator(BaseService):
             exclude_patterns,
             parent_gitignores,
             ignore_engine=ignore_engine_obj,
+            error_sink=scan_error_sink,
         )
+        if scan_error_sink and scan_error_sink[0] > 0:
+            # The native scanner tolerated an unreadable subtree. Record it so
+            # process_directory disables orphan cleanup for this run.
+            self._discovery_incomplete = True
 
         return files
 

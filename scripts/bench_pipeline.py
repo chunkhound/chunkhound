@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
-"""Benchmark: Rust indexing pipeline vs Python indexing pipeline (full flow).
+"""Benchmark: the Rust bulk-index pipeline (cold / warm / incremental).
 
-Implements the pipeline-comparison benchmark harness: indexes the same
-directory with both pipelines, measuring wall-clock time,
-peak RSS, and output DB size, across three scenarios:
+The Python bulk-index path was removed, so this harness times the single Rust
+pipeline rather than comparing two backends. It indexes the same directory
+across three scenarios:
 
   cold        empty DB, index the repo from scratch
-  warm        re-index the repo into an already-fully-indexed DB (nothing changed)
+  warm        re-index into a fully-indexed DB (nothing changed)
   incremental re-index into an already-indexed DB with exactly one file modified
 
-Each timed indexing run happens in a fresh child process (this same script,
-re-invoked with --_child) so that peak RSS can be measured from the outside
-via /proc/<pid>/status — measuring the harness's own interpreter would give a
-misleading number. Run order alternates Python/Rust in an ABBA pattern
-(P,R,R,P,P,R,R,P,...) across the requested number of runs to cancel
-directional page-cache/allocator bias; only medians are reported. Before
-printing results, DB-derived file/chunk/embedding counts are compared between
-backends for every run — a mismatch aborts immediately.
+Each timed run happens in a fresh child process (this same script, re-invoked
+with --_child) so that peak RSS can be measured from the outside via
+/proc/<pid>/status — measuring the harness's own interpreter would give a
+misleading number. Only medians are reported. The child prints authoritative
+file/chunk/embedding counts read straight from the DB.
 
 Usage:
   uv run python scripts/bench_pipeline.py --repo /path/to/repo
@@ -43,7 +40,6 @@ from typing import Any
 
 _MARKER = "##BENCH_RESULT##"
 _SCENARIOS = ("cold", "warm", "incremental")
-_BACKENDS = ("rust",)
 
 # Extensions preferred as the mutation target for the incremental scenario —
 # editing one of these is representative of a real code change.
@@ -77,7 +73,7 @@ _CODE_EXTENSIONS = {
 
 
 async def _child_run(
-    project_root: Path, db_dir: Path, *, backend: str, skip_embeddings: bool
+    project_root: Path, db_dir: Path, *, skip_embeddings: bool
 ) -> dict[str, Any]:
     os.environ["CHUNKHOUND_NO_RICH"] = "1"
 
@@ -108,7 +104,6 @@ async def _child_run(
     db_file = db_dir / "chunks.db"
 
     return {
-        "backend": backend,
         "elapsed": elapsed,
         "files_processed": stats.files_processed,
         "chunks_written": stats.chunks_created,
@@ -168,12 +163,11 @@ def _child_main(args: argparse.Namespace) -> None:
             _child_run(
                 Path(args.project_root),
                 Path(args.db_dir),
-                backend=args.backend,
                 skip_embeddings=args.skip_embeddings,
             )
         )
     except Exception as e:  # noqa: BLE001 — reported to parent, not swallowed
-        print(f"{_MARKER}{json.dumps({'backend': args.backend, 'error': str(e)})}")
+        print(f"{_MARKER}{json.dumps({'error': str(e)})}")
         sys.exit(1)
     print(f"{_MARKER}{json.dumps(result)}")
 
@@ -205,7 +199,6 @@ def run_child_process(
     project_root: Path,
     db_dir: Path,
     *,
-    backend: str,
     skip_embeddings: bool,
 ) -> dict[str, Any]:
     """Spawn a fresh interpreter for one indexing pass; return its result + peak RSS."""
@@ -213,8 +206,6 @@ def run_child_process(
         sys.executable,
         str(script_path),
         "--_child",
-        "--backend",
-        backend,
         "--project-root",
         str(project_root),
         "--db-dir",
@@ -253,7 +244,7 @@ def run_child_process(
         )
     result = json.loads(result_line[len(_MARKER) :])
     if "error" in result:
-        raise RuntimeError(f"child indexing run failed ({backend}): {result['error']}")
+        raise RuntimeError(f"child indexing run failed: {result['error']}")
 
     result["peak_rss_mb"] = (peak_kb_holder[0] / 1024) if peak_kb_holder[0] else None
     return result
@@ -293,7 +284,6 @@ def _touch_modify(path: Path) -> None:
 def _setup_persistent_backend(
     script_path: Path,
     work_root: Path,
-    backend: str,
     scenario: str,
     *,
     repo: Path,
@@ -301,45 +291,23 @@ def _setup_persistent_backend(
 ) -> tuple[Path, Path]:
     """Prepare (project_root, db_dir) for warm/incremental; build the baseline once."""
     if scenario == "incremental":
-        project_root = work_root / f"repo_{backend}"
+        project_root = work_root / "repo"
         shutil.copytree(repo, project_root)
     else:
         project_root = repo
 
-    db_dir = work_root / f"db_{scenario}_{backend}"
+    db_dir = work_root / f"db_{scenario}"
     baseline = run_child_process(
         script_path,
         project_root,
         db_dir,
-        backend=backend,
         skip_embeddings=skip_embeddings,
     )
     print(
-        f"  [{backend}] baseline built for {scenario}: "
+        f"  baseline built for {scenario}: "
         f"{baseline['files_processed']} files, {baseline['chunks_written']} chunks"
     )
     return project_root, db_dir
-
-
-def _backend_order(run_idx: int) -> tuple[str, str]:
-    """ABBA alternation: run 0 -> (python, rust); run 1 -> (rust, python); ..."""
-    return ("python", "rust") if run_idx % 2 == 0 else ("rust", "python")
-
-
-def _validate_counts(
-    run_idx: int, scenario: str, results: dict[str, dict[str, Any]]
-) -> None:
-    py, rust = results.get("python"), results.get("rust")
-    if py is None or rust is None:
-        return
-    mismatches = [
-        key for key in ("db_files", "db_chunks", "db_embs") if py[key] != rust[key]
-    ]
-    if mismatches:
-        details = ", ".join(f"{k}: python={py[k]} rust={rust[k]}" for k in mismatches)
-        raise SystemExit(
-            f"ABORT: count mismatch on {scenario} run {run_idx + 1} — {details}"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -359,46 +327,28 @@ def _fmt_bytes(n: int) -> str:
     return f"{n / 1024**2:.1f} MB"
 
 
-def _print_scenario_table(
-    scenario: str, samples: dict[str, list[dict[str, Any]]]
-) -> None:
+def _print_scenario_table(scenario: str, samples: list[dict[str, Any]]) -> None:
     print(f"\n=== Scenario: {scenario} ===")
-    py_samples, rust_samples = samples.get("python", []), samples.get("rust", [])
 
-    def _median(items: list[dict[str, Any]], key: str) -> float | None:
-        vals = [i[key] for i in items if i.get(key) is not None]
+    def _median(key: str) -> float | None:
+        vals = [i[key] for i in samples if i.get(key) is not None]
         return statistics.median(vals) if vals else None
 
-    py_wall = _median(py_samples, "elapsed")
-    rust_wall = _median(rust_samples, "elapsed")
-    py_rss = _median(py_samples, "peak_rss_mb")
-    rust_rss = _median(rust_samples, "peak_rss_mb")
-    py_db = _median(py_samples, "db_bytes")
-    rust_db = _median(rust_samples, "db_bytes")
+    wall = _median("elapsed")
+    rss = _median("peak_rss_mb")
+    db_bytes = _median("db_bytes")
 
-    speedup = (py_wall / rust_wall) if (py_wall and rust_wall) else None
+    width = 16
+    print("Metric".ljust(22) + "Rust".rjust(width))
+    print("-" * (22 + width))
 
-    col_width = 16
-    header = "Metric".ljust(22) + "Python".rjust(col_width) + "Rust".rjust(col_width)
-    print(header)
-    print("-" * len(header))
+    def row(label: str, value: str) -> None:
+        print(f"{label:<22}{value:>{width}}")
 
-    def row(label: str, py_val: str, rust_val: str) -> None:
-        print(f"{label:<22}{py_val:>{col_width}}{rust_val:>{col_width}}")
-
-    row(
-        "Wall time (median)",
-        f"{py_wall:.3f} s" if py_wall else "N/A",
-        f"{rust_wall:.3f} s" if rust_wall else "N/A",
-    )
-    row("Peak RSS (median)", _fmt_mb(py_rss), _fmt_mb(rust_rss))
-    row(
-        "DB size (median)",
-        _fmt_bytes(int(py_db)) if py_db else "N/A",
-        _fmt_bytes(int(rust_db)) if rust_db else "N/A",
-    )
-    row("Samples", str(len(py_samples)), str(len(rust_samples)))
-    row("Speedup", "1.0x", f"{speedup:.2f}x" if speedup else "N/A")
+    row("Wall time (median)", f"{wall:.3f} s" if wall else "N/A")
+    row("Peak RSS (median)", _fmt_mb(rss))
+    row("DB size (median)", _fmt_bytes(int(db_bytes)) if db_bytes else "N/A")
+    row("Samples", str(len(samples)))
 
 
 # ---------------------------------------------------------------------------
@@ -408,7 +358,7 @@ def _print_scenario_table(
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Benchmark: Rust vs Python indexing pipeline"
+        description="Benchmark the Rust bulk-index pipeline"
     )
     p.add_argument("--repo", metavar="PATH", help="Directory to index (real codebase)")
     p.add_argument(
@@ -416,7 +366,7 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=5,
         metavar="N",
-        help="Timed runs per backend per scenario (default: 5)",
+        help="Timed runs per scenario (default: 5)",
     )
     p.add_argument(
         "--scenarios",
@@ -426,7 +376,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--embeddings", action="store_true", help="Enable embeddings (default: skipped)"
     )
-    p.add_argument("--rust-only", action="store_true", help="Skip the Python backend")
     p.add_argument(
         "--json", metavar="PATH", help="Write raw per-run results as JSON to PATH"
     )
@@ -438,7 +387,6 @@ def parse_args() -> argparse.Namespace:
 
     # Hidden child-mode flags (internal re-invocation, not for interactive use)
     p.add_argument("--_child", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--backend", choices=_BACKENDS, help=argparse.SUPPRESS)
     p.add_argument("--project-root", help=argparse.SUPPRESS)
     p.add_argument("--db-dir", help=argparse.SUPPRESS)
     p.add_argument("--skip-embeddings", action="store_true", help=argparse.SUPPRESS)
@@ -482,17 +430,12 @@ def main() -> None:
             )
             sys.exit(2)
 
-    backends = list(_BACKENDS)
-    if args.rust_only:
-        backends = ["rust"]
-    if "rust" in backends and not _rust_available():
+    if not _rust_available():
         print(
             "Rust pipeline unavailable (chunkhound_native.IndexingPipeline not "
-            "built) — skipping Rust backend."
+            "built). Run `uv run maturin develop` or `make dev` first.",
+            file=sys.stderr,
         )
-        backends = [b for b in backends if b != "rust"]
-    if not backends:
-        print("Nothing to benchmark.", file=sys.stderr)
         sys.exit(1)
 
     script_path = Path(__file__).resolve()
@@ -501,62 +444,51 @@ def main() -> None:
     work_root = Path(tempfile.mkdtemp(prefix="chunkhound_bench_pipeline_"))
     print(f"Repo: {repo}")
     print(f"Work dir: {work_root}")
-    print(
-        f"Scenarios: {', '.join(scenarios)}  |  "
-        f"Backends: {', '.join(backends)}  |  Runs: {args.runs}"
-    )
+    print(f"Scenarios: {', '.join(scenarios)}  |  Runs: {args.runs}")
 
-    all_results: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    all_results: dict[str, list[dict[str, Any]]] = {}
 
     try:
         for scenario in scenarios:
             print(f"\n--- Setting up scenario '{scenario}' ---")
-            persistent: dict[str, tuple[Path, Path]] = {}
+            persistent: tuple[Path, Path] | None = None
             if scenario in ("warm", "incremental"):
-                for backend in backends:
-                    persistent[backend] = _setup_persistent_backend(
-                        script_path,
-                        work_root,
-                        backend,
-                        scenario,
-                        repo=repo,
-                        skip_embeddings=skip_embeddings,
-                    )
+                persistent = _setup_persistent_backend(
+                    script_path,
+                    work_root,
+                    scenario,
+                    repo=repo,
+                    skip_embeddings=skip_embeddings,
+                )
 
-            samples: dict[str, list[dict[str, Any]]] = {b: [] for b in backends}
+            samples: list[dict[str, Any]] = []
 
             for run_idx in range(args.runs):
-                order = [b for b in _backend_order(run_idx) if b in backends]
-                run_results: dict[str, dict[str, Any]] = {}
-                for backend in order:
-                    if scenario == "cold":
-                        project_root = repo
-                        db_dir = work_root / f"db_cold_{backend}_{run_idx}"
-                    else:
-                        project_root, db_dir = persistent[backend]
-                        if scenario == "incremental":
-                            target = _pick_mutation_target(
-                                db_dir / "chunks.db", project_root
-                            )
-                            _touch_modify(target)
+                if scenario == "cold":
+                    project_root = repo
+                    db_dir = work_root / f"db_cold_{run_idx}"
+                else:
+                    assert persistent is not None
+                    project_root, db_dir = persistent
+                    if scenario == "incremental":
+                        target = _pick_mutation_target(
+                            db_dir / "chunks.db", project_root
+                        )
+                        _touch_modify(target)
 
-                    result = run_child_process(
-                        script_path,
-                        project_root,
-                        db_dir,
-                        backend=backend,
-                        skip_embeddings=skip_embeddings,
-                    )
-                    run_results[backend] = result
-                    samples[backend].append(result)
-                    rss = _fmt_mb(result["peak_rss_mb"])
-                    print(
-                        f"  run {run_idx + 1}/{args.runs} [{backend:>6}] "
-                        f"{result['elapsed']:.3f}s  files={result['files_processed']}  "
-                        f"chunks={result['chunks_written']}  RSS={rss}"
-                    )
-
-                _validate_counts(run_idx, scenario, run_results)
+                result = run_child_process(
+                    script_path,
+                    project_root,
+                    db_dir,
+                    skip_embeddings=skip_embeddings,
+                )
+                samples.append(result)
+                rss = _fmt_mb(result["peak_rss_mb"])
+                print(
+                    f"  run {run_idx + 1}/{args.runs} "
+                    f"{result['elapsed']:.3f}s  files={result['files_processed']}  "
+                    f"chunks={result['chunks_written']}  RSS={rss}"
+                )
 
             all_results[scenario] = samples
             _print_scenario_table(scenario, samples)

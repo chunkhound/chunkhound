@@ -928,7 +928,8 @@ async def run_rust_pipeline(
     Returns:
         Coordinator-compatible stats dict:
         ``{"total_files": int, "total_chunks": int, "embeddings_generated": int,
-           "elapsed_secs": float, "errors": list[dict]}``
+           "elapsed_secs": float, "files_removed": int, "cleanup_secs": float,
+           "errors": list[dict]}``
     """
     import asyncio
 
@@ -1170,5 +1171,7 @@ async def run_rust_pipeline(
         "elapsed_secs": report.elapsed_secs,
         "files_skipped_unchanged": report.files_skipped,
         "skipped_paths": list(getattr(report, "skipped_paths", None) or []),
+        "files_removed": int(getattr(report, "files_removed", 0) or 0),
+        "cleanup_secs": float(getattr(report, "cleanup_secs", 0.0) or 0.0),
         "errors": errors,
     }

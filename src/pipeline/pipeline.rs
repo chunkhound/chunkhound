@@ -91,6 +91,10 @@ struct StoreOutcome {
     skipped_paths: Vec<(String, String)>,
     /// Set when a mid-run disk-usage check tripped: `(current_mb, limit_mb)`.
     disk_limit_exceeded: Option<(f64, f64)>,
+    /// Orphaned DB rows actually deleted during scoped cleanup.
+    files_removed: u64,
+    /// Wall-clock seconds spent applying orphan deletes.
+    cleanup_secs: f64,
 }
 
 /// Result of one `embed_batch_parallel` call — one streamed batch.
@@ -380,6 +384,8 @@ impl IndexingPipeline {
                 chunks_written: outcome.chunks_written,
                 embeddings_generated: outcome.embeddings_written,
                 elapsed_secs: total_secs,
+                files_removed: outcome.files_removed,
+                cleanup_secs: outcome.cleanup_secs,
                 errors: outcome.errors,
                 skipped_paths: outcome.skipped_paths,
                 peak_rss_mb: None,
@@ -1041,6 +1047,8 @@ impl IndexingPipeline {
                     errors: Vec::new(),
                     skipped_paths: Vec::new(),
                     disk_limit_exceeded: None,
+                    files_removed: 0,
+                    cleanup_secs: 0.0,
                 });
             }
             backend.open()?;
@@ -1064,15 +1072,19 @@ impl IndexingPipeline {
             // drop(store_rx) cannot discard them.
             // Chunked so a cancel stops between deletes. Each chunk commits on its
             // own and the paths are already gone from disk, so a partial set is safe.
+            let t_cleanup = Instant::now();
+            let mut files_removed = 0u64;
             for paths in delete_paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
                 if stop.is_cancelled() {
                     break;
                 }
+                files_removed += paths.len() as u64;
                 backend.prepare_write(&DbWriterBatch {
                     files: Vec::new(),
                     delete_paths: paths.to_vec(),
                 })?;
             }
+            let cleanup_secs = t_cleanup.elapsed().as_secs_f64();
             progress("write-prepare", 0, batch_count_u64, None);
 
             // Write each batch as soon as it arrives (no window). The
@@ -1220,6 +1232,8 @@ impl IndexingPipeline {
                 errors: Vec::new(),
                 skipped_paths: Vec::new(),
                 disk_limit_exceeded: disk_limit_hit,
+                files_removed,
+                cleanup_secs,
             })
         })();
         log::debug!("[pipe] store blocked: embed-recv {store_wait_s:.1}s");
