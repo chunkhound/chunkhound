@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **MCP stdio no longer drops the session on a request larger than 64 KiB (Linux and macOS).** The stdin reader used asyncio's default 64 KiB line limit, so a longer JSON-RPC line (for example a `search` call with a long query) made the daemon proxy exit with `ValueError` and the `--no-daemon` server stop without replying. Lines up to the 100 MB IPC frame cap are now read; Windows was not affected.
 - **A tolerated walk error no longer authorises orphan deletion.** The native scanner tolerates an unreadable subtree as long as other files were found. Batch indexing now records that discovery was incomplete (the native scan's walk-error count, or a git/non-repo enumeration failure) and skips orphan cleanup for the run, so a file that could not be read is never treated as deleted. Previously the Rust differ removed every in-scope DB row it did not discover. The startup profile's `orphaned_cleaned` and `cleanup_ms` now report Rust's real cleanup count and duration instead of a hardcoded `0`.
 
 ### Security
