@@ -11,6 +11,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ._utils import _parse_env_bool
+
 
 def is_loopback_host(host: str) -> bool:
     """True if ``host`` is a loopback address/hostname.
@@ -59,6 +61,15 @@ class MCPConfig(BaseModel):
         description="Bearer token required to authenticate HTTP transport requests",
     )
     cors: bool = Field(default=False, description="Enable CORS for the HTTP transport")
+
+    realtime_indexing: bool = Field(
+        default=True,
+        description=(
+            "Watch the project and index changes while the server runs. When "
+            "false, the server serves the existing index without watching or "
+            "scanning; to refresh it, stop the server and run chunkhound index."
+        ),
+    )
 
     # Internal settings
     max_concurrent_requests: int = Field(
@@ -156,6 +167,15 @@ class MCPConfig(BaseModel):
             config["auth_token"] = auth_token
         if cors := os.getenv("CHUNKHOUND_MCP__CORS"):
             config["cors"] = cors.lower() in ("true", "1", "yes")
+        if realtime_indexing := os.getenv("CHUNKHOUND_MCP__REALTIME_INDEXING"):
+            # Strict: it defaults to true, so a typo must not turn it off.
+            parsed = _parse_env_bool(realtime_indexing)
+            if parsed is None:
+                raise ValueError(
+                    "CHUNKHOUND_MCP__REALTIME_INDEXING must be a boolean "
+                    f"(1/0, true/false, yes/no, or on/off), got: {realtime_indexing!r}"
+                )
+            config["realtime_indexing"] = parsed
 
         return config
 
