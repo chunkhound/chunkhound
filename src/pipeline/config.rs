@@ -44,6 +44,25 @@ fn extract_or<'py, T: FromPyObject<'py>>(
     }
 }
 
+/// Extract a required optional field from a PyDict.
+///
+/// A missing key is a wiring error, while an explicit Python `None` is a real
+/// "disabled/whole-index" value. This mirrors Python's required `cleanup_scope`
+/// parameter: `extract_opt` would silently map a missing key to `None`, which
+/// the differ treats as whole-index deletion.
+fn extract_required_opt<'py, T: FromPyObject<'py>>(
+    dict: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<T>> {
+    match dict.get_item(key)? {
+        None => Err(pyo3::exceptions::PyKeyError::new_err(format!(
+            "missing required config key: {key}"
+        ))),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => Ok(Some(v.extract()?)),
+    }
+}
+
 /// Extract an optional field, but only defaults when the key is absent.
 /// An explicitly-passed Python `None` is preserved as `None` (a real
 /// "disabled" value) rather than being coerced to `default` — unlike
@@ -131,7 +150,7 @@ impl PipelineConfig {
 
             mtime_epsilon_seconds: extract_or(dict, "mtime_epsilon_seconds", 0.01)?,
             do_cleanup: extract_or(dict, "do_cleanup", true)?,
-            cleanup_scope: extract_opt(dict, "cleanup_scope")?,
+            cleanup_scope: extract_required_opt(dict, "cleanup_scope")?,
             skip_embeddings: extract_or(dict, "skip_embeddings", false)?,
 
             per_file_timeout_secs: extract_or(dict, "per_file_timeout_secs", 3.0)?,

@@ -41,7 +41,10 @@ from typing import Any
 
 from loguru import logger
 
-from chunkhound.core.utils.path_utils import get_relative_path_safe
+from chunkhound.core.utils.path_utils import (
+    get_relative_path_safe,
+    path_in_cleanup_scope,
+)
 from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.utils.hashing import compute_file_hash
 
@@ -74,14 +77,6 @@ class RustIncrementalWork:
         work only when the run cleans up removed files (*do_cleanup*).
         """
         return bool(self.changed) or (do_cleanup and bool(self.removed))
-
-
-def _in_cleanup_scope(path: str, cleanup_scope: str | None) -> bool:
-    """Whether a DB path may be removed by this run (mirrors differ.rs)."""
-    if cleanup_scope is None:
-        return True
-    scope = cleanup_scope.strip("/")
-    return scope == "" or path == scope or path.startswith(f"{scope}/")
 
 
 def classify_files(
@@ -132,7 +127,9 @@ def classify_files(
         elif row.get("size") is not None and int(row["size"]) != st.st_size:
             changed.append(path)
     removed = sorted(
-        p for p in db_state if p not in seen and _in_cleanup_scope(p, cleanup_scope)
+        p
+        for p in db_state
+        if p not in seen and path_in_cleanup_scope(p, cleanup_scope)
     )
     return RustIncrementalWork(
         changed=changed,

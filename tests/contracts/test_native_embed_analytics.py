@@ -87,6 +87,7 @@ def _run_pipeline(tmp_path: Path, server: _EmbeddingServer, recorder, handle) ->
     pipeline = IndexingPipeline(
         {
             "db_path": str(tmp_path / "db" / "chunks.db"),
+            "cleanup_scope": None,
             "db_batch_size": 100,
             "compaction_threshold": None,
             "compaction_min_size_mb": 10,

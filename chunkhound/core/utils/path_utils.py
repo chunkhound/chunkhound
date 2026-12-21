@@ -66,6 +66,14 @@ def cleanup_scope_for(directory: Path, base_directory: Path) -> str | None:
     orphan deletion. Callers get the original ``ValueError`` and must either
     abort the run or skip cleanup.
 
+    The scope is decided from the *logical* (unresolved) path first. A
+    directory lexically inside the base is a subtree run even when a
+    symlink/junction makes it resolve back to the base: resolving first would
+    let such an alias claim whole-index cleanup authority and delete sibling
+    rows. ``Path.resolve()`` equality is only consulted in the other direction
+    (platform normalization such as macOS ``/var`` -> ``/private/var``, where
+    the same root is spelled differently).
+
     Args:
         directory: The directory this indexing run processes.
         base_directory: The provider's base directory (the DB key namespace).
@@ -73,10 +81,45 @@ def cleanup_scope_for(directory: Path, base_directory: Path) -> str | None:
     Raises:
         ValueError: If *directory* is not inside *base_directory*.
     """
-    if Path(directory).resolve() == Path(base_directory).resolve():
+    directory = Path(directory)
+    base_directory = Path(base_directory)
+
+    # A lexically-inside directory is a scoped run, alias or not. Decide this
+    # before resolving aliases so an alias back to the root cannot widen the
+    # cleanup to the whole index.
+    try:
+        logical_relative = directory.relative_to(base_directory)
+    except ValueError:
+        logical_relative = None
+
+    if logical_relative is not None:
+        if ".." in logical_relative.parts:
+            raise ValueError(
+                f"Path {directory} escapes base directory {base_directory}"
+            )
+        return "/".join(logical_relative.parts) or None
+
+    # Not lexically under the base: it may still be the same root reached via
+    # platform normalization, which is a genuine whole-index run.
+    if directory.resolve() == base_directory.resolve():
         return None
-    relative = get_relative_path_safe(Path(directory), Path(base_directory))
+
+    relative = get_relative_path_safe(directory, base_directory)
     return "/".join(relative.parts) or None
+
+
+def path_in_cleanup_scope(path: str, cleanup_scope: str | None) -> bool:
+    """Whether a DB path may be removed by this run (mirrors differ.rs).
+
+    ``None`` and an all-``/`` scope mean the whole index. Kept here beside
+    :func:`cleanup_scope_for` so the Python scope producer and consumer are a
+    single implementation the Rust ``path_in_cleanup_scope`` can be diffed
+    against.
+    """
+    if cleanup_scope is None:
+        return True
+    scope = cleanup_scope.strip("/")
+    return scope == "" or path == scope or path.startswith(f"{scope}/")
 
 
 def normalize_path_for_lookup(

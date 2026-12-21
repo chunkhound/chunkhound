@@ -35,6 +35,7 @@ def pipeline(root, **overrides):
     return native.IndexingPipeline(
         {
             "db_path": str(root / "chunks.db"),
+            "cleanup_scope": None,
             "skip_embeddings": True,
             "parse_batch_size": 1,
             "embed_batch_size": 100,

@@ -2,9 +2,10 @@
 
 ``Unknown file type``, ``binary_file`` and ``large_config_file`` are exercised
 through the public ``process_file`` API (real config gates); the timeout token
-is injected because the real per-file timeout spawns a child process and kills
-it, which is too slow and flaky for a unit test — the injected message is built
-from the production constant so it cannot drift.
+is exercised through the real child-process timeout (a 1e-9s wall clock is
+shorter than any child startup). The parse-error mapping is driven by a fake at
+the parser boundary (``parse_file_callback``), not by replacing the private
+``_parse_one_file`` the production code under test calls.
 """
 
 from __future__ import annotations
@@ -91,30 +92,16 @@ def test_large_config_file_records_the_large_config_file_skip(
         coord._db.disconnect()
 
 
-def test_parse_timeout_is_recorded_as_the_timeout_skip_token(
-    coordinator: IndexingCoordinator, tmp_path: Path, monkeypatch
-) -> None:
-    """The parser's timeout message maps to the DB contract's 'timeout' token."""
-    from chunkhound import pipeline_bridge
+def _stored_row(tmp_path: Path, rel_path: str) -> tuple[str | None, str | None]:
+    import duckdb
 
-    target = tmp_path / "big.py"
-    target.write_text("def f():\n    return 1\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        pipeline_bridge,
-        "_parse_one_file",
-        lambda args: (
-            "",
-            [],
-            f"{pipeline_bridge.PARSE_TIMEOUT_ERROR_PREFIX} 5.0s",
-            None,
-        ),
-    )
-
-    result = asyncio.run(coordinator.process_file(target, skip_embeddings=True))
-
-    assert result["status"] == "skipped"
-    assert result["reason"] == "timeout"
+    conn = duckdb.connect(str(tmp_path / "chunks.db"))
+    try:
+        return conn.execute(
+            "SELECT language, skip_reason FROM files WHERE path = ?", [rel_path]
+        ).fetchone()
+    finally:
+        conn.close()
 
 
 def test_real_per_file_timeout_is_recorded_as_timeout(tmp_path: Path) -> None:
@@ -122,7 +109,7 @@ def test_real_per_file_timeout_is_recorded_as_timeout(tmp_path: Path) -> None:
 
     A 1e-9s wall clock is shorter than any real child startup, so the parser
     child is terminated and its timeout message mapped to the DB `timeout`
-    token by the same production code the injected-message test above covers.
+    token. The stored row must also carry the detected language, not unknown.
     """
     coord = _make_coordinator(
         tmp_path, per_file_timeout_seconds=1e-9, per_file_timeout_min_size_kb=0
@@ -137,6 +124,32 @@ def test_real_per_file_timeout_is_recorded_as_timeout(tmp_path: Path) -> None:
     assert result["status"] == "skipped"
     assert result["reason"] == "timeout"
 
+    language, skip_reason = _stored_row(tmp_path, "parsed_slowly.py")
+    assert skip_reason == "timeout"
+    assert language == "python", (
+        "a timed-out skip row must carry the detected language, not unknown"
+    )
+
+
+def test_missing_file_is_an_error_not_a_skip_row(tmp_path: Path) -> None:
+    """A vanished path must error, not be recorded as an unknown skip row.
+
+    With per-file timeouts disabled, the shared parser would otherwise report
+    ``Unknown file type`` for a path that was never read, storing a row for a
+    file that does not exist.
+    """
+    coord = _make_coordinator(tmp_path, per_file_timeout_seconds=0)
+    try:
+        missing = tmp_path / "vanished.xyzunk"
+        result = asyncio.run(coord.process_file(missing, skip_embeddings=True))
+    finally:
+        coord._db.disconnect()
+
+    assert result["status"] == "error"
+    assert _stored_row(tmp_path, "vanished.xyzunk") is None, (
+        "a file that was never read must not get a DB row"
+    )
+
 
 def test_parse_error_is_reported_as_an_error(
     coordinator: IndexingCoordinator, tmp_path: Path, monkeypatch
@@ -146,9 +159,13 @@ def test_parse_error_is_reported_as_an_error(
 
     from chunkhound import pipeline_bridge
 
-    monkeypatch.setattr(
-        pipeline_bridge, "_parse_one_file", lambda args: ("", [], "boom", None)
-    )
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    # Fail at the parser boundary _parse_admitted_file uses, so the real
+    # _parse_one_file exception handling and error mapping run (admission
+    # gates now run before the parser).
+    monkeypatch.setattr(pipeline_bridge, "create_parser_for_language", _boom)
 
     result = asyncio.run(coordinator.process_file(target, skip_embeddings=True))
 

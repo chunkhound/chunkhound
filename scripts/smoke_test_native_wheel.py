@@ -34,6 +34,7 @@ _CONFIG_TEMPLATE = {
     "force_reindex": False,
     "mtime_epsilon_seconds": 0.01,
     "do_cleanup": True,
+    "cleanup_scope": None,
     "skip_embeddings": True,
     "per_file_timeout_secs": 3.0,
     "per_file_timeout_min_size_kb": 128,

@@ -2,8 +2,8 @@
 
 The default-off and include-injection contracts are covered by
 ``tests/contracts/test_rust_index_unknown_files.py``'s sibling tests in
-``tests/test_index_unknown_files_config.py``. This contract checks the split
-through the Rust indexing path.
+``tests/contracts/test_index_unknown_files_config.py``. This contract checks
+the split through the Rust indexing path.
 """
 
 from __future__ import annotations

@@ -250,6 +250,15 @@ class IndexingCoordinator(BaseService):
         """
         return get_relative_path_safe(file_path, self._base_directory)
 
+    def _db_base_directory(self, fallback: Path) -> Path:
+        """The provider's DB-key root, or *fallback* when the provider lacks it.
+
+        One reader so the realtime and directory paths cannot drift on how
+        they read the namespace the DB keys are relative to.
+        """
+        get_base = getattr(self._db, "get_base_directory", None)
+        return get_base() if callable(get_base) else fallback
+
     def add_language_parser(self, language: Language, parser: UniversalParser) -> None:
         """Add or update a language parser.
 
@@ -522,10 +531,7 @@ class IndexingCoordinator(BaseService):
             if not self._root_identity_validated:
                 ensure_root = getattr(self._db, "ensure_indexed_root_identity", None)
                 if callable(ensure_root):
-                    get_base = getattr(self._db, "get_base_directory", None)
-                    requested_root = (
-                        get_base() if callable(get_base) else self._base_directory
-                    )
+                    requested_root = self._db_base_directory(self._base_directory)
                     ensure_root(
                         requested_root=requested_root,
                         allow_claim_if_missing=True,
@@ -658,18 +664,42 @@ class IndexingCoordinator(BaseService):
         )
 
         cfg = parse_pool_config_from_config(self.config)
+
+        def _stat_and_parse(
+            path: Path,
+        ) -> tuple[int, float, str, list[dict], str | None, str | None]:
+            # Stat on the parse thread, not the event loop: a slow or networked
+            # filesystem must not stall realtime/MCP. Keep the stat adjacent to
+            # the parse so the stored size/mtime describe the bytes actually
+            # parsed, and let OSError propagate so a vanished path becomes a
+            # parse error instead of a skip row.
+            stat = path.stat()
+            language_value, chunks, error, skip = _parse_one_file((str(path), cfg))
+            return stat.st_size, stat.st_mtime, language_value, chunks, error, skip
+
         results: list[ParsedFileResult] = []
         for file_path, content_hash in files:
-            # Stat BEFORE parsing: the stored mtime/size must describe the bytes
-            # we actually parsed, not a version the file was edited to mid-parse.
             try:
-                stat = file_path.stat()
-                file_size, file_mtime = stat.st_size, stat.st_mtime
-            except OSError:
-                file_size, file_mtime = 0, 0.0
-            language_value, chunks, error, skip = await asyncio.to_thread(
-                _parse_one_file, (str(file_path), cfg)
-            )
+                file_size, file_mtime, language_value, chunks, error, skip = (
+                    await asyncio.to_thread(_stat_and_parse, file_path)
+                )
+            except OSError as exc:
+                # The path disappeared (or cannot be stat'd) before we read it.
+                # Report an error rather than writing a skip row for a file that
+                # was never opened.
+                results.append(
+                    self._build_parsed_file_result(
+                        file_path=file_path,
+                        content_hash=content_hash,
+                        file_size=0,
+                        file_mtime=0.0,
+                        language_value="",
+                        chunks=[],
+                        error=str(exc),
+                        skip=None,
+                    )
+                )
+                continue
             results.append(
                 self._build_parsed_file_result(
                     file_path=file_path,
@@ -704,14 +734,18 @@ class IndexingCoordinator(BaseService):
         wording, because the DB skip row and the CLI's timeout prompt key on
         it; skip rows carry the detected language, not UNKNOWN.
         """
-        # Reuse the parser's language instead of re-detecting: parse_file_callback
-        # returns ``lang.value`` for a successful parse and for a
-        # large_config_file skip, and an empty string for the binary/unknown
-        # skips (whose language is UNKNOWN anyway).
-        try:
-            detected = Language(language_value) if language_value else Language.UNKNOWN
-        except ValueError:
-            detected = Language.UNKNOWN
+        # Reuse the parser's language when it reports one instead of re-detecting.
+        # parse_file_callback returns ``lang.value`` for a successful parse and
+        # for a large_config_file skip, but an empty string on a timeout and on
+        # the binary/unknown skips. Fall back to detection so a timed-out file's
+        # skip row still carries its real language (the retired batch path did).
+        if language_value:
+            try:
+                detected = Language(language_value)
+            except ValueError:
+                detected = Language.UNKNOWN
+        else:
+            detected = detect_language(file_path)
 
         if skip is not None:
             return ParsedFileResult(
@@ -1112,8 +1146,7 @@ class IndexingCoordinator(BaseService):
         # `directory` to diverge from the already-validated provider base.
         ensure_root = getattr(self._db, "ensure_indexed_root_identity", None)
         if callable(ensure_root):
-            get_base = getattr(self._db, "get_base_directory", None)
-            requested_root = get_base() if callable(get_base) else directory
+            requested_root = self._db_base_directory(directory)
             ensure_root(
                 requested_root=requested_root,
                 allow_claim_if_missing=True,
@@ -1208,11 +1241,7 @@ class IndexingCoordinator(BaseService):
             # the Rust run has anything to write, BEFORE the database is handed
             # to Rust -- the handoff refuses every reader until Rust returns.
             # See chunkhound/services/rust_incremental_precheck.py.
-            base_directory = (
-                self._db.get_base_directory()
-                if hasattr(self._db, "get_base_directory")
-                else self._base_directory
-            )
+            base_directory = self._db_base_directory(self._base_directory)
             cleanup_scope = cleanup_scope_for(directory, base_directory)
             rust_plan: RustRunPlan | None = None
             rust_do_cleanup = do_cleanup

@@ -29,17 +29,6 @@ def test_second_run_skips_unchanged_files(tmp_path: Path) -> None:
         coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )
 
-    # The no-change path never hands the DB to Rust, so it must still run the
-    # idempotent HNSW-index recovery a crashed earlier run may need.
-    recovery_calls: list[bool] = []
-    real_recovery = coordinator._db.ensure_all_hnsw_indexes_async
-
-    async def counted_recovery() -> None:
-        recovery_calls.append(True)
-        await real_recovery()
-
-    coordinator._db.ensure_all_hnsw_indexes_async = counted_recovery
-
     second = asyncio.run(
         coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )
@@ -49,9 +38,9 @@ def test_second_run_skips_unchanged_files(tmp_path: Path) -> None:
     assert first["files_processed"] == 1, first
     assert second["files_processed"] == 0, second
     assert second["skipped_unchanged"] == 1, second
-    assert recovery_calls == [True], (
-        "the no-change path must still run HNSW index recovery"
-    )
+    # The no-change path's HNSW recovery is asserted end-to-end by
+    # tests/contracts/test_rust_startup_reader_access.py::
+    # test_unchanged_reindex_restores_an_hnsw_index_a_crash_left_missing.
 
 
 def test_deleted_files_are_removed_from_the_index(tmp_path: Path) -> None:
