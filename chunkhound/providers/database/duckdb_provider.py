@@ -1238,7 +1238,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
     def _compact_copy_data(
         self, backup_path: Path, compacted_path: Path, state: dict[str, Any]
-    ) -> tuple[list[tuple[str]], bool]:
+    ) -> tuple[list[tuple[str]], list[dict[str, Any]]]:
         """Step 3: rebuild the compacted DB from ChunkHound-owned canonical tables.
 
         Compaction intentionally preserves only the canonical ChunkHound schema:
@@ -1289,17 +1289,13 @@ class DuckDBProvider(SerialDatabaseProvider):
             tgt_conn.execute(f"CREATE TABLE files ({_FILES_TABLE_COLUMNS})")
             tgt_conn.execute(f"CREATE TABLE chunks ({_CHUNKS_TABLE_COLUMNS})")
 
-            # Check whether the source catalog already had HNSW indexes.
+            # Check whether the source catalog already had HNSW indexes and
+            # preserve their exact metadata (including non-cosine metrics).
             # Compaction only restores HNSW when the pre-compaction source DB
             # had one, so a false negative here would silently degrade search.
             # Treat source-catalog discovery as fatal instead of best-effort.
-            had_hnsw = (
-                len(
-                    self._executor_get_existing_vector_indexes_from_catalog(
-                        tgt_conn, catalog="src", fail_on_error=True
-                    )
-                )
-                > 0
+            source_hnsw_indexes = self._executor_get_existing_vector_indexes_from_catalog(
+                tgt_conn, catalog="src", fail_on_error=True
             )
 
             tgt_conn.execute(
@@ -1375,7 +1371,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                     )
 
             tgt_conn.execute("CHECKPOINT")
-            return emb_tables, had_hnsw
+            return emb_tables, source_hnsw_indexes
         finally:
             tgt_conn.close()
 
@@ -1386,7 +1382,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         compacted_path: Path,
         backup_path: Path,
         original_size: int,
-        had_hnsw: bool,
+        had_hnsw: list[dict[str, Any]] | bool,
         _t0: float,
     ) -> int:
         """Steps 4-8: atomic swap, reconnect, restore indexes, cleanup.
@@ -1412,7 +1408,14 @@ class DuckDBProvider(SerialDatabaseProvider):
         # Only recreate HNSW if the original DB had it before compaction.
         # During batch CLI indexing, HNSW is dropped at the start (bookends)
         # and intermediate compactions must not recreate it mid-pipeline.
-        if had_hnsw:
+        if isinstance(had_hnsw, list):
+            if had_hnsw:
+                for index_info in had_hnsw:
+                    self._executor_recreate_vector_index_from_info(
+                        new_conn, state, index_info
+                    )
+                new_conn.execute("CHECKPOINT")
+        elif had_hnsw:
             self._executor_ensure_all_hnsw_indexes(new_conn, state)
 
         backup_path.unlink(missing_ok=True)
@@ -1453,7 +1456,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         db_path: Path,
         state: dict[str, Any],
         *,
-        had_hnsw: bool = False,
+        had_hnsw: list[dict[str, Any]] | bool = False,
     ) -> None:
         """Restore original DB from backup after a compaction failure."""
         if not db_path or not backup_path:
@@ -1481,7 +1484,14 @@ class DuckDBProvider(SerialDatabaseProvider):
         # Restore HNSW only if the backup DB had it.  During batch CLI
         # indexing the backup won't have HNSW (dropped at start), so
         # intermediate compaction failures won't recreate it.
-        if had_hnsw:
+        if isinstance(had_hnsw, list):
+            if had_hnsw:
+                for index_info in had_hnsw:
+                    self._executor_recreate_vector_index_from_info(
+                        restored_conn, state, index_info
+                    )
+                restored_conn.execute("CHECKPOINT")
+        elif had_hnsw:
             self._executor_ensure_all_hnsw_indexes(restored_conn, state)
         self._connection_manager.connection = (
             self._create_connection_manager_connection()
@@ -1509,7 +1519,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         backup_path = compaction_paths.compact_backup
         compacted_path = compaction_paths.compact_new
         original_size = 0
-        had_hnsw = False
+        had_hnsw: list[dict[str, Any]] | bool = False
 
         try:
             original_size = self._compact_prepare(
@@ -2141,9 +2151,9 @@ class DuckDBProvider(SerialDatabaseProvider):
             ).fetchone()
             if row:
                 return str(row[0])
-        except Exception:
-            logger.debug(
-                f"Could not query HNSW metric for {index_name}, defaulting to cosine"
+        except Exception as error:
+            logger.warning(
+                f"Could not query HNSW metric for {index_name}, defaulting to cosine: {error}"
             )
         return "cosine"
 
