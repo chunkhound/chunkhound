@@ -148,22 +148,11 @@ class DatabaseProvider(Protocol):
         """Drop vector index for specific provider/model/dims combination."""
         ...
 
-    def drop_all_hnsw_indexes(self) -> None:
-        """Drop every HNSW index on all embedding tables.
-
-        No-op for providers without HNSW support.
-        """
-        ...
-
     def ensure_all_hnsw_indexes(self) -> None:
         """Ensure canonical HNSW indexes exist on all embedding tables.
 
         No-op for providers without HNSW support.
         """
-        ...
-
-    async def drop_all_hnsw_indexes_async(self) -> None:
-        """Drop provider-managed HNSW indexes without blocking the event loop."""
         ...
 
     async def ensure_all_hnsw_indexes_async(self) -> None:

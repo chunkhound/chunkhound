@@ -71,7 +71,7 @@ def test_indexing_coordinator_skips_with_duckdb(tmp_path: Path, monkeypatch: pyt
 
     result = asyncio.run(
         coord.process_directory(
-            tmp_path, patterns=["**/*.txt"], exclude_patterns=[], config_file_size_threshold_kb=20
+            tmp_path, patterns=["**/*.txt"], exclude_patterns=[]
         )
     )
 

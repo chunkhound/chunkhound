@@ -47,6 +47,7 @@ class TestSymlinkPreservesLogicalPath:
             files_to_process,
             db_path=db_dir / "chunks.db",
             project_root=project_root,
+            cleanup_scope=None,
             force_reindex=True,
             skip_embeddings=True,
         )
@@ -67,6 +68,7 @@ class TestSymlinkPreservesLogicalPath:
             files_to_process,
             db_path=db_dir / "chunks.db",
             project_root=project_root,
+            cleanup_scope=None,
             force_reindex=False,
             skip_embeddings=True,
         )

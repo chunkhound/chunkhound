@@ -1,4 +1,11 @@
-"""process_file must keep the four skip tokens the bulk path used."""
+"""process_file must keep the four skip tokens the retired bulk path used.
+
+``Unknown file type``, ``binary_file`` and ``large_config_file`` are exercised
+through the public ``process_file`` API (real config gates); the timeout token
+is injected because the real per-file timeout spawns a child process and kills
+it, which is too slow and flaky for a unit test — the injected message is built
+from the production constant so it cannot drift.
+"""
 
 from __future__ import annotations
 
@@ -12,19 +19,28 @@ from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 
 
-@pytest.fixture
-def coordinator(tmp_path: Path):
+def _make_coordinator(tmp_path: Path, **indexing) -> IndexingCoordinator:
     provider = DuckDBProvider(tmp_path / "chunks.db", base_directory=tmp_path)
     provider.connect()
+    overrides: dict = {}
+    if indexing:
+        overrides["indexing"] = indexing
     config = Config(
         target_dir=tmp_path,
         database={"provider": "duckdb", "path": tmp_path / "chunks.db"},
         embeddings_disabled=True,
+        **overrides,
     )
-    yield IndexingCoordinator(
+    return IndexingCoordinator(
         database_provider=provider, base_directory=tmp_path, config=config
     )
-    provider.disconnect()
+
+
+@pytest.fixture
+def coordinator(tmp_path: Path):
+    coord = _make_coordinator(tmp_path)
+    yield coord
+    coord._db.disconnect()
 
 
 def test_unknown_extension_records_the_unknown_file_type_skip(
@@ -39,19 +55,60 @@ def test_unknown_extension_records_the_unknown_file_type_skip(
     assert result["reason"] == "Unknown file type"
 
 
+def test_binary_unknown_file_records_the_binary_file_skip(
+    tmp_path: Path,
+) -> None:
+    """An opted-in unknown file with a NUL byte is skipped as binary."""
+    coord = _make_coordinator(tmp_path, index_unknown_files=True)
+    try:
+        target = tmp_path / "model.unknownext"
+        target.write_bytes(b"\x00\x01\x02" * 1000)
+
+        result = asyncio.run(coord.process_file(target, skip_embeddings=True))
+
+        assert result["status"] == "skipped"
+        assert result["reason"] == "binary_file"
+    finally:
+        coord._db.disconnect()
+
+
+def test_large_config_file_records_the_large_config_file_skip(
+    tmp_path: Path,
+) -> None:
+    """A structured config over ``config_file_size_threshold_kb`` is skipped."""
+    coord = _make_coordinator(tmp_path, config_file_size_threshold_kb=1)
+    try:
+        target = tmp_path / "big_config.json"
+        target.write_text(
+            '{"key": "' + "x" * 2048 + '"}', encoding="utf-8"
+        )
+
+        result = asyncio.run(coord.process_file(target, skip_embeddings=True))
+
+        assert result["status"] == "skipped"
+        assert result["reason"] == "large_config_file"
+    finally:
+        coord._db.disconnect()
+
+
 def test_parse_timeout_is_recorded_as_the_timeout_skip_token(
     coordinator: IndexingCoordinator, tmp_path: Path, monkeypatch
 ) -> None:
-    """pipeline_bridge says 'parse timed out after Ns'; the DB contract is 'timeout'."""
+    """The parser's timeout message maps to the DB contract's 'timeout' token."""
+    from chunkhound import pipeline_bridge
+
     target = tmp_path / "big.py"
     target.write_text("def f():\n    return 1\n", encoding="utf-8")
-
-    from chunkhound import pipeline_bridge
 
     monkeypatch.setattr(
         pipeline_bridge,
         "_parse_one_file",
-        lambda args: ("", [], "parse timed out after 5.0s", None),
+        lambda args: (
+            "",
+            [],
+            f"{pipeline_bridge.PARSE_TIMEOUT_ERROR_PREFIX} 5.0s",
+            None,
+        ),
     )
 
     result = asyncio.run(coordinator.process_file(target, skip_embeddings=True))

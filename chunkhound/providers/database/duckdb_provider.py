@@ -2167,14 +2167,6 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Get list of existing HNSW vector indexes on all embedding tables."""
         return self._execute_in_db_thread_sync("get_existing_vector_indexes")
 
-    def drop_all_hnsw_indexes(self) -> None:
-        """Drop every HNSW index on all embedding tables.
-
-        Called at the start of batch indexing to eliminate per-batch
-        index maintenance overhead.
-        """
-        self._execute_in_db_thread_sync("drop_all_hnsw_indexes")
-
     def ensure_all_hnsw_indexes(self) -> None:
         """Ensure canonical HNSW indexes exist on all embedding tables.
 
@@ -2182,10 +2174,6 @@ class DuckDBProvider(SerialDatabaseProvider):
         indexes on the clean DB.
         """
         self._execute_in_db_thread_sync("ensure_all_hnsw_indexes")
-
-    async def drop_all_hnsw_indexes_async(self) -> None:
-        """Drop indexes on the serial DB executor without the sync timeout."""
-        await self._execute_in_db_thread("drop_all_hnsw_indexes")
 
     async def ensure_all_hnsw_indexes_async(self) -> None:
         """Rebuild indexes on the serial DB executor without the sync timeout."""
@@ -2340,25 +2328,6 @@ class DuckDBProvider(SerialDatabaseProvider):
             if is_hnsw_index(idx_name, create_sql):
                 return True
         return False
-
-    def _executor_drop_all_hnsw_indexes(self, conn: Any, state: dict[str, Any]) -> None:
-        """Drop every HNSW index on all embedding tables.
-
-        Uses catalog-based detection (reuses ``_executor_get_existing_vector_indexes``)
-        so custom-named HNSW indexes are properly dropped.  Previously the name-pattern
-        filter (``LIKE 'hnsw_%'``) missed indexes like ``alt_live_idx`` that use
-        ``USING HNSW``.
-        """
-        indexes = self._executor_get_existing_vector_indexes(conn, state)
-        dropped = 0
-        for idx in indexes:
-            idx_name = str(idx["index_name"])
-            conn.execute(
-                f"DROP INDEX IF EXISTS {self._quote_duckdb_identifier(idx_name)}"
-            )
-            dropped += 1
-        if dropped:
-            logger.info(f"Dropped {dropped} HNSW index(es) before bulk indexing")
 
     def _executor_ensure_all_hnsw_indexes(
         self, conn: Any, state: dict[str, Any]

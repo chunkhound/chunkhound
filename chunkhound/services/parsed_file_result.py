@@ -1,7 +1,6 @@
 """Parsed-file result shared by the realtime writer.
 
-Extracted so the dataclass outlives the removed
-Python bulk-index path.
+Extracted so the dataclass has a home outside the coordinator.
 """
 
 from dataclasses import dataclass

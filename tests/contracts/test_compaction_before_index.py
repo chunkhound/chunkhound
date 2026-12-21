@@ -21,7 +21,7 @@ from tests.contracts.mock_embed import MockEmbeddingProvider
 from tests.contracts.pipeline_harness import (
     IndexResult,
     assert_identical,
-    index_with_python,
+    index_via_service,
     index_with_rust,
 )
 
@@ -95,19 +95,19 @@ class TestCompactionBeforeIndex:
     @pytest.mark.asyncio
     async def test_compaction_preserves_data_and_index(self):
         """Data and the HNSW index both survive the compact-then-reindex path."""
-        with tempfile.TemporaryDirectory() as tmp_py, tempfile.TemporaryDirectory() as tmp_rs:
-            db_py = Path(tmp_py) / "db"
-            db_py.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp_service, tempfile.TemporaryDirectory() as tmp_rs:
+            db_service = Path(tmp_service) / "db"
+            db_service.mkdir(parents=True, exist_ok=True)
             db_rs = Path(tmp_rs) / "db"
 
-            result_py = await index_with_python(
-                FIXTURE_DIR, db_py, skip_embeddings=False,
+            result_service = await index_via_service(
+                FIXTURE_DIR, db_service, skip_embeddings=False,
                 embedding_provider=MockEmbeddingProvider(),
             )
 
             result_rs, _phases = _index_with_rust_forced_compaction(FIXTURE_DIR, db_rs)
 
-            assert_identical(result_py, result_rs)
+            assert_identical(result_service, result_rs)
 
             hnsw_names = _hnsw_index_names(db_rs)
             assert hnsw_names, (

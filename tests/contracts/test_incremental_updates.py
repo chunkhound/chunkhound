@@ -15,7 +15,7 @@ from tests.contracts.pipeline_harness import (
     assert_chunk_multiset_identical,
     assert_embedding_multiset_identical,
     disconnect_registry_db,
-    index_with_python,
+    index_via_service,
     index_with_rust,
 )
 from tests.contracts.mock_embed import MockEmbeddingProvider
@@ -36,23 +36,23 @@ class TestIncrementalUpdates:
 
         Contract:
         - Copy fixtures to temp dir (isolate from source)
-        - Initial index → baseline state (Python)
+        - Initial index → baseline state (service entry point)
         - Modify main.py in the copy
-        - Python full re-index on fresh DB → reference final state
-        - Rust incremental on original DB → must match reference
-        - Rust must process fewer files than full re-index
+        - Service full re-index on fresh DB → reference final state
+        - Native incremental on original DB → must match reference
+        - Native must process fewer files than full re-index
         """
         # ── Isolate fixtures to a temp copy ────────────────────
         work_dir = tmp_path / "fixtures"
         shutil.copytree(fixture_dir, work_dir)
 
-        # ── Step 1: Initial full index (Python) ────────────────
+        # ── Step 1: Initial full index (service) ────────────────
         db_initial = tmp_path / "db_initial"
         db_initial.mkdir()
 
         provider = MockEmbeddingProvider()
         result_initial = asyncio.run(
-            index_with_python(
+            index_via_service(
                 work_dir,
                 db_initial,
                 skip_embeddings=False,
@@ -78,19 +78,19 @@ class TestIncrementalUpdates:
         )
         main_py.write_text(modified_content)
 
-        # ── Step 3: Python full re-index on fresh DB (reference) ──
-        db_py_full = tmp_path / "db_py_full"
-        db_py_full.mkdir()
-        result_py_full = asyncio.run(
-            index_with_python(
+        # ── Step 3: Service full re-index on fresh DB (reference) ──
+        db_service_full = tmp_path / "db_service_full"
+        db_service_full.mkdir()
+        result_service_full = asyncio.run(
+            index_via_service(
                 work_dir,
-                db_py_full,
+                db_service_full,
                 skip_embeddings=False,
                 embedding_provider=provider,
             )
         )
 
-        # ── Step 4: Rust incremental re-index (same DB as step 1) ─
+        # ── Step 4: Native incremental re-index (same DB as step 1) ─
         result_rs_inc = index_with_rust(
             work_dir,
             db_initial,  # reuse the initial DB
@@ -102,20 +102,20 @@ class TestIncrementalUpdates:
         # The Rust report.chunks_written counts only newly written chunks,
         # while Python counts all chunks. Compare the actual DB content.
         assert_chunk_multiset_identical(
-            result_py_full.chunk_tuples,
+            result_service_full.chunk_tuples,
             result_rs_inc.chunk_tuples,
-            label_a="Python full",
-            label_b="Rust incremental",
+            label_a="service full",
+            label_b="native incremental",
         )
         assert_embedding_multiset_identical(
-            result_py_full.embedding_tuples,
+            result_service_full.embedding_tuples,
             result_rs_inc.embedding_tuples,
-            label_a="Python full",
-            label_b="Rust incremental",
+            label_a="service full",
+            label_b="native incremental",
         )
 
-        # ── Step 6: Verify Rust was actually incremental ───────
-        assert result_rs_inc.files_processed < result_py_full.files_processed, (
+        # ── Step 6: Verify the native run was actually incremental ───────
+        assert result_rs_inc.files_processed < result_service_full.files_processed, (
             f"Incremental should process fewer files: "
-            f"Rust={result_rs_inc.files_processed} < Python={result_py_full.files_processed}"
+            f"native={result_rs_inc.files_processed} < service={result_service_full.files_processed}"
         )

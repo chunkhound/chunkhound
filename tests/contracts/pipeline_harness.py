@@ -62,19 +62,21 @@ def disconnect_registry_db() -> None:
         pass  # best-effort — test should still pass even if cleanup fails
 
 
-async def index_with_python(
+async def index_via_service(
     fixture_dir: Path,
     db_dir: Path,
     *,
     skip_embeddings: bool = True,
     embedding_provider: object = None,
 ) -> IndexResult:
-    """Index *fixture_dir* using the current Python pipeline.
+    """Index *fixture_dir* through the DirectoryIndexingService entry point.
 
     When *embedding_provider* is given, it is set on the coordinator before
     processing (useful for deterministic mock providers).
 
-    Indexes through the bulk path, which is always the Rust pipeline.
+    The service's bulk path is always the Rust pipeline, so this exercises the
+    coordinator/service wrapper around the native call `index_with_rust` makes
+    — it is not a second implementation.
     """
     # Build a minimal Config — point the DB at *db_dir* and disable embeddings.
     config = Config(

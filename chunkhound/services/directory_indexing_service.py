@@ -198,7 +198,6 @@ class DirectoryIndexingService:
             target_path,
             patterns=processed_patterns,
             exclude_patterns=exclude_patterns,
-            config_file_size_threshold_kb=self.config.indexing.config_file_size_threshold_kb,
         )
 
         if result["status"] not in ["complete", "success", "no_files"]:

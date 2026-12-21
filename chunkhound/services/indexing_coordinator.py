@@ -166,8 +166,6 @@ class IndexingCoordinator(BaseService):
     # TRANSACTION_SAFETY: All DB operations wrapped in transactions
     """
 
-    _ORPHAN_CLEANUP_BATCH_SIZE = 128
-
     def __init__(
         self,
         database_provider: DatabaseProvider,
@@ -517,14 +515,13 @@ class IndexingCoordinator(BaseService):
                     )
                 self._root_identity_validated = True
 
-            # Use batch processor with single file for consistency. Pass the
+            # Parse the single file through the shared realtime path. Pass the
             # content hash: a None here is stored as content_hash = NULL, which
             # stops the next directory scan's hash-confirm from skipping this
             # file when only its mtime moves (checkout, branch switch, copied
             # index), so the whole file is re-parsed and re-embedded. A path
-            # that is gone (realtime delete race) keeps None, so the batch
-            # processor reports it as before instead of compute_file_hash
-            # raising ValueError here.
+            # that is gone (realtime delete race) keeps None, so the parse
+            # reports it instead of compute_file_hash raising ValueError here.
             content_hash = (
                 self._compute_hash_with_fallback(file_path)
                 if Path(file_path).is_file()
@@ -536,7 +533,7 @@ class IndexingCoordinator(BaseService):
                 return {
                     "status": "error",
                     "chunks": 0,
-                    "error": "No results from batch processor",
+                    "error": "No results from the parse step",
                 }
 
             result = parsed_results[0]
@@ -638,8 +635,6 @@ class IndexingCoordinator(BaseService):
         Single-file today: the bulk path belongs to the Rust pipeline. Kept
         list-shaped so the results/index pairing below cannot drift.
         """
-        import asyncio
-
         from chunkhound.pipeline_bridge import (
             _parse_one_file,
             parse_pool_config_from_config,
@@ -675,7 +670,7 @@ class IndexingCoordinator(BaseService):
     ) -> ParsedFileResult:
         """Map the shared parser's 4-tuple onto the store contract.
 
-        Parity rules (previously the Python bulk path's): skip tokens are
+        Parity rules: skip tokens are
         `Unknown file type`, `binary_file`, `large_config_file`; a timeout is
         recorded as `timeout`, not as the parser's `parse timed out after Ns`
         wording, because the DB skip row and the CLI's timeout prompt key on
@@ -703,7 +698,9 @@ class IndexingCoordinator(BaseService):
                 content_hash=None,
             )
         if error is not None:
-            if error.startswith("parse timed out after"):
+            from chunkhound.pipeline_bridge import PARSE_TIMEOUT_ERROR_PREFIX
+
+            if error.startswith(PARSE_TIMEOUT_ERROR_PREFIX):
                 return ParsedFileResult(
                     file_path=file_path,
                     chunks=[],
@@ -1053,7 +1050,6 @@ class IndexingCoordinator(BaseService):
         directory: Path,
         patterns: list[str] | None = None,
         exclude_patterns: list[str] | None = None,
-        config_file_size_threshold_kb: int = 20,
     ) -> dict[str, Any]:
         """Process all supported files in a directory with batch optimization and consistency checks.
 
@@ -1061,11 +1057,25 @@ class IndexingCoordinator(BaseService):
             directory: Directory path to process
             patterns: Optional file patterns to include
             exclude_patterns: Optional file patterns to exclude
-            config_file_size_threshold_kb: Skip structured config files (JSON/YAML/TOML) larger than this (KB)
 
         Returns:
             Dictionary with processing statistics
         """
+        # The Rust pipeline cannot open an in-memory database (it opens its
+        # own connection, so the data would vanish with the run). `:memory:`
+        # is not user-reachable — Config.model_post_init resolves the path —
+        # so this only guards direct programmatic construction. Reject it
+        # before the identity guard below can claim a sidecar for a root we
+        # are about to refuse.
+        provider_db_path = getattr(self._db, "db_path", None)
+        if provider_db_path is not None and str(provider_db_path) == ":memory:":
+            raise ValueError(
+                "In-memory databases (`:memory:`) are not supported for bulk "
+                "indexing: the Rust pipeline opens its own DuckDB connection "
+                "and cannot share an in-memory database. Use a file-backed "
+                "DuckDB path (e.g. `--db ./index.duckdb`)."
+            )
+
         # Fail-closed indexed-root identity guard BEFORE any discovery or
         # cleanup. Wrong-root reopens must not do any destructive work.
         # Validate against the provider's authoritative base_directory so the
@@ -1082,19 +1092,6 @@ class IndexingCoordinator(BaseService):
                 allow_claim_if_missing=True,
             )
             self._root_identity_validated = True
-
-        # The Rust pipeline cannot open an in-memory database (it opens its
-        # own connection, so the data would vanish with the run). `:memory:`
-        # is not user-reachable — Config.model_post_init resolves the path —
-        # so this only guards direct programmatic construction.
-        provider_db_path = getattr(self._db, "db_path", None)
-        if provider_db_path is not None and str(provider_db_path) == ":memory:":
-            raise ValueError(
-                "In-memory databases (`:memory:`) are not supported for bulk "
-                "indexing: the Rust pipeline opens its own DuckDB connection "
-                "and cannot share an in-memory database. Use a file-backed "
-                "DuckDB path (e.g. `--db ./index.duckdb`)."
-            )
 
         try:
             import time as _t
@@ -1137,12 +1134,10 @@ class IndexingCoordinator(BaseService):
                 f"(backend={getattr(self, '_resolved_discovery_backend', 'n/a')})"
             )
 
-            # Phase 2: Reconciliation - Ensure database consistency by removing orphaned files.
-            # Runs regardless of which pipeline (Python or Rust) processes this
-            # directory: it executes here, before either path touches the DB
-            # connection further (Rust's own connection + disconnect happen much
-            # later, right before run_rust_pipeline() is dispatched), so self._db
-            # is always a live, normal Python connection at this point.
+            # Phase 2: decide whether orphan cleanup runs at all. The actual
+            # row removal is Rust's diff (scoped by cleanup_scope); Python only
+            # reads the cleanup flag here, before the handoff, so a
+            # cleanup-disabled run never hands the DB over for deletion.
             cleaned_files = 0
             do_cleanup = True
             if self.config and getattr(self.config, "indexing", None) is not None:
@@ -1250,9 +1245,7 @@ class IndexingCoordinator(BaseService):
             _compact_size_after: int | None = None
             _compact_reduction_pct: float | None = None
 
-            # Pre-check disk usage limit before either pipeline starts.
-            # _store_parsed_results checks this for the Python path, but the
-            # Rust pipeline bypasses that function — a pre-check here covers both.
+            # Pre-check the disk usage limit before the Rust pipeline starts.
             _pre_disk_error = self._check_disk_usage_limit()
             if _pre_disk_error:
                 return {
@@ -1314,7 +1307,7 @@ class IndexingCoordinator(BaseService):
                     embedding_provider=self._embedding_provider,
                     progress=self.progress,
                     files_to_process=_normalize_to_path_tuples(files_to_process),
-                    directory=directory,
+                    project_root=base_directory,
                     cleanup_scope=cleanup_scope,
                     force_reindex=force_reindex,
                     do_cleanup=rust_do_cleanup,
@@ -1334,8 +1327,8 @@ class IndexingCoordinator(BaseService):
                 # Per-file parse timeouts arrive inside rust_result.errors as
                 # "parse timed out after {N}s" (chunkhound/pipeline_bridge.py's
                 # _parse_with_timeout, surfaced via _split_rust_error). Split
-                # those out into the skipped-due-to-timeout bucket — mirroring
-                # the Python path's equivalent split in _on_batch_store above —
+                # those out into the skipped-due-to-timeout bucket, matching
+                # realtime process_file's handling,
                 # so run.py's timeout-exclusion prompt fires for the Rust path
                 # too. _split_rust_error() has already stripped the "{path}: "
                 # prefix, so err["error"] is exactly _parse_with_timeout's
@@ -1353,8 +1346,12 @@ class IndexingCoordinator(BaseService):
                 # on rust_result.skipped_paths, not in errors.
                 agg_errors = []
                 agg_skipped_timeout = []
+                from chunkhound.pipeline_bridge import PARSE_TIMEOUT_ERROR_PREFIX
+
                 for err in rust_result.errors:
-                    if (err.get("error") or "").startswith("parse timed out after"):
+                    if (err.get("error") or "").startswith(
+                        PARSE_TIMEOUT_ERROR_PREFIX
+                    ):
                         agg_skipped_timeout.append(str(err.get("file")))
                     else:
                         agg_errors.append(err)
@@ -1395,7 +1392,7 @@ class IndexingCoordinator(BaseService):
             except Exception:
                 pass
 
-            # At this point, all parsed results have been stored via _on_batch_store
+            # At this point, all parsed results have been stored by the Rust run
             stats: dict[str, Any] = {
                 "total_files": agg_total_files,
                 "total_chunks": agg_total_chunks,
@@ -1499,7 +1496,7 @@ class IndexingCoordinator(BaseService):
                     "error": str(e),
                     "pipeline": "rust",
                     # A worker died in a process pool this run created (the
-                    # Python path's parse pool); the next run creates another.
+                    # parse pool); the next run creates another.
                     "transient": isinstance(e, BrokenProcessPool),
                 }
 

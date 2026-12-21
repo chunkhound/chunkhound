@@ -1,18 +1,17 @@
 """Runs the Rust indexing pipeline for one process_directory() call and bridges
 its progress_callback(phase, current, total, chunks=0) protocol to Rich bars.
 
-Extracted from IndexingCoordinator.process_directory()'s `if _use_rust:`
+Extracted from IndexingCoordinator.process_directory()'s former Rust
 branch and the module-scope progress-bridge class it built inline — both are
 fully self-contained given plain values (Progress/TaskID/Path/bool/dict), so
 neither needs the coordinator instance itself. Kept in chunkhound/services/
 (not chunkhound/) because run_rust_indexing_phase() produces
-process_directory()-shaped output, matching chunkhound/services/
-the removed Python bulk path's precedent for a DB-free, plain function/class service
-module.
+process_directory()-shaped output, matching chunkhound/services/'s
+precedent for a DB-free, plain function/class service module.
 
 Used by:
-- IndexingCoordinator.process_directory() — calls run_rust_indexing_phase()
-  when the Rust pipeline decision (_use_rust) is True.
+- IndexingCoordinator.process_directory() — the only bulk-index path, so it
+  always calls run_rust_indexing_phase().
 """
 
 import os
@@ -308,8 +307,8 @@ async def run_rust_indexing_phase(
     embedding_provider: APIEmbeddingProvider | None,
     progress: Progress | None,
     files_to_process: list[tuple[Path, str | None]],
-    directory: Path,
-    cleanup_scope: str | None = None,
+    project_root: Path,
+    cleanup_scope: str | None,
     force_reindex: bool,
     do_cleanup: bool,
     diff_task: TaskID | None,
@@ -321,6 +320,13 @@ async def run_rust_indexing_phase(
     connection to Rust for the duration of the run, calls
     chunkhound.pipeline_bridge.run_rust_pipeline(), and returns the
     aggregated stats plus the progress-bridge readback fields.
+
+    *project_root* is the provider's DB key namespace (``get_base_directory()``),
+    resolved once by the caller — it is NOT re-derived here, so a subdirectory
+    run can never fall back to the run directory and reintroduce relative-key
+    bugs. *cleanup_scope* must likewise be the caller's computed scope; a
+    ``None`` here means the whole index was deliberately chosen, never
+    "could not compute".
 
     Exceptions from run_rust_pipeline() (RustPipelineError,
     DiskUsageLimitExceededError, etc.) propagate uncaught — the caller's own
@@ -466,13 +472,10 @@ async def run_rust_indexing_phase(
             # connection — release_for_rust_pipeline()'s docstring requires
             # this. Still falls through to the reconnect attempt below.
             raise release_error
-        base_directory = (
-            db.get_base_directory() if hasattr(db, "get_base_directory") else directory
-        )
         rust_stats = await run_rust_pipeline(
             files_to_process,
             db_path=db_path,
-            project_root=base_directory,
+            project_root=project_root,
             cleanup_scope=cleanup_scope,
             force_reindex=force_reindex,
             skip_embeddings=skip_embeddings,

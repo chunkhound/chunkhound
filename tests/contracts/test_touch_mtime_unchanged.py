@@ -19,7 +19,7 @@ from tests.contracts.mock_embed import MockEmbeddingProvider
 from tests.contracts.pipeline_harness import (
     chunk_ids_for_path,
     disconnect_registry_db,
-    index_with_python,
+    index_via_service,
     index_with_rust,
 )
 
@@ -59,7 +59,7 @@ class TestTouchMtimeUnchanged:
 
         provider = MockEmbeddingProvider()
         baseline = asyncio.run(
-            index_with_python(
+            index_via_service(
                 work_dir,
                 db_dir,
                 skip_embeddings=False,

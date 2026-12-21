@@ -32,6 +32,12 @@ if TYPE_CHECKING:
 
     from chunkhound.interfaces.embedding_provider import EmbeddingProvider
 
+# Prefix returned when a parse hits the per-file timeout. The DB skip-row
+# contract (IndexingCoordinator._build_parsed_file_result maps it to
+# ``error="timeout"``, and process_directory splits it out of Rust's error
+# list) keys on this exact prefix, so producer and consumers share it here.
+PARSE_TIMEOUT_ERROR_PREFIX = "parse timed out after"
+
 @dataclass
 class _EmbedThreadCache:
     """Per-``run_rust_pipeline()`` cache of embed providers/event loops.
@@ -195,7 +201,7 @@ class _ParsePoolConfig:
 _DEFAULT_PARSE_CONFIG = _ParsePoolConfig()
 
 
-def parse_pool_config_from_config(config: Any) -> "_ParsePoolConfig":
+def parse_pool_config_from_config(config: Any) -> _ParsePoolConfig:
     """Single reader of the indexing knobs shared by both parse call sites.
 
     ``run_rust_pipeline`` and the realtime single-file writer must agree on
@@ -236,8 +242,8 @@ def _new_parse_pool_locked(max_workers: int) -> ProcessPoolExecutor:
     # _close_stdin() before running any task, so a start-up scan never
     # finishes. The global start method set by
     # indexing_coordinator._ensure_mp_start_method() does not cover this
-    # pool: the realtime/MCP path can create it first. Same choice as
-    # the removed Python bulk path and the per-file timeout worker below.
+    # pool: the realtime/MCP path can create it first. Same choice as the
+    # per-file timeout worker below.
     return ProcessPoolExecutor(
         max_workers=max(1, max_workers),
         mp_context=multiprocessing.get_context("spawn"),
@@ -406,11 +412,11 @@ def parse_file_callback(
     Args:
         config_file_size_threshold_kb: Structured config files (JSON, YAML,
             etc.) larger than this are skipped entirely. <= 0 disables the
-            gate (matches the removed Python bulk path's convention).
+            gate.
 
     Returns:
         (language_value, chunks, skip_reason). skip_reason is None on a
-        successful parse. Skip tokens match the removed Python bulk path: ``Unknown file
+        successful parse. Skip tokens are ``Unknown file
         type``, ``binary_file``, ``large_config_file``. Empty language plus
         empty chunks without a skip token is not used — OSError on read/stat
         is raised so ``_parse_one_file`` records it as a parse error.
@@ -420,8 +426,8 @@ def parse_file_callback(
 
     lang = detect_language(Path(file_path))
 
-    # NUL check only for unrecognized extensions opted in as text, matching
-    # the removed Python bulk path. A known language such as PDF is parsed as that language.
+    # NUL check only for unrecognized extensions opted in as text. A known
+    # language such as PDF is parsed as that language.
     if lang is None or lang == Language.UNKNOWN:
         if not index_unknown_files:
             return ("", [], "Unknown file type")
@@ -612,11 +618,9 @@ def _parse_file_worker_for_timeout(
     Runs in a dedicated spawned process so the parent can enforce a strict
     wall-clock timeout by terminating this process outright — a hung
     ProcessPoolExecutor task can't be selectively cancelled in place, only
-    the process running it can be killed. Mirrors
-    the removed Python bulk path's _parse_file_worker approach,
-    adapted to call parse_file_callback() (which already does language
-    detection + the binary guard + the config-file size gate) instead of
-    parsing directly.
+    the process running it can be killed. Calls parse_file_callback() (which
+    already does language detection + the binary guard + the config-file size
+    gate) instead of parsing directly.
     """
     exit_when_parent_dies()
     try:
@@ -684,7 +688,7 @@ def _parse_with_timeout(
         # Timed out — terminate the child process cleanly.
         p.terminate()
         p.join(timeout=0.5)
-        return ("", [], f"parse timed out after {cfg.per_file_timeout_secs}s", None)
+        return ("", [], f"{PARSE_TIMEOUT_ERROR_PREFIX} {cfg.per_file_timeout_secs}s", None)
     finally:
         try:
             parent_conn.close()
@@ -788,7 +792,7 @@ def parse_batch_callback(
 
 def _detect_embed_concurrency(embedding_cfg: Any) -> int:
     """Auto-detect embed concurrency from the provider, matching
-    ``EmbeddingService.__init__``'s behavior for the legacy Python path —
+    ``EmbeddingService.__init__``'s behavior —
     without this, the Rust pipeline's embed thread pool silently defaults
     to a single thread (serial embedding) whenever ``max_concurrent_batches``
     isn't explicitly set in config.
@@ -865,8 +869,7 @@ def _cfg_or(obj: Any, attr: str, default: _T, cast: Callable[[Any], _T]) -> _T:
 
     Unlike a naive ``getattr(obj, attr, default) or default``, this honors
     explicit falsy values (e.g. ``0`` to disable a size gate, ``0.0`` for an
-    exact mtime match) instead of silently overriding them — matching how
-    the legacy Python path reads these same config fields.
+    exact mtime match) instead of silently overriding them.
     """
     value = getattr(obj, attr, _MISSING)
     if value is _MISSING or value is None:
@@ -892,7 +895,7 @@ async def run_rust_pipeline(
     *,
     db_path: Path,
     project_root: Path,
-    cleanup_scope: str | None = None,
+    cleanup_scope: str | None,
     force_reindex: bool = False,
     skip_embeddings: bool = False,
     do_cleanup: bool = True,
@@ -913,6 +916,9 @@ async def run_rust_pipeline(
             namespace).
         cleanup_scope: POSIX-relative subdirectory under ``project_root``
             whose rows this run may delete; ``None`` means the whole index.
+            Required: callers must compute it (see
+            ``core/utils/path_utils.cleanup_scope_for``) so a missing scope is
+            a wiring error, not silent whole-index deletion.
         force_reindex: Skip incremental diff — re-index every file.
         skip_embeddings: Skip embedding generation (e.g. --no-embeddings).
         config: Coordinator config object (for extracting indexing/embedding settings).
@@ -945,7 +951,7 @@ async def run_rust_pipeline(
     parse_cfg = parse_pool_config_from_config(config)
     mtime_eps = rust_mtime_epsilon(config)
     # Rust's config_file_size_threshold_kb is a u32 — a negative value (the
-    # documented "<=0 disables the gate" convention, see the removed Python bulk path)
+    # documented "<=0 disables the gate" convention)
     # would overflow PyO3's u64 extraction and crash pipeline construction.
     # parse_pool_config_from_config() clamps it to 0 (which disables the gate
     # the same way) before it crosses.
@@ -1145,10 +1151,9 @@ async def run_rust_pipeline(
     # on the Rust side, so "tripped" and its two numbers can't desync), not a
     # raised exception. Reuses DiskUsageLimitExceededError.to_error_dict() --
     # the same single source of truth IndexingCoordinator._store_parsed_results
-    # uses for the Python path (indexing_coordinator.py:1039-1042) -- so
-    # IndexingCoordinator.process_directory()'s generic disk-limit scan
-    # (indexing_coordinator.py:2175-2183) picks this up with no
-    # pipeline-specific handling and no second copy of the message format.
+    # uses for the realtime path -- so IndexingCoordinator.process_directory()'s
+    # generic disk-limit scan picks this up with no pipeline-specific handling
+    # and no second copy of the message format.
     disk_limit = getattr(report, "disk_limit", None)
     if disk_limit is not None:
         current_mb, limit_mb = disk_limit

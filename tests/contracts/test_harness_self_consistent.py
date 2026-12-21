@@ -13,7 +13,7 @@ import pytest
 from tests.contracts.pipeline_harness import (
     IndexResult,
     assert_identical,
-    index_with_python,
+    index_via_service,
 )
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "pipeline"
@@ -29,10 +29,10 @@ class TestHarnessSelfConsistent:
             db1 = Path(tmp1) / "db"
             db2 = Path(tmp2) / "db"
 
-            result_a: IndexResult = await index_with_python(
+            result_a: IndexResult = await index_via_service(
                 FIXTURE_DIR, db1, skip_embeddings=True
             )
-            result_b: IndexResult = await index_with_python(
+            result_b: IndexResult = await index_via_service(
                 FIXTURE_DIR, db2, skip_embeddings=True
             )
 
@@ -42,7 +42,7 @@ class TestHarnessSelfConsistent:
     async def test_fixture_produces_expected_files(self):
         """Verify the fixture directory is indexed as expected."""
         with tempfile.TemporaryDirectory() as tmp:
-            result = await index_with_python(
+            result = await index_via_service(
                 FIXTURE_DIR, Path(tmp) / "db", skip_embeddings=True
             )
 

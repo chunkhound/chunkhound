@@ -44,6 +44,22 @@ pub(crate) struct DiffResult {
 /// about callback overhead.
 const DIFF_TICK_INTERVAL: usize = 200;
 
+/// Whether a DB path is eligible for orphan removal by a run with this
+/// cleanup scope.
+///
+/// `None` means the whole index (the caller indexed the DB key root);
+/// `Some(prefix)` limits removal to that subdirectory, matching the scoped
+/// cleanup the retired bulk path performed.
+fn path_in_cleanup_scope(path: &str, cleanup_scope: Option<&str>) -> bool {
+    match cleanup_scope {
+        None => true,
+        Some(scope) => {
+            let scope = scope.trim_matches('/');
+            scope.is_empty() || path == scope || path.starts_with(&format!("{scope}/"))
+        }
+    }
+}
+
 /// Compute the diff between the files provided and the DB state.
 ///
 /// Returns the set of files that need re-processing, plus the set
@@ -67,19 +83,6 @@ const DIFF_TICK_INTERVAL: usize = 200;
 /// produced by a prior stat pass (e.g. the TZ-offset pass in `compute_diff_blocking`).
 /// When present, `compute_diff` reuses those values instead of calling `stat` again.
 /// `on_tick`, if provided, is called periodically with `(files_scanned, total)`.
-/// Whether a DB path is eligible for orphan removal by a run with this
-/// cleanup scope. `None` means the whole index (the caller indexed the DB key
-/// root); `Some(prefix)` limits removal to that subdirectory, matching the
-/// scoped cleanup the Python bulk path used to perform.
-fn path_in_cleanup_scope(path: &str, cleanup_scope: Option<&str>) -> bool {
-    match cleanup_scope {
-        None => true,
-        Some(scope) => {
-            let scope = scope.trim_matches('/');
-            scope.is_empty() || path == scope || path.starts_with(&format!("{scope}/"))
-        }
-    }
-}
 
 // Mirrors the diff phase's inputs one-for-one; `cleanup_scope` is the run's
 // orphan-removal prefix, threaded separately so the rest of the signature is

@@ -828,14 +828,6 @@ class SerialDatabaseProvider(ABC):
         """
         return False
 
-    def drop_all_hnsw_indexes(self) -> None:
-        """Drop provider-managed HNSW indexes when the backend exposes them.
-
-        Compatibility no-op for providers whose vector layer is engine-managed
-        or does not expose standalone HNSW index DDL.
-        """
-        pass
-
     def ensure_all_hnsw_indexes(self) -> None:
         """Create provider-managed HNSW indexes when the backend exposes them.
 
@@ -853,10 +845,6 @@ class SerialDatabaseProvider(ABC):
         raise NotImplementedError(
             f"{self.__class__.__name__} does not support compaction"
         )
-
-    async def drop_all_hnsw_indexes_async(self) -> None:
-        """Compatibility no-op for providers without standalone HNSW indexes."""
-        pass
 
     async def ensure_all_hnsw_indexes_async(self) -> None:
         """Compatibility no-op for providers without standalone HNSW indexes."""

@@ -61,16 +61,21 @@ def cleanup_scope_for(directory: Path, base_directory: Path) -> str | None:
     *base_directory*), and a non-empty string is the POSIX-relative prefix
     (e.g. ``"pkg"``) under which rows may be removed.
 
+    This fails closed: an out-of-base *directory* (or a symlink escape) must
+    not silently degrade to ``None``, because ``None`` authorises global
+    orphan deletion. Callers get the original ``ValueError`` and must either
+    abort the run or skip cleanup.
+
     Args:
         directory: The directory this indexing run processes.
         base_directory: The provider's base directory (the DB key namespace).
+
+    Raises:
+        ValueError: If *directory* is not inside *base_directory*.
     """
-    try:
-        if Path(directory).resolve() == Path(base_directory).resolve():
-            return None
-        relative = get_relative_path_safe(Path(directory), Path(base_directory))
-    except (ValueError, OSError):
+    if Path(directory).resolve() == Path(base_directory).resolve():
         return None
+    relative = get_relative_path_safe(Path(directory), Path(base_directory))
     return "/".join(relative.parts) or None
 
 

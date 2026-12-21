@@ -193,7 +193,7 @@ async def plan_rust_run(
     *,
     do_cleanup: bool,
     files_to_process: list[Path] | list[tuple[Path, str | None]],
-    cleanup_scope: str | None = None,
+    cleanup_scope: str | None,
 ) -> RustRunPlan:
     """Decide what an incremental Rust run is handed, on Python's connection.
 

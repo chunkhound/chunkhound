@@ -1,7 +1,9 @@
 """Rust pipeline splits unrecognized files when index_unknown_files is on.
 
-The Python batch processor already locks this in tests/test_index_unknown_files.py.
-This contract checks the same split through the Rust indexing path.
+The default-off and include-injection contracts are covered by
+``tests/contracts/test_rust_index_unknown_files.py``'s sibling tests in
+``tests/test_index_unknown_files_config.py``. This contract checks the split
+through the Rust indexing path.
 """
 
 from __future__ import annotations
