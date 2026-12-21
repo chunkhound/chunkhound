@@ -37,7 +37,7 @@ does not currently exist anywhere in the pipeline.
 
 | Path | Purpose |
 |---|---|
-| `lib.rs` | `#[pymodule]` entry point; `scan_files()` — parallel file discovery via the `ignore` crate |
+| `lib.rs` | `#[pymodule]` entry point; `scan_files_with_errors()` — parallel file discovery via the `ignore` crate, returning the files plus the tolerated walk-error count |
 | `error.rs` | `DbError`/`ScanError` → `PyErr` conversions |
 | `embed/{mod,callback,common,factory,openai,voyageai,retry,token}.rs` | Embedding trait, Python fallback, native providers, retries, and token-aware batching. `common.rs` holds the shared client-pool/validate/retry/sanitize scaffolding both native providers delegate to |
 | `types.rs` | DB-facing serde structs shared across the PyO3 boundary |
@@ -74,8 +74,18 @@ memory-heavy (source text, then float vectors). The caller must release the GIL
 before entering `.run()`; each thread re-acquires the GIL independently via
 `Python::with_gil()`. The store thread reuses the existing HNSW "bulk mode"
 bracket (native `drop_all_hnsw_indexes()` → N incremental writes →
-`ensure_all_hnsw_indexes()`), so no new DB-layer mechanism was needed for this. A run with nothing to write, delete or
-compact skips the bracket and leaves the indexes in place.
+`ensure_all_hnsw_indexes()`), so no new DB-layer mechanism was needed for this.
+A run with nothing to write, delete or compact skips the bracket and leaves
+the indexes in place.
+
+**Scoped orphan cleanup.** `compute_diff_cancellable` removes every in-scope
+DB row the run did not discover, so `PipelineConfig.cleanup_scope` (a
+POSIX-relative prefix under the DB key root; `None` = whole index) is what
+keeps a subdirectory run from deleting rows outside it. The Python mirrors —
+`differ.rs::path_in_cleanup_scope`, `rust_incremental_precheck.py::_in_cleanup_scope`
+and `core/utils/path_utils.cleanup_scope_for` — must stay in sync; changing one
+requires changing the others. `process_directory` disables cleanup entirely
+when discovery was incomplete (see §4).
 
 **Error handling**: `DbError`/`ScanError` (`error.rs`) always convert to
 `PyRuntimeError`. On the Python side, `chunkhound/pipeline_bridge.py` wraps any
@@ -112,13 +122,13 @@ Two narrower paths remain worth knowing about: scanning has no Python fallback
 at all, and embedding provider selection is the one remaining fallback layer.
 
 **Scanning has no Python fallback.** `chunkhound/utils/file_patterns.py::walk_directory_tree`
-always enumerates with `chunkhound_native.scan_files`. It used to fall back to a
+always enumerates with `chunkhound_native.scan_files_with_errors`. It used to fall back to a
 Python `os.walk`-based scanner for character classes (`[...]`), `?` wildcards,
 non-`**` wildcard directory segments, and patterns anchored into a
 `HEAVY_DIRS`-named directory; that scanner, and the anchor-pruning bug it
 carried, were deleted together with the Python ignore engine in the
 ignore-matcher cutover. Complex include patterns are now handled on the one
-path: `scan_files` is asked for `include_all` and the result is filtered by the
+path: the scanner is asked for `include_all` and the result is filtered by the
 existing include matcher, so there is no second walker. A `RuntimeError` from
 the Rust scanner (the fail-closed empty-result case) is still deliberately
 re-raised, not swallowed as "empty."

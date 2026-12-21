@@ -121,8 +121,8 @@ async def run_batch_compaction_boundary(
 ) -> None:
     """Run one mandatory batch-compaction boundary and enforce its contract.
 
-    Shared implementation used by both ``Database.process_directory`` (legacy)
-    and ``DirectoryIndexingService.process_directory`` (canonical). Raises
+    Shared by ``Database.process_directory`` and
+    ``DirectoryIndexingService.process_directory``. Raises
     RuntimeError on failure. Skips silently when the provider reports
     compaction as unsupported. Updates ``stats.db_compactions`` when provided.
     """
@@ -650,6 +650,13 @@ class IndexingCoordinator(BaseService):
         cfg = parse_pool_config_from_config(self.config)
         results: list[ParsedFileResult] = []
         for file_path, content_hash in files:
+            # Stat BEFORE parsing: the stored mtime/size must describe the bytes
+            # we actually parsed, not a version the file was edited to mid-parse.
+            try:
+                stat = file_path.stat()
+                file_size, file_mtime = stat.st_size, stat.st_mtime
+            except OSError:
+                file_size, file_mtime = 0, 0.0
             language_value, chunks, error, skip = await asyncio.to_thread(
                 _parse_one_file, (str(file_path), cfg)
             )
@@ -657,6 +664,8 @@ class IndexingCoordinator(BaseService):
                 self._build_parsed_file_result(
                     file_path=file_path,
                     content_hash=content_hash,
+                    file_size=file_size,
+                    file_mtime=file_mtime,
                     language_value=language_value,
                     chunks=chunks,
                     error=error,
@@ -670,6 +679,8 @@ class IndexingCoordinator(BaseService):
         *,
         file_path: Path,
         content_hash: str | None,
+        file_size: int,
+        file_mtime: float,
         language_value: str,
         chunks: list[dict],
         error: str | None,
@@ -683,12 +694,6 @@ class IndexingCoordinator(BaseService):
         wording, because the DB skip row and the CLI's timeout prompt key on
         it; skip rows carry the detected language, not UNKNOWN.
         """
-        try:
-            stat = file_path.stat()
-            file_size, file_mtime = stat.st_size, stat.st_mtime
-        except OSError:
-            file_size, file_mtime = 0, 0.0
-
         # Reuse the parser's language instead of re-detecting: parse_file_callback
         # returns ``lang.value`` for a successful parse and for a
         # large_config_file skip, and an empty string for the binary/unknown
@@ -1156,7 +1161,7 @@ class IndexingCoordinator(BaseService):
                 do_cleanup = bool(getattr(self.config.indexing, "cleanup", True))
             if not do_cleanup:
                 logger.debug("Skipping orphaned file cleanup (cleanup disabled)")
-            elif getattr(self, "_discovery_incomplete", False):
+            elif self._discovery_incomplete:
                 # Fail closed: discovery tolerated a walk error (an unreadable
                 # subtree), so the file list is not trustworthy enough to treat
                 # every missing DB row as deleted.
@@ -1189,7 +1194,7 @@ class IndexingCoordinator(BaseService):
             ]
             skipped_unchanged = 0
 
-            # Phase 2.6 (Rust only): decide on Python's own connection whether
+            # Phase 2.6: decide on Python's own connection whether
             # the Rust run has anything to write, BEFORE the database is handed
             # to Rust -- the handoff refuses every reader until Rust returns.
             # See chunkhound/services/rust_incremental_precheck.py.
@@ -1257,13 +1262,13 @@ class IndexingCoordinator(BaseService):
             _diff_elapsed = 0.0
             _cleanup_secs = 0.0
 
-            # Compaction outcome for this run (Rust path only — the Python
-            # path's compaction happens later, at the DirectoryIndexingService
-            # batch-compaction boundary via run_batch_compaction_boundary(),
-            # which writes directly onto IndexingStats instead of through
-            # this return dict). Only populated when a progress instance is
-            # attached, since only the progress-callback phases below
-            # observe which branch (write-compact vs write-index) Rust took.
+            # Compaction outcome for this run. Python's own compaction happens
+            # later, at the DirectoryIndexingService batch-compaction boundary
+            # via run_batch_compaction_boundary(), which writes directly onto
+            # IndexingStats instead of through this return dict. Only populated
+            # when a progress instance is attached, since only the
+            # progress-callback phases below observe which branch
+            # (write-compact vs write-index) Rust took.
             _compact_ran = False
             _compact_size_before: int | None = None
             _compact_size_after: int | None = None
@@ -1288,7 +1293,7 @@ class IndexingCoordinator(BaseService):
             # `True` and skip compaction forever.
             self._skip_compaction = True
 
-            # ── Rust path (the only bulk-index path) ─────────────────
+            # ── Bulk-index path ─────────────────
             # Detected at top of process_directory to gate cleanup + change detection.
             if skip_rust:
                 # Nothing to write or remove: the database is never handed to
@@ -1625,13 +1630,10 @@ class IndexingCoordinator(BaseService):
             return {"status": "skipped", "reason": "Rust pipeline owns compaction"}
 
         db_path = str(self._db.db_path)
-        if db_path == ":memory:":
+        try:
+            size_before = os.path.getsize(db_path)
+        except OSError:
             size_before = 0
-        else:
-            try:
-                size_before = os.path.getsize(db_path)
-            except OSError:
-                size_before = 0
 
         try:
             compacted_size = await self._db.compact_database_async()
@@ -2769,6 +2771,10 @@ class IndexingCoordinator(BaseService):
                 tot_pathspecs += int(stats.get("git_pathspecs", 0))
                 if bool(stats.get("git_pathspecs_capped")):
                     tot_capped = True
+                if bool(stats.get("git_ls_failed")):
+                    # `git ls-files` errored: the repo listing is partial, so
+                    # absent paths are not deletions. Fail closed on cleanup.
+                    self._discovery_incomplete = True
                 results.extend(repo_files)
             except Exception as e:
                 # If any repo fails, skip it (we'll still scan non-repo areas),

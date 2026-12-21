@@ -117,6 +117,27 @@ def test_parse_timeout_is_recorded_as_the_timeout_skip_token(
     assert result["reason"] == "timeout"
 
 
+def test_real_per_file_timeout_is_recorded_as_timeout(tmp_path: Path) -> None:
+    """The real child-process timeout path, not a monkeypatched parser.
+
+    A 1e-9s wall clock is shorter than any real child startup, so the parser
+    child is terminated and its timeout message mapped to the DB `timeout`
+    token by the same production code the injected-message test above covers.
+    """
+    coord = _make_coordinator(
+        tmp_path, per_file_timeout_seconds=1e-9, per_file_timeout_min_size_kb=0
+    )
+    try:
+        target = tmp_path / "parsed_slowly.py"
+        target.write_text("def f():\n    return 1\n", encoding="utf-8")
+        result = asyncio.run(coord.process_file(target, skip_embeddings=True))
+    finally:
+        coord._db.disconnect()
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "timeout"
+
+
 def test_parse_error_is_reported_as_an_error(
     coordinator: IndexingCoordinator, tmp_path: Path, monkeypatch
 ) -> None:

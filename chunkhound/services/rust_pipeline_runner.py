@@ -34,9 +34,8 @@ class RustProgressBridge:
     values `run_rust_indexing_phase` needs to read back after the run
     completes.
 
-    Constructed once per `run_rust_pipeline()` call, only when both
-    `_use_rust` and `progress` are truthy -- callers pass `None`
-    instead of an instance otherwise.
+    Constructed once per `run_rust_pipeline()` call, only when `progress`
+    is set -- callers pass `None` instead of an instance otherwise.
     """
 
     def __init__(

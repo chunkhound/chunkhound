@@ -234,10 +234,10 @@ class DirectoryIndexingService:
         stats.skipped_unchanged = result.get("skipped_unchanged", 0)
         stats.skipped_filtered = result.get("skipped_filtered", 0)
 
-        # Rust-mode compaction (Python-mode compaction is reported directly
-        # onto `stats` by run_batch_compaction_boundary(), called later in
-        # process_directory() — only overwrite here when Rust's pipeline
-        # actually ran compaction internally).
+        # Rust owns compaction; only overwrite here when its pipeline actually
+        # ran compaction internally (`run_batch_compaction_boundary()`, called
+        # later in process_directory(), reports the boundary compaction on
+        # `stats`).
         if result.get("compaction_ran"):
             stats.compaction_ran = True
             stats.compaction_size_before = result.get("compaction_size_before")

@@ -20,21 +20,21 @@ import os
 from pathlib import Path
 
 from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
-from chunkhound_native import scan_files
+from chunkhound_native import scan_files_with_errors
 from tests.ignore._git_oracle import run_git, write_file
 
 
 def _scan_files_admitted(
     root: Path, backend: str, config_exclude: tuple[str, ...] = ()
 ) -> set[Path]:
-    """Mirror the batch walker: native ``scan_files`` on the matcher.
+    """Mirror the batch walker: the native scanner on the matcher.
 
-    The backend name selects the matcher's mode, and ``scan_files`` filters
+    The backend name selects the matcher's mode, and the native scanner filters
     through ``IgnoreMatcher`` for every backend since the Phase 6 cutover. Pass
     the same config excludes and backend the matcher gets, so the cross-path
     comparison isolates the two *wiring* paths, not config.
     """
-    raw = scan_files(
+    raw, _errors = scan_files_with_errors(
         str(root),
         [],
         exclude_patterns=list(config_exclude) or None,

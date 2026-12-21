@@ -21,8 +21,9 @@ pub(crate) struct PipelineReport {
     #[pyo3(get)]
     pub elapsed_secs: f64,
 
-    /// Number of orphaned DB rows the run removed during scoped cleanup.
-    /// Reported to Python so `process_directory` can populate
+    /// Number of orphan-delete instructions the run applied during scoped
+    /// cleanup. A path with no matching row is still counted (prepare_write
+    /// returns Ok). Reported to Python so `process_directory` can populate
     /// `orphaned_cleaned` (previously always 0 once Rust owned cleanup).
     #[pyo3(get)]
     pub files_removed: u64,

@@ -70,7 +70,7 @@ _BROKEN_POOL_REAP_TIMEOUT_SECS = 2.0
 thread to reap a broken pool's workers, so that it can log their exit codes."""
 
 
-def _shutdown_embed_thread_resources(cache: "_EmbedThreadCache") -> None:
+def _shutdown_embed_thread_resources(cache: _EmbedThreadCache) -> None:
     """Close this run's per-thread embedding HTTP clients and event loops.
 
     ``_embed_batch`` caches one OpenAI/httpx ``AsyncClient`` and one asyncio
@@ -459,7 +459,7 @@ def embed_batch_callback(
     texts: list[str],
     *,
     embedding_cfg: Any = None,
-    cache: "_EmbedThreadCache | None" = None,
+    cache: _EmbedThreadCache | None = None,
     analytics: tuple[Any, int, bool] | None = None,
 ) -> list[list[float]]:
     """Parallel batch embed (called from Rust rayon threads with GIL held).
@@ -494,7 +494,7 @@ def embed_batch_callback(
 def _embed_batch(
     texts: list[str],
     embedding_cfg: Any = None,
-    cache: "_EmbedThreadCache | None" = None,
+    cache: _EmbedThreadCache | None = None,
     analytics: tuple[Any, int, bool] | None = None,
 ) -> list[list[float]]:
     """Shared embed helper — run the async provider.embed() synchronously.

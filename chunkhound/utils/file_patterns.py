@@ -350,7 +350,7 @@ def load_gitignore_patterns(dir_path: Path, root_dir: Path) -> list[str]:
 
 
 def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
-    """Matcher inputs that put native ``scan_files`` on the same engine.
+    """Matcher inputs that put the native scanner on the same engine.
 
     Returns the inputs when the walker's engine is a native ``RustIgnoreMatcher``
     and ``None`` when it is not (a non-native engine or no engine), so the caller
@@ -360,7 +360,7 @@ def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
 
     if not isinstance(ignore_engine, RustIgnoreMatcher):
         return None
-    # One definition, on the matcher itself, so scan_files' signature and the
+    # One definition, on the matcher itself, so the scanner signature and the
     # wrapper cannot drift.
     return ignore_engine.scan_kwargs()
 
@@ -428,8 +428,8 @@ def walk_directory_tree(
     """Core directory traversal logic shared by sequential and parallel discovery.
 
     DESIGN: Single source of truth for directory walking with gitignore support.
-    Discovery runs through the native ``scan_files``; the Python ``os.walk``
-    fallback was deleted in the Phase 6 ignore-matcher cutover.
+    Discovery runs through the native ``scan_files_with_errors``; the Python
+    ``os.walk`` fallback was deleted in the Phase 6 ignore-matcher cutover.
 
     RACE CONDITION SAFETY: Handles directories deleted during traversal gracefully.
 
@@ -454,9 +454,10 @@ def walk_directory_tree(
     Returns:
         Tuple of (list of file paths found, updated gitignore_patterns dict)
     """
-    # Single implementation: the Rust scanner (chunkhound_native.scan_files).
-    # The Python os.walk fallback was deleted in the Phase 6 cutover — it
-    # duplicated scan_files and carried the anchor-pruning bug — so discovery
+    # Single implementation: the Rust scanner
+    # (chunkhound_native.scan_files_with_errors). The Python os.walk fallback
+    # was deleted in the Phase 6 cutover — it duplicated the scanner and
+    # carried the anchor-pruning bug — so discovery
     # always runs through the native scanner. ignore_engine is applied as a
     # file-level post-filter (the engine does not prune directory subtrees),
     # and max_files is enforced by truncating the scan result.
@@ -525,7 +526,7 @@ def walk_directory_tree(
     if error_sink is not None:
         error_sink.append(int(_walk_errors))
     _log.debug(
-        "[RUST_SCANNER] scan_files root=%s include_all=%s "
+        "[RUST_SCANNER] scan_files_with_errors root=%s include_all=%s "
         "exts=%s names=%s files=%d",
         start_path, _scan_include_all, sorted(_exts), sorted(_names), len(_raw),
     )
@@ -548,7 +549,8 @@ def walk_directory_tree(
             if should_include_file(p, root_directory, patterns, _pattern_cache)
         ]
     # max_files: the retired Python walk stopped early; the native scanner has no
-    # cap, so enforce it by truncating the result. ``scan_files`` walks in
+    # cap, so enforce it by truncating the result. ``scan_files_with_errors``
+    # walks in
     # parallel and does not sort, so sort first — otherwise the cap keeps a
     # different subset on every run and callers like
     # code_mapper/scope.py's max_scope_files lose reproducibility.
@@ -571,7 +573,8 @@ def prepare_extension_filter(
     same pattern list (e.g. RealtimePathFilter's per-event hot path)."""
     allowed_exts, allowed_names, _has_complex = summarize_include_patterns(patterns)
     # Case-insensitive, matching Language.is_known_path() and the Rust
-    # fast walker's scan_files() (src/lib.rs), which lowercases extensions.
+    # fast walker's scan_files_with_errors() (src/lib.rs), which lowercases
+    # extensions.
     return (
         frozenset(e.lower() for e in allowed_exts),
         frozenset(n.lower() for n in allowed_names),

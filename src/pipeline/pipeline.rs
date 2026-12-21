@@ -540,12 +540,11 @@ impl IndexingPipeline {
     /// vectors — both are memory-heavy.
     ///
     /// The store thread owns the single DB connection for the whole run,
-    /// using the same HNSW "bulk mode" bracket
+    /// using the same native HNSW "bulk mode" bracket
     /// (`drop_all_hnsw_indexes()` → N incremental writes →
-    /// `ensure_all_hnsw_indexes()`) that the Python path already uses for
-    /// bulk indexing, so no new DB-layer mechanism is required. A run with
-    /// nothing to write, delete or compact skips the bracket and leaves
-    /// the indexes in place.
+    /// `ensure_all_hnsw_indexes()`), so no new DB-layer mechanism is required.
+    /// A run with nothing to write, delete or compact skips the bracket and
+    /// leaves the indexes in place.
     ///
     /// **Caller must release the GIL** before entering this method.
     /// Each thread re-acquires the GIL independently via ``Python::with_gil()``.
@@ -722,10 +721,10 @@ impl IndexingPipeline {
             };
 
             // ── Store thread ───────────────────────────────────────
-            // Owns the single DB connection for the whole run. Uses the same
-            // HNSW bulk-mode bracket the Python path already relies on for bulk
-            // indexing: drop all HNSW indexes once, write each streamed batch
-            // incrementally (prepare_write's own HNSW-drop step is a no-op
+            // Owns the single DB connection for the whole run. Uses the native
+            // HNSW bulk-mode bracket: drop all HNSW indexes once, write each
+            // streamed batch incrementally (prepare_write's own HNSW-drop step
+            // is a no-op
             // while bulk mode is on), then either compact (which rebuilds
             // indexes as part of its own rewrite) or rebuild indexes directly
             // once at the very end — never both, see the comment below.
@@ -1082,8 +1081,9 @@ impl IndexingPipeline {
                     files: Vec::new(),
                     delete_paths: paths.to_vec(),
                 })?;
-                // Count only after the delete actually applied, so a failed
-                // prepare_write cannot be reported as a removed row.
+                // Count the delete instructions once prepare_write succeeds; a
+                // path with no matching row still counts (prepare_write returns
+                // Ok), so this is "requested deletes applied", not rows removed.
                 files_removed += paths.len() as u64;
             }
             let cleanup_secs = t_cleanup.elapsed().as_secs_f64();
@@ -1443,8 +1443,8 @@ impl IndexingPipeline {
                 file_size,
                 mtime,
                 // Parse-time skip rows carry no content_hash, matching the
-                // Python bulk path (skip reasons: unknown type, binary, an
-                // oversized structured config). Only successfully parsed and
+                // parser's skip contract (skip reasons: unknown type, binary,
+                // an oversized structured config). Only successfully parsed and
                 // error rows keep the diff phase's hash, so a later mtime
                 // bump on a skipped file re-parses it rather than trusting a
                 // digest the parser never actually consumed.
@@ -1897,6 +1897,38 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             ["open", "drop-hnsw", "close", "drop-backend"]
+        );
+        assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_store_orphan_delete_failure_surfaces_and_counts_nothing() {
+        // Ports the Python orphan-cleanup failure-mode contract: a failed
+        // delete must abort the store (not silently report success), leave
+        // cleanup_ok false, and count no removed rows.
+        let mut backend = backend_with_compaction(Some(false));
+        backend.fail_at = Some("prepare");
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        drop(tx); // delete-only run: no insert batches arrive
+        let result = IndexingPipeline::store_batches(
+            Box::new(backend),
+            String::new(),
+            0,
+            vec!["gone.py".to_string()],
+            rx,
+            None,
+            |_, _, _, _| {},
+            &StopToken::default(),
+            &cleanup_ok,
+        );
+        assert!(
+            matches!(result, Err(DbError::Other(message)) if message == "simulated prepare failure")
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["open", "drop-hnsw", "prepare", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));
     }

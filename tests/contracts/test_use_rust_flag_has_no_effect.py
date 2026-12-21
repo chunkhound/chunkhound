@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-import pytest
-
 from chunkhound.core.config.config import Config
 from chunkhound.registry import configure_registry, create_indexing_coordinator
 
@@ -33,8 +31,3 @@ def test_flag_off_no_longer_selects_a_python_pipeline(
     )
 
     assert result["pipeline"] == "rust", result
-
-
-def test_flag_module_is_gone() -> None:
-    with pytest.raises(ImportError):
-        import chunkhound.utils.rust_pipeline_flag  # noqa: F401

@@ -178,9 +178,8 @@ async def test_process_directory_same_root_reuse_happy_path(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_process_file_rejects_wrong_root_before_batch_processing(
+async def test_process_file_rejects_wrong_root_before_parsing(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Step 108: `IndexingCoordinator.process_file(...)` must fail-closed before batching."""
     db_path = tmp_path / "chunks.db"

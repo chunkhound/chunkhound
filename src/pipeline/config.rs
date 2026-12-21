@@ -84,8 +84,8 @@ pub(crate) struct PipelineConfig {
     // Orphan cleanup (mirrors config.indexing.cleanup on the Python side)
     pub do_cleanup: bool,
     /// POSIX-relative subdirectory under the DB key root whose rows this run
-    /// may delete; `None` means the whole index. Restores the scoped cleanup
-    /// the Python bulk path did — the differ's removal is otherwise global.
+    /// may delete; `None` means the whole index. Restores per-directory
+    /// scoping for cleanup — the differ's removal is otherwise global.
     pub cleanup_scope: Option<String>,
 
     // Feature toggles

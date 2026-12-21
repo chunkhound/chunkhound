@@ -24,9 +24,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Inputs for `scan_files` beyond the walk's own include/skip lists: what the
-/// native `IgnoreMatcher` needs, plus the walk's depth limit. Grouped so
-/// `scan_files_impl` stays within clippy's argument limit without an `allow`.
+/// Inputs for `scan_files_with_errors` beyond the walk's own include/skip
+/// lists: what the native `IgnoreMatcher` needs, plus the walk's depth limit.
+/// Grouped so `scan_files_impl_counted` stays within clippy's argument limit
+/// without an `allow`.
 struct ScanInputs {
     sources: Option<Vec<String>>,
     gitignore_backend: Option<String>,
@@ -40,46 +41,8 @@ struct ScanInputs {
     max_depth: Option<usize>,
 }
 
-#[pyfunction]
-// PyO3 maps one Python parameter to one Rust argument, so this boundary function
-// cannot group them into a struct without changing the Python signature.
-#[allow(clippy::too_many_arguments)]
-#[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None, max_depth=None))]
-fn scan_files(
-    py: Python<'_>,
-    root: String,
-    extensions: Vec<String>,
-    skip_dirs: Option<Vec<String>>,
-    exclude_patterns: Option<Vec<String>>,
-    exact_names: Option<Vec<String>>,
-    include_all: bool,
-    sources: Option<Vec<String>>,
-    gitignore_backend: Option<String>,
-    workspace_root_only_gitignore: Option<bool>,
-    max_depth: Option<usize>,
-) -> PyResult<Vec<String>> {
-    let inputs = ScanInputs {
-        sources,
-        gitignore_backend,
-        workspace_root_only_gitignore,
-        max_depth,
-    };
-
-    py.allow_threads(|| {
-        scan_files_impl(
-            root,
-            extensions,
-            skip_dirs,
-            exclude_patterns,
-            exact_names,
-            include_all,
-            inputs,
-        )
-    })
-    .map_err(Into::into)
-}
-
-/// Like `scan_files`, but also returns the native walk's error count.
+/// Parallel file discovery: returns the matching paths plus the native
+/// walk's error count.
 ///
 /// The batch-index discovery uses this so a run that tolerated an
 /// unreadable subtree (the documented scanner behaviour) can still refuse to
@@ -87,10 +50,10 @@ fn scan_files(
 /// the coordinator then disables orphan removal for that run. Errors with
 /// zero files still raise `ScanError::Incomplete` from the counted impl, so
 /// that case fails closed as before.
-#[pyfunction]
 // PyO3 maps one Python parameter to one Rust argument, so this boundary
 // function cannot group them into a struct without changing the Python
-// signature (same reason as `scan_files` above).
+// signature.
+#[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None, max_depth=None))]
 fn scan_files_with_errors(
@@ -127,9 +90,9 @@ fn scan_files_with_errors(
     .map_err(Into::into)
 }
 
-/// Thin wrapper over `scan_files_impl_counted` that discards the walk-error
-/// count, preserving the long-standing `scan_files` contract (and the unit
-/// tests that call this directly).
+/// Test-only wrapper over `scan_files_impl_counted` that discards the
+/// walk-error count, matching the old `scan_files` unit-test contract.
+#[cfg(test)]
 fn scan_files_impl(
     root: String,
     extensions: Vec<String>,
@@ -413,7 +376,7 @@ mod tests {
         }
     }
 
-    /// A native matcher backend, so `scan_files` filters through `IgnoreMatcher`.
+    /// A native matcher backend, so the scanner filters through `IgnoreMatcher`.
     fn inputs(backend: Option<&str>) -> ScanInputs {
         ScanInputs {
             sources: Some(vec!["gitignore".to_string()]),
@@ -914,7 +877,6 @@ fn chunkhound_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Initialize pyo3-log (Rust logs → Python logging)
     pyo3_log::init();
 
-    m.add_function(wrap_pyfunction!(scan_files, m)?)?;
     m.add_function(wrap_pyfunction!(scan_files_with_errors, m)?)?;
     m.add_class::<ignore_matcher::PyIgnoreMatcher>()?;
 

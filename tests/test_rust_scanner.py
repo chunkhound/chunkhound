@@ -1,14 +1,19 @@
 import pytest
-from pathlib import Path
 
 try:
-    from chunkhound_native import scan_files as _scan_files
+    from chunkhound_native import scan_files_with_errors as _scan_files_counted
     _RUST_AVAILABLE = True
 except (ImportError, AttributeError):
-    _scan_files = None
+    _scan_files_counted = None
     _RUST_AVAILABLE = False
 
 requires_rust = pytest.mark.skipif(not _RUST_AVAILABLE, reason="Rust extension not built")
+
+
+def _scan_files(*args, **kwargs):
+    """Return just the discovered files, discarding the walk-error count."""
+    files, _errors = _scan_files_counted(*args, **kwargs)
+    return files
 
 
 @requires_rust
@@ -234,7 +239,7 @@ def test_max_files_caps_results(tmp_path):
 def test_native_extra_has_exact_names():
     """Installed chunkhound-native wheel must expose the exact_names parameter."""
     import inspect
-    sig = inspect.signature(_scan_files)
+    sig = inspect.signature(_scan_files_counted)
     assert "exact_names" in sig.parameters, (
         "chunkhound-native wheel is too old — missing exact_names. "
         "Install chunkhound-native>=0.2.0"
@@ -245,7 +250,7 @@ def test_native_extra_has_exact_names():
 def test_native_extra_has_include_all():
     """Installed chunkhound-native wheel must expose the include_all parameter."""
     import inspect
-    sig = inspect.signature(_scan_files)
+    sig = inspect.signature(_scan_files_counted)
     assert "include_all" in sig.parameters, (
         "chunkhound-native wheel is too old — missing include_all. "
         "Install a newer chunkhound-native."

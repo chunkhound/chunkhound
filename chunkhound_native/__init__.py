@@ -76,7 +76,6 @@ except ImportError as e:
         "file being blocked/quarantined by antivirus or security software."
     ) from e
 
-scan_files = _native_module.scan_files
 scan_files_with_errors = _native_module.scan_files_with_errors
 IndexingPipeline = _native_module.IndexingPipeline
 PipelineReport = _native_module.PipelineReport

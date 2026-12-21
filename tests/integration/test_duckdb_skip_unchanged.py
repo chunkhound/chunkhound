@@ -36,7 +36,7 @@ def test_duckdb_as_model_mtime_roundtrip(tmp_path: Path):
     assert abs(rec.mtime - float(st.st_mtime)) < 1e-3
 
 
-def test_indexing_coordinator_skips_with_duckdb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_indexing_coordinator_skips_unchanged_files_with_duckdb(tmp_path: Path):
     # Heavy but valuable end-to-end check when duckdb is available
     from chunkhound.core.models.file import File
     from chunkhound.core.types.common import Language

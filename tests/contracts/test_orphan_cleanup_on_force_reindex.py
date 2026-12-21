@@ -52,9 +52,7 @@ def _build_config(
     )
 
 
-def test_rust_pipeline_force_reindex_still_cleans_up_deleted_files(
-    tmp_path, monkeypatch
-):
+def test_rust_pipeline_force_reindex_still_cleans_up_deleted_files(tmp_path):
     """A file deleted from disk must be cleaned up even on a Rust-driven,
     force_reindex=True run.
 
@@ -109,9 +107,7 @@ def test_rust_pipeline_force_reindex_still_cleans_up_deleted_files(
     )
 
 
-def test_rust_pipeline_cleans_up_when_directory_becomes_empty(
-    tmp_path, monkeypatch
-):
+def test_rust_pipeline_cleans_up_when_directory_becomes_empty(tmp_path):
     """The production directory path must pass an empty file list to Rust."""
 
     root = tmp_path / "repo"
@@ -146,9 +142,7 @@ def test_rust_pipeline_cleans_up_when_directory_becomes_empty(
     }
 
 
-def test_rust_pipeline_handles_fresh_empty_directory(
-    tmp_path, monkeypatch
-):
+def test_rust_pipeline_handles_fresh_empty_directory(tmp_path):
     """A fresh empty project remains a successful no-op via the service."""
 
     root = tmp_path / "repo"
@@ -172,9 +166,7 @@ def test_rust_pipeline_handles_fresh_empty_directory(
     }
 
 
-def test_rust_pipeline_preserves_rows_when_cleanup_is_disabled(
-    tmp_path, monkeypatch
-):
+def test_rust_pipeline_preserves_rows_when_cleanup_is_disabled(tmp_path):
     """An empty discovery must still honor the cleanup configuration."""
 
     root = tmp_path / "repo"

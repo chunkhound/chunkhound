@@ -1,24 +1,24 @@
-"""Every discovery backend must raise the incomplete-discovery marker.
+"""A discovery backend that can't enumerate the tree must not authorise deletion.
 
-`process_directory` disables orphan cleanup when `IndexingCoordinator.
-_discovery_incomplete` is set. These tests pin the marker for the parallel
-worker-error, parallel root-slice, git per-repo failure and git non-repo walk
-paths — not just the sequential native-scan path covered by
-`tests/contracts/test_bulk_path_is_rust_only.py`.
+Each test forces one incomplete-discovery path and then asserts the DB outcome:
+a file that exists in the DB but was not discovered keeps its row after
+re-indexing. `process_directory` disables orphan cleanup when discovery was
+incomplete, so the row survives; without that guard the Rust differ would treat
+the missing file as deleted.
 """
 
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
-import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from chunkhound.core.config.config import Config
-from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+from chunkhound.registry import configure_registry, create_indexing_coordinator
 from chunkhound.services import indexing_coordinator as ic
-from chunkhound.services.indexing_coordinator import IndexingCoordinator
 
 
 class _InlineExecutor:
@@ -41,50 +41,72 @@ class _InlineExecutor:
         return future
 
 
-def _coordinator(tmp_path: Path) -> IndexingCoordinator:
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
-    db.connect()
-    (tmp_path / ".chunkhound.json").write_text(
-        json.dumps({"version": "1.0"}), encoding="utf-8"
+def _config(root: Path, db_file: Path) -> Config:
+    return Config(
+        target_dir=root,
+        database={"provider": "duckdb", "path": db_file},
+        indexing={"include": ["**/*"], "exclude": []},
+        embeddings_disabled=True,
     )
-    config = Config(target_dir=tmp_path)
-    return IndexingCoordinator(db, tmp_path, None, {}, None, config)
+
+
+def _index(root: Path, db_file: Path):
+    configure_registry(_config(root, db_file))
+    coordinator = create_indexing_coordinator()
+    result = asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
+    )
+    assert result["pipeline"] == "rust", result
+    return coordinator
+
+
+def _rows(coordinator) -> set[str]:
+    return {row["file_path"] for row in coordinator._db.get_all_chunks_with_metadata()}
 
 
 def _four_top_level_dirs(root: Path) -> None:
+    """Enough top-level dirs that discovery chooses the parallel path."""
     for name in ("a", "b", "c", "d"):
         d = root / name
         d.mkdir()
-        (d / "f.py").write_text("x = 1\n", encoding="utf-8")
+        (d / "keep.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
 
 
-@pytest.mark.asyncio
-async def test_parallel_worker_error_marks_discovery_incomplete(
+def test_parallel_worker_error_keeps_orphan_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _four_top_level_dirs(tmp_path)
-    coordinator = _coordinator(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    _four_top_level_dirs(root)
+    doomed = root / "a" / "doomed.py"
+    doomed.write_text("def doomed():\n    return 1\n", encoding="utf-8")
+
+    coordinator = _index(root, tmp_path / "worker.duckdb")
+    assert any("doomed.py" in p for p in _rows(coordinator))
+    doomed.unlink()
+
     monkeypatch.setattr(ic, "ProcessPoolExecutor", _InlineExecutor)
-
-    def failing_worker(*_args: object, **_kwargs: object):
-        return [], ["worker exploded"]
-
-    monkeypatch.setattr(ic, "walk_subtree_worker", failing_worker)
-
-    files = await coordinator._discover_files(
-        tmp_path, ["**/*.py"], [], parallel_discovery=True
+    monkeypatch.setattr(ic, "walk_subtree_worker", lambda *a, **k: ([], ["boom"]))
+    asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )
 
-    assert files is not None
-    assert coordinator._discovery_incomplete is True
+    assert any("doomed.py" in p for p in _rows(coordinator)), _rows(coordinator)
 
 
-@pytest.mark.asyncio
-async def test_parallel_root_slice_error_marks_discovery_incomplete(
+def test_parallel_root_slice_error_keeps_orphan_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _four_top_level_dirs(tmp_path)
-    coordinator = _coordinator(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    _four_top_level_dirs(root)
+    doomed = root / "doomed.py"
+    doomed.write_text("def doomed():\n    return 1\n", encoding="utf-8")
+
+    coordinator = _index(root, tmp_path / "rootslice.duckdb")
+    assert any("doomed.py" in p for p in _rows(coordinator))
+    doomed.unlink()
+
     monkeypatch.setattr(ic, "ProcessPoolExecutor", _InlineExecutor)
     monkeypatch.setattr(ic, "walk_subtree_worker", lambda *a, **k: ([], []))
 
@@ -95,57 +117,70 @@ async def test_parallel_root_slice_error_marks_discovery_incomplete(
         return [], {}
 
     monkeypatch.setattr(ic, "walk_directory_tree", root_walk)
-
-    await coordinator._discover_files(
-        tmp_path, ["**/*.py"], [], parallel_discovery=True
+    asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )
 
-    assert coordinator._discovery_incomplete is True
+    assert any("doomed.py" in p for p in _rows(coordinator)), _rows(coordinator)
 
 
-def test_git_per_repo_failure_marks_discovery_incomplete(
+def test_git_ls_failure_keeps_orphan_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "f.py").write_text("x = 1\n", encoding="utf-8")
-    coordinator = _coordinator(tmp_path)
-    monkeypatch.setattr(coordinator, "_get_or_detect_repo_roots", lambda *a, **k: [tmp_path])
-    monkeypatch.setattr(coordinator, "_get_or_build_ignore_engine", lambda **k: None)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "keep.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
+    doomed = root / "doomed.py"
+    doomed.write_text("def doomed():\n    return 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+
+    coordinator = _index(root, tmp_path / "git.duckdb")
+    assert any("doomed.py" in p for p in _rows(coordinator))
+    doomed.unlink()
 
     from chunkhound.utils import git_discovery
 
-    def boom(*_args: object, **_kwargs: object):
-        raise RuntimeError("git ls-files failed")
-
-    monkeypatch.setattr(git_discovery, "list_repo_files_via_git", boom)
-
-    coordinator._discover_files_via_git(
-        tmp_path, ["**/*.py"], [], fallback_to_python=True
+    # git ls-files failed: the listing is partial, not empty.
+    monkeypatch.setattr(
+        git_discovery, "_run_git_ls_files", lambda *a, **k: ([], 0, 0, True)
+    )
+    asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )
 
-    assert coordinator._discovery_incomplete is True
+    assert any("doomed.py" in p for p in _rows(coordinator)), _rows(coordinator)
 
 
-def test_git_non_repo_walk_failure_marks_discovery_incomplete(
+def test_scoped_native_walk_error_keeps_orphan_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "f.py").write_text("x = 1\n", encoding="utf-8")
-    coordinator = _coordinator(tmp_path)
-    monkeypatch.setattr(coordinator, "_get_or_detect_repo_roots", lambda *a, **k: [tmp_path])
-    monkeypatch.setattr(coordinator, "_get_or_build_ignore_engine", lambda **k: None)
+    """A scoped run with a tolerated walk error must not delete its own rows."""
+    root = tmp_path / "repo"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    (sub / "kept.py").write_text("def kept():\n    return 1\n", encoding="utf-8")
+    (root / "other.py").write_text("def other():\n    return 1\n", encoding="utf-8")
+    doomed = sub / "gone.py"
+    doomed.write_text("def gone():\n    return 1\n", encoding="utf-8")
 
-    from chunkhound.utils import file_patterns, git_discovery
+    coordinator = _index(root, tmp_path / "scoped.duckdb")
+    assert any("gone.py" in p for p in _rows(coordinator))
+    doomed.unlink()
+
+    from chunkhound.utils import file_patterns
+
+    real_scan = file_patterns._rust_scan_files_counted
+
+    def scan_reporting_one_error(*args, **kwargs):
+        files, _errors = real_scan(*args, **kwargs)
+        return files, max(1, _errors)
 
     monkeypatch.setattr(
-        git_discovery, "list_repo_files_via_git", lambda *a, **k: ([], {})
+        file_patterns, "_rust_scan_files_counted", scan_reporting_one_error
+    )
+    asyncio.run(
+        coordinator.process_directory(sub, patterns=["**/*"], exclude_patterns=[])
     )
 
-    def boom(*_args: object, **_kwargs: object):
-        raise RuntimeError("non-repo walk failed")
-
-    monkeypatch.setattr(file_patterns, "walk_directory_tree", boom)
-
-    coordinator._discover_files_via_git(
-        tmp_path, ["**/*.py"], [], fallback_to_python=True
-    )
-
-    assert coordinator._discovery_incomplete is True
+    assert any("gone.py" in p for p in _rows(coordinator)), _rows(coordinator)
