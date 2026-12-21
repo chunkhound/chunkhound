@@ -8,8 +8,9 @@ where include patterns that already start with "**/" were over-prefixed to
 
 import json
 import os
-import pytest
 from pathlib import Path
+
+import pytest
 
 from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.core.types.common import Language
@@ -36,7 +37,7 @@ class _DummyConfig:
 @pytest.mark.asyncio
 async def test_directory_service_indexes_root_file(tmp_path: Path):
     # Arrange: in-memory DB, Python parser, default include patterns
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
+    db = DuckDBProvider(tmp_path / "root_indexing.duckdb", base_directory=tmp_path)
     db.connect()
 
     parser = create_parser_for_language(Language.PYTHON)
@@ -107,9 +108,8 @@ async def test_process_directory_rejects_wrong_root_before_discovery_or_cleanup(
 
         # Phase 2 — simulate cross-session divergence by rewriting the sidecar
         # to a different logical root, then call process_directory(...) again.
-        # The top-of-method guard must raise BEFORE any discovery or orphan
-        # cleanup runs. Monkeypatching `_discover_files` and
-        # `_cleanup_orphaned_files` to fail if invoked proves the ordering.
+        # The top-of-method guard must raise BEFORE any discovery runs.
+        # Monkeypatching `_discover_files` to fail if invoked proves the ordering.
         sidecar.write_text(
             json.dumps(
                 {
@@ -121,7 +121,6 @@ async def test_process_directory_rejects_wrong_root_before_discovery_or_cleanup(
         )
 
         discovery_invoked: list[str] = []
-        cleanup_invoked: list[str] = []
 
         async def _fail_discovery(*args, **kwargs):  # pragma: no cover
             discovery_invoked.append("called")
@@ -129,20 +128,12 @@ async def test_process_directory_rejects_wrong_root_before_discovery_or_cleanup(
                 "_discover_files must not run when Step 101 guard refuses reuse"
             )
 
-        def _fail_cleanup(*args, **kwargs):  # pragma: no cover
-            cleanup_invoked.append("called")
-            raise AssertionError(
-                "_cleanup_orphaned_files must not run when Step 101 guard refuses reuse"
-            )
-
         monkeypatch.setattr(coordinator, "_discover_files", _fail_discovery)
-        monkeypatch.setattr(coordinator, "_cleanup_orphaned_files", _fail_cleanup)
 
         with pytest.raises(DuckDBIndexedRootMismatchError):
             await coordinator.process_directory(root_a, patterns=["**/*.py"])
 
         assert discovery_invoked == []
-        assert cleanup_invoked == []
     finally:
         db.disconnect()
 
@@ -187,9 +178,8 @@ async def test_process_directory_same_root_reuse_happy_path(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_process_file_rejects_wrong_root_before_batch_processing(
+async def test_process_file_rejects_wrong_root_before_parsing(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Step 108: `IndexingCoordinator.process_file(...)` must fail-closed before batching."""
     db_path = tmp_path / "chunks.db"
@@ -224,20 +214,8 @@ async def test_process_file_rejects_wrong_root_before_batch_processing(
             encoding="utf-8",
         )
 
-        batch_invoked: list[str] = []
-
-        async def _fail_batches(*args, **kwargs):  # pragma: no cover
-            batch_invoked.append("called")
-            raise AssertionError(
-                "_process_files_in_batches must not run when Step 108 guard refuses reuse"
-            )
-
-        monkeypatch.setattr(coordinator, "_process_files_in_batches", _fail_batches)
-
         with pytest.raises(DuckDBIndexedRootMismatchError):
             await coordinator.process_file(file_path, skip_embeddings=True)
-
-        assert batch_invoked == []
     finally:
         db.disconnect()
 

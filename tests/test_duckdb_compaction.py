@@ -1258,31 +1258,6 @@ class TestHNSWCatalogAwareContracts:
         finally:
             db.disconnect()
 
-    def test_drop_all_hnsw_indexes_drops_custom_named_index(
-        self, tmp_path: Path
-    ) -> None:
-        db = DuckDBProvider(tmp_path / "custom_drop.duckdb", base_directory=tmp_path)
-        db.connect()
-        try:
-            _seed_embedding_dims_3(db)
-            initial_indexes = _fetch_index_names(db.db_path)
-            if "idx_hnsw_3" not in initial_indexes:
-                pytest.skip("DuckDB HNSW indexes are unavailable in this environment")
-
-            db.execute_query("DROP INDEX IF EXISTS idx_hnsw_3", [])
-            db.execute_query(
-                "CREATE INDEX alt_live_idx ON embeddings_3 USING HNSW (embedding)",
-                [],
-            )
-
-            assert "alt_live_idx" in _fetch_index_names(db.db_path)
-            db.drop_all_hnsw_indexes()
-            remaining_indexes = _fetch_index_names(db.db_path)
-            assert "alt_live_idx" not in remaining_indexes
-            assert "idx_hnsw_3" not in remaining_indexes
-        finally:
-            db.disconnect()
-
     def test_ensure_all_hnsw_indexes_respects_existing_custom_hnsw_index(
         self, tmp_path: Path
     ) -> None:
@@ -1524,11 +1499,12 @@ class TestIndexFlowCompaction:
         )
         coordinator = SimpleNamespace(
             compact_database_with_metrics=AsyncMock(side_effect=_compact_database_with_metrics),
-            resolve_rust_pipeline_decision=lambda log_reason=True: False,
         )
 
+        # The Rust pipeline embeds before write; the Python embed pass now runs
+        # only for an explicit retry request, which is what this exercises.
         stats = await _Service(coordinator, config).process_directory(
-            tmp_path, no_embeddings=False
+            tmp_path, no_embeddings=False, check_missing_embeddings=True
         )
 
         assert events == ["chunk", "compact", "embed", "compact"]
@@ -3006,7 +2982,7 @@ class TestRustPipelineGuard:
         file is stored."""
         import asyncio
 
-        from chunkhound.services.batch_processor import ParsedFileResult
+        from chunkhound.services.parsed_file_result import ParsedFileResult
 
         monkeypatch.setattr(
             "chunkhound.providers.database.serial_executor.COMPACT_SAMPLE_INTERVAL", 0

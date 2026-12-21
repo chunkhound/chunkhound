@@ -76,7 +76,6 @@ async def test_empty_retired_setting_preserves_real_mcp_framing(
         CHUNKHOUND_GLOBAL_CONFIG_FILE=str(global_config),
         CHUNKHOUND_MP_START_METHOD="",
         CHUNKHOUND_NO_RICH="1",
-        CHUNKHOUND_USE_RUST="0",
         CHUNKHOUND_NO_PROMPTS="1",
     )
     process = await asyncio.create_subprocess_exec(
