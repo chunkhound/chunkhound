@@ -30,6 +30,9 @@ import {
   AIRUB_SVG,
   KUNAVO_SVG,
   BF16_SVG,
+  WORLDROUTER_SVG,
+  ATLARA_SVG,
+  HOPSCOTCH_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -501,6 +504,42 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.bf16ApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash (Uncensored)</strong> (<code>deepseek/deepseek-v4.1-flash-uncensored</code>) — 1M-context open-weight model routed through bf16.ai with zero prompt retention; research sends code to bf16.ai and may incur charges.",
+  },
+  {
+    id: "worldrouter",
+    name: "WorldRouter",
+    svg: WORLDROUTER_SVG,
+    description: "Recommended model: Claude Sonnet 4.6",
+    config: { provider: "worldrouter", model: "claude-sonnet-4-6:value-lite" },
+    apiKeyPlaceholder: "<YOUR_WORLDROUTER_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.worldrouterApiKey],
+    recommendation:
+      "<strong>Claude Sonnet 4.6</strong> — the OpenAI-compatible route through WorldRouter.",
+  },
+  {
+    id: "atlara",
+    name: "Atlara",
+    svg: ATLARA_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "atlara", model: "DeepSeek-V4.1-Flash" },
+    apiKeyPlaceholder: "<YOUR_ATLARA_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.atlaraApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong> — the OpenAI-compatible route through Atlara, with a 1M-token context window.",
+  },
+  {
+    id: "hopscotch",
+    name: "Hopscotch",
+    svg: HOPSCOTCH_SVG,
+    description: "Recommended model: Gemini 4 Neon",
+    config: { provider: "hopscotch", model: "google-aistudio/gemini-4-neon" },
+    apiKeyPlaceholder: "<YOUR_HOPSCOTCH_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.hopscotchApiKey],
+    recommendation:
+      "<strong>Gemini 4 Neon</strong>, through Hopscotch's OpenAI-compatible API. Model IDs name the serving provider (<code>provider/model</code>).",
   },
   {
     id: "anthropic",

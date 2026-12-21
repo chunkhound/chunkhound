@@ -60,6 +60,9 @@ def _manager_provider(
         ("airub", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("kunavo", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("bf16", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("worldrouter", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("atlara", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("hopscotch", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -124,6 +127,9 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
         ("airub", "max_tokens"),
         ("kunavo", "max_tokens"),
         ("bf16", "max_tokens"),
+        ("worldrouter", "max_tokens"),
+        ("atlara", "max_tokens"),
+        ("hopscotch", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(

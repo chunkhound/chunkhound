@@ -309,14 +309,21 @@ class TestExtensionCoverage:
 
     def test_all_parser_factory_extensions_have_language(self):
         """Every extension in EXTENSION_TO_LANGUAGE must map to a valid Language enum."""
-        for ext, language in EXTENSION_TO_LANGUAGE.items():
-            if ext.startswith("."):
-                assert isinstance(language, Language), (
-                    f"Extension {ext} maps to invalid language: {language}"
-                )
-                assert language != Language.UNKNOWN, (
-                    f"Extension {ext} maps to UNKNOWN language"
-                )
+        extension_mappings = {
+            ext: language
+            for ext, language in EXTENSION_TO_LANGUAGE.items()
+            if ext.startswith(".")
+        }
+        assert extension_mappings, "Expected extension-based language mappings"
+
+        invalid_mappings = {
+            ext: language
+            for ext, language in extension_mappings.items()
+            if not isinstance(language, Language) or language == Language.UNKNOWN
+        }
+        assert not invalid_mappings, (
+            f"Extensions with invalid language mappings: {invalid_mappings}"
+        )
 
     def test_from_file_extension_covers_all_parser_extensions(self):
         """Every extension in EXTENSION_TO_LANGUAGE must resolve via from_file_extension().

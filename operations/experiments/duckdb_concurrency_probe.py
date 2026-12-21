@@ -1,9 +1,9 @@
 """
 Probe DuckDB multi-connection concurrency behavior on ChunkHound-like data.
 
-This script mirrors the LanceDB concurrency probe but uses DuckDB as the
-backend. It runs one writer process and multiple reader processes, each with
-its own DuckDB connection to a shared database file. The writer continuously
+This script uses DuckDB as the backend. It runs one writer process and
+multiple reader processes, each with its own DuckDB connection to a shared
+database file. The writer continuously
 updates existing chunk embeddings and inserts new chunks; readers run queries
 that filter on provider/model and track when they observe newly inserted rows.
 

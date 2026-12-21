@@ -1,0 +1,126 @@
+---
+// The picture is the product boundary in one direction: ChunkHound's local
+// index feeds the agents the reader already uses. The configurator is the single
+// source of truth for the agent catalog; the hero owns only the reading order,
+// which leads with the harnesses most teams already run.
+import { editors } from "./configurator/providers.ts";
+import BrandMark from "./BrandMark.astro";
+
+const READING_ORDER = [
+    "claude-code",
+    "codex",
+    "opencode",
+    "pi",
+    "cursor",
+    "vscode",
+    "windsurf",
+    "roo-code",
+    "zed",
+];
+
+const byId = new Map(editors.map((editor) => [editor.id, editor]));
+const agents = READING_ORDER.map((id) => {
+    const agent = byId.get(id);
+    // A missing id is a build failure, never a silently shorter grid.
+    if (!agent) throw new Error(`hero flow: unknown editor id ${id}`);
+    return agent;
+});
+---
+
+<div class="hero-flow">
+    <span class="flow-mark" aria-hidden="true"><BrandMark class="flow-mark-mark" /></span>
+
+    <!-- Decoration only: the beams say "fed by the index", the agent list below
+         carries the meaning. Wide screens run parallel beams to the row centers;
+         stacked screens fan downward to the column centers.
+         The in-box SVG diagonal keeps endpoints exact at any grid size; the
+         pulse dot stays an HTML pseudo-element so it never skews. Each beam
+         carries one line per orientation because only the diagonal keeps the
+         same segment when the flow rotates. -->
+    <div class="flow-beams" aria-hidden="true">
+        <span class="flow-beam">
+            <svg class="flow-beam-path" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <defs>
+                    <linearGradient id="flow-beam-1-landscape-grad" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="100" y2="50">
+                        <stop offset="0" class="flow-beam-stop-start" />
+                        <stop offset="55%" class="flow-beam-stop-end" />
+                        <stop offset="100%" class="flow-beam-stop-end" />
+                    </linearGradient>
+                    <linearGradient id="flow-beam-1-stacked-grad" gradientUnits="userSpaceOnUse" x1="100" y1="0" x2="0" y2="100">
+                        <stop offset="0" class="flow-beam-stop-start" />
+                        <stop offset="55%" class="flow-beam-stop-end" />
+                        <stop offset="100%" class="flow-beam-stop-end" />
+                    </linearGradient>
+                </defs>
+                <line class="flow-beam-line flow-beam-line--landscape" x1="0" y1="50" x2="100" y2="50" stroke="url(#flow-beam-1-landscape-grad)" vector-effect="non-scaling-stroke" />
+                <line class="flow-beam-line flow-beam-line--stacked" x1="100" y1="0" x2="0" y2="100" stroke="url(#flow-beam-1-stacked-grad)" vector-effect="non-scaling-stroke" />
+            </svg>
+        </span>
+        <span class="flow-beam">
+            <svg class="flow-beam-path" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <defs>
+                    <linearGradient id="flow-beam-2-landscape-grad" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="100" y2="50">
+                        <stop offset="0" class="flow-beam-stop-start" />
+                        <stop offset="55%" class="flow-beam-stop-end" />
+                        <stop offset="100%" class="flow-beam-stop-end" />
+                    </linearGradient>
+                    <linearGradient id="flow-beam-2-stacked-grad" gradientUnits="userSpaceOnUse" x1="50" y1="0" x2="50" y2="100">
+                        <stop offset="0" class="flow-beam-stop-start" />
+                        <stop offset="55%" class="flow-beam-stop-end" />
+                        <stop offset="100%" class="flow-beam-stop-end" />
+                    </linearGradient>
+                </defs>
+                <line class="flow-beam-line flow-beam-line--landscape" x1="0" y1="50" x2="100" y2="50" stroke="url(#flow-beam-2-landscape-grad)" vector-effect="non-scaling-stroke" />
+                <line class="flow-beam-line flow-beam-line--stacked" x1="50" y1="0" x2="50" y2="100" stroke="url(#flow-beam-2-stacked-grad)" vector-effect="non-scaling-stroke" />
+            </svg>
+        </span>
+        <span class="flow-beam">
+            <svg class="flow-beam-path" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <defs>
+                    <linearGradient id="flow-beam-3-landscape-grad" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="100" y2="50">
+                        <stop offset="0" class="flow-beam-stop-start" />
+                        <stop offset="55%" class="flow-beam-stop-end" />
+                        <stop offset="100%" class="flow-beam-stop-end" />
+                    </linearGradient>
+                    <linearGradient id="flow-beam-3-stacked-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="100">
+                        <stop offset="0" class="flow-beam-stop-start" />
+                        <stop offset="55%" class="flow-beam-stop-end" />
+                        <stop offset="100%" class="flow-beam-stop-end" />
+                    </linearGradient>
+                </defs>
+                <line class="flow-beam-line flow-beam-line--landscape" x1="0" y1="50" x2="100" y2="50" stroke="url(#flow-beam-3-landscape-grad)" vector-effect="non-scaling-stroke" />
+                <line class="flow-beam-line flow-beam-line--stacked" x1="0" y1="0" x2="100" y2="100" stroke="url(#flow-beam-3-stacked-grad)" vector-effect="non-scaling-stroke" />
+            </svg>
+        </span>
+    </div>
+
+    <ul class="agent-grid" aria-label="Grounded agents">
+        {agents.map((editor) => (
+            <li class="agent-card" data-agent-id={editor.id}>
+                <span class="agent-logo" aria-hidden="true" set:html={editor.svg} />
+                <span class="agent-name">{editor.name}</span>
+            </li>
+        ))}
+    </ul>
+    <p class="agent-any">
+        <span class="agent-logo" aria-hidden="true">
+            <svg
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.7"
+                viewBox="0 0 24 24"
+            >
+                <circle cx="12" cy="1.6" r="1.1" fill="currentColor" stroke="none" />
+                <path d="M12 2.2v2.3" />
+                <rect x="3.5" y="4.5" width="17" height="15" rx="4" />
+                <circle cx="9" cy="11" r="1.2" fill="currentColor" stroke="none" />
+                <circle cx="15" cy="11" r="1.2" fill="currentColor" stroke="none" />
+                <path d="M9.5 15.2h5" />
+            </svg>
+        </span>
+        <span class="agent-any-title">Any other agent</span>
+        <span class="agent-any-note">via MCP or the CLI</span>
+    </p>
+</div>

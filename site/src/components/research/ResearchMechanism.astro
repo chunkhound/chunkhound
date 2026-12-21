@@ -1,0 +1,66 @@
+---
+import BrandMark from "../BrandMark.astro";
+import PhosphorIcon from "../PhosphorIcon.astro";
+
+// The investigator represents research following leads to cited evidence.
+// The takeaway explains how that goes beyond a list of search matches.
+---
+
+<script>
+  import "@phosphor-icons/webcomponents/PhFileCode";
+  import "@phosphor-icons/webcomponents/PhGitCommit";
+  import "@phosphor-icons/webcomponents/PhGlobe";
+</script>
+
+<figure class="card-tile rf">
+  <figcaption class="rf-head">
+    <span class="rf-caption">DEEP RESEARCH</span>
+    <span class="rf-note">follows leads, connects evidence</span>
+  </figcaption>
+  <p class="sr-only">
+    Deep research searches by meaning and name, follows leads across files,
+    and brings evidence together in a cited answer. Sources can include code,
+    git history, or web pages.
+  </p>
+
+  <div class="rf-body">
+    <div class="dt" aria-hidden="true">
+      <svg class="dt-investigator" viewBox="0 0 160 160" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+        <!-- Brim, crown, band: the hat alone says investigator. -->
+        <path d="M8 44 Q64 35 120 44 L120 47 M8 44 L8 47" />
+        <path d="M38 38 L42 12 Q64 4 86 12 L90 38" />
+        <path d="M40 30 Q64 26 88 30" />
+        <path d="M48 45 L50 58 M80 45 L78 58" />
+        <!-- Coat runs past the drawing's bottom edge: a poster crop, not a figure. -->
+        <path d="M50 58 L26 72 L16 300 M78 58 L102 72 L114 300" />
+        <path d="M50 58 L64 84 L78 58 M64 84 L58 300" />
+        <!-- The arm ends at the grip; a thicker handle joins the grip to the
+             ring, so the lens reads as held rather than as a knob on the arm. -->
+        <path d="M102 72 L108 100 L116 136" />
+        <path d="M123 120 L116 136" stroke-width="2.4" />
+        <circle cx="132" cy="104" r="18" />
+      </svg>
+      <!-- The brand mark at heel: the pair follows one lead, not two actors. -->
+      <BrandMark class="dt-hound" />
+      <span class="dt-trail" />
+      <i class="dt-pin" />
+      <span class="dt-doc">
+        <i class="dt-line" />
+        <i class="dt-line is-lit" />
+        <span class="dt-source is-code">
+          <PhosphorIcon name="ph-file-code" size="1em" weight="regular" aria-hidden="true" />
+          <i />
+        </span>
+        <span class="dt-source is-web">
+          <PhosphorIcon name="ph-globe" size="1em" weight="regular" aria-hidden="true" />
+          <i />
+        </span>
+        <span class="dt-source is-git">
+          <PhosphorIcon name="ph-git-commit" size="1em" weight="regular" aria-hidden="true" />
+          <i />
+        </span>
+      </span>
+    </div>
+  </div>
+</figure>
+<p class="rf-takeaway">Search finds matches. ChunkHound searches by meaning and name, follows leads across files, and brings the evidence together in a cited answer.</p>

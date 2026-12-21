@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "chunkhound"
 dynamic = ["version", "dependencies"]
-description = "Free, open-source engineering research for code, git history, rendered web pages, and technical documents—local-first, enterprise-scale, and cited."
+description = "Local-first engineering research for coding agents: an automatically maintained semantic index plus deep research built for code."
 readme = "README.md"
 keywords = [
     "code search",
@@ -50,7 +50,7 @@ dependencies = [
     "tree-sitter-markdown>=0.5.1",
     "tree-sitter-language-pack>=0.7.3,<1.0.0",
     "pydantic>=2.12.0",
-    "pydantic-settings>=2.0.0",
+    "pydantic-settings>=2.7.0",
     "loguru>=0.6.0",
     # SDK 2.x, constructor-callback API. All mcp imports live in
     # chunkhound/mcp_server/base.py (single dispatch point); enforced by
@@ -90,15 +90,10 @@ dependencies = [
     "tree-sitter-php>=0.24.0",
     "tree-sitter-sql>=0.3.0",
     "tree-sitter-toml>=0.7.0",
-    "lancedb>=0.25.3",
+    # DuckDB's Python client binds embedding vectors through pandas at
+    # runtime: with pandas absent, insert_embeddings_batch wedges (a native
+    # access violation on Windows, a 30s executor timeout elsewhere).
     "pandas>=2.3.0",
-    "pylance>=0.31.0",
-    # pyarrow<24.0.0 due to Windows CI Access Violation (fatal exception)
-    # when importing pyarrow.dataset via lancedb (see win-3.14-CI.txt).
-    # This crash occurs on GitHub Windows runners (both 3.12 and 3.14)
-    # with pyarrow 24.x + lancedb 0.25.x due to native DLL conflicts.
-    # PyArrow 23.x is the last known stable range with LanceDB on Windows CI.
-    "pyarrow>=23.0.0,<24.0.0",
     "voyageai>=0.2.0",
     "httpx>=0.28.1",
     "pymupdf>=1.27.0",
@@ -129,6 +124,7 @@ dependencies = [
     # chunkhound/core/analytics/recorder.py calls on every analytics-wrapped
     # command; an older native satisfies a lower bound and then fails there.
     "chunkhound-native>=6.1.0",
+    "curl-cffi>=0.9.0",
 ]
 
 [project.optional-dependencies]

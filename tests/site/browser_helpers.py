@@ -55,7 +55,7 @@ def require_chromium() -> None:
 
 
 _IMPORTS = """
-import { homepageProbe, pageProbe, ctaSnapshot, themeSnapshot }
+import { homepageProbe, pageProbe, ctaSnapshot, paintedColors }
   from './site/../tests/site/browser_helpers.mjs';
 """
 

@@ -81,6 +81,18 @@ impl Backend {
         }
     }
 
+    /// Whether `path`'s leaf name is acceptable for this backend.
+    ///
+    /// DuckDB accepts any file name: the Rust pipeline indexes the exact
+    /// path it is handed (`--db ./foo.duckdb`). Shape (file vs directory)
+    /// is validated separately by `validate_shape`.
+    pub(crate) fn accepts_leaf(self, path: &Path) -> bool {
+        match self {
+            Self::DuckDb => true,
+            Self::LanceDb => path.file_name() == Some(std::ffi::OsStr::new(self.filename())),
+        }
+    }
+
     pub(crate) fn validate_shape(self, path: &Path) -> Result<(), LeaseError> {
         // Strip terminal directory syntax, then resolve only the parent as for identity.
         // The final entry must stay unresolved so metadata can reject a leaf symlink.
@@ -212,7 +224,7 @@ pub(crate) fn acquire_shared(path: &Path) -> Result<Lease, LeaseError> {
 }
 
 pub(crate) fn acquire_exclusive(path: &Path, backend: Backend) -> Result<Lease, LeaseError> {
-    if path.file_name() != Some(std::ffi::OsStr::new(backend.filename())) {
+    if !backend.accepts_leaf(path) {
         return Err(LeaseError::Layout(
             "installation requires directory-layout target",
         ));
@@ -225,4 +237,31 @@ pub(crate) fn acquire_exclusive(path: &Path, backend: Backend) -> Result<Lease, 
     lease.assert_covers(path)?;
     // A surviving marker intentionally permits explicit recovery ownership.
     Ok(lease)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duckdb_accepts_any_file_leaf() {
+        assert!(Backend::DuckDb.accepts_leaf(Path::new("/tmp/index.duckdb")));
+        assert!(Backend::DuckDb.accepts_leaf(Path::new("/tmp/chunks.db")));
+        assert!(Backend::DuckDb.accepts_leaf(Path::new("/tmp/no-extension")));
+    }
+
+    #[test]
+    fn lancedb_still_requires_its_canonical_directory_name() {
+        assert!(Backend::LanceDb.accepts_leaf(Path::new("/tmp/lancedb.lancedb")));
+        assert!(!Backend::LanceDb.accepts_leaf(Path::new("/tmp/other.lancedb")));
+    }
+
+    #[test]
+    fn exclusive_lease_accepts_a_custom_named_duckdb_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("custom.duckdb");
+        std::fs::write(&target, b"db").unwrap();
+        let lease = acquire_exclusive(&target, Backend::DuckDb).unwrap();
+        assert_eq!(lease.target(), canonical_target(&target).unwrap());
+    }
 }

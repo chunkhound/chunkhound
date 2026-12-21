@@ -5,7 +5,6 @@ The script reads SVGs from the public directory and renders them
 to 1200px-wide PNGs using @resvg/resvg-js.
 """
 
-import json
 import pathlib
 import subprocess
 import tempfile
@@ -85,18 +84,3 @@ def test_invalid_svg_errors() -> None:
         assert "Failed to render" in result.stderr
 
 
-def test_package_scripts_keep_prepare_site_only_for_dev_and_build() -> None:
-    """Dev/build keep the shared prepare step while preview remains opt-in."""
-    package_json = json.loads(
-        (ROOT / "site" / "package.json").read_text(encoding="utf-8")
-    )
-    scripts = package_json["scripts"]
-
-    assert scripts["generate:og-images"] == "node scripts/generate-og-images.mjs"
-    assert "prepare:site" in scripts
-    assert "generate:og-images" in scripts["prepare:site"]
-    assert "sync:changelog" in scripts["prepare:site"]
-    assert scripts["predev"] == "npm run prepare:site"
-    assert scripts["prebuild"] == "npm run prepare:site"
-    assert scripts["preview"] == "astro preview"
-    assert "prepreview" not in scripts

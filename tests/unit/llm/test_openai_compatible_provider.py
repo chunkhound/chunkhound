@@ -355,6 +355,51 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "worldrouter",
+            "model": "claude-sonnet-4-6:value-lite",
+            "expected_name": "worldrouter",
+            "expected_base_url": "https://inference-api.worldrouter.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'worldrouter'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="worldrouter",
+    ),
+    pytest.param(
+        {
+            "provider": "atlara",
+            "model": "DeepSeek-V4.1-Flash",
+            "expected_name": "atlara",
+            "expected_base_url": "https://api.atlara.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'atlara'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="atlara",
+    ),
+    pytest.param(
+        {
+            "provider": "hopscotch",
+            "model": "google-aistudio/gemini-4-neon",
+            "expected_name": "hopscotch",
+            "expected_base_url": "https://api.hopscotchlabs.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'hopscotch'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="hopscotch",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -523,6 +568,9 @@ class TestFactoryPipeline:
             "airub": 5,
             "kunavo": 3,
             "bf16": 3,
+            "worldrouter": 5,
+            "atlara": 5,
+            "hopscotch": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

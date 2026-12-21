@@ -866,7 +866,7 @@ class IndexingCoordinator(BaseService):
     def _check_disk_usage_limit(self) -> DiskUsageLimitExceededError | None:
         """Check if database size exceeds configured limit.
 
-        For directory-based databases (e.g., LanceDB), calculates total size of all files
+        For directory-based databases, calculates total size of all files
         in the directory recursively. For file-based databases (e.g., DuckDB), checks
         the main database file size.
 
@@ -1177,8 +1177,11 @@ class IndexingCoordinator(BaseService):
 
     def resolve_rust_pipeline_decision(self, *, log_reason: bool = True) -> bool:
         """Resolve whether the Rust write pipeline will actually run for this
-        DB provider, downgrading to Python for providers/paths it can't
-        handle.
+        DB provider, downgrading to Python for providers it can't handle.
+
+        The decision is provider capability only: any DuckDB provider uses the
+        Rust pipeline regardless of the database filename (the pipeline writes
+        exactly the configured file — see src/pipeline/pipeline.rs).
 
         Depends only on the CHUNKHOUND_USE_RUST env var and self._db (not on
         any state process_directory computes), so it's safe to call before
@@ -1192,15 +1195,13 @@ class IndexingCoordinator(BaseService):
         if not _get_use_rust():
             return False
         # The Rust pipeline (chunkhound_native.IndexingPipeline) only
-        # implements a DuckDB backend (DuckDbHnswBackend) — running it
-        # against a LanceDB-configured project would disconnect the live
-        # LanceDB provider and then hand Rust a db_path it can't use. Check
-        # the *actual* provider instance's declared capability (not
-        # self.config, which may be None or out of sync with self._db) so a
-        # non-DuckDB provider falls back to the Python path cleanly instead
-        # of breaking partway through. Uses getattr rather than isinstance
-        # against a concrete class so IndexingCoordinator stays coupled only
-        # to the DatabaseProvider interface, not one backend.
+        # implements a DuckDB backend (DuckDbHnswBackend). Production
+        # configs only support DuckDB, but the capability check stays
+        # here so test fakes and any future custom provider fall back to
+        # the Python path cleanly instead of breaking partway through.
+        # Uses getattr rather than isinstance against a concrete class so
+        # IndexingCoordinator stays coupled only to the DatabaseProvider
+        # interface, not one backend.
         if not getattr(self._db, "supports_rust_pipeline", False):
             if log_reason:
                 logger.info(
@@ -1213,15 +1214,14 @@ class IndexingCoordinator(BaseService):
             # Test DB fakes may not expose db_path — fall through to Python
             # before the cleanup gate fires so orphan cleanup isn't skipped.
             return False
-        if Path(str(self._db.db_path)).name != "chunks.db":
-            # Rust pipeline hardcodes appending "chunks.db" to the directory
-            # it receives, so it can only write to a file named chunks.db.
-            # Fall back to Python for any other DB filename.
+        if str(self._db.db_path) == ":memory:":
+            # The Rust pipeline opens its own connection, so an in-memory DB
+            # would not be the provider's and its data would vanish; and
+            # pipeline_bridge resolves paths, so the sentinel would not even
+            # reach Rust. Keep :memory: on the Python path.
             if log_reason:
                 logger.info(
-                    "Rust pipeline skipped — db_path '{}' is not named chunks.db; "
-                    "using Python path",
-                    self._db.db_path,
+                    "Rust pipeline skipped — in-memory database; using Python path"
                 )
             return False
         return True
@@ -1266,7 +1266,8 @@ class IndexingCoordinator(BaseService):
 
         # Discovery (file scanning) has no DB-specific constraints, so it
         # always follows the raw flag; the write pipeline (_use_rust below)
-        # can still be downgraded to Python for a non-DuckDB provider.
+        # can still be downgraded to Python for test fakes or custom
+        # providers that do not declare Rust support.
         _rust_flag = _get_use_rust()
         _use_rust = self.resolve_rust_pipeline_decision()
         logger.info(

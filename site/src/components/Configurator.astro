@@ -21,19 +21,15 @@ import {
 } from "./configurator/index.ts";
 import CodeBlock from "./CodeBlock.astro";
 import PlatformCodeBlock from "./PlatformCodeBlock.astro";
-import StageDetail from "./StageDetail.astro";
-import StageTile from "./StageTile.astro";
+import LayerPicker from "./LayerPicker.astro";
 import { DEMO_CODE_PALETTE } from "../lib/shiki-config.js";
 
 interface Props {
   heading?: string;
   compact?: boolean;
-  /** Homepage-only: container-level entrance choreography via count-reveal.
-      Docs instances stay static — no prop, no reveal hooks, script no-ops. */
-  animated?: boolean;
 }
 
-const { heading = "Build your ChunkHound setup", compact = true, animated = false } = Astro.props;
+const { heading = "Build your ChunkHound setup", compact = true } = Astro.props;
 const defaultAgent = findEditor(DEFAULT_AGENT);
 const defaultRetrieval = findEmbeddingProvider(DEFAULT_RETRIEVAL);
 const defaultResearch = findLlmProvider(DEFAULT_RESEARCH);
@@ -65,102 +61,85 @@ const defaultRerankerStatus = rerankerStatus(defaultRetrieval);
          install step; the docs instance passes nothing, so it renders empty. -->
     <slot name="preamble" />
 
-    <div class="setup-builder" data-reveal={animated ? "" : undefined}>
+    <div class="setup-builder">
       <!-- One instance per page: the script binds page-global IDs
            (config-output, config-copy-btn, rerank-url-error,
            prerequisite-callout), so a second instance on the same page
            would duplicate IDs and fight over one output. (Homepage and
            docs each render one — never two on one page.) -->
-      <!-- The tab strip is this card's header and the active stage is its body,
-           so the tabs visibly own only this card. The output is a separate card
-           beside it, not a fourth step. -->
-      <section class="setup-config">
-        <div class="setup-stages" role="tablist" aria-label="Setup choices">
-          <StageTile number="01" role="retrieval" heading="Retrieval" active={true} />
-          <StageTile number="02" role="research" heading="Research" active={false} />
-          <StageTile number="03" role="agent" heading="Agent" active={false} />
-        </div>
-
-        <div class="setup-panels">
-        <StageDetail
-          role="retrieval"
-          description="Choose the embeddings that index and find your code."
-          defaultOption={defaultRetrieval}
-          groups={groupedRetrieval}
-          searchPlaceholder="retrieval providers"
-          active={true}
-        >
-          <section class="rerank-endpoint" data-rerank-endpoint data-rerank-state={defaultRerankerState} aria-labelledby="reranking-heading">
-            <div class="rerank-heading">
-              <h4 id="reranking-heading">Reranking</h4>
-              <p class="rerank-state-label" data-rerank-state-label>{defaultRerankerStateLabel}</p>
-            </div>
-            <p class="rerank-status" data-rerank-status role="status">{defaultRerankerStatus}</p>
-            <details data-rerank-details>
-              <summary data-rerank-details-summary>Customize reranker</summary>
-              <div class="rerank-fields">
-                <label>
-                  <span>Reranker endpoint URL</span>
-                  <input data-rerank-url type="text" inputmode="url" placeholder="https://reranker.example.com/rerank" autocomplete="url" />
-                </label>
-                <p data-rerank-url-hint>Use an absolute HTTP(S) URL for this preset.</p>
-                <label>
-                  <span>Reranker API format</span>
-                  <span class="rerank-select">
-                    <select data-rerank-format>
-                      <option value="">Choose a format</option>
-                      <option value="tei">TEI</option>
-                      <option value="cohere">Cohere</option>
-                      <option value="voyage">Voyage</option>
-                    </select>
-                  </span>
-                </label>
-                <label>
-                  <span>Reranker model</span>
-                  <input data-rerank-model type="text" placeholder="Required for Cohere / Voyage" autocomplete="off" />
-                </label>
-                <p>TEI uses the model configured on its server. Cohere and Voyage require a model.<span data-rerank-voyage-hint> Voyage is for native Voyage-compatible endpoints such as MongoDB Atlas (uses <code>top_k</code> and returns a <code>data</code> array).</span></p>
-                <p data-rerank-url-error id="rerank-url-error" role="alert" hidden></p>
+      <div class="setup-bench">
+        <section class="setup-config" aria-label="Setup choices">
+          <LayerPicker
+            number="01"
+            role="retrieval"
+            heading="Retrieval"
+            description="Choose the embeddings that index and find your code."
+            defaultOption={defaultRetrieval}
+            groups={groupedRetrieval}
+            searchPlaceholder="retrieval providers"
+            defaultOpen={true}
+          >
+            <section class="rerank-endpoint" data-rerank-endpoint data-rerank-state={defaultRerankerState} aria-labelledby="reranking-heading">
+              <div class="rerank-heading">
+                <h4 id="reranking-heading">Reranking</h4>
+                <p class="rerank-state-label" data-rerank-state-label>{defaultRerankerStateLabel}</p>
               </div>
-            </details>
-          </section>
-        </StageDetail>
-        <StageDetail
-          role="research"
-          description="The model for deep research — configured separately from retrieval."
-          defaultOption={defaultResearch}
-          groups={groupedResearch}
-          searchPlaceholder="research providers"
-          active={false}
-        />
-        <StageDetail
-          role="agent"
-          description="Connect the MCP tools to the coding agent you use."
-          defaultOption={defaultAgent}
-          groups={[{ options: editors }]}
-          searchPlaceholder="agents"
-          active={false}
-        />
-        </div>
-      </section>
+              <p class="rerank-status" data-rerank-status role="status">{defaultRerankerStatus}</p>
+              <details data-rerank-details>
+                <summary data-rerank-details-summary>Customize reranker</summary>
+                <div class="rerank-fields">
+                  <label>
+                    <span>Reranker endpoint URL</span>
+                    <input data-rerank-url type="text" inputmode="url" placeholder="https://reranker.example.com/rerank" autocomplete="url" />
+                  </label>
+                  <p data-rerank-url-hint>Use an absolute HTTP(S) URL for this preset.</p>
+                  <label>
+                    <span>Reranker API format</span>
+                    <span class="rerank-select">
+                      <select data-rerank-format>
+                        <option value="">Choose a format</option>
+                        <option value="tei">TEI</option>
+                        <option value="cohere">Cohere</option>
+                        <option value="voyage">Voyage</option>
+                      </select>
+                    </span>
+                  </label>
+                  <label>
+                    <span>Reranker model</span>
+                    <input data-rerank-model type="text" placeholder="Required for Cohere / Voyage" autocomplete="off" />
+                  </label>
+                  <p>TEI uses the model configured on its server. Cohere and Voyage require a model.<span data-rerank-voyage-hint> Voyage is for native Voyage-compatible endpoints such as MongoDB Atlas (uses <code>top_k</code> and returns a <code>data</code> array).</span></p>
+                  <p data-rerank-url-error id="rerank-url-error" role="alert" hidden></p>
+                </div>
+              </details>
+            </section>
+          </LayerPicker>
+          <LayerPicker
+            number="02"
+            role="research"
+            heading="Research"
+            description="The model for deep research — configured separately from retrieval."
+            defaultOption={defaultResearch}
+            groups={groupedResearch}
+            searchPlaceholder="research providers"
+          />
+          <LayerPicker
+            number="03"
+            role="agent"
+            heading="Agent"
+            description="Connect the MCP tools to the coding agent you use."
+            defaultOption={defaultAgent}
+            groups={[{ options: editors }]}
+            searchPlaceholder="agents"
+          />
+        </section>
 
-      <section class="setup-output" aria-labelledby="setup-output-heading">
-        <div class="output-header">
-          <h3 id="setup-output-heading">Generated setup</h3>
-        </div>
-        <div class="output-body">
-          <p class="output-note">Review the generated commands, choose a shell, then copy them.</p>
+        <section class="setup-output" aria-labelledby="setup-output-heading">
+          <h3 id="setup-output-heading" class="sr-only">Generated setup</h3>
           <PlatformCodeBlock class="code-panel" copyBtnId="config-copy-btn" ariaLabel="Copy setup commands" dataCopy={defaultOutput.copy}>
-            <pre tabindex="0"><code id="config-output" set:html={defaultOutput.html} /></pre>
+            <pre tabindex="0" class="scrollbar-slim"><code id="config-output" set:html={defaultOutput.html} /></pre>
           </PlatformCodeBlock>
-        </div>
-      </section>
-
-      <div id="prerequisite-callout" class="setup-callout" hidden>
-        <p>Run these local model commands first.</p>
-        <CodeBlock copyBtnId="prerequisite-copy-btn" ariaLabel="Copy prerequisite commands">
-          <pre><code /></pre>
-        </CodeBlock>
+        </section>
       </div>
 
       <aside class="setup-notes">
@@ -177,6 +156,13 @@ const defaultRerankerStatus = rerankerStatus(defaultRetrieval);
           <p class="disclaimer-text">The generated setup adds <code>.chunkhound.json</code> to <code>.gitignore</code>. Replace API-key placeholders before running.</p>
         </div>
       </aside>
+
+      <div id="prerequisite-callout" class="setup-callout" hidden>
+        <p>Run these local model commands first.</p>
+        <CodeBlock copyBtnId="prerequisite-copy-btn" ariaLabel="Copy prerequisite commands">
+          <pre><code /></pre>
+        </CodeBlock>
+      </div>
     </div>
 
     <div hidden aria-hidden="true">
@@ -189,44 +175,42 @@ const defaultRerankerStatus = rerankerStatus(defaultRetrieval);
 
 <script>
   import "../scripts/configurator.ts";
-  // No-op when the page has no reveal hooks (e.g. docs instances).
-  import "../scripts/count-reveal.ts";
 </script>
 
 <style define:vars={{ themeCmd: DEMO_CODE_PALETTE.cmd, themeString: DEMO_CODE_PALETTE.string, themeOp: DEMO_CODE_PALETTE.op, themeJsonKey: DEMO_CODE_PALETTE.jsonKey, themeComment: DEMO_CODE_PALETTE.comment, themeText: DEMO_CODE_PALETTE.text }}>
   .configurator { padding: var(--space-10) 0; }
   .configurator-compact { padding: var(--space-5) 0; }
-  /* Scale + weight come from the global section-heading recipe; only the
-     spacing belongs to this card. */
-  .section-heading { margin-bottom: var(--space-5); }
-  .setup-lead { margin: calc(-1 * var(--space-3)) 0 var(--space-5); color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--lh-sm); }
-  /* The card's two columns share one height token: the provider list is locked to
-     it, and on the homepage the terminal's code area matches it so the joined
-     columns line up without either one stretching the card. The phone value is a
-     fraction of the live viewport (`dvh` = the space actually available), capped
-     at the tablet token: the whole card stays on screen, and the list — not the
-     page — absorbs the overflow. */
-  .setup-builder { --stage-list-h: clamp(14rem, 62dvh, 36rem); --config-header-h: var(--target-xl); width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
-  /* Joined card: the tab strip is its header, the active stage its body. */
-  .setup-config { min-width: 0; display: grid; grid-template-rows: auto 1fr; border: var(--border-w-default) solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-surface); overflow: hidden; }
-  .setup-stages { display: flex; flex-wrap: wrap; align-items: stretch; min-height: var(--config-header-h); border-bottom: var(--border-w-default) solid var(--border-color); background: var(--bg-surface); }
-  .setup-panels { min-width: 0; min-height: 0; padding: var(--space-5); }
-  .output-note { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--lh-sm); }
-  .setup-callout[hidden] { display: none; }
-  .setup-callout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-4) var(--space-5); border: var(--border-w-default) solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-surface); }
-  /* A prerequisite command can carry a machine-generated line far wider than
-     the card (vLLM's `--hf-overrides`). The grid tracks above are pinned to the
-     container, so the overflow scrolls here instead of stretching the card —
-     and with it every provider row. */
-  .setup-callout :global(pre) { overflow-x: auto; }
-  /* The block renders inside the picked row's reveal (configurator.ts relocates
-     the single element), so it is a stage override styled like the requirement
-     chips: a flat raised-surface tile whose rail is solid when a reranker is
-     required and dashed when the preset already includes one. */
-  .rerank-endpoint { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-3); border: 0; border-left: var(--border-w-accent) solid var(--primary); background: var(--bg-surface); }
-  /* Same flat-tile rhythm as the requirement chips: 8px/12px padding, 8px gaps,
-     no reserved rows. The block lives inside the picked row's scrollable reveal,
-     so its height cannot move the card and needs no min-height reservations. */
+  .section-heading { margin-bottom: var(--space-3); }
+  .setup-lead { margin: 0 0 var(--space-5); color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--lh-sm); }
+
+  /* The bench: one bordered surface split into quiet pickers (left) and the
+     generated command (right). Internal seams are hairlines, so the section
+     keeps a single card edge instead of two boxed columns. */
+  .setup-builder { display: grid; gap: var(--space-5); width: 100%; }
+  .setup-bench { display: grid; grid-template-columns: minmax(0, 1fr); border: var(--border-w-default) solid var(--border-color); border-radius: var(--radius-xl); background: var(--bg-surface); overflow: hidden; }
+  .setup-config { min-width: 0; display: flex; flex-direction: column; }
+  .setup-output { --scrollbar-thumb: var(--code-muted); min-width: 0; display: flex; flex-direction: column; border-top: var(--border-w-subtle) solid var(--border-separator); }
+  .setup-notes { display: grid; gap: var(--space-4); min-width: 0; }
+  .setup-output :global(.code-panel) { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: 0; border: 0; border-radius: 0; background: var(--code-bg); }
+  .setup-output :global(.code-panel .code-header) { min-height: var(--target-md); border-bottom: var(--border-w-subtle) solid var(--border-separator); }
+  .setup-output :global(.code-panel .header-tab) { height: var(--target-md); padding: 0 var(--space-3); }
+  .setup-output :global(.code-panel .copy-btn) { min-height: var(--target-md); }
+  .setup-output :global(.code-panel pre) { margin: 0; max-height: min(28rem, 60vh); overflow-y: auto; overflow-x: hidden; }
+  /* Visual soft wrap at 80 columns: generated payloads stay byte-identical
+     (heredocs and JSON strings must never gain inserted newlines). */
+  .setup-output :global(.code-panel code) { display: block; max-width: 80ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  /* The trust notices sit under the bench as a compact disclosure row, so the
+     always-open picker can own the left column without hiding them. */
+  .setup-notes .disclaimer { margin: 0; }
+  /* Scoped so they keep winning over docs' .docs-content a / code when this
+     component renders inside the docs article. */
+  .setup-notes a { color: var(--text-primary); text-decoration: underline; }
+  .setup-notes code { color: var(--text-primary); }
+
+  /* Reranker: the checked retrieval row's inline override, not a nested tile.
+     One hairline separates it from the row's meta links; fields stay compact. */
+  .rerank-endpoint { display: grid; gap: var(--space-2); min-width: 0; padding-top: var(--space-2); border: 0; border-top: var(--border-w-subtle) solid var(--border-separator); }
   .rerank-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
   .rerank-endpoint h4 { margin: 0; color: var(--text-primary); font-size: var(--text-sm); }
   .rerank-state-label { margin: 0; padding: var(--space-1) var(--space-2); border: var(--border-w-default) solid var(--border-accent); border-radius: var(--radius-full); font: 600 var(--text-xs)/var(--lh-xs) "JetBrains Mono", monospace; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
@@ -236,16 +220,15 @@ const defaultRerankerStatus = rerankerStatus(defaultRetrieval);
   .rerank-endpoint summary { display: flex; box-sizing: border-box; align-items: center; color: var(--text-primary); font-size: var(--text-sm); font-weight: 600; cursor: pointer; }
   .rerank-endpoint summary::before { flex: 0 0 auto; width: .45em; height: .45em; margin-right: var(--space-1); border-right: var(--border-w-default) solid currentColor; border-bottom: var(--border-w-default) solid currentColor; content: ""; transform: rotate(-45deg); }
   .rerank-endpoint details[open] summary::before { transform: rotate(45deg); }
-  .rerank-endpoint label { display: grid; gap: var(--space-1); color: var(--text-primary); font-size: var(--text-sm); }
+  .rerank-endpoint label { display: grid; gap: var(--space-1); color: var(--text-primary); font-size: var(--text-xs); }
   .rerank-endpoint input, .rerank-endpoint select { width: 100%; min-height: var(--target-md); padding: 0 var(--space-3); border: var(--border-w-default) solid var(--border-color); border-radius: var(--radius-control); background: var(--bg-page); color: var(--text-primary); font-size: var(--text-sm); line-height: var(--lh-sm); }
   .rerank-select { position: relative; display: block; color: var(--text-primary); }
-  .rerank-select::after { position: absolute; top: 50%; right: var(--space-4); width: 7px; height: 7px; border-right: var(--border-w-default) solid currentColor; border-bottom: var(--border-w-default) solid currentColor; content: ""; pointer-events: none; transform: translateY(-75%) rotate(45deg); }
-  .rerank-select select { appearance: none; padding-right: var(--space-8); }
+  .rerank-select::after { position: absolute; top: 50%; right: var(--space-3); width: 7px; height: 7px; border-right: var(--border-w-default) solid currentColor; border-bottom: var(--border-w-default) solid currentColor; content: ""; pointer-events: none; transform: translateY(-75%) rotate(45deg); }
+  .rerank-select select { appearance: none; padding-right: var(--space-7); }
   .rerank-endpoint input[aria-invalid="true"], .rerank-endpoint select[aria-invalid="true"] { border-color: var(--danger); }
   .rerank-endpoint p { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--lh-xs); }
   .rerank-endpoint [role="alert"] { color: var(--danger); }
   .rerank-endpoint[data-rerank-state="included"] .rerank-state-label { display: none; }
-  .rerank-endpoint[data-rerank-state="included"] { border-left-style: dashed; }
   .rerank-endpoint[data-rerank-state="included"] .rerank-status { color: var(--text-tertiary); }
   .rerank-endpoint[data-rerank-state="included"] summary { color: var(--text-secondary); }
   .rerank-endpoint[data-rerank-state="required"] details { gap: var(--space-2); }
@@ -255,37 +238,15 @@ const defaultRerankerStatus = rerankerStatus(defaultRetrieval);
   .rerank-endpoint[data-rerank-state="required"] summary { display: none; }
   .rerank-endpoint[data-rerank-state="required"] .rerank-status { font-size: var(--text-sm); line-height: var(--lh-sm); }
   .rerank-endpoint[data-rerank-state="required"] [role="alert"] { color: var(--danger); font-weight: 600; }
+
+  .setup-callout[hidden] { display: none; }
+  .setup-callout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-4) var(--space-5); border: var(--border-w-default) solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-surface); }
+  /* A prerequisite command can carry a machine-generated line far wider than
+     the card (vLLM's `--hf-overrides`). The grid tracks above are pinned to the
+     container, so the overflow scrolls here instead of stretching the page. */
+  .setup-callout :global(pre) { overflow-x: auto; }
   .setup-callout > p { margin: 0 0 var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); }
-  /* Detached output: its own card, one header row that shares the strip's
-     height so the two card titles sit on one baseline. */
-  .setup-output { min-width: 0; display: grid; grid-template-rows: auto 1fr; border: var(--border-w-default) solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-surface); overflow: hidden; }
-  .output-header { display: flex; align-items: center; min-height: var(--config-header-h); padding: 0 var(--space-5); border-bottom: var(--border-w-default) solid var(--border-color); }
-  .output-header h3 { margin: 0; color: var(--text-primary); font-size: var(--text-lg); }
-  .output-body { display: grid; grid-template-rows: auto 1fr; gap: var(--space-3); min-height: 0; padding: var(--space-5); }
-  .setup-output :global(.code-panel) { margin: 0; }
-  .setup-output :global(.code-panel pre) { max-height: min(440px, 55vh); overflow-y: auto; }
-  /* Homepage desktop: the joined config card and the detached output card sit
-     side by side and stretch to one height, so the output never floats shorter
-     than the list. The callout and the notes span both columns below them. */
-  @media (min-width: 1024px) {
-    .configurator-compact .setup-builder { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: var(--space-6); }
-    .configurator-compact .setup-builder > .setup-callout,
-    .configurator-compact .setup-builder > .setup-notes { grid-column: 1 / -1; }
-    /* The code area keeps the same --stage-list-h bound as the provider pane,
-       so neither card's content can stretch the section; the code scrolls. */
-    .configurator-compact .setup-output :global(.code-panel) { display: flex; flex-direction: column; min-height: 0; }
-    .configurator-compact .setup-output :global(.code-panel pre) { flex: 1; min-height: 0; max-height: var(--stage-list-h); overflow-y: auto; }
-  }
-  /* Footnote rail: labelled notices (global.css .disclaimer) separated by
-     spacing alone — never boxes, so the two real cards stay this section's only
-     bordered objects. The rail owns the item spacing, so the recipe's own
-     margin is turned off. */
-  .setup-notes { display: grid; gap: var(--space-5); }
-  .setup-notes .disclaimer { margin: 0; }
-  /* Scoped so they keep winning over docs' .docs-content a / code when this
-     component renders inside the docs article. */
-  .setup-notes a { color: var(--text-primary); text-decoration: underline; }
-  .setup-notes code { color: var(--text-primary); }
+
   :global(.code-panel .sh-cmd), :global(.setup-callout .sh-cmd) { color: var(--themeCmd); }
   :global(.code-panel .sh-str), :global(.setup-callout .sh-str) { color: var(--themeString); }
   :global(.code-panel .sh-op), :global(.setup-callout .sh-op) { color: var(--themeOp); }
@@ -293,22 +254,12 @@ const defaultRerankerStatus = rerankerStatus(defaultRetrieval);
   :global(.code-panel .json-key) { color: var(--themeJsonKey); }
   :global(.code-panel .json-string) { color: var(--themeString); }
   :where(button, input, summary, pre):focus-visible { outline: var(--border-w-emphasis) solid var(--primary); outline-offset: 3px; }
-  @media (min-width: 640px) { .setup-builder { --stage-list-h: 36rem; } }
-  /* The pane height, not a list height: the same box holds the provider filter
-     and has to fit the tallest expanded required-reranker form (measured 533px
-     at the narrowest split column, 517px in the stacked layout), because a pick
-     may never resize the card. The `max(36rem, ...)` floor is what makes the
-     checked row reachable at every scroll position: a pure viewport cap
-     (formerly `min(40rem, 72svh)`) dropped the pane under the row on short
-     viewports, and no list scroll could then reveal the form's bottom. On tall
-     viewports the token is still 40rem; when the viewport cannot hold that, the
-     card overflows the viewport and the page scrolls instead of clipping. */
-  @media (min-width: 1024px) { .setup-builder { --stage-list-h: max(36rem, min(40rem, 72svh)); } }
-  @media (max-width: 640px) {
-    .configurator-compact .container { padding-inline: var(--space-4); }
-    .setup-panels, .output-body { padding: var(--space-4); }
-    .output-header { padding: 0 var(--space-4); }
-    /* Touch: the disclosure is the panel's only control, so it gets a full target. */
-    .rerank-endpoint summary { min-height: var(--target-md); }
+
+  /* Homepage desktop: pickers left, code right, one card edge. Docs keeps the
+     stacked bench because its article column is prose-width. */
+  @media (min-width: 1024px) {
+    .configurator-compact .setup-bench { grid-template-columns: minmax(320px, 380px) minmax(0, 1fr); }
+    .configurator-compact .setup-output { border-top: 0; border-left: var(--border-w-subtle) solid var(--border-separator); }
+    .configurator-compact .setup-notes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-5); }
   }
 </style>

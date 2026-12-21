@@ -119,7 +119,7 @@ def _run_pipeline(
 
     pipeline = IndexingPipeline(
         {
-            "db_path": str(tmp_path / "db"),
+            "db_path": str(tmp_path / "db" / "chunks.db"),
             "db_batch_size": 100,
             "compaction_threshold": None,
             "compaction_min_size_mb": 10,

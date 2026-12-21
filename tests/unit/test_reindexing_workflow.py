@@ -14,6 +14,16 @@ from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 
 
+@pytest.fixture(autouse=True)
+def _force_python_bulk_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise the Python bulk path's own logic.
+
+    Since any DuckDB filename now selects the Rust pipeline (not just
+    ``chunks.db``), opt out explicitly to keep testing the Python path.
+    """
+    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
+
+
 @pytest.fixture
 def real_components(tmp_path):
     """Real system components for testing."""
@@ -891,9 +901,16 @@ class TestIndexingCoordinatorOperations:
 
         result = await coordinator.process_file(test_file)
         assert result["status"] == "success", "File should be processed successfully"
+        assert result["chunks"] == 1, f"Expected one chunk, got: {result}"
 
         chunks = db.get_chunks_by_file_id(result["file_id"], as_model=True)
-        assert len(chunks) > 0, "File should be processed"
+        assert [c.symbol for c in chunks] == ["simple_test"], (
+            "Expected one FUNCTION chunk for simple_test, got: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+        )
+        assert chunks[0].chunk_type == ChunkType.FUNCTION
+        assert chunks[0].language == Language.PYTHON
+        assert chunks[0].code == "def simple_test(): return True"
 
     @pytest.mark.asyncio
     async def test_remove_file_operation(self, real_components, tmp_path):
@@ -936,9 +953,16 @@ class TestIndexingCoordinatorOperations:
             results.append(result)
 
         # Verify all processed
+        assert [r["status"] for r in results] == ["success"] * len(files)
+        assert len({r["file_id"] for r in results}) == len(files), (
+            "Each batch file should get its own file row"
+        )
         for i, result in enumerate(results):
             chunks = db.get_chunks_by_file_id(result["file_id"], as_model=True)
-            assert len(chunks) > 0, f"Batch file {i} should be processed"
+            assert [c.symbol for c in chunks] == [f"batch_function_{i}"], (
+                f"Batch file {i} should yield one chunk for batch_function_{i}, got: "
+                f"{[(c.chunk_type, c.symbol, c.code) for c in chunks]}"
+            )
 
     @pytest.mark.asyncio
     async def test_file_locking_prevention(self, real_components, tmp_path):
@@ -956,5 +980,15 @@ class TestIndexingCoordinatorOperations:
             results.append(result)
 
         # Final operation should succeed
+        assert [r["status"] for r in results] == ["success"] * 3
+        assert len({r["file_id"] for r in results}) == 1, (
+            "Repeated processing of one file must reuse a single file row"
+        )
+
         final_chunks = db.get_chunks_by_file_id(results[-1]["file_id"], as_model=True)
-        assert len(final_chunks) > 0, "Final operation should succeed"
+        assert [c.symbol for c in final_chunks] == ["concurrent_function"], (
+            "Repeated processing must leave exactly one chunk per function, got: "
+            f"{[(c.chunk_type, c.symbol, c.code) for c in final_chunks]}"
+        )
+        assert final_chunks[0].chunk_type == ChunkType.FUNCTION
+        assert final_chunks[0].code == "def concurrent_function(): return True"

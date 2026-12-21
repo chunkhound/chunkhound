@@ -1,0 +1,98 @@
+---
+import PhosphorIcon from "../PhosphorIcon.astro";
+
+// The field combines the persistent code index with on-demand sources.
+const dots = [
+  [26, 50], [30, 42], [28, 57], [35, 53],
+  [45, 30], [52, 30], [49, 39], [56, 36],
+  [55, 67], [62, 63], [58, 77], [65, 72],
+  [72, 43], [78, 47], [75, 57],
+  [82, 50],
+];
+const FOCUS_DOT = 15;
+// The linked pair marks two near meanings; its dots share one row.
+const LINK_DOT = 4;
+// Mobile drops four resting dots; the groups and the focus stay intact.
+// Dot 13 sits beside the focus dot, so dropping it keeps the two from
+// merging when the field narrows on phones.
+const OPTIONAL_DOTS = [9, 11, 13, 14];
+// Short, grouped, indented bars: a code outline, not a paragraph. The widest
+// reaches the column's right edge, so the outline itself sets the drawing's
+// right margin. The fifth row is the symbol the lookup lands on.
+const rows = [
+  [100, 0], [59, 14], [76, 14], [45, 31],
+  [62, 0], [83, 14], [48, 14],
+  [93, 0], [52, 14], [69, 31],
+];
+const FOCUS_ROW = 4;
+---
+
+<script>
+  import "@phosphor-icons/webcomponents/PhFileCode";
+  import "@phosphor-icons/webcomponents/PhGitCommit";
+  import "@phosphor-icons/webcomponents/PhGlobe";
+</script>
+
+<figure class="card-tile rf">
+  <figcaption class="rf-head">
+    <span class="rf-caption">ALWAYS-CURRENT LOCAL INDEX</span>
+    <span class="rf-note">git history · web on demand</span>
+  </figcaption>
+  <p class="sr-only">
+    The local index stores this checkout's code and updates as files change,
+    including uncommitted edits. Search can also use git history and web pages
+    on demand; these sources are not stored in the local code index.
+  </p>
+
+  <div class="rf-body">
+    <div class="db" aria-hidden="true">
+      <span class="db-local">
+      <svg
+        class="db-store"
+        viewBox="0 0 150 132"
+        preserveAspectRatio="none"
+        overflow="visible"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1"
+      >
+        <ellipse cx="75" cy="16" rx="74.5" ry="16.5" />
+        <path d="M0.5 16V115M149.5 16V115" />
+        <path d="M0.5 115A74.5 16.5 0 0 0 149.5 115" />
+        <path d="M0.5 49A74.5 16.5 0 0 0 149.5 49" />
+        <path d="M0.5 82A74.5 16.5 0 0 0 149.5 82" />
+      </svg>
+        <span class="db-local-icon"><PhosphorIcon name="ph-file-code" size="1em" weight="regular" aria-hidden="true" /></span>
+        <span class="db-local-label">LOCAL CODE</span>
+      </span>
+      <span
+        class="db-vectors"
+        style={`--entry-x:${dots[0][0]}%;--focus-x:${dots[FOCUS_DOT][0]}%;--link-x:${dots[LINK_DOT][0]}%;--link-y:${dots[LINK_DOT][1]}%;--link-span:${dots[LINK_DOT + 1][0] - dots[LINK_DOT][0]}%`}
+      >
+        {dots.map(([left, top], index) => (
+          <i
+            class:list={[
+              "db-dot",
+              index === FOCUS_DOT && "is-focus",
+              OPTIONAL_DOTS.includes(index) && "is-optional",
+            ]}
+            style={`left:${left}%;top:${top}%`}
+          />
+        ))}
+        <i class="db-link" />
+        <span class="db-source is-git"><PhosphorIcon name="ph-git-commit" size="1em" weight="regular" aria-hidden="true" /></span>
+        <span class="db-source is-web"><PhosphorIcon name="ph-globe" size="1em" weight="regular" aria-hidden="true" /></span>
+        <span class="db-source-label">CODE · GIT · WEB</span>
+      </span>
+      <span class="db-rows">
+        {rows.map(([width, indent], index) => (
+          <i
+            class:list={[index === FOCUS_ROW && "is-lit"]}
+            style={`width:${width}%;margin-left:${indent}%`}
+          />
+        ))}
+      </span>
+    </div>
+  </div>
+</figure>
+<p class="rf-takeaway">Your code index stays current as you edit. Search can also bring in Git history and web pages on demand.</p>

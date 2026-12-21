@@ -1,40 +1,25 @@
-/** The landing's terms register: the conditions the product runs on and the
- * interfaces you reach it through. Rendered as one icon-led rail in the
- * ProvenAtScale section (no chip chrome, always lit), split into two labelled
- * groups so the rail reads as the section's terms line rather than a claim row.
+/** The landing's product record: what the product is, where it runs, how you
+ * reach it, and what that protects and saves. Rendered as one icon-led facts
+ * cloud in the ProvenAtScale section (no chip chrome, always lit).
  *
- * ENTRY_POINTS = the *interfaces* (CLI, MCP). PROMISES = the *conditions*
- * (where/whose/on-what-terms it runs) — the product's core value props.
- *
- * `PROMISES[].id` is the shared vocabulary: a run beat claims the condition it
- * demonstrates by naming one of these ids (see hero-narrative.ts), so the rail
- * and the run cannot drift, and the run can never claim a condition that is not
- * named here.
+ * Order is narrative, not categorical: license -> deployment -> interfaces ->
+ * outcomes. Ids mark the condition facts; the interfaces omit them.
+ * Index custody alone is promised here; the docs FAQ states the separate
+ * provider and web boundary.
  */
 
 export interface Term {
     icon: string;
     label: string;
-    /** Stable id a run note's `condition` can name. Interfaces omit it. */
+    /** Stable markup id, rendered as `data-promise`. Interfaces omit it. */
     id?: string;
 }
 
-/** The interfaces you reach the engine through, as a small muted peer pair. */
-export const ENTRY_POINTS: Term[] = [
+export const FACTS: readonly Term[] = [
+    { id: "free-open", icon: "ph-lock-open", label: "Free & open" },
+    { id: "local-first", icon: "ph-laptop", label: "Local-first" },
     { icon: "ph-terminal-window", label: "CLI" },
     { icon: "ph-plugs-connected", label: "MCP" },
+    { id: "privacy", icon: "ph-shield-check", label: "Your index stays private" },
+    { id: "cost-control", icon: "ph-currency-circle-dollar", label: "Control your costs" },
 ];
-
-/** The conditions — the hero's critical selling points (open-source, deployment,
- * privacy, economics), in rail order. The literal ids are the vocabulary a run
- * note's `condition` must name. NothingLeaves.astro discloses the separate
- * provider and web boundary; index custody alone is promised here. */
-export const PROMISES = [
-    { id: "open-source", icon: "ph-git-fork", label: "Free & open-source" },
-    { id: "local-first", icon: "ph-laptop", label: "Local-first" },
-    { id: "nothing-leaves", icon: "ph-shield-check", label: "Your index stays on your machine" },
-    { id: "your-models", icon: "ph-sliders-horizontal", label: "Your models, your bill" },
-] as const;
-
-/** A condition id a run beat may name to claim it demonstrates that condition. */
-export type ConditionId = (typeof PROMISES)[number]["id"];

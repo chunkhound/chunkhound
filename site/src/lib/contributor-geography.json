@@ -1,0 +1,32 @@
+{
+  "reviewed": "2026-12-14",
+  "method": "Country and place read from each contributor's public GitHub profile location on the review date. Only aggregate counts reach the page; the place labels stay here for audit.",
+  "places": [
+    { "country": "United States", "place": "Fairfax, VA", "lat": 38.85, "lon": -77.3, "contributors": 1 },
+    { "country": "United States", "place": "San Francisco, CA", "lat": 37.77, "lon": -122.42, "contributors": 1 },
+    { "country": "United States", "place": "Olympia, WA", "lat": 47.04, "lon": -122.9, "contributors": 1 },
+    { "country": "United States", "place": "West Chester, PA", "lat": 39.96, "lon": -75.6, "contributors": 1 },
+    { "country": "United States", "place": "New York, NY", "lat": 40.71, "lon": -74.01, "contributors": 1 },
+    { "country": "United States", "place": "Los Angeles, CA", "lat": 34.05, "lon": -118.24, "contributors": 1 },
+    { "country": "United States", "place": "Charlotte, NC", "lat": 35.23, "lon": -80.84, "contributors": 1 },
+    { "country": "India", "place": "Pune", "lat": 18.52, "lon": 73.86, "contributors": 3 },
+    { "country": "India", "place": "Bengaluru", "lat": 12.97, "lon": 77.59, "contributors": 1 },
+    { "country": "India", "place": "New Delhi", "lat": 28.61, "lon": 77.21, "contributors": 1 },
+    { "country": "India", "place": "India", "lat": 22.0, "lon": 79.0, "contributors": 2 },
+    { "country": "Türkiye", "place": "İstanbul", "lat": 41.01, "lon": 28.98, "contributors": 1 },
+    { "country": "Türkiye", "place": "Türkiye", "lat": 39.93, "lon": 32.86, "contributors": 1 },
+    { "country": "Poland", "place": "Poland", "lat": 52.23, "lon": 21.01, "contributors": 1 },
+    { "country": "Israel", "place": "Israel", "lat": 31.77, "lon": 35.21, "contributors": 1 },
+    { "country": "China", "place": "Changchun", "lat": 43.82, "lon": 125.32, "contributors": 1 },
+    { "country": "Hungary", "place": "Hungary", "lat": 47.5, "lon": 19.04, "contributors": 1 },
+    { "country": "South Africa", "place": "South Africa", "lat": -26.2, "lon": 28.05, "contributors": 1 },
+    { "country": "Brazil", "place": "Brazil", "lat": -15.79, "lon": -47.88, "contributors": 1 },
+    { "country": "Canada", "place": "Edmonton", "lat": 53.55, "lon": -113.49, "contributors": 1 },
+    { "country": "Italy", "place": "Milan", "lat": 45.46, "lon": 9.19, "contributors": 1 },
+    { "country": "Chile", "place": "Santiago", "lat": -33.45, "lon": -70.67, "contributors": 1 },
+    { "country": "Pakistan", "place": "Lahore", "lat": 31.55, "lon": 74.34, "contributors": 1 },
+    { "country": "United Kingdom", "place": "Birmingham", "lat": 52.49, "lon": -1.89, "contributors": 1 },
+    { "country": "France", "place": "Lyon", "lat": 45.76, "lon": 4.84, "contributors": 1 },
+    { "country": "Singapore", "place": "Singapore", "lat": 1.35, "lon": 103.82, "contributors": 1 }
+  ]
+}

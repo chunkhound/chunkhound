@@ -1328,7 +1328,7 @@ class TestHNSWCatalogAwareContracts:
             db.compact_database()
 
             remaining_indexes = _fetch_index_names(db.db_path)
-            assert "idx_hnsw_3" in remaining_indexes
+            assert "alt_live_idx" in remaining_indexes
         finally:
             db.disconnect()
 
@@ -3399,6 +3399,93 @@ def test_non_cosine_hnsw_metric_survives_index_rebuild(
         db._execute_in_db_thread_sync("delete_chunks_batch", [original_chunk_id])
 
         after = [i for i in db.get_existing_vector_indexes() if i["index_name"] == "idx_hnsw_3"]
+        assert len(after) == 1
+        assert after[0]["metric"] == "l2sq"
+    finally:
+        db.disconnect()
+
+
+def test_non_cosine_hnsw_metric_survives_compaction(
+    tmp_path: Path,
+) -> None:
+    """Compaction preserves non-cosine HNSW index metrics (#456)."""
+    db = DuckDBProvider(tmp_path / "metric_compact.duckdb", base_directory=tmp_path)
+    db.connect()
+    try:
+        _seed_embedding_dims_3(db)
+        initial_indexes = _fetch_index_names(db.db_path)
+        if "idx_hnsw_3" not in initial_indexes:
+            pytest.skip("DuckDB HNSW indexes are unavailable in this environment")
+
+        db.execute_query("DROP INDEX IF EXISTS idx_hnsw_3", [])
+        db.execute_query(
+            "CREATE INDEX idx_hnsw_3 ON embeddings_3 USING HNSW (embedding) "
+            "WITH (metric = 'l2sq')",
+            [],
+        )
+
+        before = [
+            i
+            for i in db.get_existing_vector_indexes()
+            if i["index_name"] == "idx_hnsw_3"
+        ]
+        assert len(before) == 1
+        assert before[0]["metric"] == "l2sq"
+
+        db.compact_database()
+
+        after = [
+            i
+            for i in db.get_existing_vector_indexes()
+            if i["index_name"] == "idx_hnsw_3"
+        ]
+        assert len(after) == 1
+        assert after[0]["metric"] == "l2sq"
+    finally:
+        db.disconnect()
+
+
+def test_non_cosine_hnsw_metric_survives_compaction_restore(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compaction restore preserves non-cosine HNSW metrics on finalize failure."""
+    db = DuckDBProvider(tmp_path / "metric_restore.duckdb", base_directory=tmp_path)
+    db.connect()
+    try:
+        _seed_embedding_dims_3(db)
+        initial_indexes = _fetch_index_names(db.db_path)
+        if "idx_hnsw_3" not in initial_indexes:
+            pytest.skip("DuckDB HNSW indexes are unavailable in this environment")
+
+        db.execute_query("DROP INDEX IF EXISTS idx_hnsw_3", [])
+        db.execute_query(
+            "CREATE INDEX idx_hnsw_3 ON embeddings_3 USING HNSW (embedding) "
+            "WITH (metric = 'l2sq')",
+            [],
+        )
+
+        before = [
+            i
+            for i in db.get_existing_vector_indexes()
+            if i["index_name"] == "idx_hnsw_3"
+        ]
+        assert len(before) == 1
+        assert before[0]["metric"] == "l2sq"
+
+        def _fail_finalize(*args: object, **kwargs: object) -> int:
+            raise RuntimeError("simulated finalize failure")
+
+        monkeypatch.setattr(db, "_compact_finalize", _fail_finalize)
+
+        with pytest.raises(RuntimeError, match="simulated finalize failure"):
+            db.compact_database()
+
+        after = [
+            i
+            for i in db.get_existing_vector_indexes()
+            if i["index_name"] == "idx_hnsw_3"
+        ]
         assert len(after) == 1
         assert after[0]["metric"] == "l2sq"
     finally:
