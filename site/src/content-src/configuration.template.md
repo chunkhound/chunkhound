@@ -12,7 +12,7 @@ ChunkHound is configured through a JSON file, environment variables, and CLI fla
 ChunkHound is a local-first runtime: the CLI, the local database, indexing, and the research pipeline run on your machine. Acquisition, indexing, and research stay local by default. Two boundaries are explicit:
 
 - **Web research always egresses.** `websearch` contacts DuckDuckGo for discovery and fetches the source websites; `fetchurl` contacts the target site. That traffic goes out from your machine and is inherent to web research.
-- **Remote providers receive relevant content.** If you configure remote embedding, reranking, or LLM providers, the content needed for those requests crosses that provider boundary. Local OpenAI-compatible endpoints (Ollama, vLLM) keep the entire workflow on your hardware.
+- **Remote providers receive relevant content.** If you configure remote embedding, reranking, or LLM providers, the content needed for those requests crosses that provider boundary. Local OpenAI-compatible endpoints (Ollama, vLLM, Rapid-MLX) keep the entire workflow on your hardware.
 
 Choose local providers for fully local operation; there is no mandatory hosted ChunkHound service either way.
 
@@ -1170,8 +1170,8 @@ LLM config:
 On Apple Silicon Macs, [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) serves MLX models through an OpenAI-compatible API on `http://localhost:8000/v1`. Start a chat model:
 
 ```bash
-pip install rapid-mlx
-rapid-mlx serve qwen3.5-4b-4bit --port 8000
+pip install rapid-mlx  # needs Python 3.12+
+rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000
 ```
 
 LLM config:
@@ -1192,7 +1192,7 @@ Set `llm.model` to the model you started, or to an ID from `GET http://localhost
 
 The `websearch` tool searches the web via DuckDuckGo, fetches the top pages, indexes the fetched content in memory, and runs the same deep research pipeline used for local code search. It is available as an MCP tool and as `chunkhound websearch`.
 
-Web research is inherently external: `websearch` contacts DuckDuckGo and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM) keep processing local.
+Web research is inherently external: `websearch` contacts DuckDuckGo and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM, Rapid-MLX) keep processing local.
 
 ### Requirements
 
