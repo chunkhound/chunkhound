@@ -127,24 +127,35 @@ def test_parallel_root_slice_error_keeps_orphan_rows(
 def test_git_ls_failure_keeps_orphan_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root = tmp_path / "repo"
+    # Mixed layout (a repo subtree plus a non-repo subtree) so discovery picks
+    # the git backend and returns the partial listing directly, rather than
+    # resolving to git_only and falling back to a complete sequential walk.
+    root = tmp_path / "root"
     root.mkdir()
-    (root / "keep.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
-    doomed = root / "doomed.py"
+    plain = root / "plain"
+    plain.mkdir()
+    (plain / "keep.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
+    repo = root / "repo"
+    repo.mkdir()
+    (repo / "keep.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
+    doomed = repo / "doomed.py"
     doomed.write_text("def doomed():\n    return 1\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
 
     coordinator = _index(root, tmp_path / "git.duckdb")
     assert any("doomed.py" in p for p in _rows(coordinator))
     doomed.unlink()
 
     from chunkhound.utils import git_discovery
+    from chunkhound.utils.git_safe import GitCommandError
 
-    # git ls-files failed: the listing is partial, not empty.
-    monkeypatch.setattr(
-        git_discovery, "_run_git_ls_files", lambda *a, **k: ([], 0, 0, True)
-    )
+    # Fail at the git boundary: `git ls-files` errors, so the repo listing is
+    # partial (not empty).
+    def boom(*_args: object, **_kwargs: object):
+        raise GitCommandError("git ls-files failed")
+
+    monkeypatch.setattr(git_discovery, "run_git", boom)
     asyncio.run(
         coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
     )

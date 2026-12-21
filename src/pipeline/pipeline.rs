@@ -1902,6 +1902,25 @@ mod tests {
     }
 
     #[test]
+    fn test_store_hnsw_rebuild_failure_surfaces() {
+        // Ports the Python HNSW DDL/rebuild-failure contract: a failing
+        // `ensure_all_hnsw_indexes()` at the end of the bracket must surface as
+        // an error (and mark cleanup not-ok), not be swallowed.
+        let mut backend = backend_with_compaction(Some(false));
+        backend.fail_at = Some("restore-hnsw");
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let result = run_store(backend, true, &cleanup_ok);
+        assert!(
+            matches!(result, Err(DbError::Other(message)) if message == "simulated restore-hnsw failure")
+        );
+        let events = events.lock().unwrap();
+        assert!(events.contains(&"restore-hnsw"));
+        assert_eq!(*events.last().unwrap(), "drop-backend");
+        assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn test_store_orphan_delete_failure_surfaces_and_counts_nothing() {
         // Ports the Python orphan-cleanup failure-mode contract: a failed
         // delete must abort the store (not silently report success), leave

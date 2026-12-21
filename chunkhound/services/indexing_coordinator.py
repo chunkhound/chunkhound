@@ -77,6 +77,23 @@ class _IgnoreMatcher(Protocol):
     def matches(self, path: Path, is_dir: bool = False) -> bool: ...
 
 
+class DiscoveryResult(list[Path]):
+    """Discovered files, plus whether the tree could be enumerated completely.
+
+    A ``list`` subclass so existing callers (and the discovery cache) keep
+    treating it as a plain list. ``incomplete`` is the signal that stops a run
+    from deleting orphan rows it merely failed to read. It is per-call state
+    returned by every discovery path — not a coordinator attribute — so two
+    concurrent runs on one coordinator cannot race on it.
+    """
+
+    incomplete: bool
+
+    def __init__(self, files: list[Path], *, incomplete: bool = False) -> None:
+        super().__init__(files)
+        self.incomplete = incomplete
+
+
 def _mem_available_bytes() -> int:
     """Return available memory in bytes, or 0 if unavailable."""
     try:
@@ -211,13 +228,6 @@ class IndexingCoordinator(BaseService):
         # Per-run cache for repo root detection to avoid repeated directory walks
         # Key: (root_path, tuple(sorted(cfg_excludes))) -> list[Path]
         self._repo_roots_cache: dict[tuple[str, tuple[str, ...]], list[Path]] = {}
-
-        # Set True by any discovery backend that could not enumerate the tree
-        # completely (native walk errors, git failures, worker errors).
-        # process_directory then skips orphan cleanup. Reset at the start of
-        # _discover_files, and initialized here so a direct
-        # _discover_files_parallel() / _discover_files_via_git() call works too.
-        self._discovery_incomplete: bool = False
 
         # SECTION: File_Level_Locking
         # CRITICAL: Prevents race conditions during concurrent file processing
@@ -1161,7 +1171,7 @@ class IndexingCoordinator(BaseService):
                 do_cleanup = bool(getattr(self.config.indexing, "cleanup", True))
             if not do_cleanup:
                 logger.debug("Skipping orphaned file cleanup (cleanup disabled)")
-            elif self._discovery_incomplete:
+            elif files.incomplete:
                 # Fail closed: discovery tolerated a walk error (an unreadable
                 # subtree), so the file list is not trustworthy enough to treat
                 # every missing DB row as deleted.
@@ -1916,7 +1926,7 @@ class IndexingCoordinator(BaseService):
         patterns: list[str],
         exclude_patterns: list[str],
         discovery_task_id: TaskID | None = None,
-    ) -> list[Path] | None:
+    ) -> DiscoveryResult | None:
         """Parallel directory discovery using multi-core traversal.
 
         ARCHITECTURE: Partitions directory tree at top level and processes subtrees
@@ -2156,10 +2166,10 @@ class IndexingCoordinator(BaseService):
             if len(all_errors) > 5:
                 logger.error(f"  ... and {len(all_errors) - 5} more errors")
         # Any worker error (or a native walk error surfaced as one) means the
-        # discovered set may be incomplete. Record it so orphan cleanup is
+        # discovered set may be incomplete. Flag it so orphan cleanup is
         # disabled for this run rather than deleting rows for files we failed
         # to read.
-        self._discovery_incomplete |= bool(all_errors)
+        incomplete = bool(all_errors)
 
         # Scan files in the root directory itself (not in subdirs) using helper
         root_gitignore_patterns = parent_gitignores.get(directory, [])
@@ -2198,7 +2208,7 @@ class IndexingCoordinator(BaseService):
         )
         root_files = root_slice
         if root_error_sink and root_error_sink[0] > 0:
-            self._discovery_incomplete = True
+            incomplete = True
 
         if discovery_task_id is not None and self.progress is not None:
             self.progress.update(
@@ -2229,7 +2239,7 @@ class IndexingCoordinator(BaseService):
             all_files = []
 
         logger.info(f"Parallel discovery complete: found {len(all_files)} files")
-        return all_files
+        return DiscoveryResult(all_files, incomplete=incomplete)
 
     async def _discover_files(
         self,
@@ -2238,7 +2248,7 @@ class IndexingCoordinator(BaseService):
         exclude_patterns: list[str] | None,
         parallel_discovery: bool | None = None,
         discovery_task_id: TaskID | None = None,
-    ) -> list[Path]:
+    ) -> DiscoveryResult:
         """Discover files in directory matching patterns with efficient exclude filtering.
 
         PERFORMANCE: Automatically selects parallel vs sequential discovery based on:
@@ -2269,11 +2279,6 @@ class IndexingCoordinator(BaseService):
                 "Configuration layer must provide file patterns."
             )
 
-        # Reset the incomplete-discovery marker for this run. Any discovery
-        # backend that tolerates a walk error (native scanner permission
-        # errors, deferred subtrees) sets it, and process_directory then
-        # disables orphan cleanup.
-        self._discovery_incomplete = False
 
         # Default exclude patterns if not provided
         if not exclude_patterns:
@@ -2506,8 +2511,11 @@ class IndexingCoordinator(BaseService):
                         setattr(self, "_profile_parallel_used", False)
                     except Exception:
                         pass
-                    return self._filter_unsupported_extensions(
-                        sorted(files_git), patterns
+                    return DiscoveryResult(
+                        self._filter_unsupported_extensions(
+                            sorted(files_git), patterns
+                        ),
+                        incomplete=getattr(files_git, "incomplete", False),
                     )
 
         # Try parallel discovery if enabled
@@ -2527,8 +2535,11 @@ class IndexingCoordinator(BaseService):
                         setattr(self, "_profile_parallel_used", True)
                     except Exception:
                         pass
-                    return self._filter_unsupported_extensions(
-                        discovered_files, patterns
+                    return DiscoveryResult(
+                        self._filter_unsupported_extensions(
+                            discovered_files, patterns
+                        ),
+                        incomplete=getattr(discovered_files, "incomplete", False),
                     )
                 # Otherwise fall through to sequential (None signal)
             except Exception as e:
@@ -2572,7 +2583,10 @@ class IndexingCoordinator(BaseService):
             setattr(self, "_profile_parallel_used", False)
         except Exception:
             pass
-        return self._filter_unsupported_extensions(sorted(discovered_files), patterns)
+        return DiscoveryResult(
+            self._filter_unsupported_extensions(sorted(discovered_files), patterns),
+            incomplete=getattr(discovered_files, "incomplete", False),
+        )
 
     def _filter_unsupported_extensions(
         self, files: list[Path], patterns: list[str]
@@ -2600,14 +2614,17 @@ class IndexingCoordinator(BaseService):
         patterns: list[str] | None,
         exclude_patterns: list[str] | None,
         fallback_to_python: bool = True,
-    ) -> list[Path] | None:
+    ) -> DiscoveryResult | None:
         """Enumerate files using `git ls-files` per repo when available.
 
         Falls back (returns None) when Git is missing, errors occur, or no repos are found.
         Always applies ChunkHound include patterns and config/default excludes on top
         of Git results. Non-repo portions of the directory are scanned using the
-        Python walker while pruning repo subtrees.
+        Python walker while pruning repo subtrees. The returned
+        ``DiscoveryResult.incomplete`` is True when any repo listing or the
+        non-repo walk failed (the listing is then partial).
         """
+        incomplete = False
 
         try:
             # Quick probe: ensure git exists
@@ -2703,7 +2720,7 @@ class IndexingCoordinator(BaseService):
             repo_roots = []
             # Detection failing is not the same as "this is not a repo": the
             # git listing may be partial, so fail closed on cleanup.
-            self._discovery_incomplete = True
+            incomplete = True
         logger.debug(f"Git discovery repo roots: {repo_roots}")
         # Expose whether any repos were detected for caller decisions
         try:
@@ -2713,7 +2730,9 @@ class IndexingCoordinator(BaseService):
 
         # If no repos detected
         if not repo_roots:
-            return None if fallback_to_python else []
+            if fallback_to_python:
+                return None
+            return DiscoveryResult([], incomplete=incomplete)
 
         results: list[Path] = []
         # Instrumentation totals across repos
@@ -2774,13 +2793,13 @@ class IndexingCoordinator(BaseService):
                 if bool(stats.get("git_ls_failed")):
                     # `git ls-files` errored: the repo listing is partial, so
                     # absent paths are not deletions. Fail closed on cleanup.
-                    self._discovery_incomplete = True
+                    incomplete = True
                 results.extend(repo_files)
             except Exception as e:
                 # If any repo fails, skip it (we'll still scan non-repo areas),
                 # but record the partial listing so orphan cleanup is disabled.
                 logger.debug(f"Git discovery failed for repo {rr}: {e}")
-                self._discovery_incomplete = True
+                incomplete = True
                 continue
 
         # Scan non-repo areas by pruning repo subtrees during walk
@@ -2836,7 +2855,7 @@ class IndexingCoordinator(BaseService):
                     error_sink=scan_error_sink,
                 )
                 if scan_error_sink and scan_error_sink[0] > 0:
-                    self._discovery_incomplete = True
+                    incomplete = True
 
                 # Remove any files that are inside detected repo roots to avoid duplicates
                 pruned_non_repo: list[Path] = []
@@ -2881,7 +2900,7 @@ class IndexingCoordinator(BaseService):
                 # non-repo portion is now incomplete, so record it so orphan
                 # cleanup is disabled.
                 logger.debug(f"Non-repo walk failed in git discovery: {e}")
-                self._discovery_incomplete = True
+                incomplete = True
 
         # Dedup and return
         seen = set()
@@ -2901,7 +2920,7 @@ class IndexingCoordinator(BaseService):
                 setattr(self, "_git_pathspecs_capped", True)
         except Exception:
             pass
-        return uniq
+        return DiscoveryResult(uniq, incomplete=incomplete)
 
     # --------------------------- Repo-roots caching ---------------------------
     def _repo_roots_cache_key(
@@ -2965,7 +2984,7 @@ class IndexingCoordinator(BaseService):
         exclude_patterns: list[str],
         ignore_engine_obj: _IgnoreMatcher | None = None,
         ignore_engine_args: dict[str, Any] | None = None,
-    ) -> list[Path]:
+    ) -> DiscoveryResult:
         """Walk ``directory`` for files matching the include patterns.
 
         Enumeration runs through ``chunkhound_native.scan_files_with_errors``
@@ -3001,10 +3020,8 @@ class IndexingCoordinator(BaseService):
             ignore_engine=ignore_engine_obj,
             error_sink=scan_error_sink,
         )
-        if scan_error_sink and scan_error_sink[0] > 0:
-            # The native scanner tolerated an unreadable subtree. Record it so
-            # process_directory disables orphan cleanup for this run.
-            self._discovery_incomplete = True
-
-        return files
+        # The native scanner tolerates an unreadable subtree; flag it so the
+        # caller disables orphan cleanup for this run.
+        incomplete = bool(scan_error_sink and scan_error_sink[0] > 0)
+        return DiscoveryResult(files, incomplete=incomplete)
 

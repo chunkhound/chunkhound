@@ -166,6 +166,42 @@ def test_existing_but_excluded_file_is_dropped_from_the_index(
     assert not any("dropme.py" in p for p in paths), paths
 
 
+def test_gitignored_file_is_dropped_from_the_index(tmp_path: Path) -> None:
+    """Discovery and cleanup agree on a newly gitignored path.
+
+    The file still exists on disk, so it is not data loss: a `.gitignore`
+    change must take effect on a plain reindex (no --force-reindex), and the
+    stale row for the now-excluded file is removed. Ports the discovery/
+    cleanup half of the retired gitignored-worktree consistency test.
+    """
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "keep.py").write_text("def keep():\n    return 1\n", encoding="utf-8")
+    doomed = root / "doomed.py"
+    doomed.write_text("def doomed():\n    return 1\n", encoding="utf-8")
+    configure_registry(_config(root, tmp_path / "gitignore.duckdb"))
+    coordinator = create_indexing_coordinator()
+
+    asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
+    )
+    assert any(
+        "doomed.py" in row["file_path"]
+        for row in coordinator._db.get_all_chunks_with_metadata()
+    )
+
+    (root / ".gitignore").write_text("doomed.py\n", encoding="utf-8")
+    asyncio.run(
+        coordinator.process_directory(root, patterns=["**/*"], exclude_patterns=[])
+    )
+
+    assert doomed.exists(), "the ignored file must still be on disk"
+    paths = {
+        row["file_path"] for row in coordinator._db.get_all_chunks_with_metadata()
+    }
+    assert not any("doomed.py" in p for p in paths), paths
+
+
 def test_incomplete_discovery_disables_orphan_cleanup(
     tmp_path: Path, monkeypatch
 ) -> None:
