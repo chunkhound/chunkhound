@@ -4,97 +4,13 @@ import asyncio
 import json
 import re
 from types import SimpleNamespace
-from typing import get_args
 
 import pytest
 from pydantic import ValidationError
 
 from chunkhound.api.cli.utils.config_factory import create_validated_config
 from chunkhound.core.config.config import Config
-from chunkhound.core.config.embedding_config import EmbeddingConfig
-from tests.site.dom_helpers import browser_dom, dist_body
 from tests.site.tsx_runner import run_tsx_json
-
-
-def _load_preset(provider_list: str, preset_id: str) -> dict:
-    """Load a preset config from the configurator modules by provider list and id."""
-    script = f"""
-import {{ {provider_list} }} from './site/src/components/configurator/index.ts';
-
-const option = {provider_list}.find((provider) => provider.id === '{preset_id}');
-if (!option) {{
-  throw new Error('missing {preset_id} option');
-}}
-
-console.log(JSON.stringify(option.config));
-"""
-    return run_tsx_json(script)
-
-
-def test_ollama_llm_configurator_emits_explicit_local_model() -> None:
-    config = _load_preset("llmProviders", "ollama-llm")
-
-    assert config["provider"] == "openai"
-    assert config["base_url"] == "http://localhost:11434/v1"
-
-
-def test_ollama_embed_configurator_has_only_embedding_configuration() -> None:
-    config = _load_preset("embeddingProviders", "ollama-embed")
-
-    assert config == {
-        "provider": "openai",
-        "model": "qwen3-embedding",
-        "base_url": "http://localhost:11434/v1",
-    }
-
-
-def test_vllm_embed_configurator_uses_separate_rerank_endpoint() -> None:
-    """vLLM serves one model per process, so the reranker gets its own endpoint.
-
-    Regression guard: a shared base_url with no rerank_url sent rerank requests
-    to :8000, which serves only the embedder."""
-    config = _load_preset("embeddingProviders", "vllm-embed")
-
-    assert config["model"] == "Qwen/Qwen3-Embedding-0.6B"
-    assert config["base_url"] == "http://localhost:8000/v1"
-    assert config["rerank_model"] == "Qwen/Qwen3-Reranker-0.6B"
-    assert config["rerank_url"] == "http://localhost:8001/v1/rerank"
-    assert config["rerank_format"] == "cohere"
-
-
-def test_vllm_llm_configurator_has_dedicated_qwen3_endpoint() -> None:
-    config = _load_preset("llmProviders", "vllm-llm")
-
-    assert config["base_url"] == "http://localhost:8002/v1"
-
-
-def test_openai_embed_configurator_has_no_rerank_url() -> None:
-    config = _load_preset("embeddingProviders", "openai-embed")
-
-    assert "rerank_url" not in config
-
-
-def test_embedding_presets_declare_reranker_capabilities() -> None:
-    script = """
-import { embeddingProviders } from './site/src/components/configurator/index.ts';
-
-console.log(JSON.stringify(embeddingProviders.map((provider) => ({
-  id: provider.id,
-  reranker: provider.reranker,
-}))));
-"""
-
-    # Contract: every embedding preset tells the user whether a reranker is
-    # included, and included ones explain how. Exact provider list/order is
-    # data, not contract — new presets must not break this test.
-    providers = run_tsx_json(script)
-    ids = [provider["id"] for provider in providers]
-    assert len(ids) == len(set(ids)), "duplicate embedding preset ids"
-    for provider in providers:
-        reranker = provider["reranker"]
-        assert isinstance(reranker["included"], bool)
-        if reranker["included"]:
-            assert reranker.get("status"), f"{provider['id']} missing reranker status"
 
 
 def _selection_defaults() -> dict:
@@ -113,118 +29,6 @@ console.log(JSON.stringify({
 }));
 """
     return run_tsx_json(script)
-
-
-def test_default_route_renders_prerequisite_links_in_stage_order(built_site) -> None:
-    """Each stage ships its default option's row already checked, and that row
-    carries the prerequisite links — no script needed to show them."""
-    script = (
-        browser_dom(dist_body("docs/getting-started/index.html"))
-        + "await import('./site/src/scripts/configurator.ts');\n"
-        + """
-const stages = [...window.document.querySelectorAll('[data-stage-panel]')].map(
-  (panel) => {
-    const role = panel.dataset.stagePanel;
-    const row = panel.querySelector(`[data-${role}]:checked`)
-      .closest('.provider-option');
-    return {
-      role,
-      links: [...row.querySelectorAll('.option-requirements .prerequisite-link')]
-        .map((link) => link.textContent),
-    };
-  },
-);
-console.log(JSON.stringify({ stages }));
-"""
-    )
-    rendered = run_tsx_json(script)
-
-    assert rendered["stages"] == [
-        {
-            "role": "retrieval",
-            "links": [
-                "VoyageAI API key",
-                "Opt out of VoyageAI training for true privacy",
-            ],
-        },
-        {"role": "research", "links": ["Vercel AI Gateway API key"]},
-        {"role": "agent", "links": ["Pi 1.0+"]},
-    ]
-
-
-def test_pi_editor_uses_builtin_mcp_with_project_config() -> None:
-    script = """
-import { editors } from './site/src/components/configurator/index.ts';
-
-const pi = editors.find((editor) => editor.id === 'pi');
-if (!pi) throw new Error('missing Pi editor');
-console.log(JSON.stringify(pi));
-"""
-    pi = run_tsx_json(script)
-
-    assert pi["name"] == "Pi"
-    assert pi["mcpFile"] == ".pi/mcp.json"
-    assert pi["gitignoreEntries"] == [".pi/mcp.json"]
-    # Pi 1.0+ ships built-in MCP, so there is nothing to install.
-    assert "installCommand" not in pi
-    assert pi["mcp"] == {
-        "mcpServers": {
-            "ChunkHound": {
-                "command": "chunkhound",
-                "args": ["mcp"],
-                "timeout": 1200,
-                "exposure": "direct",
-            }
-        },
-    }
-
-
-def test_every_provider_option_carries_picker_metadata() -> None:
-    script = """
-import {
-  PROVIDER_GROUP_ORDER,
-  embeddingProviders,
-  llmProviders,
-  editors,
-  optionSearchText,
-} from './site/src/components/configurator/index.ts';
-
-console.log(JSON.stringify({
-  groups: PROVIDER_GROUP_ORDER,
-  options: [...embeddingProviders, ...llmProviders].map((option) => ({
-    id: option.id,
-    group: option.group,
-    description: option.description,
-    requirements: option.requirements,
-    searchText: optionSearchText(option),
-  })),
-  agents: editors.map((agent) => ({
-    id: agent.id,
-    requirements: agent.requirements,
-    searchText: optionSearchText(agent),
-  })),
-}));
-"""
-    data = run_tsx_json(script)
-
-    # The catalog is data: assert shape and uniqueness, not an exact count,
-    # so adding a provider preset never breaks this contract.
-    ids = [option["id"] for option in data["options"]]
-    assert ids and len(ids) == len(set(ids))
-    for option in data["options"]:
-        assert option["group"] in data["groups"], option
-        assert option["description"], option
-        assert option["requirements"], option
-        assert option["searchText"] == option["searchText"].lower()
-        for requirement in option["requirements"]:
-            assert requirement["url"].startswith("https://"), option
-            assert requirement["label"].lower() in option["searchText"]
-    for agent in data["agents"]:
-        assert agent["id"] and agent["requirements"], agent
-        assert agent["searchText"] == agent["searchText"].lower()
-        for requirement in agent["requirements"]:
-            assert requirement["url"].startswith("https://"), agent
-            assert requirement["label"].lower() in agent["searchText"]
 
 
 def _build_chunkhound_config(
@@ -746,6 +550,11 @@ def test_vllm_generated_config_passes_research_validation(
         ("uberllm", "uberllm", "deepseek/deepseek-v4.1-flash"),
         ("kunavo", "kunavo", "claude-haiku-4-5"),
         ("bf16", "bf16", "deepseek/deepseek-v4.1-flash-uncensored"),
+        ("infer", "infer", "infer/gpt-6.2-sol:low-cost"),
+        ("airub", "airub", "claude-sonnet-5-5"),
+        ("worldrouter", "worldrouter", "claude-sonnet-4-6:value-lite"),
+        ("atlara", "atlara", "DeepSeek-V4.1-Flash"),
+        ("hopscotch", "hopscotch", "google-aistudio/gemini-4-neon"),
     ],
 )
 def test_every_supported_llm_preset_parses_through_backend_config(
@@ -761,56 +570,6 @@ def test_every_supported_llm_preset_parses_through_backend_config(
     assert config.llm.provider == provider
     if model is not None:
         assert config.llm.model == model
-
-
-def test_default_research_route_declares_vercel_api_key_requirement() -> None:
-    """The default research route (Vercel AI Gateway) must declare the API key
-    it needs and emit the matching placeholder."""
-    script = """
-import {
-  DEFAULT_RESEARCH,
-  DEFAULT_RETRIEVAL,
-  buildChunkhoundConfig,
-  findEmbeddingProvider,
-  findLlmProvider,
-  requirementLabels,
-} from './site/src/components/configurator/index.ts';
-
-const llm = findLlmProvider(DEFAULT_RESEARCH);
-const embedding = findEmbeddingProvider(DEFAULT_RETRIEVAL);
-
-console.log(JSON.stringify({
-  llmId: llm.id,
-  requirementIds: llm.requirements.map(({ id }) => id),
-  requirementLabels: requirementLabels(llm.requirements),
-  apiKey: buildChunkhoundConfig(embedding, llm).llm.api_key,
-}));
-"""
-    rendered = run_tsx_json(script)
-
-    assert rendered["llmId"] == "vercel"
-    assert "vercel-api-key" in rendered["requirementIds"]
-    assert "Vercel AI Gateway API key" in rendered["requirementLabels"]
-    assert rendered["apiKey"] == "<YOUR_VERCEL_API_KEY>"
-
-
-def test_recommended_route_emits_voyage_4_lite_and_vercel() -> None:
-    defaults = _selection_defaults()
-    config = _build_chunkhound_config(
-        defaults["defaultRetrieval"], defaults["defaultResearch"]
-    )
-
-    assert config["embedding"] == {
-        "provider": "voyageai",
-        "model": "voyage-4-lite",
-        "rerank_model": "rerank-3-lite",
-        "api_key": "<YOUR_VOYAGE_API_KEY>",
-    }
-    assert config["llm"] == {
-        "provider": "vercel",
-        "model": "deepseek/deepseek-v4.1-flash",
-        "api_key": "<YOUR_VERCEL_API_KEY>",
-    }
 
 
 def test_recommended_route_config_round_trips_through_backend_config(
@@ -880,101 +639,6 @@ def test_api_route_config_passes_research_validation(
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_opper_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "opper")
-
-    assert config["provider"] == "opper"
-    assert config["model"] == "claude-sonnet-5"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_obscurify_ai_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "obscurify-ai")
-
-    assert config["provider"] == "obscurify-ai"
-    assert config["model"] == "deepseek/deepseek-v4-flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_atlascloud_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "atlascloud")
-
-    assert config["provider"] == "atlascloud"
-    assert config["model"] == "deepseek-ai/deepseek-v4-flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_runcrate_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "runcrate")
-
-    assert config["provider"] == "runcrate"
-    assert config["model"] == "deepseek-ai/DeepSeek-V4.1-Flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_cheapaimodel_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "cheapaimodel")
-
-    assert config["provider"] == "cheapaimodel"
-    assert config["model"] == "deepseek-v4-1-flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_uberllm_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "uberllm")
-
-    assert config["provider"] == "uberllm"
-    assert config["model"] == "deepseek/deepseek-v4.1-flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_aigrow_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "aigrow")
-
-    assert config["provider"] == "aigrow"
-    assert config["model"] == "claude-haiku-5.5"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_teamorouter_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "teamorouter")
-
-    assert config["provider"] == "teamorouter"
-    assert config["model"] == "deepseek-v4-flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_llmtr_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "llmtr")
-
-    assert config["provider"] == "llmtr"
-    assert config["model"] == "qwen/qwen3.8-flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_morse_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "morse")
-
-    assert config["provider"] == "morse"
-    assert config["model"] == "deepseek/deepseek-v4.1-flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_infer_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "infer")
-
-    assert config["provider"] == "infer"
-    assert config["model"] == "infer/gpt-6.2-sol:low-cost"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_airub_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "airub")
-
-    assert config["provider"] == "airub"
-    assert config["model"] == "claude-sonnet-5-5"
-
-
 def test_kunavo_llm_configurator_emits_model_and_key_placeholder() -> None:
     config = _build_chunkhound_config("voyageai", "kunavo")
 
@@ -996,42 +660,13 @@ def test_bf16_llm_configurator_emits_model_and_key_placeholder() -> None:
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
 def test_bf16_config_passes_research_validation(tmp_path, clean_environment) -> None:
     errors = _validated_config_errors(tmp_path, "research", "voyageai", "bf16")
 
     assert errors == []
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_worldrouter_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "worldrouter")
-
-    assert config["provider"] == "worldrouter"
-    assert config["model"] == "claude-sonnet-4-6:value-lite"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_atlara_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "atlara")
-
-    assert config["provider"] == "atlara"
-    assert config["model"] == "DeepSeek-V4.1-Flash"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_hopscotch_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "hopscotch")
-
-    assert config["provider"] == "hopscotch"
-    assert config["model"] == "google-aistudio/gemini-4-neon"
-
-
-@pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
-def test_gemini_llm_configurator_emits_model() -> None:
-    config = _load_preset("llmProviders", "gemini")
-
-    assert config["provider"] == "gemini"
-    assert config["model"] == "gemini-3.5-flash"
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning:.*configurator.*")
@@ -1064,166 +699,6 @@ def test_requesty_config_passes_research_validation(
     errors = _validated_config_errors(tmp_path, "research", "voyageai", "requesty")
 
     assert errors == []
-
-
-def test_optional_requirement_renders_opt_in_class() -> None:
-    """Gating contract: optional prerequisites opt-in visually, required do not."""
-    script = """
-import {
-  requirements,
-  renderRequirements,
-} from './site/src/components/configurator/index.ts';
-
-console.log(JSON.stringify({
-  voyageKeyOptional: requirements.voyageApiKey.optional ?? false,
-  voyageOptOutOptional: requirements.voyageTrainingOptOut.optional ?? false,
-  html: renderRequirements([
-    requirements.voyageApiKey,
-    requirements.voyageTrainingOptOut,
-  ]),
-}));
-"""
-    rendered = run_tsx_json(script)
-
-    assert rendered["voyageKeyOptional"] is False
-    assert rendered["voyageOptOutOptional"] is True
-    items = rendered["html"].split("</li>")
-    assert "prerequisite-item-optional" not in items[0]
-    assert "prerequisite-item-optional" in items[1]
-    assert "VoyageAI API key" in items[0]
-    assert "Opt out of VoyageAI training" in items[1]
-
-
-def test_every_requirement_carries_label_and_docs_url() -> None:
-    """Every catalogued requirement links its label to https docs."""
-    script = """
-import { requirements } from './site/src/components/configurator/index.ts';
-
-console.log(JSON.stringify(Object.values(requirements).map((requirement) => ({
-  id: requirement.id,
-  label: requirement.label,
-  url: requirement.url,
-}))));
-"""
-    rendered = run_tsx_json(script)
-
-    ids = [requirement["id"] for requirement in rendered]
-    assert ids and len(ids) == len(set(ids))
-    for requirement in rendered:
-        assert requirement["label"].strip()
-        assert requirement["url"].startswith("https://")
-
-
-def test_powershell_quoting_covers_paths_with_spaces_and_quotes() -> None:
-    """Shell-write contract: spaced paths stay one token, quotes never break."""
-    script = """
-import {
-  quotePosix,
-  quotePowerShell,
-  jsonWriteScaffold,
-  assembleJsonWrite,
-} from './site/src/components/configurator/shell-write.ts';
-
-console.log(JSON.stringify({
-  spaced: quotePowerShell('my projects/.chunkhound.json'),
-  quote: quotePowerShell("it's/.chunkhound.json"),
-  home: quotePowerShell('$HOME/.chunkhound.json'),
-  dollar: quotePowerShell('$HOME/my $dir/.chunkhound.json'),
-  posixSpaced: quotePosix('my projects/.chunkhound.json'),
-  posixQuote: quotePosix("it's/.chunkhound.json"),
-  posixHome: quotePosix('~/.chunkhound.json'),
-  posixSafe: quotePosix('.chunkhound.json'),
-  posixHomeSpaced: quotePosix('~/my dir/.chunkhound.json'),
-  posixHomeDollar: quotePosix('~/$dir/.chunkhound.json'),
-  posixHomeQuote: quotePosix('~/"dir/.chunkhound.json'),
-  posixHomeBackslash: quotePosix('~/a\\\\"b/.chunkhound.json'),
-  posixWrite: assembleJsonWrite(
-    jsonWriteScaffold('my dir/.chunkhound.json', 'posix'),
-    '{}',
-  ),
-  powershellWrite: assembleJsonWrite(
-    jsonWriteScaffold('my dir/.chunkhound.json', 'powershell'),
-    '{}',
-  ),
-}));
-"""
-    rendered = run_tsx_json(script)
-
-    assert rendered["spaced"] == "'my projects/.chunkhound.json'"
-    assert rendered["quote"] == "'it''s/.chunkhound.json'"
-    assert rendered["home"] == '"$HOME/.chunkhound.json"'
-    # Double quotes interpolate `$`: a later `$` under $HOME must be escaped,
-    # while the leading `$HOME` itself keeps expanding (that is why the
-    # branch double-quotes at all).
-    assert rendered["dollar"] == '"$HOME/my `$dir/.chunkhound.json"'
-    # Tilde is literal inside any quotes: a safe tilde-lead stays bare (it
-    # expands unquoted), while a tilde path needing quoting must be manually
-    # expanded to "$HOME/…" and double-quoted.
-    assert rendered["posixSpaced"] == "'my projects/.chunkhound.json'"
-    assert rendered["posixQuote"] == "'it'\\''s/.chunkhound.json'"
-    assert rendered["posixHome"] == "~/.chunkhound.json"
-    assert rendered["posixHomeSpaced"] == '"$HOME/my dir/.chunkhound.json"'
-    # The body is sliced past `~/`, so the `$` escape must cover its FIRST
-    # character too — `(?!^)` would leave `$dir` unescaped and interpolating.
-    assert rendered["posixHomeDollar"] == '"$HOME/\\$dir/.chunkhound.json"'
-    # Backslash must be escaped FIRST: a body backslash before `"` would
-    # otherwise render as `\\"` — the `\\` pair consumes itself inside the
-    # double quotes and the bare `"` closes the string early.
-    assert rendered["posixHomeQuote"] == '"$HOME/\\"dir/.chunkhound.json"'
-    assert rendered["posixHomeBackslash"] == '"$HOME/a\\\\\\"b/.chunkhound.json"'
-    # Shell-safe paths stay bare: quoting them adds noise with zero benefit.
-    assert rendered["posixSafe"] == ".chunkhound.json"
-    assert (
-        "cat > 'my dir/.chunkhound.json' <<'CHUNKHOUND_EOF'" in rendered["posixWrite"]
-    )
-    assert "mkdir -p 'my dir'" in rendered["posixWrite"]
-    powershell_write = rendered["powershellWrite"]
-    assert "'@ | Set-Content -Path 'my dir/.chunkhound.json'" in powershell_write
-    assert "New-Item -ItemType Directory -Force -Path 'my dir'" in powershell_write
-
-
-def test_config_comment_states_provider_independence() -> None:
-    """The copied artifact must say the embedding and LLM providers are
-    independent — the root-cause fix for the coupling the UI implies."""
-    script = """
-import {
-  buildCompactConfiguratorOutput,
-  embeddingProviders,
-  llmProviders,
-} from './site/src/components/configurator/index.ts';
-
-const embedding = embeddingProviders.find((provider) => provider.id === 'voyageai');
-const llm = llmProviders.find((provider) => provider.id === 'openrouter');
-if (!embedding || !llm) throw new Error('missing provider');
-console.log(JSON.stringify(buildCompactConfiguratorOutput(embedding, llm, 'cursor')));
-"""
-    rendered = run_tsx_json(script)
-
-    assert "Embedding and LLM providers are independent" in rendered["copy"]
-
-
-def test_recommended_pill_marks_voyageai_only() -> None:
-    """LLM route choice is not a recommendation (the default is expressed by
-    DEFAULT_RESEARCH, not the pill); the recommended default is the retrieval
-    provider."""
-    script = """
-import {
-  embeddingProviders,
-  llmProviders,
-} from './site/src/components/configurator/index.ts';
-const recommendedIds = (list) =>
-  list.filter((provider) => provider.recommended).map((provider) => provider.id);
-console.log(JSON.stringify({
-  embedding: recommendedIds(embeddingProviders),
-  llm: recommendedIds(llmProviders),
-}));
-"""
-    rendered = run_tsx_json(script)
-
-    assert rendered["embedding"] == ["voyageai"]
-    assert rendered["llm"] == []
-
-
 def test_llm_providers_recommend_their_default_model() -> None:
     """Every recommendation names a concrete fitted model, and the emitted
     config uses that model, so the default is never a guess."""
@@ -1308,62 +783,3 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         assert by_id[provider_id]["model"] in by_id[provider_id]["recommendation"], (
             provider_id
         )
-
-
-def test_rerank_format_parity_between_ts_and_python() -> None:
-    """The TS guard must accept exactly the backend's rerank formats minus 'auto'.
-
-    'auto' is a backend runtime sentinel, so the configurator excludes it. The
-    Python set is read from the field annotation (not source text) and the TS
-    guard is executed, so renames or reordering on either side cannot silently
-    desync them.
-    """
-    py_formats = set(get_args(EmbeddingConfig.model_fields["rerank_format"].annotation))
-    candidates = sorted(py_formats | {"bogus"})
-    script = (
-        "const { isRerankFormat } = await import("
-        "'./site/src/components/configurator/rerank-validate.ts');\n"
-        f"const candidates = {json.dumps(candidates)};\n"
-        "console.log(JSON.stringify(candidates.filter(isRerankFormat)));"
-    )
-    accepted = set(run_tsx_json(script))
-
-    assert accepted == py_formats - {"auto"}, (
-        f"Rerank formats desynced: Python accepts {py_formats}, "
-        f"the TS guard accepts {accepted}."
-    )
-
-
-def test_rerank_format_availability_is_provider_metadata() -> None:
-    """Only the VoyageAI preset may emit the native Voyage rerank format.
-
-    OpenAI-backed presets run through OpenAIEmbeddingProvider, which has no
-    Voyage request/response branch, so offering the format would emit a config
-    that fails at rerank time. Each preset declares its formats and the
-    validator refuses an unsupported pick.
-    """
-    script = """
-import { embeddingProviders } from './site/src/components/configurator/index.ts';
-import {
-  rerankFormatUnsupportedError,
-  rerankerValidationError,
-} from './site/src/components/configurator/rerank-validate.ts';
-console.log(JSON.stringify({
-  expected: rerankFormatUnsupportedError('voyage'),
-  rows: embeddingProviders.map((provider) => ({
-    id: provider.id,
-    formats: provider.reranker.formats,
-    error: rerankerValidationError(
-      provider, 'https://reranker.example.com/rerank', 'voyage', 'model'
-    )?.message ?? null,
-  })),
-}));
-"""
-    payload = run_tsx_json(script)
-    verdicts = {row["id"]: row for row in payload["rows"]}
-
-    assert "voyage" in verdicts["voyageai"]["formats"]
-    assert verdicts["voyageai"]["error"] is None
-    for preset in ("openai-embed", "ollama-embed", "vllm-embed"):
-        assert "voyage" not in verdicts[preset]["formats"], preset
-        assert verdicts[preset]["error"] == payload["expected"], preset

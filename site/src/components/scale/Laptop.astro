@@ -1,0 +1,26 @@
+---
+import BrandMark from "../BrandMark.astro";
+// One device, drawn once: the deployment-scale figures reuse this shape at two
+// sizes so "one machine" and "a fleet" read as the same thing repeated. The
+// hound mask sits in the screen, so the product is inside the device rather than
+// beside it. Decorative: each figure's .sr-only text carries the relationships.
+interface Props {
+  class?: string;
+}
+const { class: className } = Astro.props;
+---
+
+<span class:list={["ds-lap", className]} aria-hidden="true">
+  <svg
+    class="ds-lap-frame"
+    viewBox="0 0 240 156"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1"
+    stroke-linejoin="round"
+  >
+    <rect x="22" y="4" width="196" height="128" rx="7" />
+    <path d="M16 136h208l14 12H2Z" />
+  </svg>
+  <BrandMark class="ds-lap-hound" />
+</span>

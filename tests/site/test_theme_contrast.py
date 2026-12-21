@@ -4,16 +4,17 @@ Guards against the bug class where marketing sections mixed theme-dependent
 text tokens with theme-invariant code surfaces (readable in dark mode, broken in
 light mode):
 
-1. Every foreground/background token combination the site CSS can produce must
-   meet its documented contrast floor in both themes: WCAG AA (4.5:1) unless the
+1. Every direct `var()` foreground/background token pair in site CSS must meet
+   its documented contrast floor in both themes: WCAG AA (4.5:1) unless the
    pair is an explicitly sanctioned sub-AA pairing carrying its own floor + WHY.
    A sanctioned pair is asserted against that specific floor, so a change that
-   makes it worse still fails. The matrix is derived from actual token usage in
-   site CSS (not an opt-in pair list), so any new token or surface entering the
-   CSS joins the check automatically. --text-muted is contracted for page-level
-   surfaces only.
-2. Components rendered on the homepage may not use code-surface tokens unless
-   they genuinely depict code/terminal output (whitelist).
+   makes it worse still fails. The matrix is derived from actual direct token
+   usage (not an opt-in pair list); resolved surface cascades are covered by
+   test_theme_link_contrast.py and the rendered CTA tests. --text-muted is
+   contracted for page-level surfaces only.
+2. Components imported directly by index.astro may not use code-surface tokens
+   unless they genuinely depict code/terminal output (whitelist); nested
+   components and imported stylesheets are not traversed by this scan.
 3. The explicit and OS-preference light-theme blocks must stay in sync.
 """
 
@@ -27,7 +28,7 @@ from tests.site.contrast_helpers import (
     GLOBAL_CSS,
     contrast_ratio,
     extract_block,
-    extract_tokens,
+    extract_custom_properties,
     theme_tokens,
 )
 
@@ -66,12 +67,11 @@ BACKGROUND_USE = re.compile(r"(?<![-\w])background(?:-color)?:\s*var\((--[\w-]+)
 # homepage code-token whitelist test). Adding a token here requires a comment.
 UNRESOLVED_TOKENS = {
     "--bg-band",
-    # Hero note rail/connector: transparent at rest / --code-accent while its
-    # beat is live. A decorative 3px mark, not a text surface, so it carries the
-    # 3:1 non-text contrast rather than the 4.5:1 text matrix.
-    "--hero-note-rail",
-    # Hero hound mark's mask fill (Hero-local alias of --code-text): a
-    # decorative silhouette beside the hero CTA, never a text surface —
+    # Agent-tile receipt tint: a color-mix() local to .agent-card, not a fixed
+    # sRGB token; text over it still uses the checked --code-* tokens.
+    "--charge-bg",
+    # Hero hound mark's SVG fill (Hero-local alias of --code-text): a
+    # decorative silhouette beside the hero content, never a text surface —
     # carries the 3:1 non-text contract, not the 4.5:1 text matrix.
     "--hero-hound-fill",
     "--shiki-dark",
@@ -128,10 +128,6 @@ def _is_structural_exclusion(foreground: str, background: str) -> bool:
         # permanently-dark surface re-points (the hero's --link* family) are out
         # of scope here: that surface resolves them itself, and
         # test_theme_link_contrast.py contracts the resolved pair.
-        return foreground not in CODE_TOKENS
-    if background == "--code-note-bg":
-        # the hero's annotation surface is a code surface too: only code tokens
-        # may sit on it (--code-muted is the note's body text, 4.9:1)
         return foreground not in CODE_TOKENS
     if foreground.startswith("--code-"):
         # theme-invariant code tokens pass AA only on --code-bg (checked above)
@@ -259,8 +255,10 @@ def test_homepage_components_reserve_code_tokens_for_code_depictions() -> None:
 def test_light_theme_blocks_define_identical_tokens() -> None:
     """The explicit toggle and OS-preference light blocks must not drift."""
     css = GLOBAL_CSS.read_text(encoding="utf-8")
-    explicit = extract_tokens(extract_block(css, '[data-theme="light"]'))
-    media = extract_tokens(extract_block(css, ':root:not([data-theme="dark"])'))
+    explicit = extract_custom_properties(extract_block(css, '[data-theme="light"]'))
+    media = extract_custom_properties(
+        extract_block(css, ':root:not([data-theme="dark"])')
+    )
 
     assert explicit == media
 

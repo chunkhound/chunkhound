@@ -397,7 +397,7 @@ def main() -> None:
         logger.error(f"Import error: {e}")
         logger.info(
             "This usually means a dependency is missing. "
-            "Try: uv tool install --python 3.14 chunkhound"
+            "Try: uv tool install chunkhound"
         )
         import traceback
 

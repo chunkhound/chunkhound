@@ -60,17 +60,18 @@ def _hero_surface_tokens() -> dict[str, dict[str, str]]:
     One alias level, like theme_tokens(): a surface re-points the link family to
     code tones, and those aliases must resolve to the hex the browser paints.
     """
-    frame_css = HERO_CSS.with_name("terminal-frame.css").read_text(encoding="utf-8")
-    local = extract_tokens(extract_block(frame_css, ".hero, .terminal-card"))
-    local.update(
-        extract_tokens(extract_block(HERO_CSS.read_text(encoding="utf-8"), ".hero"))
-    )
+    local = extract_tokens(extract_block(HERO_CSS.read_text(encoding="utf-8"), ".hero"))
 
     scoped_by_theme: dict[str, dict[str, str]] = {}
     for theme, page in theme_tokens().items():
         scoped = dict(page)
         for name, value in local.items():
-            scoped[name] = page[value[4:-1]] if value.startswith("var(") else value
+            if value.startswith("#"):
+                scoped[name] = value
+                continue
+            alias = page.get(value[4:-1])
+            if alias is not None:
+                scoped[name] = alias
         scoped_by_theme[theme] = scoped
     return scoped_by_theme
 

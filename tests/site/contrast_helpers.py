@@ -7,14 +7,14 @@ import re
 from tests.site.tsx_runner import ROOT
 
 GLOBAL_CSS = ROOT / "site" / "src" / "styles" / "global.css"
-HERO_CSS = ROOT / "site" / "src" / "styles" / "hero-terminal.css"
+HERO_CSS = ROOT / "site" / "src" / "styles" / "hero.css"
 
 
 def extract_block(css: str, selector: str) -> str:
     """Body of the first rule whose selector is exactly `selector`.
 
-    Brace-matched, not anchored on a column-0 `}`: hero-terminal.css ships its
-    rules indented, so an anchor would read past the block it asked for.
+    Brace-matched, not anchored on a column-0 `}`: indented stylesheets would
+    otherwise read past the block it asked for.
     """
     match = re.search(rf"{re.escape(selector)}\s*\{{", css)
     assert match, f"Missing CSS block for {selector}"
@@ -35,6 +35,15 @@ def extract_tokens(block: str) -> dict[str, str]:
         for name, value in re.findall(
             r"(--[\w-]+):\s*(#[0-9a-fA-F]{6}|var\(--[\w-]+\))\s*;", block
         )
+    }
+
+
+def extract_custom_properties(block: str) -> dict[str, str]:
+    """Every custom property declaration, including composite/non-hex values."""
+    block = re.sub(r"/\*.*?\*/", "", block, flags=re.DOTALL)
+    return {
+        name: value.strip()
+        for name, value in re.findall(r"(--[\w-]+):\s*([^;]+);", block)
     }
 
 
@@ -75,3 +84,27 @@ def contrast_ratio(foreground: str, background: str) -> float:
     lighter = max(foreground_luminance, background_luminance)
     darker = min(foreground_luminance, background_luminance)
     return (lighter + 0.05) / (darker + 0.05)
+
+
+def assert_text_state_meets_aa(theme: str, label: str, colors: dict) -> None:
+    """Assert one rendered link state and its winning visited colour clear AA."""
+    overrides = colors.get("visitedBackgrounds", ())
+    assert not overrides, (
+        f"{theme}/{label}: visited rule changes the measured background: {overrides}"
+    )
+    ratio = contrast_ratio(colors["color"], colors["background"])
+    assert ratio >= 4.5, f"{theme}/{label}: text contrast {ratio:.2f}:1"
+    for visited in colors.get("visited", ()):
+        assert visited["color"], f"{theme}/{label}: unresolved visited colour"
+        ratio = contrast_ratio(visited["color"], colors["background"])
+        assert ratio >= 4.5, f"{theme}/{label}/visited: text contrast {ratio:.2f}:1"
+
+
+def assert_visited_matches_resting(theme: str, label: str, colors: dict) -> None:
+    """Assert the winning visited colour keeps the link's resting colour."""
+    visited = colors.get("visited", ())
+    assert visited, f"{theme}/{label}: no :visited rule matched"
+    assert visited[-1]["color"] == colors["color"], (
+        f"{theme}/{label}: visited colour {visited[-1]['color']} differs from "
+        f"resting {colors['color']}"
+    )
