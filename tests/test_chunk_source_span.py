@@ -1,0 +1,78 @@
+"""A chunk's text, line range and byte offsets describe the same source (#715)."""
+
+from pathlib import Path
+
+import pytest
+
+from chunkhound.core.models.chunk import Chunk
+from chunkhound.core.types.common import FileId, Language
+from chunkhound.parsers.parser_factory import create_parser_for_language
+from chunkhound.utils.normalization import normalize_content
+
+REPO = Path(__file__).parent.parent
+
+
+def _parse(path: Path, language: Language) -> list[Chunk]:
+    return create_parser_for_language(language).parse_file(path, FileId(1))
+
+
+def _assert_spans_match(path: Path, chunks: list[Chunk]) -> None:
+    raw = path.read_bytes()
+    lines = raw.decode("utf-8").split("\n")
+    assert chunks
+    for chunk in chunks:
+        where = f"{path.name}:{chunk.start_line}-{chunk.end_line}"
+        span = chunk.end_line - chunk.start_line + 1
+        assert len(chunk.code.split("\n")) <= span, where
+        stored = raw[chunk.start_byte : chunk.end_byte].decode("utf-8")
+        assert stored == normalize_content(chunk.code), where
+        assert stored in "\n".join(lines[chunk.start_line - 1 : chunk.end_line]), where
+
+
+@pytest.mark.parametrize(
+    "path", sorted((REPO / "chunkhound" / "parsers").glob("*.py")), ids=lambda p: p.name
+)
+def test_python_chunks_are_their_source_lines(path: Path) -> None:
+    _assert_spans_match(path, _parse(path, Language.PYTHON))
+
+
+def test_overlapping_and_distant_chunks_merge_without_repeats(tmp_path: Path) -> None:
+    path = tmp_path / "exit.py"
+    path.write_text(
+        '''def render(exc, formatter):
+    """Render the exit – and its errors."""
+    for message in exc.warnings:
+        formatter.warning(message)
+    # A decision hook has already told the operator,
+    # and a re-check has nothing new to say.
+    report = (
+        exc.report
+    )
+    if report is None:
+        report = "none"
+    return report
+''',
+        encoding="utf-8",
+    )
+    chunks = _parse(path, Language.PYTHON)
+    _assert_spans_match(path, chunks)
+    assert all(chunk.code.count("nothing new to say") <= 1 for chunk in chunks)
+
+
+def test_split_parts_keep_their_own_lines(tmp_path: Path) -> None:
+    long_line = f'    const label = "{"x" * 300}";'
+    body = "\n".join(f"    use(value{n}, {n});" for n in range(150))
+    path = tmp_path / "long.ts"
+    source = f"export function run() {{\n{long_line}\n{body}\n}}\n"
+    path.write_text(source, encoding="utf-8")
+    chunks = _parse(path, Language.TYPESCRIPT)
+    assert len(chunks) > 1
+    _assert_spans_match(path, chunks)
+
+
+def test_leading_blank_lines_count(tmp_path: Path) -> None:
+    path = tmp_path / "blank.py"
+    path.write_text("\n\n\ndef first():\n    return 1\n", encoding="utf-8")
+    chunks = _parse(path, Language.PYTHON)
+    _assert_spans_match(path, chunks)
+    assert min(chunk.start_line for chunk in chunks) == 4

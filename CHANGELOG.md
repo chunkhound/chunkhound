@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **A chunk's text, line range and byte offsets now describe the same source.** Merging two chunks joined their texts, which repeated the lines their ranges share and dropped the lines between them, so a search hit could show a comment block twice. `start_byte`/`end_byte` also counted characters instead of bytes, parts of a split chunk had estimated line numbers, and leading blank lines shifted every line number in a file. Re-index to refresh stored chunks. (#715)
 
 ### Security
 

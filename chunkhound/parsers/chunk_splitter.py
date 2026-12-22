@@ -447,13 +447,19 @@ class ChunkSplitter:
         content_start_pos: int = 0,
         total_content_length: int = 0,
     ) -> UniversalChunk:
-        """Create a split chunk from emergency splitting with proportional lines."""
+        """Create a split chunk from emergency splitting, with the lines it covers."""
 
-        # Simple proportional line calculation based on content position
         original_line_span = original.end_line - original.start_line + 1
 
-        if total_content_length > 0 and content_start_pos >= 0:
-            # Calculate proportional position and length
+        # A node that ends at the start of a line counts that line in its range.
+        if original_line_span - original.content.count("\n") in (1, 2):
+            # The text holds every line of the range, so count to the part's.
+            start_line = original.start_line + original.content.count(
+                "\n", 0, content_start_pos
+            )
+            end_line = compute_end_line(content, start_line)
+        elif total_content_length > 0 and content_start_pos >= 0:
+            # Otherwise estimate from the part's position and length
             position_ratio = content_start_pos / total_content_length
             content_ratio = len(content) / total_content_length
 
@@ -475,7 +481,7 @@ class ChunkSplitter:
         return UniversalChunk(
             concept=original.concept,
             name=f"{original.name}_part{part_num}",
-            content=content,
+            content=content.rstrip("\n"),
             start_line=start_line,
             end_line=end_line,
             metadata=original.metadata.copy(),
