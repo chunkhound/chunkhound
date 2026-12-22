@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
 - **Polling and native scans reach admitted files in nested repositories.** A repository-specific exclusion keeps the path to an inner repository open when its own rules govern the files. Workspace exclusions still apply throughout the tree, and polling skips default dependency directories such as `node_modules` without opening them.
 
 ### Security
