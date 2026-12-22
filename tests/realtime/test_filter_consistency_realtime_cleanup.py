@@ -784,6 +784,60 @@ async def test_polling_keeps_known_files_until_a_complete_walk(
 
 
 @pytest.mark.asyncio
+async def test_truncated_polling_walk_deletes_only_files_gone_from_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk cut off at the file limit does not show that an unseen file is gone."""
+    from chunkhound.services.realtime import pipeline
+
+    root = tmp_path / "repo"
+    kept, gone = root / "kept.py", root / "gone.py"
+    for path in (kept, gone):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("X = 1\n", encoding="utf-8")
+    config = _build_config(root, tmp_path / "cut.duckdb", realtime_backend="polling")
+    services = create_services(tmp_path / "cut.duckdb", config)
+    service = RealtimeIndexingService(services, config)
+    service.watch_path = root.resolve()
+    service._debounce_delay = 0
+    monitor = asyncio.create_task(service._polling_monitor(root))
+
+    async def next_mutations(count: int) -> set[tuple[str, Path]]:
+        queued = [
+            await asyncio.wait_for(service.file_queue.get(), timeout=5)
+            for _ in range(count)
+        ]
+        return {(mutation.operation, mutation.path) for _, _, mutation in queued}
+
+    async def poll_truncated() -> None:
+        polled_at = service._last_poll_snapshot_at
+        async with asyncio.timeout(5):
+            while (
+                service._last_poll_snapshot_at == polled_at
+                or not service._last_poll_snapshot_truncated
+            ):
+                await asyncio.sleep(0.05)
+
+    try:
+        assert await next_mutations(2) == {
+            ("change", path) for path in (kept, gone)
+        }
+
+        monkeypatch.setattr(pipeline, "_POLLING_FILE_LIMIT", 0)
+        await poll_truncated()
+        await poll_truncated()
+        assert service.file_queue.empty()
+
+        gone.unlink()
+        assert await next_mutations(1) == {("delete", gone)}
+        await poll_truncated()
+        assert service.file_queue.empty()
+    finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_watchman_polling_fallback_keeps_linked_root_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
