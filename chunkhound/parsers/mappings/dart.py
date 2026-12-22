@@ -12,6 +12,33 @@ from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+_FUNCTION_NODES = {
+    "function_signature",
+    "getter_signature",
+    "setter_signature",
+    "method_signature",
+    "declaration",
+    "lambda_expression",
+}
+
+_VARIABLE_LISTS = {"initialized_identifier_list", "static_final_declaration_list"}
+
+_VARIABLE_PREFIXES = {
+    "late",
+    "const_builtin",
+    "final_builtin",
+    "inferred_type",
+    "type_identifier",
+    "type_arguments",
+    "nullable_type",
+    "function_type",
+    "record_type",
+    "static",
+    ".",
+}
+
+_IMPORT_KEYWORDS = {"library_export": "export", "part_directive": "part"}
+
 
 class DartMapping(BaseMapping):
     """Dart-specific tree-sitter mapping implementation.
@@ -235,9 +262,37 @@ class DartMapping(BaseMapping):
         """Get tree-sitter query for universal concept in Dart."""
 
         if concept == UniversalConcept.DEFINITION:
+            # A body is the next sibling of its signature, not a child of it
             return """
-            (function_signature
-                name: (identifier) @name
+            (program
+                [
+                    (function_signature)
+                    (getter_signature)
+                    (setter_signature)
+                ] @definition
+                .
+                (function_body)? @definition_end
+            )
+
+            (_
+                [
+                    (method_signature)
+                    (declaration (function_signature))
+                    (declaration (getter_signature))
+                    (declaration (setter_signature))
+                    (declaration (operator_signature))
+                    (declaration (constructor_signature))
+                    (declaration (constant_constructor_signature))
+                    (declaration (redirecting_factory_constructor_signature))
+                ] @definition
+                .
+                (function_body)? @definition_end
+            )
+
+            (lambda_expression
+                parameters: (function_signature
+                    name: (identifier) @name
+                )
             ) @definition
 
             (class_definition
@@ -249,12 +304,21 @@ class DartMapping(BaseMapping):
             ) @definition
 
             (mixin_declaration
-                name: (identifier) @name
+                (identifier) @name
             ) @definition
 
-            (extension_declaration
-                name: (identifier) @name
-            ) @definition
+            (extension_declaration) @definition
+
+            (type_alias) @definition
+
+            (program
+                (initialized_identifier_list
+                    .
+                    (initialized_identifier
+                        (identifier) @name
+                    )
+                ) @definition
+            )
 
             (static_final_declaration_list
                 (static_final_declaration
@@ -271,6 +335,8 @@ class DartMapping(BaseMapping):
         elif concept == UniversalConcept.IMPORT:
             return """
             (library_import) @definition
+            (library_export) @definition
+            (part_directive) @definition
             """
 
         elif concept == UniversalConcept.BLOCK:
@@ -320,6 +386,10 @@ class DartMapping(BaseMapping):
                 name = self.get_node_text(name_node, source).strip()
                 if name:
                     return name
+            if "definition" in captures:
+                name = self._declared_name(captures["definition"], source)
+                if name:
+                    return name
             return "unnamed_definition"
 
         elif concept == UniversalConcept.COMMENT:
@@ -332,10 +402,10 @@ class DartMapping(BaseMapping):
         elif concept == UniversalConcept.IMPORT:
             if "definition" in captures:
                 node = captures["definition"]
-                uri_node = self.find_child_by_type(node, "configurable_uri")
-                if uri_node:
-                    uri_text = self.get_node_text(uri_node, source).strip().strip("'\"")
-                    return f"import {uri_text}"
+                uri = self._extract_uri(node, source)
+                if uri:
+                    keyword = _IMPORT_KEYWORDS.get(node.type, "import")
+                    return f"{keyword} {uri}"
             return "unnamed_import"
 
         elif concept == UniversalConcept.BLOCK:
@@ -364,7 +434,10 @@ class DartMapping(BaseMapping):
             return self.get_node_text(node, source)
         elif "definition" in captures:
             node = captures["definition"]
-            return self.get_node_text(node, source)
+            end_node = captures.get("definition_end") or node
+            if node.type in _VARIABLE_LISTS:
+                node = self._first_node_of_declaration(node)
+            return content[node.start_byte : end_node.end_byte].decode("utf-8")
         elif captures:
             node = list(captures.values())[0]
             return self.get_node_text(node, source)
@@ -384,10 +457,11 @@ class DartMapping(BaseMapping):
                 metadata["node_type"] = def_node.type
 
                 # Determine kind based on node type
-                if def_node.type == "function_signature":
-                    metadata["kind"] = "function"
+                if def_node.type in _FUNCTION_NODES:
+                    metadata["kind"] = self._function_kind(def_node)
                     # Check for async functions
-                    if self._is_async_function(def_node, source):
+                    body = captures.get("definition_end")
+                    if body and self._is_async_function(body, source):
                         metadata["async"] = True
 
                 elif def_node.type == "class_definition":
@@ -402,12 +476,20 @@ class DartMapping(BaseMapping):
 
                 elif def_node.type == "mixin_declaration":
                     metadata["kind"] = "mixin"
+                    metadata["chunk_type_hint"] = "class"
 
                 elif def_node.type == "extension_declaration":
                     metadata["kind"] = "extension"
+                    metadata["chunk_type_hint"] = "class"
                     extended_type = self._extract_extended_type(def_node, source)
                     if extended_type:
                         metadata["extends"] = extended_type
+
+                elif def_node.type == "type_alias":
+                    metadata["kind"] = "type_alias"
+
+                elif def_node.type in _VARIABLE_LISTS:
+                    metadata["kind"] = "variable"
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
@@ -424,12 +506,9 @@ class DartMapping(BaseMapping):
 
         elif concept == UniversalConcept.IMPORT:
             if "definition" in captures:
-                import_node = captures["definition"]
-                import_text = self.get_node_text(import_node, source).strip()
-
-                if import_text.startswith("import"):
-                    module_name = import_text[6:].strip()
-                    metadata["module"] = module_name
+                uri = self._extract_uri(captures["definition"], source)
+                if uri:
+                    metadata["module"] = uri
 
         elif concept == UniversalConcept.BLOCK:
             block_node = captures.get("block") or captures.get("definition")
@@ -470,32 +549,95 @@ class DartMapping(BaseMapping):
 
     # Helper methods for metadata extraction
     def _is_async_function(self, node: Any, source: str) -> bool:
-        """Check if function is async."""
-        # Look for 'async' keyword in the function signature
-        for child in node.children:
-            if child.type == "async":
-                return True
-        return False
+        """Check if a function body is async."""
+        # `=> ...` bodies have the keyword directly, `{ ... }` bodies as well
+        return any(child.type in ("async", "async*") for child in node.children)
 
     def _extract_inheritance(self, node: Any, source: str) -> list[str]:
-        """Extract inheritance and mixin information from class definition."""
-        inheritance = []
+        """Extract the superclass, mixins and interfaces from a class definition."""
+        inheritance: list[str] = []
 
-        # Look for extends clause
-        extends_clause = self.find_child_by_type(node, "extends_clause")
-        if extends_clause:
-            type_node = self.find_child_by_type(extends_clause, "type_identifier")
-            if type_node:
+        superclass = node.child_by_field_name("superclass")
+        interfaces = node.child_by_field_name("interfaces")
+        clauses = [superclass, interfaces]
+        if superclass is not None:
+            clauses.insert(1, self.find_child_by_type(superclass, "mixins"))
+
+        for clause in clauses:
+            if clause is None:
+                continue
+            for type_node in self.find_children_by_type(clause, "type_identifier"):
                 inheritance.append(self.get_node_text(type_node, source))
 
-        # Look for with clause (mixins)
-        with_clause = self.find_child_by_type(node, "with_clause")
-        if with_clause:
-            for child in with_clause.children:
-                if child.type == "type_identifier":
-                    inheritance.append(self.get_node_text(child, source))
-
         return inheritance
+
+    def _declared_name(self, node: Any, source: str) -> str:
+        """Get the name of a declaration whose grammar node has no simple name."""
+        if node.type == "extension_declaration":
+            name_node = node.child_by_field_name("name")
+            if name_node is None:
+                return f"extension on {self._extract_extended_type(node, source)}"
+            return self.get_node_text(name_node, source)
+
+        if node.type == "type_alias":
+            # `typedef Name = ...` or the older `typedef int Name(int a)`
+            names = self.find_children_by_type(node, "type_identifier")
+            if not names:
+                return ""
+            has_equals = any(child.type == "=" for child in node.children)
+            return self.get_node_text(names[0 if has_equals else -1], source)
+
+        signature = self._signature_of(node)
+        if signature.type == "operator_signature":
+            operator = self.find_child_by_type(signature, "binary_operator")
+            if operator is None:
+                # `operator []`, `operator []=` and `operator ~`
+                text = self.get_node_text(signature, source)
+                match = re.search(r"\boperator\s*([^\s(]+)", text)
+                return f"operator {match.group(1)}" if match else "operator"
+            return f"operator {self.get_node_text(operator, source)}"
+        if "constructor" in signature.type:
+            identifiers = self.find_children_by_type(signature, "identifier")
+            return ".".join(self.get_node_text(i, source) for i in identifiers)
+        name_node = signature.child_by_field_name("name")
+        return self.get_node_text(name_node, source) if name_node else ""
+
+    def _signature_of(self, node: Any) -> Any:
+        """Unwrap the node around the signature of a class member."""
+        if node.type in ("method_signature", "declaration"):
+            for child in node.named_children:
+                if child.type.endswith("_signature"):
+                    return child
+        return node
+
+    def _function_kind(self, node: Any) -> str:
+        """Get the kind of a function-like definition."""
+        if "constructor" in self._signature_of(node).type:
+            return "constructor"
+        return (
+            "method" if node.type in ("method_signature", "declaration") else "function"
+        )
+
+    def _first_node_of_declaration(self, node: Any) -> Any:
+        """Find where a variable declaration starts.
+
+        A top-level `final int count = 0;` has no node of its own: `final`, `int`
+        and the list of names are siblings.
+        """
+        while (previous := node.prev_sibling) is not None:
+            if previous.type not in _VARIABLE_PREFIXES:
+                break
+            node = previous
+        return node
+
+    def _extract_uri(self, node: Any, source: str) -> str:
+        """Extract the uri of an import, export or part directive."""
+        for child in self.walk_tree(node):
+            if child and child.type in ("configurable_uri", "uri"):
+                # Conditional imports list more uris after the first
+                match = re.match(r"r?(['\"])(.*?)\1", self.get_node_text(child, source))
+                return match.group(2) if match else ""
+        return ""
 
     def _extract_extended_type(self, node: Any, source: str) -> str:
         """Extract the type being extended from extension declaration."""
@@ -557,17 +699,13 @@ class DartMapping(BaseMapping):
 
         # Try to extract value from static_final_declaration
         value = ""
-        # Find the static_final_declaration child
-        for child in def_node.children:
-            if child.type == "static_final_declaration":
-                # Look for assignment value (node after "=")
-                found_equals = False
-                for decl_child in child.children:
-                    if found_equals and decl_child.type != ";":
-                        value = self.get_node_text(decl_child, source).strip()
-                        break
-                    if decl_child.type == "=":
-                        found_equals = True
+        # `const a = 1, b = 2` is one list, so use the declaration of this name
+        found_equals = False
+        for decl_child in name_node.parent.children:
+            if found_equals:
+                value = self.get_node_text(decl_child, source).strip()
+                break
+            found_equals = decl_child.type == "="
 
         # Truncate long values
         if len(value) > MAX_CONSTANT_VALUE_LENGTH:
@@ -580,30 +718,45 @@ class DartMapping(BaseMapping):
     ) -> list[Path]:
         """Resolve import path for Dart.
 
-        Attempts to resolve relative imports and local file imports.
+        Resolves uris relative to the importing file, and `package:` uris of the
+        package that the importing file belongs to.
 
         Args:
-            import_text: The import statement text
+            import_text: The import, export or part directive
             base_dir: Base directory of the project
             source_file: Path to the file containing the import
 
         Returns:
             Path to the imported file (empty list if not found)
         """
-        match = re.search(r"import\s+['\"](.+?)['\"]", import_text)
+        match = re.search(r"(?:import|export|part)\s+(['\"])(.+?)\1", import_text)
         if not match:
             return []
 
-        path = match.group(1)
-
-        # External package imports start with 'package:'
+        path = match.group(2)
         if path.startswith("package:"):
+            package, _, rest = path.removeprefix("package:").partition("/")
+            package_dir = self._find_package_dir(package, base_dir, source_file)
+            if package_dir is None:
+                return []
+            resolved = (package_dir / "lib" / rest).resolve()
+        elif path.startswith("dart:"):
             return []
-
-        # Relative imports
-        if path.startswith("./") or path.startswith("../"):
+        else:
             resolved = (source_file.parent / path).resolve()
-            if resolved.exists():
-                return [resolved]
 
-        return []
+        return [resolved] if resolved.is_file() else []
+
+    def _find_package_dir(
+        self, package: str, base_dir: Path, source_file: Path
+    ) -> Path | None:
+        """Find the directory of the enclosing package if it has the given name."""
+        for directory in source_file.parents:
+            pubspec = directory / "pubspec.yaml"
+            if pubspec.is_file():
+                text = pubspec.read_text(encoding="utf-8", errors="replace")
+                match = re.search(r"^name:\s*['\"]?(\w+)", text, re.MULTILINE)
+                return directory if match and match.group(1) == package else None
+            if directory == base_dir:
+                break
+        return None
