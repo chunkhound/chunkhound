@@ -19,7 +19,8 @@ def _parse(path: Path, language: Language) -> list[Chunk]:
 
 
 def _assert_spans_match(path: Path, chunks: list[Chunk]) -> None:
-    raw = path.read_bytes()
+    # Files are parsed with LF line endings, so offsets count bytes of that text
+    raw = path.read_text(encoding="utf-8").encode("utf-8")
     lines = raw.decode("utf-8").split("\n")
     assert chunks
     for chunk in chunks:
