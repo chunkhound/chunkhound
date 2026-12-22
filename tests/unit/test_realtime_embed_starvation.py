@@ -174,7 +174,7 @@ async def test_failed_promoted_pass_leaves_embed_queued_for_retry(
     assert "embedding query unavailable" in health["last_warning"]
 
 
-async def test_provider_batch_failure_is_reported_and_keeps_promoted_embed(
+async def test_partial_promoted_pass_reports_the_gap_without_processing_errors(
     realtime_setup,
     monkeypatch,
 ):
@@ -207,16 +207,17 @@ async def test_provider_batch_failure_is_reported_and_keeps_promoted_embed(
     assert (result["generated"], result["failed"]) == (total - 1, 1)
     assert await services.embedding_service.count_chunks_missing_embeddings() == 1
 
-    # Realtime: the promoted pass fails once and must keep the embed queued.
+    # A partial promotion completes. Only coverage reports the rejected chunk.
     fail_next, calls = True, 0
     monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
     await service.add_file(first, priority="embed")
     await service.add_file(root / "removed.py", priority="scan")
     service.process_task = asyncio.create_task(service._process_loop())
-    health = await _wait_for_coverage(service, "measured", 0)
-    assert calls == 2
-    assert "1 of 1 chunks failed to embed" in health["last_warning"]
-    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
+    health = await _wait_for_coverage(service, "measured", 1)
+    assert calls == 1
+    assert health["pipeline"]["processing_error_count"] == 0
+    assert health["last_warning"] is None
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 1
 
 
 def _daemon_server(service, services, root):
@@ -328,7 +329,7 @@ async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
     await _wait_for_coverage(service, "measured", 0)
 
 
-async def test_resync_whose_embeddings_fail_is_reported_and_not_rescanned(
+async def test_partial_embeddings_allow_fresh_instance_resync_to_replace_scan(
     realtime_setup, monkeypatch
 ):
     service, root, _, services = realtime_setup
@@ -340,31 +341,16 @@ async def test_resync_whose_embeddings_fail_is_reported_and_not_rescanned(
 
     provider = services.indexing_coordinator._embedding_provider
     monkeypatch.setattr(provider, "embed", offline)
-    scans = 0
-    run_directory_scan = server._run_directory_scan
 
-    async def counted_scan(*args, **kwargs):
-        nonlocal scans
-        scans += 1
-        return await run_directory_scan(*args, **kwargs)
-
-    monkeypatch.setattr(server, "_run_directory_scan", counted_scan)
-    # A scan retry would land well inside the wait below.
-    monkeypatch.setattr(service, "_RESYNC_RETRY_DELAYS_SECONDS", (0.01,) * 3)
-
-    await _fresh_instance_resync(service)
-    await asyncio.sleep(0.2)
-    health = await service.get_health()
+    health = await _fresh_instance_resync(service)
     resync = health["resync"]
-    assert "failed to embed" in resync["last_error"]
-    assert resync["needs_resync"] is True
-    assert (resync["performed_count"], resync["last_completed_at"]) == (0, None)
-    assert health["service_state"] == "degraded"
-    assert scans == 1
-    assert service._resync_dispatch_task is None
-    # The failed reconciliation finished but cannot stand in for the initial scan.
-    assert server._warm_ready_fresh_instance_resync_completed_monotonic is not None
-    assert not server._should_skip_initial_scan_for_startup_fresh_instance()
+    assert resync["last_error"] is None
+    assert resync["needs_resync"] is False
+    assert resync["performed_count"] == 1
+    assert resync["last_completed_at"] is not None
+    assert health["service_state"] != "degraded"
+    assert server._should_skip_initial_scan_for_startup_fresh_instance()
+    assert await services.embedding_service.count_chunks_missing_embeddings() > 0
 
 
 async def test_failed_coverage_check_publishes_warning(realtime_setup, monkeypatch):

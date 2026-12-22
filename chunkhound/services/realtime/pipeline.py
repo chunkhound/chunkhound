@@ -1647,7 +1647,7 @@ class RealtimePipelineMixin:
             coordinator = self.services.indexing_coordinator
             result = await coordinator.generate_missing_embeddings()
             self._last_embed_generation = generation
-            if result["status"] in ("error", "partial"):
+            if result["status"] == "error":
                 raise RuntimeError(result["error"])
             completed = True
         except DatabaseTemporarilyUnavailableError:

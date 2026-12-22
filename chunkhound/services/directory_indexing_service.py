@@ -205,7 +205,7 @@ class DirectoryIndexingService:
             )
         )
 
-        if embed_result["status"] not in ["success", "up_to_date", "complete"]:
+        if embed_result["status"] == "error":
             logger.warning(f"Embedding generation failed: {embed_result}")
 
         return embed_result
