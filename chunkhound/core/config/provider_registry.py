@@ -296,6 +296,6 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         max_tokens_param_name="max_tokens",
         synthesis_concurrency=5,
         docs_url="https://docs.hopscotchlabs.ai",
-        auth_url="https://hopscotchlabs.ai",
+        auth_url="https://platform.hopscotchlabs.ai/keys",
     ),
 }
