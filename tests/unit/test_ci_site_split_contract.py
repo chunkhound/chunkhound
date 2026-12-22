@@ -56,6 +56,20 @@ def test_main_tests_job_excludes_site_and_does_not_wait_for_site_build() -> None
     assert "resolve_docs_version" not in setup_action
 
 
+def test_macos_tests_job_excludes_site_and_runs_the_same_suite() -> None:
+    job = _jobs()["tests-macos"]
+    commands = _pytest_commands(job)
+
+    assert commands
+    assert all(SITE_IGNORE in command for command in commands)
+    # The macOS shards are path-gated on PRs, so the gate must be a job-level
+    # `if` (a skipped job reports as "skipped").
+    assert _needs(job) == ["changes"]
+    assert job["if"] == (
+        "github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true'"
+    )
+
+
 def test_site_tests_job_owns_site_contracts() -> None:
     job = _jobs()["site-tests"]
     commands = _pytest_commands(job)
