@@ -17,6 +17,30 @@ from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+_FUNCTION_LIKE_NODES = {
+    "function",
+    "bind",
+    "pattern_synonym",
+    "signature",
+    "foreign_import",
+}
+
+_DEFINITION_KINDS = {
+    "bind": "variable",
+    "function": "function",
+    "foreign_import": "function",
+    "data_type": "type",
+    "newtype": "type",
+    "data_family": "type",
+    "data_instance": "type",
+    "type_family": "type",
+    "type_synomym": "type_alias",
+    "type_instance": "type_alias",
+    "class": "class",
+    "instance": "instance",
+    "deriving_instance": "instance",
+}
+
 
 class HaskellMapping(BaseMapping):
     """Haskell-specific mapping implementation."""
@@ -60,7 +84,7 @@ class HaskellMapping(BaseMapping):
                 name: (_) @class_name
             ) @class_def
 
-            (type_synonym
+            (type_synomym
                 name: (_) @class_name
             ) @class_def
 
@@ -137,8 +161,23 @@ class HaskellMapping(BaseMapping):
         if node is None:
             return self.get_fallback_name(node, "function")
 
+        # An infix definition such as `a |+| b = ...` has the operator as its name
+        head = node.named_child(0)
+        while head is not None and head.type in {"parens", "function_head_parens"}:
+            head = head.named_child(0)
+        if head is not None and head.type == "infix":
+            operator = head.child_by_field_name("operator")
+            if operator is not None:
+                return self.get_node_text(operator, source).strip().strip("`")
+
+        if node.type == "foreign_import":
+            node = node.child_by_field_name("signature") or node
+
         # Functions and binds expose 'name'; pattern synonyms expose 'synonym'
         name_node = node.child_by_field_name("name")
+        if name_node is None:
+            # `f, g :: Int -> Int` declares several names
+            name_node = node.child_by_field_name("names")
         if name_node is None and node.type == "pattern_synonym":
             name_node = node.child_by_field_name("synonym")
         if name_node is None and node.child_count > 0:
@@ -146,6 +185,8 @@ class HaskellMapping(BaseMapping):
 
         if name_node is not None:
             text = self.get_node_text(name_node, source).strip()
+            if name_node.type == "prefix_id":
+                text = text.strip("()").strip()
             if text:
                 return text
 
@@ -156,29 +197,19 @@ class HaskellMapping(BaseMapping):
         if node is None:
             return self.get_fallback_name(node, "type")
 
+        if node.type == "data_instance":
+            # Wraps the data_type or newtype that it declares
+            node = next(iter(node.named_children), node)
+
         name_node = node.child_by_field_name("name")
-        if name_node is None and node.child_count > 0:
-            name_node = node.child(0)
+        if name_node is None:
+            return self.get_fallback_name(node, "type")
 
-        text = ""
-        if name_node is not None:
-            text = self.get_node_text(name_node, source).strip()
-
-        if node.type == "instance":
-            type_patterns = node.child_by_field_name("type_patterns")
-            if type_patterns is not None:
-                patterns_text = self.get_node_text(type_patterns, source).strip()
-                if patterns_text:
-                    text = f"{text} {patterns_text}".strip()
-        else:
-            param_field = node.child_by_field_name(
-                "type_params"
-            ) or node.child_by_field_name("patterns")
-            if param_field is not None:
-                params_text = self.get_node_text(param_field, source).strip()
-                if params_text:
-                    text = f"{text} {params_text}".strip()
-
+        text = self.get_node_text(name_node, source).strip()
+        # Instances share the name of their class, so add the type they are for
+        patterns = node.child_by_field_name("patterns")
+        if patterns is not None and patterns.type == "type_patterns":
+            text = f"{text} {self.get_node_text(patterns, source).strip()}"
         if text:
             return text
 
@@ -195,14 +226,32 @@ class HaskellMapping(BaseMapping):
             Tree-sitter query string for the requested universal concept, or None.
         """
         if concept == UniversalConcept.DEFINITION:
-            # Unify core Haskell definitions under a single @definition with @name
-            # Keep this conservative to ensure compatibility across grammar versions.
+            # The grammar uses "function" for the type `a -> b` as well; only that
+            # one has a parameter field. "type_synomym" is the grammar's spelling.
             return """
-            (function) @definition
+            (function !parameter) @definition
 
             (bind) @definition
 
             (pattern_synonym) @definition
+
+            (foreign_import) @definition
+
+            (declarations
+                [
+                    (signature)
+                    (data_type)
+                    (newtype)
+                    (type_synomym)
+                    (type_family)
+                    (data_family)
+                    (type_instance)
+                    (data_instance)
+                    (class)
+                    (instance)
+                    (deriving_instance)
+                ] @definition
+            )
             """
 
         elif concept == UniversalConcept.BLOCK:
@@ -256,7 +305,9 @@ class HaskellMapping(BaseMapping):
         elif concept == UniversalConcept.STRUCTURE:
             # Capture module header (module X where ...) if present
             return """
-            (module) @definition
+            (header
+                module: (module) @module_name
+            ) @definition
             """
 
         return None
@@ -278,7 +329,7 @@ class HaskellMapping(BaseMapping):
             def_node = captures.get("definition") or next(iter(captures.values()), None)
             # Heuristic: use function extractor when node appears to be function-like
             if def_node is not None:
-                if def_node.type in {"function", "bind", "pattern_synonym"}:
+                if def_node.type in _FUNCTION_LIKE_NODES:
                     return self.extract_function_name(def_node, source)
                 else:
                     return self.extract_class_name(def_node, source)
@@ -314,10 +365,8 @@ class HaskellMapping(BaseMapping):
             return "import_unknown"
 
         elif concept == UniversalConcept.STRUCTURE:
-            node = captures.get("definition") or next(iter(captures.values()), None)
-            if node is not None:
-                text = self.get_node_text(node, source)
-                return self._extract_module_name(text)
+            if "module_name" in captures:
+                return self.get_node_text(captures["module_name"], source).strip()
             return "module_unknown"
 
         return f"unnamed_{concept.value}"
@@ -342,10 +391,11 @@ class HaskellMapping(BaseMapping):
         if node is not None:
             meta["node_type"] = getattr(node, "type", "")
         if concept == UniversalConcept.DEFINITION and node is not None:
-            if getattr(node, "type", "") == "bind":
-                meta["kind"] = "variable"
-            elif getattr(node, "type", "") == "function":
-                meta["kind"] = "function"
+            kind = self._definition_kind(node)
+            if kind:
+                meta["kind"] = kind
+            if kind == "instance":
+                meta["chunk_type_hint"] = "class"
         if concept == UniversalConcept.IMPORT:
             # Also include full import text
             src = content.decode("utf-8", errors="replace")
@@ -354,6 +404,17 @@ class HaskellMapping(BaseMapping):
         return meta
 
     # Helpers ----------------------------------------------------------------------
+    def _definition_kind(self, node: TSNode) -> str | None:
+        """Return the semantic kind of a definition node."""
+        if node.type == "signature":
+            # `f :: forall a. Show a => a -> String` nests the function type
+            type_node = node.child_by_field_name("type")
+            while type_node is not None and type_node.type in {"forall", "context"}:
+                type_node = type_node.child_by_field_name("type")
+            is_function = type_node is not None and type_node.type == "function"
+            return "function" if is_function else "variable"
+        return _DEFINITION_KINDS.get(node.type)
+
     def _extract_import_module_name(self, text: str) -> str:
         """Heuristic extraction of module name from an import line."""
         # Remove leading/trailing spaces and normalize whitespace
@@ -380,17 +441,6 @@ class HaskellMapping(BaseMapping):
             filtered.append(tok)
             break
         return filtered[0] if filtered else "import_unknown"
-
-    def _extract_module_name(self, text: str) -> str:
-        """Extract module name from a module header line."""
-        stripped = " ".join((text or "").strip().split())
-        if not stripped.lower().startswith("module "):
-            return "module_unknown"
-        rest = stripped[len("module ") :]
-        # Up to the first 'where'
-        if " where" in rest:
-            rest = rest.split(" where", 1)[0]
-        return rest.strip() or "module_unknown"
 
     def extract_constants(
         self, concept: UniversalConcept, captures: dict[str, TSNode], content: bytes
