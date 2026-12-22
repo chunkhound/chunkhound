@@ -7,12 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Breaking Changes
-- **The native `chunkhound_native.scan_files` function is replaced by `scan_files_with_errors`.** The new function returns `(files, walk_error_count)` instead of just the file list, so batch indexing can refuse to delete orphaned DB rows when the scanner tolerated an unreadable subtree. Callers that only need the paths take the first element; the `scan_files` name is gone from the native module.
-- **LanceDB is removed; DuckDB is the only supported database backend.** The LanceDB connector, its `provider: "lancedb"` setting, `CHUNKHOUND_DATABASE__PROVIDER=lancedb`, `--database-provider lancedb`, and the `database.lancedb_index_type` / `database.lancedb_optimize_fragment_threshold` options are gone. Any other provider value now fails at startup with an "Unsupported database provider" error instead of falling back to DuckDB. An existing `.lancedb` index directory — or a project that still has one beside the new index — is rejected rather than silently re-indexed: delete it and run `chunkhound index` to build a DuckDB index. That re-index re-parses and re-embeds everything, so budget for the embedding cost. The `lancedb`, `pylance`, and `pyarrow` dependencies are no longer installed, which also retires the Windows `pyarrow<24` pin and its CI workaround. `pandas` stays: it is not LanceDB-only — DuckDB's Python client binds embedding vectors through it at runtime.
-- **The Python bulk-index path is gone.** `CHUNKHOUND_USE_RUST` no longer exists; the Rust pipeline is the only bulk-index implementation, and `chunkhound index` uses it for every DuckDB file name (including `--db foo.duckdb`). `batch_processor.py`, the Python change-detection pass, Python-side orphan cleanup, and the HNSW drop/rebuild bracketing in `DirectoryIndexingService` are deleted — Rust owns all four. Rust's orphan cleanup is now scoped to the directory being indexed, so reindexing a subdirectory no longer deletes rows outside it. Realtime indexing (single-file updates while watching) still runs through Python, but now parses through the same pipeline parser as bulk indexing, so it honors the same `indexing.index_unknown_files` and `indexing.config_file_size_threshold_kb` gates instead of a fixed 20 KB threshold. In-memory (`:memory:`) databases are rejected for bulk indexing, because the Rust pipeline opens its own DuckDB connection and cannot share one.
 
 ### Added
-- **`mcp.realtime_indexing` turns off realtime indexing in the MCP server.** Setting it to `false` was previously accepted and ignored, so stdio, HTTP and the daemon still watched the project, scanned it at startup and, with Watchman, could not start when the sidecar failed. With it off (also `CHUNKHOUND_MCP__REALTIME_INDEXING=false`), the server serves the existing index; while the index is empty, `daemon_status` says to stop the server and run `chunkhound index`. (#686)
 
 ### Changed
 
@@ -21,9 +17,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
-- **A tolerated walk error no longer authorises orphan deletion.** The native scanner tolerates an unreadable subtree as long as other files were found. Batch indexing now records that discovery was incomplete (the native scan's walk-error count, or a git/non-repo enumeration failure) and skips orphan cleanup for the run, so a file that could not be read is never treated as deleted. Previously the Rust differ removed every in-scope DB row it did not discover. The startup profile's `orphaned_cleaned` and `cleanup_ms` now report Rust's real cleanup count and duration instead of a hardcoded `0`.
 
 ### Security
+
+## [7.0.0] - 2026-12-22
+
+### Breaking Changes
+- **The native `chunkhound_native.scan_files` function is replaced by `scan_files_with_errors`.** The new function returns `(files, walk_error_count)` instead of just the file list, so batch indexing can refuse to delete orphaned DB rows when the scanner tolerated an unreadable subtree. Callers that only need the paths take the first element; the `scan_files` name is gone from the native module.
+- **LanceDB is removed; DuckDB is the only supported database backend.** The LanceDB connector, its `provider: "lancedb"` setting, `CHUNKHOUND_DATABASE__PROVIDER=lancedb`, `--database-provider lancedb`, and the `database.lancedb_index_type` / `database.lancedb_optimize_fragment_threshold` options are gone. Any other provider value now fails at startup with an "Unsupported database provider" error instead of falling back to DuckDB. An existing `.lancedb` index directory — or a project that still has one beside the new index — is rejected rather than silently re-indexed: delete it and run `chunkhound index` to build a DuckDB index. That re-index re-parses and re-embeds everything, so budget for the embedding cost. The `lancedb`, `pylance`, and `pyarrow` dependencies are no longer installed, which also retires the Windows `pyarrow<24` pin and its CI workaround. `pandas` stays: it is not LanceDB-only — DuckDB's Python client binds embedding vectors through it at runtime.
+- **The Python bulk-index path is gone.** `CHUNKHOUND_USE_RUST` no longer exists; the Rust pipeline is the only bulk-index implementation, and `chunkhound index` uses it for every DuckDB file name (including `--db foo.duckdb`). `batch_processor.py`, the Python change-detection pass, Python-side orphan cleanup, and the HNSW drop/rebuild bracketing in `DirectoryIndexingService` are deleted — Rust owns all four. Rust's orphan cleanup is now scoped to the directory being indexed, so reindexing a subdirectory no longer deletes rows outside it. Realtime indexing (single-file updates while watching) still runs through Python, but now parses through the same pipeline parser as bulk indexing, so it honors the same `indexing.index_unknown_files` and `indexing.config_file_size_threshold_kb` gates instead of a fixed 20 KB threshold. In-memory (`:memory:`) databases are rejected for bulk indexing, because the Rust pipeline opens its own DuckDB connection and cannot share one.
+
+### Added
+- **`mcp.realtime_indexing` turns off realtime indexing in the MCP server.** Setting it to `false` was previously accepted and ignored, so stdio, HTTP and the daemon still watched the project, scanned it at startup and, with Watchman, could not start when the sidecar failed. With it off (also `CHUNKHOUND_MCP__REALTIME_INDEXING=false`), the server serves the existing index; while the index is empty, `daemon_status` says to stop the server and run `chunkhound index`. (#686)
+
+### Changed
+- **Homepage rebuilt** — The landing page is repositioned for people working in unfamiliar codebases: a new hero, software-factory and deployment sections, refreshed brand copy, and regenerated logo and favicon assets. (#685)
+
+### Fixed
+- **MCP stdio no longer drops the session on a request larger than 64 KiB (Linux and macOS).** The stdin reader used asyncio's default 64 KiB line limit, so a longer JSON-RPC line (for example a `search` call with a long query) made the daemon proxy exit with `ValueError` and the `--no-daemon` server stop without replying. Lines up to the 100 MB IPC frame cap are now read; Windows was not affected.
+- **A tolerated walk error no longer authorises orphan deletion.** The native scanner tolerates an unreadable subtree as long as other files were found. Batch indexing now records that discovery was incomplete (the native scan's walk-error count, or a git/non-repo enumeration failure) and skips orphan cleanup for the run, so a file that could not be read is never treated as deleted. Previously the Rust differ removed every in-scope DB row it did not discover. The startup profile's `orphaned_cleaned` and `cleanup_ms` now report Rust's real cleanup count and duration instead of a hardcoded `0`.
+- **Compaction preserves non-cosine HNSW metrics and custom index names.** Compacting a DuckDB index no longer resets the HNSW distance metric (for example `l2sq` or `ip`) or a custom index name to the defaults, so a compaction cannot silently change search scoring. (#704)
+- **The daemon re-publishes its discovery lock if it disappears.** A daemon whose lock file or registry entry vanished while serving now rewrites them with the same pid, socket path, and auth token, instead of letting the next proxy start a second daemon that crashes on the already-held database. The check is cancelled first during shutdown, so it can never re-publish after the lock is removed. (#484)
+
+### Removed
+- **The `chunkhound autodoc` command is removed.** The AutoDoc site generator is being retired in stages (#689); this release unregisters the subcommand and drops its CLI reference entry and tests, so `chunkhound autodoc` no longer runs. (#700)
 
 ## [6.3.0] - 2026-12-20
 
@@ -1015,7 +1032,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 For more information, visit: https://github.com/chunkhound/chunkhound
 
-[Unreleased]: https://github.com/chunkhound/chunkhound/compare/v6.3.0...HEAD
+[Unreleased]: https://github.com/chunkhound/chunkhound/compare/v7.0.0...HEAD
+[7.0.0]: https://github.com/chunkhound/chunkhound/compare/v6.3.0...v7.0.0
 [6.3.0]: https://github.com/chunkhound/chunkhound/compare/v6.2.0...v6.3.0
 [6.2.0]: https://github.com/chunkhound/chunkhound/compare/v6.1.0...v6.2.0
 [6.1.0]: https://github.com/chunkhound/chunkhound/compare/v6.0.0...v6.1.0
