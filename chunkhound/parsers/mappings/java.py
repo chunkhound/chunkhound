@@ -55,6 +55,10 @@ class JavaMapping(BaseMapping):
         (enum_declaration
             name: (identifier) @enum_name
         ) @enum_def
+
+        (record_declaration
+            name: (identifier) @record_name
+        ) @record_def
         """
 
     def get_comment_query(self) -> str:
@@ -160,35 +164,23 @@ class JavaMapping(BaseMapping):
             if not params_node:
                 return parameters
 
-            # Extract each formal_parameter
-            for child in self.find_children_by_type(params_node, "formal_parameter"):
-                # Look for the type of the parameter
-                type_node = None
-                for param_child in self.walk_tree(child):
-                    if param_child and param_child.type in [
-                        "type_identifier",
-                        "integral_type",
-                        "floating_point_type",
-                        "boolean_type",
-                        "generic_type",
-                        "array_type",
-                    ]:
-                        type_node = param_child
-                        break
+            for child in params_node.named_children:
+                if child.type == "formal_parameter":
+                    type_node = child.child_by_field_name("type")
+                    suffix = ""
+                elif child.type == "spread_parameter":
+                    # Varargs: [modifiers] type ... name, without field names
+                    type_node = next(
+                        (c for c in child.named_children if c.type != "modifiers"),
+                        None,
+                    )
+                    suffix = "..."
+                else:
+                    continue
 
                 if type_node:
                     param_type = self.get_node_text(type_node, source).strip()
-                    parameters.append(param_type)
-                else:
-                    # Fallback: use the first part of the parameter
-                    param_text = self.get_node_text(child, source).strip()
-                    if param_text:
-                        # Try to extract type from "Type varName" format
-                        parts = param_text.split()
-                        if len(parts) >= 2:
-                            parameters.append(parts[0])
-                        else:
-                            parameters.append(param_text)
+                    parameters.append(param_type + suffix)
 
         except Exception as e:
             logger.error(f"Failed to extract Java method parameters: {e}")
@@ -226,6 +218,11 @@ class JavaMapping(BaseMapping):
             logger.error(f"Failed to extract Java package name: {e}")
 
         return ""
+
+    def _modifier_keywords(self, modifiers_node: TSNode) -> set[str]:
+        """Get the keywords of a modifiers node, without its annotations."""
+        # `@SuppressWarnings("static-access") int x` is not static
+        return {child.type for child in modifiers_node.children if not child.is_named}
 
     def extract_annotations(self, node: TSNode | None, source: str) -> list[str]:
         """Extract Java annotations from a node.
@@ -314,18 +311,9 @@ class JavaMapping(BaseMapping):
             if node.type == "constructor_declaration":
                 return None
 
-            # Look for return type in method_declaration
-            for child in self.walk_tree(node):
-                if child and child.type in [
-                    "type_identifier",
-                    "integral_type",
-                    "floating_point_type",
-                    "boolean_type",
-                    "void_type",
-                    "generic_type",
-                    "array_type",
-                ]:
-                    return self.get_node_text(child, source).strip()
+            type_node = node.child_by_field_name("type")
+            if type_node:
+                return self.get_node_text(type_node, source).strip()
 
         except Exception as e:
             logger.error(f"Failed to extract Java return type: {e}")
@@ -434,7 +422,7 @@ class JavaMapping(BaseMapping):
                 name = self.extract_class_name(node, source)
             elif node.type == "interface_declaration":
                 name = self.extract_class_name(node, source)
-            elif node.type == "enum_declaration":
+            elif node.type in ["enum_declaration", "record_declaration"]:
                 name = self.extract_class_name(node, source)
             elif node.type in ["method_declaration", "constructor_declaration"]:
                 name = self.extract_method_name(node, source)
@@ -551,10 +539,7 @@ class JavaMapping(BaseMapping):
             if not modifiers_node:
                 return None
 
-            modifiers_text = self.get_node_text(modifiers_node, source)
-            has_final = "final" in modifiers_text
-
-            if not has_final:
+            if "final" not in self._modifier_keywords(modifiers_node):
                 return None
 
         # Handle static final field declarations
@@ -564,14 +549,11 @@ class JavaMapping(BaseMapping):
             if not modifiers_node:
                 return None
 
-            modifiers_text = self.get_node_text(modifiers_node, source)
-            has_static = "static" in modifiers_text
-            has_final = "final" in modifiers_text
-
-            if not (has_static and has_final):
+            if not {"static", "final"} <= self._modifier_keywords(modifiers_node):
                 return None
 
-        else:
+        # Fields of an interface are always static and final
+        elif def_node.type != "constant_declaration":
             # Not a node type we handle for constant extraction
             return None
 
@@ -589,19 +571,7 @@ class JavaMapping(BaseMapping):
         const_name = self.get_node_text(name_node, source).strip()
 
         # Extract type from the field declaration
-        type_node = None
-        for child in self.walk_tree(def_node):
-            if child and child.type in [
-                "type_identifier",
-                "integral_type",
-                "floating_point_type",
-                "boolean_type",
-                "generic_type",
-                "array_type",
-            ]:
-                type_node = child
-                break
-
+        type_node = def_node.child_by_field_name("type")
         const_type = (
             self.get_node_text(type_node, source).strip() if type_node else None
         )
@@ -666,7 +636,18 @@ class JavaMapping(BaseMapping):
                 name: (identifier) @name
             ) @definition
 
+            (record_declaration
+                name: (identifier) @name
+            ) @definition
+
+            (compact_constructor_declaration
+                name: (identifier) @name
+            ) @definition
+
             (field_declaration) @definition
+
+            ; A field of an interface
+            (constant_declaration) @definition
 
             (local_variable_declaration) @definition
             """
@@ -710,6 +691,7 @@ class JavaMapping(BaseMapping):
             def_node = captures.get("definition")
             if def_node and def_node.type in [
                 "field_declaration",
+                "constant_declaration",
                 "local_variable_declaration",
             ]:
                 declarator = self.find_child_by_type(def_node, "variable_declarator")
@@ -802,22 +784,27 @@ class JavaMapping(BaseMapping):
                     "interface_declaration": "interface",
                     "enum_declaration": "enum",
                     "annotation_type_declaration": "annotation",
+                    "record_declaration": "record",
+                    "compact_constructor_declaration": "constructor",
                     "field_declaration": "field",
+                    "constant_declaration": "field",
                     "local_variable_declaration": "local_variable",
                 }
                 metadata["kind"] = kind_map.get(def_node.type, "unknown")
+                if def_node.type == "record_declaration":
+                    metadata["chunk_type_hint"] = "class"
 
                 # Extract modifiers and visibility
                 modifiers_node = self.find_child_by_type(def_node, "modifiers")
                 if modifiers_node:
-                    modifiers_text = self.get_node_text(modifiers_node, source)
+                    keywords = self._modifier_keywords(modifiers_node)
 
                     # Visibility
-                    if "public" in modifiers_text:
+                    if "public" in keywords:
                         metadata["visibility"] = "public"
-                    elif "private" in modifiers_text:
+                    elif "private" in keywords:
                         metadata["visibility"] = "private"
-                    elif "protected" in modifiers_text:
+                    elif "protected" in keywords:
                         metadata["visibility"] = "protected"
                     else:
                         metadata["visibility"] = "package"
@@ -834,13 +821,17 @@ class JavaMapping(BaseMapping):
                         "transient",
                     ]
                     for mod in modifier_keywords:
-                        if mod in modifiers_text:
+                        if mod in keywords:
                             modifiers.append(mod)
                     if modifiers:
                         metadata["modifiers"] = modifiers
 
-                # For methods and constructors
-                if def_node.type in ["method_declaration", "constructor_declaration"]:
+                # For methods, constructors and the components of a record
+                if def_node.type in [
+                    "method_declaration",
+                    "constructor_declaration",
+                    "record_declaration",
+                ]:
                     params = self.extract_parameters(def_node, source)
                     if params:
                         metadata["parameters"] = params

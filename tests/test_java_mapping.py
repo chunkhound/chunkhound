@@ -1630,3 +1630,67 @@ class TestJavaExtractionMethods:
         assert "Line 1" in cleaned
         assert "Line 2" in cleaned
         assert "Line 3" in cleaned
+
+
+class TestJavaRecords:
+    """Test parsing of record declarations."""
+
+    def test_record_is_a_definition(self, parse_java_concepts):
+        """Test that a record and its compact constructor are captured by name."""
+        content = """
+public record Range<T>(@NotNull T from, T... to) implements Span {
+    public Range {
+        check(from);
+    }
+}
+"""
+        record, constructor = parse_java_concepts(content)
+
+        assert (record.name, record.metadata["kind"]) == ("Range", "record")
+        assert record.metadata["parameters"] == ["T", "T..."]
+        assert (constructor.name, constructor.metadata["kind"]) == (
+            "Range",
+            "constructor",
+        )
+        assert find_chunk(parse_java(content), ChunkType.CLASS, "Range")
+
+
+class TestJavaSignatures:
+    """Test that metadata is read from the declaration it belongs to."""
+
+    @pytest.mark.parametrize(
+        ("method", "parameters", "return_type"),
+        [
+            ("<K extends Comparable<K>> Map<K, V> sort(K key) {}", ["K"], "Map<K, V>"),
+            ("java.util.Date parse(java.net.URI uri) {}", ["java.net.URI"], "java.util.Date"),
+            ("void log(final String format, Object... args) {}", ["String", "Object..."], "void"),
+        ],
+    )
+    def test_method_types(self, parse_java_concepts, method, parameters, return_type):
+        """Test generic, qualified and variable-arity types."""
+        chunks = parse_java_concepts(f"class A {{ {method} }}")
+
+        metadata = next(c.metadata for c in chunks if c.metadata["kind"] == "method")
+        assert metadata["parameters"] == parameters
+        assert metadata["return_type"] == return_type
+
+    def test_annotation_text_is_not_a_modifier(self, parse_java_concepts):
+        """Test that words inside an annotation don't change the modifiers."""
+        chunks = parse_java_concepts(
+            'class A { @SuppressWarnings("static final public") private int x = 1; }'
+        )
+
+        field = next(c for c in chunks if c.metadata["kind"] == "field")
+        assert field.metadata["visibility"] == "private"
+        assert "modifiers" not in field.metadata
+        assert "constants" not in field.metadata
+
+    def test_interface_constant(self, parse_java_concepts):
+        """Test that a field of an interface is a constant without modifiers."""
+        chunks = parse_java_concepts("interface Limits { int MAX = 3; }")
+
+        field = next(c for c in chunks if c.metadata["kind"] == "field")
+        assert field.name == "MAX"
+        assert field.metadata["constants"] == [
+            {"name": "MAX", "value": "3", "type": "int"}
+        ]
