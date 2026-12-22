@@ -188,13 +188,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._coverage_dirty = True
         # The idle wait for queued work; cancelling it re-measures coverage.
         self._idle_wait_scope: CancelScope | None = None
-        # True once an embed pass has reached the provider step since the last
-        # non-embed mutation. A pass embeds every chunk missing a vector, so another
-        # one with nothing changed in between can only repeat it: chunks it could not
-        # embed (provider down, a chunk the model rejects) must not queue a repair
-        # pass, or the loop spins on embed -> coverage check -> embed. The next change
-        # or a restart retries them. A pass the busy database blocked does not count.
-        self._embed_pass_since_change = False
+        # Limit idle repair to one attempt per index generation.
+        self._index_generation = 0
+        self._last_embed_generation: int | None = None
         self._pending_path_counts: dict[str, int] = {}
         self.failed_files: set[str] = set()
         self._last_warning: str | None = None

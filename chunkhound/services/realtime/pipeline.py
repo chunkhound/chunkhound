@@ -30,6 +30,8 @@ from .events import (
 
 class RealtimePipelineMixin:
     _idle_wait_scope: CancelScope | None
+    _index_generation: int
+    _last_embed_generation: int | None
 
     def _emit_status_update(self) -> None:
         try:
@@ -1640,10 +1642,11 @@ class RealtimePipelineMixin:
         """
         self._record_processing_started(mutation.path)
         completed = False
+        generation = self._index_generation
         try:
             coordinator = self.services.indexing_coordinator
             result = await coordinator.generate_missing_embeddings()
-            self._embed_pass_since_change = True
+            self._last_embed_generation = generation
             if result["status"] in ("error", "partial"):
                 raise RuntimeError(result["error"])
             completed = True
@@ -1652,7 +1655,7 @@ class RealtimePipelineMixin:
             if not promoted:
                 self._handle_compaction_busy(mutation, "embed")
         except Exception as error:
-            self._embed_pass_since_change = True
+            self._last_embed_generation = generation
             message = f"Embedding generation failed in realtime embed pass: {error}"
             logger.warning(message)
             self._record_processing_error()
@@ -1676,7 +1679,7 @@ class RealtimePipelineMixin:
         scan. Those writes change the index, so one idle repair may run again
         if the count shows a gap, even after an earlier pass on the old index.
         """
-        self._embed_pass_since_change = False
+        self._index_generation += 1
         self._coverage_dirty = True
         if self._idle_wait_scope is not None:
             self._idle_wait_scope.cancel()
@@ -1708,7 +1711,7 @@ class RealtimePipelineMixin:
         }
         if (
             missing
-            and not self._embed_pass_since_change
+            and self._last_embed_generation != self._index_generation
             and not any(op == "embed" for op, _ in self._pending_mutations)
         ):
             path = self.watch_path or Path(".")
@@ -1815,7 +1818,7 @@ class RealtimePipelineMixin:
                     buffered_mutation = None
 
                 if mutation.operation != "embed":
-                    self._embed_pass_since_change = False
+                    self._index_generation += 1
 
                 if mutation.operation in {"change", "scan", "dir_index"}:
                     async with self._active_index_mutation(mutation):

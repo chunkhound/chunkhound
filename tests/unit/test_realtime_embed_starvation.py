@@ -83,6 +83,33 @@ async def test_idle_server_repairs_chunks_missing_vectors_and_reports_coverage(
     assert await services.embedding_service.count_chunks_missing_embeddings() == 0
 
 
+async def test_refresh_during_embed_repairs_chunks_written_after_selection(
+    realtime_setup, monkeypatch
+):
+    service, root, _, services = realtime_setup
+    await _seed_unembedded(services, root / "first.py")
+    provider = services.indexing_coordinator._embedding_provider
+    embed = provider.embed
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def held_embed(texts):
+        started.set()
+        await release.wait()
+        return await embed(texts)
+
+    monkeypatch.setattr(provider, "embed", held_embed)
+    service.process_task = asyncio.create_task(service._process_loop())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await _seed_unembedded(services, root / "second.py")
+        service.request_embedding_coverage_refresh()
+    finally:
+        release.set()
+
+    await _wait_for_coverage(service, "measured", 0)
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
+
+
 async def test_chunks_an_embed_pass_cannot_fix_are_reported_not_retried_in_a_loop(
     realtime_setup,
     monkeypatch,
