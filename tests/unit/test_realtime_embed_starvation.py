@@ -253,6 +253,29 @@ async def _fresh_instance_resync(service):
     return await service.get_health()
 
 
+async def test_runtime_resync_refreshes_coverage_without_file_events(
+    realtime_setup, monkeypatch
+):
+    service, root, _, services = realtime_setup
+    server = _daemon_server(service, services, root)
+    server._warm_ready_summary_emitted = True
+    service.process_task = asyncio.create_task(service._process_loop())
+    await _wait_for_coverage(service, "measured", 0)
+
+    (root / "new.py").write_text("def added():\n    return 1\n", encoding="utf-8")
+    provider = services.indexing_coordinator._embedding_provider
+
+    async def offline(texts):
+        raise RuntimeError("provider offline")
+
+    monkeypatch.setattr(provider, "embed", offline)
+    await service.request_resync("realtime_loss_of_sync")
+    await asyncio.wait_for(asyncio.shield(service._resync_dispatch_task), timeout=10)
+    missing = await services.embedding_service.count_chunks_missing_embeddings()
+    assert missing > 0
+    await _wait_for_coverage(service, "measured", missing)
+
+
 @pytest.mark.parametrize("skip_scan", [False, True], ids=["scan", "skip"])
 async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
     realtime_setup, monkeypatch, skip_scan

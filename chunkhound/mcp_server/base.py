@@ -833,7 +833,10 @@ class MCPServerBase(ABC):
                     if task is not monitoring_task:
                         task.cancel()
 
-            await self._run_initial_scan_with_retry(target_path)
+            try:
+                await self._run_initial_scan_with_retry(target_path)
+            finally:
+                realtime_indexing.request_embedding_coverage_refresh()
             if ready_task in done:
                 initial_scan_completed_monotonic = time.monotonic()
                 initial_scan_total_duration = self._duration_seconds(
@@ -853,9 +856,6 @@ class MCPServerBase(ABC):
                 )
                 self._emit_warm_ready_summary_if_ready()
         finally:
-            # The scan, or the resync a skip reuses, wrote chunks outside the
-            # realtime queue. Measure coverage on the post-scan index.
-            realtime_indexing.request_embedding_coverage_refresh()
             if not ready_task.done():
                 ready_task.cancel()
                 try:
@@ -1049,6 +1049,9 @@ class MCPServerBase(ABC):
             resync_outcome = "error"
             raise
         finally:
+            # Even a failed resync can write chunks outside the realtime queue.
+            if self.realtime_indexing is not None:
+                self.realtime_indexing.request_embedding_coverage_refresh()
             resync_completed_monotonic = time.monotonic()
             total_duration = self._duration_seconds(
                 resync_started_monotonic,
