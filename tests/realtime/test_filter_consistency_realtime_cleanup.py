@@ -1085,10 +1085,12 @@ def test_polling_walk_does_not_enter_excluded_node_modules(tmp_path: Path) -> No
         indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
     )
     path_filter = RealtimePathFilter(config=config, root_path=root.resolve())
-    files, checked = path_filter.walk_files(root)
+    files, checked, truncated = path_filter.walk_files(root, limit=2)
 
     assert files == [root / "src" / "app.py"]
     assert checked == 2  # .gitignore and src/app.py consume the polling budget.
+    assert not truncated
+    assert path_filter.walk_files(root, limit=1)[2]
 
 
 def _file_symlink(link: Path, target: Path) -> None:

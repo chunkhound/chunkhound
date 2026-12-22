@@ -27,6 +27,9 @@ from .events import (
 )
 
 
+_POLLING_FILE_LIMIT = 5_000
+
+
 class RealtimePipelineMixin:
     def _emit_status_update(self) -> None:
         try:
@@ -931,22 +934,23 @@ class RealtimePipelineMixin:
         current_files: dict[Path, tuple[int, int]] = {}
         root = watch_path.resolve()
         path_filter = RealtimePathFilter(config=self.config, root_path=root)
-        limit = 5000
-        files, files_checked = path_filter.walk_files(root, limit=limit)
+        files, files_checked, truncated = path_filter.walk_files(
+            root, limit=_POLLING_FILE_LIMIT
+        )
         for file_path in files:
             try:
                 result = file_path.stat()
             except OSError:
                 continue
             current_files[file_path] = (result.st_mtime_ns, result.st_size)
-        return current_files, files_checked, files_checked >= limit
+        return current_files, files_checked, truncated
 
     def _collect_supported_files(self, dir_path: Path) -> list[Path]:
         """Collect supported files in a directory off the event loop."""
         path_filter = RealtimePathFilter(
             config=self.config, root_path=self._path_filter_root(dir_path)
         )
-        files, _ = path_filter.walk_files(dir_path)
+        files, _, _ = path_filter.walk_files(dir_path)
         return files
 
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
@@ -985,8 +989,8 @@ class RealtimePipelineMixin:
                     self._last_poll_snapshot_truncated = truncated
                     if truncated:
                         self._set_warning(
-                            "Polling snapshot truncated after 5000 files to avoid "
-                            "event-loop starvation"
+                            f"Polling snapshot truncated after {_POLLING_FILE_LIMIT} "
+                            "files to avoid event-loop starvation"
                         )
 
                     for file_path, current_fingerprint in current_files.items():

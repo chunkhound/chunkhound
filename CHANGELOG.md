@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Fixed
 - **Polling keeps its last good snapshot when path filtering fails.** A failed walk reports an error and queues no deletes. New-directory indexing reports the same failure.
 - **Watchdog still removes indexed files on explicit deletes when the ignore engine is unavailable.** A replacement link at the deleted name cannot redirect cleanup.
+- Polling reports truncation only when more than 5,000 candidate files exist. Realtime checks without configuration also apply language filtering to resolved link targets.
 - **Watchdog checks the event path before following links.** It rejects targets outside the watch root. Watchman retains logical paths for its explicit Windows junction scopes. Polling and new-directory expansion skip file aliases and linked directories. A watchdog write through an allowed alias refreshes the real file, while deleting the alias leaves the target alone.
 - **Polling and native scans reach admitted files in nested repositories.** A repository-specific exclusion keeps the path to an inner repository open when its own rules govern the files. Workspace exclusions still apply throughout the tree, and polling skips default dependency directories such as `node_modules` without opening them.
 

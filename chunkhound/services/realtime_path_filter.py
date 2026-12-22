@@ -198,9 +198,6 @@ class RealtimePathFilter:
         ``check_target=False`` judges the path where it sits only. A delete
         reads nothing, so its target does not matter.
         """
-        settings = self._settings
-        if settings is None:
-            return self._language_fallback(file_path)
         if self._ignore_rule_matches(file_path, is_dir=False) is not False:
             return False
         if not self._includes(file_path):
@@ -232,17 +229,23 @@ class RealtimePathFilter:
 
     def walk_files(
         self, top: Path, *, limit: int | None = None
-    ) -> tuple[list[Path], int]:
-        """Return admitted files and the number examined, or fail the whole walk."""
+    ) -> tuple[list[Path], int, bool]:
+        """Return admitted files, candidates checked and whether more remained.
+
+        Raise on filter failure so callers cannot treat a partial walk as complete.
+        """
         if not self._ensure_engine() or self._engine is None or self.is_degraded:
             raise RuntimeError(f"Realtime path filter unavailable for {top}")
-        candidates = self._engine.walk_files(top, limit)
+        candidates = self._engine.walk_files(top, None if limit is None else limit + 1)
+        truncated = limit is not None and len(candidates) > limit
+        if truncated:
+            candidates.pop()
         files = [
             path for path in candidates if self.should_index(path, check_target=False)
         ]
         if self.is_degraded:
             raise RuntimeError(f"Realtime path filtering failed while walking {top}")
-        return files, len(candidates)
+        return files, len(candidates), truncated
 
     def _includes(self, file_path: Path) -> bool:
         settings = self._settings
