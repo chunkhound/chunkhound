@@ -1059,6 +1059,44 @@ def _file_symlink(link: Path, target: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_watchdog_keeps_indexed_delete_when_filter_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from watchdog.events import FileDeletedEvent
+
+    from chunkhound.utils import ignore_engine
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("filter unavailable")
+
+    root, _, config = _linked_package_layout(tmp_path)
+    services = create_services(tmp_path / "linked.duckdb", config)
+    services.provider.connect()
+    try:
+        old = root / "old.py"
+        _seed_indexed_file(services.provider, root, old)
+        _file_symlink(old, root / "src" / "app.py")
+        outside = root / "vendor" / "pkg" / "gone.py"
+        _seed_indexed_file(services.provider, root, outside)
+        service = RealtimeIndexingService(services, config)
+        monkeypatch.setattr(ignore_engine, "build_repo_aware_ignore_engine", fail)
+        handler = SimpleEventHandler(
+            service.event_queue,
+            config=config,
+            loop=asyncio.get_running_loop(),
+            root_path=root,
+            admission_callback=service._should_admit_realtime_event,
+        )
+        handler.dispatch(FileDeletedEvent(str(old)))
+        handler.dispatch(FileDeletedEvent(str(outside)))
+        await asyncio.sleep(0)
+        assert service.event_queue.get_nowait() == ("deleted", root.resolve() / old.name)
+        assert service.event_queue.empty()
+    finally:
+        services.provider.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> None:
     """Writes may refresh a real file. Removing an alias owns only its name."""
     from chunkhound_native import scan_files_with_errors

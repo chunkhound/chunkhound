@@ -98,10 +98,8 @@ class RealtimePathFilter:
     def is_degraded(self) -> bool:
         """Return True when ignore/include evaluation cannot be trusted.
 
-        Realtime admission still fails closed when the filter is degraded,
-        but cleanup paths use this flag to preserve rows we cannot prove are
-        excluded — losing rows when the exclusion oracle is broken would
-        be user-visible data loss.
+        Failed walks cannot establish that a file disappeared. Writes fail
+        closed, but an explicit delete can still be admitted by an indexed row.
         """
         return (
             self._engine_initialization_failed
@@ -181,7 +179,7 @@ class RealtimePathFilter:
                 self._engine = None
                 logger.warning(
                     "RealtimePathFilter failed to build repo-aware ignore engine "
-                    f"for {self._root}: {error}; rejecting realtime events because "
+                    f"for {self._root}: {error}; rejecting realtime writes because "
                     "ignore policy could not be evaluated"
                 )
                 return False
@@ -219,6 +217,11 @@ class RealtimePathFilter:
     def watchdog_path(self, path: Path, event_type: str) -> Path | None:
         """Return the queue path for a lexically admitted watchdog event."""
         if not self._ensure_engine() or self._engine is None:
+            if event_type == "deleted":
+                # Resolve the parent only. A replacement link cannot own the delete.
+                parent = path.parent.resolve()
+                if parent.is_relative_to(self._engine_root):
+                    return parent / path.name
             return None
         return self._engine.realtime_target(
             self._engine_path(path),
