@@ -129,7 +129,7 @@ class DirectoryIndexingService:
 
             # Rust embeds only files it processes. Repair missing vectors even
             # after a clean scan that skipped every unchanged file.
-            if not no_embeddings:
+            if not no_embeddings and self.indexing_coordinator.has_embedding_provider:
                 self.progress_callback("Checking for missing embeddings...")
                 embed_result = await self._generate_missing_embeddings(exclude_patterns)
                 generated = embed_result.get("generated", 0)

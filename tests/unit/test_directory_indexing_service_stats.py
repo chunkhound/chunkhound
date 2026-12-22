@@ -16,6 +16,7 @@ class _FakeCoordinator:
     for a Rust-pipeline run with unrelated file errors."""
 
     def __init__(self, process_result: dict, backfill_result: dict):
+        self.has_embedding_provider = True
         self._process_result = process_result
         self._skip_compaction = True
         self.compact_calls: list[bool] = []
@@ -190,3 +191,19 @@ async def test_clean_rust_run_still_repairs_chunks_missing_vectors():
 
     coordinator.generate_missing_embeddings.assert_awaited_once()
     assert stats.embeddings_generated == 531
+
+
+@pytest.mark.asyncio
+async def test_clean_scan_without_provider_skips_embedding_repair():
+    coordinator = _FakeCoordinator(
+        {"status": "success", "skipped_unchanged": 1},
+        {"status": "error", "error": "No embedding provider configured"},
+    )
+    coordinator.has_embedding_provider = False
+    messages = []
+    service = DirectoryIndexingService(coordinator, _FakeConfig(), messages.append)
+
+    await service.process_directory(Path("/does/not/matter"))
+
+    assert "Checking for missing embeddings..." not in messages
+    coordinator.generate_missing_embeddings.assert_not_awaited()

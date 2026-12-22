@@ -1498,6 +1498,7 @@ class TestIndexFlowCompaction:
             )
         )
         coordinator = SimpleNamespace(
+            has_embedding_provider=True,
             compact_database_with_metrics=AsyncMock(side_effect=_compact_database_with_metrics),
         )
 
