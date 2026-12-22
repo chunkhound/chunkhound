@@ -185,6 +185,13 @@ def _run_gate_script(
     repo: Path, *, event_name: str, base_ref: str | None
 ) -> tuple[int, dict[str, str]]:
     """Run the `changes` job's detection script as GitHub would invoke it."""
+    if os.name == "nt":
+        # The gate only ever runs on ubuntu-latest, and spawning a bare `bash`
+        # on Windows resolves (via CreateProcess, which prefers System32 over
+        # PATH) to the WSL launcher stub, which has no distribution installed
+        # and exits 1.  Resolving Git Bash would still test the script against
+        # a platform it does not run on, so these cases are skipped instead.
+        pytest.skip("the `changes` job runs on ubuntu-latest only")
     step = _gate_step()
     context: dict[str, Any] = {
         "github.event_name": event_name,
