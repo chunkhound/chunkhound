@@ -242,24 +242,13 @@
   color: var(--primary);
 }
 
-/* The fleet's mark is the brand hound, theme-swapped like every other lockup. */
-.d-row-mark img {
+/* The fleet's mark is the inline brand hound. */
+.d-row-mark svg {
   display: block;
+  aspect-ratio: 301.6 / 233.6;
   width: auto;
   height: 1.3em;
-}
-
-/* Scoped past `.d-row-mark img` so the inactive theme loses the cascade. */
-.d-row-mark .d-row-mark-dark {
-  display: none;
-}
-
-[data-theme="dark"] .d-row-mark .d-row-mark-light {
-  display: none;
-}
-
-[data-theme="dark"] .d-row-mark .d-row-mark-dark {
-  display: block;
+  color: var(--logo-ink);
 }
 
 .d-row-label {

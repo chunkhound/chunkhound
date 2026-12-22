@@ -1,0 +1,69 @@
+---
+// The cost claim: retrieval takes a slice, not the repository, and the index
+// that serves it is local. The figure shows bounded input, never a saving — a
+// bar or a percentage would read as a measurement the section does not have.
+import PhosphorIcon from "../PhosphorIcon.astro";
+
+const FILES = 12;
+const RETRIEVED = [2, 5, 11];
+const files = Array.from({ length: FILES }, (_, index) => RETRIEVED.includes(index));
+const sources = [
+  { icon: "ph-files", label: "Indexed repository" },
+  { icon: "ph-git-commit", label: "Git history" },
+  { icon: "ph-magnifying-glass", label: "Web search" },
+];
+---
+
+<figure class="ff">
+  <figcaption class="eyebrow">Tracks down the context the task needs</figcaption>
+  <p class="sr-only">
+    The illustration shows relevant files selected from an indexed repository,
+    git history, and web search for a task. The local index is free and owned.
+  </p>
+
+  <div class="slice" aria-hidden="true">
+    <div class="slice-drawing">
+      <div class="slice-stage">
+        <p class="ff-tag slice-label slice-label--index">Local index</p>
+        <p class="ff-tag slice-label slice-label--task">This task</p>
+        <div class="slice-field">
+          {files.map((lit) => (
+            <span class="slice-cell" data-lit={lit ? "" : undefined}></span>
+          ))}
+        </div>
+
+        <svg class="slice-arrow" viewBox="0 0 48 12">
+          <line class="slice-arrow-line" x1="0" y1="6" x2="42" y2="6" />
+          <path class="slice-arrow-head" d="M36 1 L42 6 L36 11" />
+        </svg>
+
+        <div class="slice-box">
+          <p class="ff-tag">Context</p>
+          <div class="slice-context">
+            {RETRIEVED.map(() => (
+              <span class="slice-cell" data-lit=""></span>
+            ))}
+          </div>
+        </div>
+
+        <ul class="ff-tag slice-sources">
+          {sources.map((source) => (
+            <li>
+              <span class="slice-source-icon" aria-hidden="true">
+                <PhosphorIcon name={source.icon} size="12" weight="bold" />
+              </span>
+              {source.label}
+            </li>
+          ))}
+        </ul>
+        <p class="ff-tag slice-label slice-label--owned">Free and owned</p>
+      </div>
+    </div>
+  </div>
+</figure>
+
+<script>
+  import "@phosphor-icons/webcomponents/PhFiles";
+  import "@phosphor-icons/webcomponents/PhGitCommit";
+  import "@phosphor-icons/webcomponents/PhMagnifyingGlass";
+</script>

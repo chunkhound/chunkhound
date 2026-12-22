@@ -18,8 +18,7 @@ from pathlib import Path
 from re import Pattern
 
 from chunkhound.core.utils.path_utils import get_relative_path_safe
-
-from chunkhound_native import scan_files as _rust_scan_files
+from chunkhound_native import scan_files_with_errors as _rust_scan_files_counted
 
 _log = logging.getLogger(__name__)
 
@@ -359,7 +358,7 @@ def load_gitignore_patterns(dir_path: Path, root_dir: Path) -> list[str]:
 
 
 def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
-    """Matcher inputs that put native ``scan_files`` on the same engine.
+    """Matcher inputs that put the native scanner on the same engine.
 
     Returns the inputs when the walker's engine is a native ``RustIgnoreMatcher``
     and ``None`` when it is not (a non-native engine or no engine), so the caller
@@ -369,7 +368,7 @@ def _native_scan_args(ignore_engine: object | None) -> dict[str, object] | None:
 
     if not isinstance(ignore_engine, RustIgnoreMatcher):
         return None
-    # One definition, on the matcher itself, so scan_files' signature and the
+    # One definition, on the matcher itself, so the scanner signature and the
     # wrapper cannot drift.
     return ignore_engine.scan_kwargs()
 
@@ -432,12 +431,13 @@ def walk_directory_tree(
     ignore_engine: object | None = None,
     max_files: int | None = None,
     max_depth: int | None = None,
+    error_sink: list[int] | None = None,
 ) -> tuple[list[Path], dict[Path, list[str]]]:
     """Core directory traversal logic shared by sequential and parallel discovery.
 
     DESIGN: Single source of truth for directory walking with gitignore support.
-    Discovery runs through the native ``scan_files``; the Python ``os.walk``
-    fallback was deleted in the Phase 6 ignore-matcher cutover.
+    Discovery runs through the native ``scan_files_with_errors``; the Python
+    ``os.walk`` fallback was deleted in the Phase 6 ignore-matcher cutover.
 
     RACE CONDITION SAFETY: Handles directories deleted during traversal gracefully.
 
@@ -454,13 +454,18 @@ def walk_directory_tree(
             other scan -- a Python-side listing of one directory re-implemented
             that filter, so an anchored pattern such as ``src/**/*.py`` matched a
             root-level file and a nested one differently.
+        error_sink: If given, the native walk's error count is appended. The
+            scanner tolerates an unreadable subtree when other files were
+            found; batch indexing reads this to disable orphan cleanup for
+            the run instead of treating the unread files as deleted.
 
     Returns:
         Tuple of (list of file paths found, updated gitignore_patterns dict)
     """
-    # Single implementation: the Rust scanner (chunkhound_native.scan_files).
-    # The Python os.walk fallback was deleted in the Phase 6 cutover — it
-    # duplicated scan_files and carried the anchor-pruning bug — so discovery
+    # Single implementation: the Rust scanner
+    # (chunkhound_native.scan_files_with_errors). The Python os.walk fallback
+    # was deleted in the Phase 6 cutover — it duplicated the scanner and
+    # carried the anchor-pruning bug — so discovery
     # always runs through the native scanner. ignore_engine is applied as a
     # file-level post-filter (the engine does not prune directory subtrees),
     # and max_files is enforced by truncating the scan result.
@@ -517,13 +522,19 @@ def walk_directory_tree(
         include_all=_scan_include_all,
         max_depth=max_depth,
     )
-    _raw = _rust_scan_files(
+    _raw, _walk_errors = _rust_scan_files_counted(
         str(start_path),
         [] if _scan_include_all else [ext.lstrip(".") for ext in _exts],
         **_scan_kwargs,
     )
+    # Native walk errors that did not abort the scan (the scanner tolerates an
+    # unreadable subtree as long as something else was found). Report the count
+    # to the caller so batch indexing can refuse to treat the unreadable
+    # subtree's DB rows as orphans.
+    if error_sink is not None:
+        error_sink.append(int(_walk_errors))
     _log.debug(
-        "[RUST_SCANNER] scan_files root=%s include_all=%s "
+        "[RUST_SCANNER] scan_files_with_errors root=%s include_all=%s "
         "exts=%s names=%s files=%d",
         start_path, _scan_include_all, sorted(_exts), sorted(_names), len(_raw),
     )
@@ -546,7 +557,8 @@ def walk_directory_tree(
             if should_include_file(p, root_directory, patterns, _pattern_cache)
         ]
     # max_files: the retired Python walk stopped early; the native scanner has no
-    # cap, so enforce it by truncating the result. ``scan_files`` walks in
+    # cap, so enforce it by truncating the result. ``scan_files_with_errors``
+    # walks in
     # parallel and does not sort, so sort first — otherwise the cap keeps a
     # different subset on every run and callers like
     # code_mapper/scope.py's max_scope_files lose reproducibility.
@@ -569,7 +581,8 @@ def prepare_extension_filter(
     same pattern list (e.g. RealtimePathFilter's per-event hot path)."""
     allowed_exts, allowed_names, _has_complex = summarize_include_patterns(patterns)
     # Case-insensitive, matching Language.is_known_path() and the Rust
-    # fast walker's scan_files() (src/lib.rs), which lowercases extensions.
+    # fast walker's scan_files_with_errors() (src/lib.rs), which lowercases
+    # extensions.
     return (
         frozenset(e.lower() for e in allowed_exts),
         frozenset(n.lower() for n in allowed_names),
@@ -702,6 +715,7 @@ def walk_subtree_worker(
                         )
             except Exception:
                 ignore_engine_obj = None
+        walk_error_sink: list[int] = []
         files, _ = walk_directory_tree(
             subtree_path,
             root_directory,
@@ -709,7 +723,17 @@ def walk_subtree_worker(
             exclude_patterns,
             parent_gitignores,
             ignore_engine=ignore_engine_obj,
+            error_sink=walk_error_sink,
         )
+        # Surface native walk errors the scanner tolerated (an unreadable
+        # subtree alongside readable content). The batch coordinator reads the
+        # aggregated worker errors and disables orphan cleanup for the run, so
+        # a partial listing is never mistaken for "these rows are gone".
+        if walk_error_sink and walk_error_sink[0] > 0:
+            errors.append(
+                f"Native scan reported {walk_error_sink[0]} walk error(s) "
+                f"under {subtree_path}"
+            )
         return files, errors
     except (FileNotFoundError, NotADirectoryError) as e:
         # Subtree was deleted/moved after being queued for processing
@@ -722,7 +746,7 @@ def walk_subtree_worker(
         errors.append(error_msg)
         return [], errors
     except RuntimeError:
-        # The Rust scanner (_rust_scan_files) raises RuntimeError specifically
+        # The Rust scanner (_rust_scan_files_counted) raises RuntimeError specifically
         # when it hit walk errors and still ended up with nothing to report --
         # that combination is indistinguishable from "this subtree is
         # genuinely empty", which downstream cleanup treats as license to

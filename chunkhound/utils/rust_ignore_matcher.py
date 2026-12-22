@@ -40,11 +40,11 @@ class RustIgnoreMatcher:
         )
 
     def scan_kwargs(self) -> dict[str, object]:
-        """The ``scan_files`` matcher inputs this engine was built from.
+        """The native scanner's matcher inputs this engine was built from.
 
-        Kept beside the constructor so the Rust ``scan_files`` signature and this
-        Python wrapper cannot drift: every field here is one the native
-        ``scan_files`` accepts.
+        Kept beside the constructor so the Rust ``scan_files_with_errors``
+        signature and this Python wrapper cannot drift: every field here is one
+        the native scanner accepts.
         """
         return {
             "sources": list(self.sources),

@@ -1,0 +1,385 @@
+/**
+ * Factory figures (`#factory`).
+ *
+ * The section's three claims are drawn, not described: one figure plus one
+ * sentence per band. The grammar stays narrow so three different pictures read
+ * as one system — hairline strokes, mono station labels, filled dots as the
+ * single accent, no panels, no numbers (the section states design intent,
+ * never a measurement). Source glyphs belong to labels, not diagram nodes.
+ *
+ * Strokes are borders, never `background`: tests/site/test_theme_contrast.py
+ * reads every background token as a text surface.
+ *
+ * Loaded by Factory.astro only. The docs diagram language (diagrams.css) is a
+ * different surface with panel chrome; the landing figures sit on the section
+ * band and own no frame.
+ */
+
+.ff {
+    /* The tone the figures are drawn on: the factory section sits on the band
+       (positional banding, index.astro), so a knocked-out stroke matches it. */
+    --ff-tone: var(--bg-band);
+    margin: 0;
+    max-width: 34rem;
+    min-width: 0;
+}
+
+/* The caption takes the shared label voice; only its gap is local. */
+.ff > figcaption.eyebrow {
+    margin-bottom: var(--space-4);
+}
+
+/* Mono station label: the figure's own vocabulary, one rank below the caption. */
+.ff-tag {
+    color: var(--text-tertiary);
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    margin: 0;
+    text-transform: uppercase;
+}
+
+/* ── Shared index across roles ─────────────────────────────────── */
+
+/* Four lanes, not a chart: one row per role, one node per source. Each row is a
+   hairline track with the same four nodes, and that sameness is the claim. */
+.roster {
+    display: grid;
+    gap: var(--space-3);
+}
+
+.roster-head,
+.roster-row {
+    column-gap: var(--space-2);
+    display: grid;
+    grid-template-columns: minmax(0, 7rem) minmax(0, 1fr);
+}
+
+.roster-head {
+    color: var(--text-tertiary);
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-xs);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.roster-lanes {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.roster-head .roster-lanes span {
+    text-align: center;
+}
+
+.roster-rows {
+    display: grid;
+    gap: var(--space-2);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.roster-row {
+    align-items: start;
+}
+
+/* The lane: the rule sits on the role name's centre line (24px line box) and
+   runs to the column edge, so every row keeps the same span. */
+.roster-row .roster-lanes {
+    position: relative;
+}
+
+.roster-row .roster-lanes::before {
+    border-top: var(--border-w-default) solid var(--border-color);
+    content: "";
+    inset: 12px 0 auto 0;
+    position: absolute;
+}
+
+.roster-role {
+    color: var(--text-primary);
+    font-size: var(--text-base);
+    font-weight: 600;
+    line-height: var(--lh-base);
+    margin: 0;
+}
+
+.roster-role span {
+    color: var(--text-secondary);
+    display: block;
+    font-size: var(--text-xs);
+    font-weight: 400;
+    line-height: 1.4;
+    text-wrap: pretty;
+}
+
+.roster-dot {
+    align-items: center;
+    background: var(--primary);
+    border-radius: var(--radius-full);
+    display: flex;
+    height: 18px;
+    justify-content: center;
+    justify-self: center;
+    /* 3px keeps the 18px node centred on the 24px role line. */
+    margin-top: 3px;
+    /* Positioned so the lane's rule paints behind the node: a stroke crossing
+       the dot splits it into an indeterminate-looking control. */
+    position: relative;
+    width: 18px;
+}
+
+/* The check is knocked out of the node, not drawn on it: two borders on a
+   rotated box, the arrow chevron's recipe. A filled disc with a pale glyph
+   would read as a control; a cut-out check reads as a node already lit. */
+.roster-dot::after {
+    border-color: var(--ff-tone);
+    border-style: solid;
+    border-width: 0 2px 2px 0;
+    content: "";
+    height: 7px;
+    transform: translateY(-1px) rotate(45deg);
+    width: 4px;
+}
+
+@media (min-width: 601px) {
+    .roster-head,
+    .roster-row {
+        column-gap: var(--space-3);
+        grid-template-columns: minmax(0, 9rem) minmax(0, 1fr);
+    }
+}
+
+@media (min-width: 1024px) {
+    .roster-head,
+    .roster-row {
+        column-gap: var(--space-4);
+        grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+    }
+}
+
+/* ── Two routes to one change ───────────────────────────────────── */
+
+/* Rows, not columns: intent to merged PR is a left-to-right journey, and the
+   shared axis lets the eye compare the two runs without a second set of
+   endpoint labels. The extra gap between rows keeps each label with its path.
+   Both SVGs share width 520, so their nodes stay in the same columns. */
+.routes {
+    display: grid;
+}
+
+.route {
+    display: grid;
+}
+
+/* The payload of the comparison, so secondary, not tertiary. */
+.route-label {
+    color: var(--text-secondary);
+    margin-bottom: 1px;
+}
+
+.route + .route {
+    margin-top: var(--space-3);
+}
+
+.route-svg {
+    display: block;
+    height: auto;
+    width: 100%;
+}
+
+/* The direct route is heavier and cyan; the detour is a hairline in the text
+   tone. Color and weight both carry the hierarchy, never color alone. */
+.route-path {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+
+.route-path--detour {
+    stroke: var(--text-tertiary);
+    stroke-width: 1px;
+}
+
+.route-path--direct {
+    stroke: var(--primary);
+    stroke-width: 2px;
+}
+
+/* Terminal nodes replace arrowheads: hollow means intent, filled means arrival.
+   Non-scaling strokes keep the ring crisp where the geometry shrinks. */
+.route-node {
+    vector-effect: non-scaling-stroke;
+}
+
+.route-start {
+    fill: none;
+    stroke: var(--text-tertiary);
+    stroke-width: 1px;
+}
+
+.route-end {
+    fill: var(--primary);
+}
+
+/* Endpoints take the same label voice as the rows, quieter by placement. */
+.route-axis {
+    display: flex;
+    justify-content: space-between;
+    margin: var(--space-2) 0 0;
+}
+
+.route-axis .ff-tag {
+    color: var(--text-secondary);
+}
+
+/* ── The retrieval slice ───────────────────────────────────────── */
+
+/* Tiles stay on the 4px grid (24px at desktop, 12px gaps); extra column width
+   becomes the arrow's middle track. The fixed field track stops the wider
+   source list from moving the arrow off the visual gap. */
+.slice {
+    --slice-tile: clamp(1rem, 4.8vw, 1.5rem);
+    --slice-gap: calc(var(--slice-tile) / 2);
+    display: block;
+}
+
+.slice-drawing {
+    min-width: 0;
+}
+
+.slice-stage {
+    align-items: start;
+    display: grid;
+    gap: var(--space-2) 0;
+    grid-template-areas:
+        "index-label . task-label"
+        "field arrow box"
+        "sources sources owned";
+    grid-template-columns: calc(4 * var(--slice-tile) + 3 * var(--slice-gap)) minmax(0, 1fr) max-content;
+    width: 100%;
+}
+
+.slice-label {
+    line-height: var(--lh-xs);
+    margin: 0;
+    white-space: nowrap;
+}
+
+.slice-label--index {
+    grid-area: index-label;
+}
+
+.slice-label--task {
+    grid-area: task-label;
+}
+
+.slice-label--owned {
+    grid-area: owned;
+    justify-self: end;
+}
+
+.slice-field {
+    display: grid;
+    gap: var(--slice-gap);
+    grid-area: field;
+    grid-template-columns: repeat(4, var(--slice-tile));
+}
+
+.slice-context {
+    display: grid;
+    gap: var(--slice-gap);
+    grid-template-columns: repeat(3, var(--slice-tile));
+}
+
+.slice-cell {
+    border: var(--border-w-default) solid var(--border-color);
+    border-radius: 2px;
+    display: block;
+    height: var(--slice-tile);
+    width: var(--slice-tile);
+}
+
+.slice-cell[data-lit] {
+    background: var(--primary);
+    border-color: var(--primary);
+}
+
+.slice-sources {
+    display: grid;
+    gap: var(--space-1) var(--space-3);
+    grid-area: sources;
+    grid-template-columns: repeat(2, max-content);
+    justify-self: start;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.slice-sources li {
+    align-items: center;
+    display: flex;
+    gap: var(--space-1);
+}
+
+.slice-sources li:first-child {
+    grid-column: 1 / -1;
+}
+
+.slice-source-icon {
+    display: inline-flex;
+    flex: none;
+}
+
+.slice-arrow {
+    align-self: center;
+    display: block;
+    grid-area: arrow;
+    height: auto;
+    justify-self: center;
+    overflow: visible;
+    width: clamp(1.5rem, 8vw, 4.5rem);
+}
+
+.slice-arrow-line {
+    fill: none;
+    stroke: var(--border-color);
+    stroke-width: var(--border-w-default);
+    vector-effect: non-scaling-stroke;
+}
+
+.slice-arrow-head {
+    fill: none;
+    stroke: var(--text-tertiary);
+    stroke-width: var(--border-w-default);
+    vector-effect: non-scaling-stroke;
+}
+
+/* The one raised surface in the figure: the task's bounded context. */
+.slice-box {
+    background: var(--bg-surface);
+    border: var(--border-w-default) solid var(--border-color);
+    border-radius: calc(var(--slice-tile) * 0.375);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    grid-area: box;
+    justify-self: start;
+    padding: var(--space-4);
+}
+
+@media (max-width: 350px) {
+    .slice-sources {
+        grid-template-columns: max-content;
+    }
+}
+
+@media (min-width: 481px) {
+    .slice-box {
+        gap: var(--space-3);
+        padding: var(--space-5);
+    }
+}

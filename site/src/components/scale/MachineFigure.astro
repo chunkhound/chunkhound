@@ -1,0 +1,21 @@
+---
+import Laptop from "./Laptop.astro";
+
+// The small end of the range: the whole product inside one device, with no
+// server drawn beside it because a single machine needs none.
+---
+
+<figure class="ds-figure">
+  <figcaption class="ds-head">
+    <span class="ds-label">ONE MACHINE</span>
+    <span class="ds-note">no extra setup</span>
+  </figcaption>
+  <p class="sr-only">
+    One laptop runs ChunkHound by itself: the hound and the local index sit
+    inside the machine, with no server beside it.
+  </p>
+  <div class="ds-body">
+    <Laptop class="ds-lap--solo" />
+  </div>
+</figure>
+<p class="ds-takeaway">One machine, one local index.</p>

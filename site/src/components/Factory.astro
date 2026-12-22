@@ -1,0 +1,62 @@
+---
+// The bands connect scale, cost, and speed to the teams directing agents.
+// Figures illustrate the claims without measurements.
+import PillarBand from "./factory/PillarBand.astro";
+import SharedIndexFigure from "./factory/SharedIndexFigure.astro";
+import FirstPassFigure from "./factory/FirstPassFigure.astro";
+import TaskContextFigure from "./factory/TaskContextFigure.astro";
+import "../styles/factory-figures.css";
+---
+
+<section id="factory" class="factory" aria-labelledby="factory-heading">
+  <div class="container">
+    <header class="intro">
+      <p class="eyebrow">FOR SOFTWARE FACTORIES OF ANY SIZE</p>
+      <h2 id="factory-heading">Give every agent a hound.</h2>
+      <p>From one agent to a software factory, ChunkHound tracks down context for the task and brings back sources your agents can check.</p>
+    </header>
+
+    <ol class="bands">
+      <PillarBand
+        ordinal="01"
+        label="Scale"
+        title="Keep everyone in the loop as you scale."
+        detail="Engineering, product, design, and support can find answers and review changes, with sources to check."
+      >
+        <SharedIndexFigure />
+      </PillarBand>
+
+      <PillarBand
+        ordinal="02"
+        label="Cost"
+        title="Spend less time and money on context."
+        detail="Give agents relevant context instead of searching the whole codebase. The index runs locally, with no per-seat fee."
+      >
+        <TaskContextFigure />
+      </PillarBand>
+
+      <PillarBand
+        ordinal="03"
+        label="Speed"
+        title="Go from question to done faster."
+        detail="Give agents a head start on answers and changes, backed by sources you can check."
+      >
+        <FirstPassFigure />
+      </PillarBand>
+    </ol>
+
+  </div>
+</section>
+
+<style>
+  .factory {
+    padding: var(--space-10) 0;
+  }
+
+  /* The ledger is a list of claims, not a card row: no markers, no boxes. */
+  .bands {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+</style>

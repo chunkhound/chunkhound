@@ -24,7 +24,6 @@ def create_parser() -> argparse.ArgumentParser:
         Configured ArgumentParser instance
     """
     # Import parsers dynamically to avoid early loading
-    from .autodoc_parser import add_autodoc_subparser
     from .calibrate_parser import add_calibrate_subparser
     from .code_mapper_parser import add_map_subparser
     from .daemon_parser import add_daemon_subparser
@@ -45,7 +44,6 @@ def create_parser() -> argparse.ArgumentParser:
     add_websearch_subparser(subparsers)
     add_fetchurl_subparser(subparsers)
     add_research_subparser(subparsers)
-    add_autodoc_subparser(subparsers)
     add_map_subparser(subparsers)
     # Diagnose command retired; functionality lives under: index --check-ignores
     add_calibrate_subparser(subparsers)
