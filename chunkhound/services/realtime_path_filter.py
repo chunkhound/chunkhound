@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from chunkhound.core.config.config import Config
+from chunkhound.core.utils.path_utils import lexical_absolute_path
 
 if TYPE_CHECKING:
     from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
@@ -79,7 +80,7 @@ class RealtimePathFilter:
         self._root = self._resolve_root(config=config, root_path=root_path)
         # The root as given (normalized, links not resolved) and as the ignore
         # engine sees it (resolved); see _engine_path.
-        self._in_tree_root = Path(os.path.abspath(self._root))
+        self._in_tree_root = lexical_absolute_path(self._root)
         self._engine_root = self._root.resolve()
 
     @staticmethod
@@ -150,7 +151,7 @@ class RealtimePathFilter:
         link further down is still matched where it sits, not at its target.
         """
         try:
-            relative = Path(os.path.abspath(path)).relative_to(self._in_tree_root)
+            relative = lexical_absolute_path(path).relative_to(self._in_tree_root)
         except ValueError:
             return path
         return self._engine_root / relative
