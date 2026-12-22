@@ -61,7 +61,6 @@ DOCUMENTED_COMMANDS = (
     "research",
     "mcp",
     "map",
-    "autodoc",
     "calibrate",
 )
 

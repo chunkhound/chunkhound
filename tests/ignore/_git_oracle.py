@@ -11,8 +11,8 @@ stays (see the `_fnmatch_to_gitignore` row).
 
 - tests/test_fnmatch_to_gitignore.py (_fnmatch_to_gitignore table)
                                     -> KEPT, because the helper survives: the
-                                       ``scan_files`` exclude path still calls it
-                                       (whenever the walker has no native
+                                       native scanner's exclude path still calls
+                                       it (whenever the walker has no native
                                        engine), so its table test stays with it.
                                        NOTE: no parity test can substitute for
                                        it. tests/test_rust_scanner.py::
@@ -93,9 +93,9 @@ not apply and there is nothing to xfail: the tests assert the documented
 behavior (not applied) directly.
 
 The cross-path suite (``test_cross_path_consistency.py``) covers the two
-``scan_files`` ↔ ``should_index`` layouts (``.git/info/exclude`` in libgit2 mode
-and the non-repo root-only overlay in python mode); Phase 5 rebuilt ``scan_files``
-on the matcher, so both now pass without an xfail.
+scanner ↔ ``should_index`` layouts (``.git/info/exclude`` in libgit2 mode and
+the non-repo root-only overlay in python mode); Phase 5 rebuilt the scanner on
+the matcher, so both now pass without an xfail.
 """
 
 from __future__ import annotations

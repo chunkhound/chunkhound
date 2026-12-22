@@ -6,6 +6,7 @@ from pathlib import Path
 
 from chunkhound.api.cli.utils.rich_output import RichOutputFormatter
 from chunkhound.core.config.config import Config
+from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
 from . import autodoc_prompts as prompts
 from .autodoc_errors import AutoDocCLIExitError
@@ -152,6 +153,13 @@ def _code_mapper_autorun_database_prereqs(
     details: list[str] = []
     try:
         db_path = effective.database.get_db_path()
+    except UnsupportedDatabaseError as exc:
+        # UnsupportedDatabaseError subclasses ValueError; catch it first so a
+        # leftover LanceDB index reports its real message instead of the
+        # generic "Database path is not configured."
+        missing.append("database")
+        details.append(f"- {exc}")
+        return missing, details
     except ValueError:
         missing.append("database")
         details.append("- Database path is not configured.")

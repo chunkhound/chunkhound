@@ -53,7 +53,7 @@ def _db_root_path_for_config(
 
     `DatabaseConfig.get_db_path()` derives provider-specific locations from the
     configured `database.path` root. Some call sites pass canonical provider
-    paths (e.g. `.../chunks.db` or `.../lancedb.lancedb`) into `create_services`.
+    paths (e.g. `.../chunks.db`) into `create_services`.
     When we feed those canonical paths back into a `Config`, we must convert
     them back to the root so `get_db_path()` stays stable.
     """
@@ -67,14 +67,7 @@ def _db_root_path_for_config(
             return path.parent
         return path
 
-    if provider == "lancedb":
-        if path.suffix == ".lancedb":
-            return path.parent
-        return path
-
     if path.name == "chunks.db":
-        return path.parent
-    if path.suffix == ".lancedb":
         return path.parent
     return path
 

@@ -3,7 +3,7 @@ from pathlib import Path
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.core.types.common import Language
-from chunkhound.services.batch_processor import ParsedFileResult
+from chunkhound.services.parsed_file_result import ParsedFileResult
 
 
 def _pfr(path: Path, chunks: list[dict], ok: bool = True) -> ParsedFileResult:

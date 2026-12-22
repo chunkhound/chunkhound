@@ -1,6 +1,6 @@
 import {
     createSession,
-    type HeroTerminalOptions,
+    type TerminalOptions,
     type TerminalSession,
 } from "./terminal-session";
 import { setControl } from "./terminal-controls";
@@ -11,7 +11,7 @@ import { renderTranscript, resetPickers, revealKey, selectOption, workflowParts,
 
 export function initWorkflowDemo(
     card: HTMLElement,
-    options: HeroTerminalOptions = {},
+    options: TerminalOptions = {},
 ): TerminalSession {
     const session = createSession(card.ownerDocument, options, card);
     if (!session) throw new Error("Workflow demo terminal is incomplete");

@@ -21,7 +21,6 @@ import {
   isRerankFormat,
 } from "../components/configurator/index.ts";
 import { stripPythonWhitespace } from "../components/configurator/rerank-validate.ts";
-import { bindRovingKeys } from "./configurator/roving-focus.ts";
 import {
   applyPlatformToCodeBlocks,
   applyPlatformToSelector,
@@ -111,38 +110,67 @@ function updateRerankerText(
   updateRerankerError(section, error);
 }
 
-// Mirrors the closure the tab list previously built inline: it sets the
-// selected tab/panel state, then focuses only when activated via keyboard.
-function activateStageTab(
-  section: Element,
-  tabs: readonly HTMLElement[],
-  tab: HTMLElement,
-  focus: boolean,
-): void {
-  tabs.forEach((other) => {
-    const active = other === tab;
-    other.setAttribute("aria-selected", String(active));
-    other.tabIndex = active ? 0 : -1;
-    const panel = section.querySelector<HTMLElement>(
-      `[data-stage-panel="${other.dataset.stageTab}"]`,
-    );
-    if (panel) panel.hidden = !active;
-  });
-  if (focus) tab.focus();
+function setLayerPickerOpen(trigger: HTMLElement, open: boolean): void {
+  // CSS reads this attribute to animate the linked picker; one state owner.
+  trigger.setAttribute("aria-expanded", String(open));
 }
 
-function initStageTabs(section: Element): void {
-  const tabs = Array.from(
-    section.querySelectorAll<HTMLElement>("[data-stage-tab]"),
+/**
+ * Single-open accordion that never closes all layers: clicking a trigger opens
+ * it and closes the others. Escape returns focus to the active trigger without
+ * collapsing it, so the always-open invariant holds for keyboard users too.
+ */
+function initLayerPickers(section: Element): void {
+  const triggers = Array.from(
+    section.querySelectorAll<HTMLElement>("[data-stage-trigger]"),
   );
-  tabs.forEach((tab) => {
-    tab.addEventListener("click", () => activateStageTab(section, tabs, tab, false));
-    bindRovingKeys(
-      tab,
-      () => tabs,
-      (next) => activateStageTab(section, tabs, next, true),
-    );
+  const openOnly = (trigger: HTMLElement): void => {
+    triggers.forEach((other) => {
+      setLayerPickerOpen(other, other === trigger);
+    });
+  };
+  if (!triggers.some((trigger) => trigger.getAttribute("aria-expanded") === "true")) {
+    const first = triggers[0];
+    if (first) setLayerPickerOpen(first, true);
+  }
+  triggers.forEach((trigger) => {
+    trigger.addEventListener("click", () => openOnly(trigger));
   });
+  section.addEventListener("keydown", (event) => {
+    if ((event as KeyboardEvent).key !== "Escape") return;
+    const open = triggers.find(
+      (trigger) => trigger.getAttribute("aria-expanded") === "true",
+    );
+    if (!open) return;
+    event.preventDefault();
+    open.focus();
+  });
+}
+
+function updateLayerTrigger(section: Element, role: string): void {
+  const trigger = section.querySelector<HTMLElement>(
+    `[data-stage-trigger="${role}"]`,
+  );
+  const row = section
+    .querySelector<HTMLInputElement>(`[data-${role}]:checked`)
+    ?.closest<HTMLElement>(".provider-option");
+  if (!trigger || !row) return;
+  const value = trigger.querySelector<HTMLElement>("[data-layer-value]");
+  const icon = trigger.querySelector<HTMLElement>("[data-layer-icon]");
+  const badge = trigger.querySelector<HTMLElement>("[data-layer-badge]");
+  const name = row.querySelector(".option-title strong")?.textContent ?? "";
+  if (value) value.textContent = name;
+  if (icon) icon.innerHTML = row.querySelector(".provider-option-icon")?.innerHTML ?? "";
+  if (badge) badge.toggleAttribute("hidden", !row.querySelector(".option-badge"));
+}
+
+function updateLayerTriggers(section: Element): void {
+  section
+    .querySelectorAll<HTMLElement>("[data-stage-trigger]")
+    .forEach((trigger) => {
+      const role = trigger.dataset.stageTrigger;
+      if (role) updateLayerTrigger(section, role);
+    });
 }
 
 interface RerankerInputs {
@@ -338,6 +366,7 @@ function createRenderSelection(context: ConfiguratorCore): () => void {
     const reranker = context.reranker(retrieval);
     renderOutput(context, reranker);
     updateSetupCommands(context.section, retrieval.setupHint, research.setupHint);
+    updateLayerTriggers(context.section);
   };
 }
 
@@ -443,7 +472,7 @@ function bindConfiguratorEvents(
   section: Element,
   context: ConfiguratorContext,
 ): void {
-  initStageTabs(section);
+  initLayerPickers(section);
   bindStageOption(section, context, "agentId", "data-agent");
   bindStageOption(section, context, "retrievalId", "data-retrieval");
   bindStageOption(section, context, "researchId", "data-research");

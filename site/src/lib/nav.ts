@@ -162,7 +162,7 @@ export const DOCS_HOME = {
   title: 'Documentation',
   href: '/docs/',
   description:
-    'Install, configure, operate, and understand ChunkHound — plus pi-schematic, the layer that makes agent work repeatable.',
+    'Install, configure, operate, and understand ChunkHound — a local grounding layer for coding agents — plus pi-schematic, the layer that makes agent work repeatable.',
 };
 
 export type NavTab = {

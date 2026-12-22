@@ -13,7 +13,7 @@ from chunkhound.parsers.parser_factory import create_parser_for_language
 @pytest.fixture
 def real_components(tmp_path):
     """Real system components for testing."""
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
+    db = DuckDBProvider(tmp_path / "json_filter.duckdb", base_directory=tmp_path)
     db.connect()
 
     # Create parsers for config languages and Python
