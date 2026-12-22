@@ -1210,7 +1210,14 @@ class RealtimePipelineMixin:
         """Simple event consumer - pure asyncio queue."""
         while True:
             try:
-                event_type, file_path = await self.event_queue.get()
+                # Get event from async queue with timeout
+                try:
+                    event_type, file_path = await asyncio.wait_for(
+                        self.event_queue.get(), timeout=1.0
+                    )
+                except TimeoutError:
+                    # Normal timeout, continue to check if task should stop
+                    continue
 
                 # Layer 3: Event deduplication to prevent redundant processing.
                 # A duplicate is redundant while the path's change is pending
