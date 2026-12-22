@@ -230,13 +230,15 @@ class RealtimePathFilter:
     def walk_files(
         self, top: Path, *, limit: int | None = None
     ) -> tuple[list[Path], int]:
-        """Return admitted files and the number examined before file filtering."""
-        if not self._ensure_engine() or self._engine is None:
-            return [], 0
+        """Return admitted files and the number examined, or fail the whole walk."""
+        if not self._ensure_engine() or self._engine is None or self.is_degraded:
+            raise RuntimeError(f"Realtime path filter unavailable for {top}")
         candidates = self._engine.walk_files(top, limit)
         files = [
             path for path in candidates if self.should_index(path, check_target=False)
         ]
+        if self.is_degraded:
+            raise RuntimeError(f"Realtime path filtering failed while walking {top}")
         return files, len(candidates)
 
     def _includes(self, file_path: Path) -> bool:
