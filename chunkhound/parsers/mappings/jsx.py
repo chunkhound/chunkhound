@@ -5,12 +5,12 @@ extending JavaScript functionality for React-specific patterns like JSX elements
 components, hooks, and JSX expressions.
 """
 
-import re
 from pathlib import Path
 
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
+from chunkhound.parsers.mappings._shared.js_imports import resolve_js_import
 from chunkhound.parsers.mappings._shared.js_query_patterns import (
     COMMONJS_EXPORTS_SHORTHAND,
     COMMONJS_MODULE_EXPORTS,
@@ -440,25 +440,5 @@ class JSXMapping(JavaScriptMapping):
         Returns:
             Resolved absolute path (empty list if not resolvable)
         """
-        match = re.search(
-            r"""(?:from\s+['"](.+?)['"]|require\s*\(\s*['"](.+?)['"]\s*\))""",
-            import_text,
-        )
-        if not match:
-            return []
-        import_path = match.group(1) or match.group(2)
-        if not import_path or not import_path.startswith("."):
-            return []
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        resolved = (source_dir / import_path).resolve()
-        if resolved.exists() and resolved.is_file():
-            return [resolved]
-        for ext in [".js", ".jsx", ".ts", ".tsx"]:
-            with_ext = resolved.with_suffix(ext)
-            if with_ext.exists():
-                return [with_ext]
-        for index in ["index.js", "index.jsx", "index.ts", "index.tsx"]:
-            index_path = resolved / index
-            if index_path.exists():
-                return [index_path]
-        return []
+        return resolve_js_import(import_text, source_dir, (".js", ".jsx", ".ts", ".tsx"))

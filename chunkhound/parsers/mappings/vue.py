@@ -30,6 +30,7 @@ from pathlib import Path
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
+from chunkhound.parsers.mappings._shared.js_imports import resolve_js_import
 from chunkhound.parsers.mappings.typescript import TypeScriptMapping
 
 
@@ -278,25 +279,5 @@ class VueMapping(TypeScriptMapping):
         Returns:
             Resolved absolute path (empty list if not resolvable)
         """
-        match = re.search(
-            r"""(?:from\s+['"](.+?)['"]|require\s*\(\s*['"](.+?)['"]\s*\))""",
-            import_text,
-        )
-        if not match:
-            return []
-        import_path = match.group(1) or match.group(2)
-        if not import_path or not import_path.startswith("."):
-            return []
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        resolved = (source_dir / import_path).resolve()
-        if resolved.exists() and resolved.is_file():
-            return [resolved]
-        for ext in [".vue", ".ts", ".js", ".tsx", ".jsx"]:
-            with_ext = resolved.with_suffix(ext)
-            if with_ext.exists():
-                return [with_ext]
-        for index in ["index.vue", "index.ts", "index.js"]:
-            index_path = resolved / index
-            if index_path.exists():
-                return [index_path]
-        return []
+        return resolve_js_import(import_text, source_dir, (".vue", ".ts", ".js", ".tsx", ".jsx", ".d.ts"))
