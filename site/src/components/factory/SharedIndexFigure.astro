@@ -1,0 +1,44 @@
+---
+// The need drawn as four identical lanes: one row per role, one node per source.
+// The rows share the same source categories; each task needs its own selection.
+// The band's sentence names the problem; the figure shows its breadth.
+const sources = ["Code", "History", "Web", "Docs"];
+
+const roles = [
+  { name: "Support", verb: "Why did this customer hit an error?" },
+  { name: "Product", verb: "What happens when a trial ends?" },
+  { name: "Design", verb: "How does this flow work today?" },
+  { name: "Engineering", verb: "What could this change affect?" },
+];
+
+// Sources are available to each role; a question may not need every source.
+const description = `Code, project history, web pages, and documents are available as sources. Each question may need a different selection. ${roles
+  .map((role) => `${role.name}: ${role.verb}`)
+  .join(" ")}`;
+---
+
+<figure class="ff">
+  <figcaption class="eyebrow">Different teams. Questions worth answering.</figcaption>
+  <p class="sr-only">{description}</p>
+
+  <div class="roster" aria-hidden="true">
+    <p class="roster-head">
+      <span></span>
+      <span class="roster-lanes">
+        {sources.map((source) => <span>{source}</span>)}
+      </span>
+    </p>
+    <ul class="roster-rows">
+      {roles.map((role) => (
+        <li class="roster-row">
+          <p class="roster-role">
+            {role.name}<span>{role.verb}</span>
+          </p>
+          <span class="roster-lanes">
+            {sources.map(() => <span class="roster-dot"></span>)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  </div>
+</figure>

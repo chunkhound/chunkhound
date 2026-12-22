@@ -32,6 +32,12 @@ if TYPE_CHECKING:
 
     from chunkhound.interfaces.embedding_provider import EmbeddingProvider
 
+# Prefix returned when a parse hits the per-file timeout. The DB skip-row
+# contract (IndexingCoordinator._build_parsed_file_result maps it to
+# ``error="timeout"``, and process_directory splits it out of Rust's error
+# list) keys on this exact prefix, so producer and consumers share it here.
+PARSE_TIMEOUT_ERROR_PREFIX = "parse timed out after"
+
 @dataclass
 class _EmbedThreadCache:
     """Per-``run_rust_pipeline()`` cache of embed providers/event loops.
@@ -64,7 +70,7 @@ _BROKEN_POOL_REAP_TIMEOUT_SECS = 2.0
 thread to reap a broken pool's workers, so that it can log their exit codes."""
 
 
-def _shutdown_embed_thread_resources(cache: "_EmbedThreadCache") -> None:
+def _shutdown_embed_thread_resources(cache: _EmbedThreadCache) -> None:
     """Close this run's per-thread embedding HTTP clients and event loops.
 
     ``_embed_batch`` caches one OpenAI/httpx ``AsyncClient`` and one asyncio
@@ -174,7 +180,7 @@ class _ParsePoolConfig:
     @classmethod
     def from_any(
         cls, parse_config: Any, *, index_unknown_files: bool = False
-    ) -> "_ParsePoolConfig":
+    ) -> _ParsePoolConfig:
         """Build a picklable config from whatever parse_batch_callback()
         received — the real Rust ParseCallConfig, a duck-typed stand-in
         (e.g. in tests), or None."""
@@ -195,6 +201,34 @@ class _ParsePoolConfig:
 _DEFAULT_PARSE_CONFIG = _ParsePoolConfig()
 
 
+def parse_pool_config_from_config(config: Any) -> _ParsePoolConfig:
+    """Single reader of the indexing knobs shared by both parse call sites.
+
+    ``run_rust_pipeline`` and the realtime single-file writer must agree on
+    these values or the two paths drift apart. An explicit ``0`` for either
+    timeout setting is honoured (it disables the gate, rather than falling
+    back to a default).
+    """
+    indexing_cfg = getattr(config, "indexing", None) if config else None
+    parse_concurrent = _cfg_or(indexing_cfg, "max_concurrent", 0, int)
+    return _ParsePoolConfig(
+        detect_embedded_sql=bool(getattr(indexing_cfg, "detect_embedded_sql", True)),
+        per_file_timeout_secs=_cfg_or(
+            indexing_cfg, "per_file_timeout_seconds", 0.0, float
+        ),
+        per_file_timeout_min_size_kb=_cfg_or(
+            indexing_cfg, "per_file_timeout_min_size_kb", 128, int
+        ),
+        config_file_size_threshold_kb=max(
+            0, _cfg_or(indexing_cfg, "config_file_size_threshold_kb", 20, int)
+        ),
+        parse_thread_pool_size=(
+            parse_concurrent if parse_concurrent > 0 else _default_parse_pool_workers()
+        ),
+        index_unknown_files=bool(getattr(indexing_cfg, "index_unknown_files", False)),
+    )
+
+
 def _new_parse_pool_locked(max_workers: int) -> ProcessPoolExecutor:
     """Create the parse pool. Caller holds _parse_pool_lock."""
     global _parse_pool_atexit_registered
@@ -208,8 +242,8 @@ def _new_parse_pool_locked(max_workers: int) -> ProcessPoolExecutor:
     # _close_stdin() before running any task, so a start-up scan never
     # finishes. The global start method set by
     # indexing_coordinator._ensure_mp_start_method() does not cover this
-    # pool: the realtime/MCP path can create it first. Same choice as
-    # batch_processor and the per-file timeout worker below.
+    # pool: the realtime/MCP path can create it first. Same choice as the
+    # per-file timeout worker below.
     return ProcessPoolExecutor(
         max_workers=max(1, max_workers),
         mp_context=multiprocessing.get_context("spawn"),
@@ -359,6 +393,67 @@ def _discard_broken_parse_pool(
         logger.warning("Shutting down the broken parse pool failed: {}", error)
 
 
+def _admit_file(
+    file_path: str,
+    *,
+    config_file_size_threshold_kb: int,
+    index_unknown_files: bool,
+) -> tuple[str, str | None]:
+    """Cheaply decide whether *file_path* should be parsed at all.
+
+    Returns ``(language_value, skip_reason)``. ``skip_reason`` is a skip token
+    (``Unknown file type`` / ``binary_file`` / ``large_config_file``) when an
+    admission gate rejects the file, else None and ``language_value`` is the
+    language to parse as.
+
+    Split out of :func:`parse_file_callback` so the gates run *before* any
+    per-file timeout is armed: a tiny wall-clock budget must not turn a gate's
+    skip token into ``timeout`` (the retired batch path ran the gates first).
+    """
+    from chunkhound.core.detection import detect_language
+    from chunkhound.core.types.common import Language
+
+    lang = detect_language(Path(file_path))
+
+    # NUL check only for unrecognized extensions opted in as text. A known
+    # language such as PDF is parsed as that language.
+    if lang is None or lang == Language.UNKNOWN:
+        if not index_unknown_files:
+            return ("", "Unknown file type")
+        with open(file_path, "rb") as fh:
+            sample = fh.read(8192)
+        if b"\x00" in sample:
+            return ("", "binary_file")
+        lang = Language.TEXT
+
+    # Config file size gate
+    if lang.is_structured_config_language:
+        size_kb = Path(file_path).stat().st_size / 1024
+        if (
+            config_file_size_threshold_kb > 0
+            and size_kb > config_file_size_threshold_kb
+        ):
+            return (lang.value, "large_config_file")
+
+    return (lang.value, None)
+
+
+def _parse_admitted_file(
+    file_path: str,
+    language_value: str,
+    detect_embedded_sql: bool,
+) -> list[dict]:
+    """Parse a file already admitted by :func:`_admit_file`."""
+    from chunkhound.core.types.common import Language
+
+    parser = create_parser_for_language(
+        Language(language_value), detect_embedded_sql=detect_embedded_sql
+    )
+    file_id = FileId(0)  # Rust assigns the real ID
+    chunks = parser.parse_file(Path(file_path), file_id)
+    return [c.to_dict() for c in chunks]
+
+
 def parse_file_callback(
     file_path: str,
     detect_embedded_sql: bool = True,
@@ -378,54 +473,31 @@ def parse_file_callback(
     Args:
         config_file_size_threshold_kb: Structured config files (JSON, YAML,
             etc.) larger than this are skipped entirely. <= 0 disables the
-            gate (matches chunkhound.services.batch_processor's convention).
+            gate.
 
     Returns:
         (language_value, chunks, skip_reason). skip_reason is None on a
-        successful parse. Skip tokens match batch_processor: ``Unknown file
+        successful parse. Skip tokens are ``Unknown file
         type``, ``binary_file``, ``large_config_file``. Empty language plus
         empty chunks without a skip token is not used — OSError on read/stat
         is raised so ``_parse_one_file`` records it as a parse error.
     """
-    from chunkhound.core.detection import detect_language
-    from chunkhound.core.types.common import Language
-
-    lang = detect_language(Path(file_path))
-
-    # NUL check only for unrecognized extensions opted in as text, matching
-    # batch_processor. A known language such as PDF is parsed as that language.
-    if lang is None or lang == Language.UNKNOWN:
-        if not index_unknown_files:
-            return ("", [], "Unknown file type")
-        with open(file_path, "rb") as fh:
-            sample = fh.read(8192)
-        if b"\x00" in sample:
-            return ("", [], "binary_file")
-        lang = Language.TEXT
-
-    # Config file size gate
-    if lang.is_structured_config_language:
-        size_kb = Path(file_path).stat().st_size / 1024
-        if (
-            config_file_size_threshold_kb > 0
-            and size_kb > config_file_size_threshold_kb
-        ):
-            return ("", [], "large_config_file")
-
-    parser = create_parser_for_language(
-        lang, detect_embedded_sql=detect_embedded_sql
+    language_value, skip = _admit_file(
+        file_path,
+        config_file_size_threshold_kb=config_file_size_threshold_kb,
+        index_unknown_files=index_unknown_files,
     )
-
-    file_id = FileId(0)  # Rust assigns the real ID
-    chunks = parser.parse_file(Path(file_path), file_id)
-    return (lang.value, [c.to_dict() for c in chunks], None)
+    if skip is not None:
+        return (language_value, [], skip)
+    chunks = _parse_admitted_file(file_path, language_value, detect_embedded_sql)
+    return (language_value, chunks, None)
 
 
 def embed_batch_callback(
     texts: list[str],
     *,
     embedding_cfg: Any = None,
-    cache: "_EmbedThreadCache | None" = None,
+    cache: _EmbedThreadCache | None = None,
     analytics: tuple[Any, int, bool] | None = None,
 ) -> list[list[float]]:
     """Parallel batch embed (called from Rust rayon threads with GIL held).
@@ -460,7 +532,7 @@ def embed_batch_callback(
 def _embed_batch(
     texts: list[str],
     embedding_cfg: Any = None,
-    cache: "_EmbedThreadCache | None" = None,
+    cache: _EmbedThreadCache | None = None,
     analytics: tuple[Any, int, bool] | None = None,
 ) -> list[list[float]]:
     """Shared embed helper — run the async provider.embed() synchronously.
@@ -575,30 +647,22 @@ def _embed_batch(
 def _parse_file_worker_for_timeout(
     file_path: str,
     detect_embedded_sql: bool,
-    config_file_size_threshold_kb: int,
+    language_value: str,
     conn: Any,
-    index_unknown_files: bool = False,
 ) -> None:
     """Child-process entry point for _parse_with_timeout().
 
     Runs in a dedicated spawned process so the parent can enforce a strict
     wall-clock timeout by terminating this process outright — a hung
     ProcessPoolExecutor task can't be selectively cancelled in place, only
-    the process running it can be killed. Mirrors
-    chunkhound.services.batch_processor._parse_file_worker's approach,
-    adapted to call parse_file_callback() (which already does language
-    detection + the binary guard + the config-file size gate) instead of
-    parsing directly.
+    the process running it can be killed. The parent has already run the
+    admission gates (``_admit_file``), so this only parses: a tiny timeout
+    can no longer turn a gate's skip token into ``timeout``.
     """
     exit_when_parent_dies()
     try:
-        lang, chunks, skip = parse_file_callback(
-            file_path,
-            detect_embedded_sql=detect_embedded_sql,
-            config_file_size_threshold_kb=config_file_size_threshold_kb,
-            index_unknown_files=index_unknown_files,
-        )
-        conn.send(("ok", (lang, chunks, skip)))
+        chunks = _parse_admitted_file(file_path, language_value, detect_embedded_sql)
+        conn.send(("ok", (language_value, chunks, None)))
     except Exception as e:
         try:
             conn.send(("error", str(e)))
@@ -612,7 +676,7 @@ def _parse_file_worker_for_timeout(
 
 
 def _parse_with_timeout(
-    file_path: str, cfg: _ParsePoolConfig
+    file_path: str, cfg: _ParsePoolConfig, language_value: str
 ) -> tuple[str, list[dict], str | None, str | None]:
     """Parse one file in a dedicated child process with a wall-clock timeout.
 
@@ -620,6 +684,10 @@ def _parse_with_timeout(
     _parse_one_file) — the extra process-spawn cost isn't worth paying for
     every small file, only the large ones that could plausibly hang a
     parser (e.g. pathological minified/generated files).
+
+    ``language_value`` is the pre-admitted language; it is carried into the
+    returned tuple on both timeout and child error so a skip/error row keeps
+    the detected language instead of UNKNOWN.
     """
     import multiprocessing
 
@@ -630,9 +698,8 @@ def _parse_with_timeout(
         args=(
             file_path,
             cfg.detect_embedded_sql,
-            cfg.config_file_size_threshold_kb,
+            language_value,
             child_conn,
-            cfg.index_unknown_files,
         ),
         daemon=True,
     )
@@ -652,11 +719,16 @@ def _parse_with_timeout(
             if status == "ok":
                 lang, chunks, skip = payload
                 return (lang, chunks, None, skip)
-            return ("", [], str(payload), None)
+            return (language_value, [], str(payload), None)
         # Timed out — terminate the child process cleanly.
         p.terminate()
         p.join(timeout=0.5)
-        return ("", [], f"parse timed out after {cfg.per_file_timeout_secs}s", None)
+        return (
+            language_value,
+            [],
+            f"{PARSE_TIMEOUT_ERROR_PREFIX} {cfg.per_file_timeout_secs}s",
+            None,
+        )
     finally:
         try:
             parent_conn.close()
@@ -677,24 +749,32 @@ def _parse_one_file(
     _parse_with_timeout() instead of the direct fast path, so a hung parse
     on one large file can be killed rather than stalling this pool worker
     (and every batch queued behind it) indefinitely.
+
+    Admission gates run first, before the timeout is armed, so a tiny
+    wall-clock budget cannot turn a gate's skip token into ``timeout``.
     """
     file_path, cfg = args
     try:
+        language_value, skip = _admit_file(
+            file_path,
+            config_file_size_threshold_kb=cfg.config_file_size_threshold_kb,
+            index_unknown_files=cfg.index_unknown_files,
+        )
+        if skip is not None:
+            return (language_value, [], None, skip)
+
         if cfg.per_file_timeout_secs > 0:
             try:
                 size_kb = os.path.getsize(file_path) / 1024
             except OSError as e:
                 return ("", [], str(e), None)
             if size_kb >= cfg.per_file_timeout_min_size_kb:
-                return _parse_with_timeout(file_path, cfg)
+                return _parse_with_timeout(file_path, cfg, language_value)
 
-        lang, chunks, skip = parse_file_callback(
-            file_path,
-            detect_embedded_sql=cfg.detect_embedded_sql,
-            config_file_size_threshold_kb=cfg.config_file_size_threshold_kb,
-            index_unknown_files=cfg.index_unknown_files,
+        chunks = _parse_admitted_file(
+            file_path, language_value, cfg.detect_embedded_sql
         )
-        return (lang, chunks, None, skip)
+        return (language_value, chunks, None, None)
     except Exception as e:
         # No file_path prefix here — the Rust caller already knows which
         # path this tuple corresponds to and prepends it when aggregating
@@ -760,7 +840,7 @@ def parse_batch_callback(
 
 def _detect_embed_concurrency(embedding_cfg: Any) -> int:
     """Auto-detect embed concurrency from the provider, matching
-    ``EmbeddingService.__init__``'s behavior for the legacy Python path —
+    ``EmbeddingService.__init__``'s behavior —
     without this, the Rust pipeline's embed thread pool silently defaults
     to a single thread (serial embedding) whenever ``max_concurrent_batches``
     isn't explicitly set in config.
@@ -837,8 +917,7 @@ def _cfg_or(obj: Any, attr: str, default: _T, cast: Callable[[Any], _T]) -> _T:
 
     Unlike a naive ``getattr(obj, attr, default) or default``, this honors
     explicit falsy values (e.g. ``0`` to disable a size gate, ``0.0`` for an
-    exact mtime match) instead of silently overriding them — matching how
-    the legacy Python path reads these same config fields.
+    exact mtime match) instead of silently overriding them.
     """
     value = getattr(obj, attr, _MISSING)
     if value is _MISSING or value is None:
@@ -864,6 +943,7 @@ async def run_rust_pipeline(
     *,
     db_path: Path,
     project_root: Path,
+    cleanup_scope: str | None,
     force_reindex: bool = False,
     skip_embeddings: bool = False,
     do_cleanup: bool = True,
@@ -872,15 +952,21 @@ async def run_rust_pipeline(
 ) -> dict[str, Any]:
     """Run the Rust indexing pipeline and return coordinator-compatible stats.
 
-    Called from IndexingCoordinator.process_directory() Phase 3. The Rust
-    pipeline is the default path; set ``CHUNKHOUND_USE_RUST=0`` to opt out
-    and fall back to the Python path.  Offloads the call to
+    Called from IndexingCoordinator.process_directory() Phase 3. This is the
+    only bulk-index path. Offloads the call to
     ``asyncio.to_thread`` so the event loop stays responsive.
 
     Args:
         files_to_process: List of (path, content_hash) tuples from change detection.
-        db_path: Parent directory containing ``chunks.db``.
-        project_root: Root directory being indexed.
+        db_path: The database file the pipeline writes, whatever its name
+            (e.g. ``.../chunks.db`` or an explicit ``--db foo.duckdb``).
+        project_root: Root directory being indexed (used as the DB key
+            namespace).
+        cleanup_scope: POSIX-relative subdirectory under ``project_root``
+            whose rows this run may delete; ``None`` means the whole index.
+            Required: callers must compute it (see
+            ``core/utils/path_utils.cleanup_scope_for``) so a missing scope is
+            a wiring error, not silent whole-index deletion.
         force_reindex: Skip incremental diff — re-index every file.
         skip_embeddings: Skip embedding generation (e.g. --no-embeddings).
         config: Coordinator config object (for extracting indexing/embedding settings).
@@ -890,7 +976,8 @@ async def run_rust_pipeline(
     Returns:
         Coordinator-compatible stats dict:
         ``{"total_files": int, "total_chunks": int, "embeddings_generated": int,
-           "elapsed_secs": float, "errors": list[dict]}``
+           "elapsed_secs": float, "files_removed": int, "cleanup_secs": float,
+           "errors": list[dict]}``
     """
     import asyncio
 
@@ -910,19 +997,13 @@ async def run_rust_pipeline(
     embedding_cfg = getattr(config, "embedding", None) if config else None
     database_cfg = getattr(config, "database", None) if config else None
 
-    per_file_timeout = _cfg_or(indexing_cfg, "per_file_timeout_seconds", 0.0, float)
-    per_file_timeout_min = _cfg_or(
-        indexing_cfg, "per_file_timeout_min_size_kb", 128, int
-    )
+    parse_cfg = parse_pool_config_from_config(config)
     mtime_eps = rust_mtime_epsilon(config)
-    detect_sql = bool(getattr(indexing_cfg, "detect_embedded_sql", True))
     # Rust's config_file_size_threshold_kb is a u32 — a negative value (the
-    # documented "<=0 disables the gate" convention, see batch_processor.py)
-    # would overflow PyO3's u64 extraction and crash pipeline construction,
-    # so clamp to 0 (which disables the gate the same way) before crossing.
-    config_file_threshold = max(
-        0, _cfg_or(indexing_cfg, "config_file_size_threshold_kb", 20, int)
-    )
+    # documented "<=0 disables the gate" convention)
+    # would overflow PyO3's u64 extraction and crash pipeline construction.
+    # parse_pool_config_from_config() clamps it to 0 (which disables the gate
+    # the same way) before it crosses.
     db_batch_size = _cfg_or(indexing_cfg, "db_batch_size", 100, int)
 
     # fragmentation_threshold_pct is a percentage (30.0 = 30%); Rust's
@@ -959,11 +1040,6 @@ async def run_rust_pipeline(
     if max_concurrent <= 0 and not skip_embeddings:
         max_concurrent = _detect_embed_concurrency(embedding_cfg)
     max_concurrent = max_concurrent or 1
-    _parse_concurrent = _cfg_or(indexing_cfg, "max_concurrent", 0, int)
-    parse_thread_pool_size = (
-        _parse_concurrent if _parse_concurrent > 0 else _default_parse_pool_workers()
-    )
-    _index_unknown = bool(getattr(indexing_cfg, "index_unknown_files", False))
     disk_usage_limit_mb = getattr(database_cfg, "max_disk_usage_mb", None)
 
     config_dict = {
@@ -972,16 +1048,17 @@ async def run_rust_pipeline(
         "compaction_threshold": compaction_threshold,
         "compaction_min_size_mb": 50,
         "parse_batch_size": 200,
-        "parse_thread_pool_size": parse_thread_pool_size,
+        "parse_thread_pool_size": parse_cfg.parse_thread_pool_size,
         "embed_thread_pool_size": max_concurrent,
         "embed_batch_size": embed_batch_size,
         "mtime_epsilon_seconds": mtime_eps,
         "do_cleanup": do_cleanup,
+        "cleanup_scope": cleanup_scope,
         "skip_embeddings": skip_embeddings,
-        "per_file_timeout_secs": per_file_timeout,
-        "per_file_timeout_min_size_kb": per_file_timeout_min,
-        "detect_embedded_sql": detect_sql,
-        "config_file_size_threshold_kb": config_file_threshold,
+        "per_file_timeout_secs": parse_cfg.per_file_timeout_secs,
+        "per_file_timeout_min_size_kb": parse_cfg.per_file_timeout_min_size_kb,
+        "detect_embedded_sql": parse_cfg.detect_embedded_sql,
+        "config_file_size_threshold_kb": parse_cfg.config_file_size_threshold_kb,
         "embedding_provider": embedding_provider,
         "embedding_model": embedding_model,
         "embedding_api_key": embedding_api_key,
@@ -1064,7 +1141,7 @@ async def run_rust_pipeline(
             files=file_entries,
             parse_batch_callback=functools.partial(
                 parse_batch_callback,
-                index_unknown_files=_index_unknown,
+                index_unknown_files=parse_cfg.index_unknown_files,
                 on_pool_broken=pool_breaks.append,
             ),
             embed_batch_callback=(
@@ -1123,10 +1200,9 @@ async def run_rust_pipeline(
     # on the Rust side, so "tripped" and its two numbers can't desync), not a
     # raised exception. Reuses DiskUsageLimitExceededError.to_error_dict() --
     # the same single source of truth IndexingCoordinator._store_parsed_results
-    # uses for the Python path (indexing_coordinator.py:1039-1042) -- so
-    # IndexingCoordinator.process_directory()'s generic disk-limit scan
-    # (indexing_coordinator.py:2175-2183) picks this up with no
-    # pipeline-specific handling and no second copy of the message format.
+    # uses for the realtime path -- so IndexingCoordinator.process_directory()'s
+    # generic disk-limit scan picks this up with no pipeline-specific handling
+    # and no second copy of the message format.
     disk_limit = getattr(report, "disk_limit", None)
     if disk_limit is not None:
         current_mb, limit_mb = disk_limit
@@ -1143,5 +1219,7 @@ async def run_rust_pipeline(
         "elapsed_secs": report.elapsed_secs,
         "files_skipped_unchanged": report.files_skipped,
         "skipped_paths": list(getattr(report, "skipped_paths", None) or []),
+        "files_removed": int(getattr(report, "files_removed", 0) or 0),
+        "cleanup_secs": float(getattr(report, "cleanup_secs", 0.0) or 0.0),
         "errors": errors,
     }

@@ -37,6 +37,8 @@ def _fake_rust_result(error_message: str) -> RustPhaseResult:
         total_files=1,
         total_chunks=0,
         embeddings_generated=0,
+        files_removed=0,
+        cleanup_secs=0.0,
         errors=[{"file": "bad.py", "error": error_message}],
         files_skipped_unchanged=0,
         skipped_paths=[],
@@ -49,13 +51,12 @@ def _fake_rust_result(error_message: str) -> RustPhaseResult:
 
 
 def _run_with_fake_rust_result(tmp_path, monkeypatch, error_message: str):
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()
     (root / "real_code.py").write_text("def real_function():\n    return 42\n")
 
-    async def fake_run_rust_indexing_phase(**kwargs):
+    async def fake_run_rust_indexing_phase(**_kwargs):
         return _fake_rust_result(error_message)
 
     monkeypatch.setattr(

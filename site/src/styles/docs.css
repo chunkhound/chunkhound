@@ -24,7 +24,7 @@
   top: var(--target-xl);
   height: calc(100vh - var(--target-xl));
   overflow-y: auto;
-  border-right: var(--border-w-subtle) solid var(--border-subtle);
+  border-right: var(--border-w-subtle) solid var(--border-separator);
   padding: var(--space-4) var(--space-5) var(--space-4) 0;
 }
 
@@ -80,7 +80,7 @@
   margin-top: var(--space-8);
   margin-bottom: var(--space-4);
   padding-bottom: var(--space-2);
-  border-bottom: var(--border-w-subtle) solid var(--border-subtle);
+  border-bottom: var(--border-w-subtle) solid var(--border-separator);
 }
 
 .docs-content h3 {
@@ -248,7 +248,7 @@
 
 .docs-content hr {
   border: none;
-  border-top: var(--border-w-subtle) solid var(--border-subtle);
+  border-top: var(--border-w-subtle) solid var(--border-separator);
   margin: var(--space-7) 0;
 }
 
@@ -314,7 +314,7 @@
   top: var(--target-xl);
   height: calc(100vh - var(--target-xl));
   overflow-y: auto;
-  border-left: var(--border-w-subtle) solid var(--border-subtle);
+  border-left: var(--border-w-subtle) solid var(--border-separator);
   padding: var(--space-4) 0 var(--space-4) var(--space-5);
 }
 
@@ -468,7 +468,7 @@
     max-height: 100dvh;
     z-index: 150;
     background: var(--bg-page);
-    border-right: var(--border-w-subtle) solid var(--border-subtle);
+    border-right: var(--border-w-subtle) solid var(--border-separator);
     padding: var(--space-5);
     overflow-y: auto;
     box-sizing: border-box;

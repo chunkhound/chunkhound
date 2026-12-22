@@ -29,11 +29,16 @@ class MyClass {
 }
 """
         chunks = parse_swift(content)
-        class_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS]
-        symbols = {c.symbol for c in chunks}
 
-        assert len(class_chunks) > 0, "Should capture class declaration"
-        assert "MyClass" in symbols, f"Expected 'MyClass' in symbols, got: {sorted(symbols)}"
+        class_chunk = assert_chunk_contains(
+            chunks, "class MyClass", ChunkType.CLASS, "MyClass"
+        )
+        assert class_chunk.metadata.get("kind") == "class", (
+            f"Expected kind='class', got: {class_chunk.metadata}"
+        )
+        assert_chunk_contains(
+            chunks, "func doSomething()", ChunkType.FUNCTION, "doSomething"
+        )
 
     def test_captures_struct_declaration(self):
         """Test that struct declarations are captured with value type metadata."""
@@ -48,15 +53,17 @@ struct Point {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        assert len(chunks) > 0, "Should capture struct declaration"
-        assert "Point" in symbols, f"Expected 'Point' in symbols, got: {sorted(symbols)}"
-
-        # Check for value_type metadata
-        struct_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS and "Point" in c.symbol]
-        if struct_chunks and struct_chunks[0].metadata:
-            assert struct_chunks[0].metadata.get("value_type") is True, "Struct should be marked as value type"
+        struct_chunk = assert_chunk_contains(
+            chunks, "struct Point", ChunkType.CLASS, "Point"
+        )
+        assert struct_chunk.metadata.get("kind") == "struct", (
+            f"Expected kind='struct', got: {struct_chunk.metadata}"
+        )
+        assert struct_chunk.metadata.get("value_type") is True, (
+            f"Struct should be marked as value type, got: {struct_chunk.metadata}"
+        )
+        assert_chunk_contains(chunks, "func distance()", ChunkType.FUNCTION, "distance")
 
     def test_captures_protocol_declaration(self):
         """Test that a protocol is an INTERFACE chunk named by the protocol alone."""
@@ -83,10 +90,21 @@ enum Direction {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        assert len(chunks) > 0, "Should capture enum"
-        assert "Direction" in symbols, f"Expected 'Direction' in symbols, got: {sorted(symbols)}"
+        enum_chunk = assert_chunk_contains(
+            chunks, "enum Direction", ChunkType.CLASS, "Direction"
+        )
+        assert enum_chunk.metadata.get("kind") == "enum", (
+            f"Expected kind='enum', got: {enum_chunk.metadata}"
+        )
+        missing_cases = [
+            d
+            for d in ("north", "south", "east", "west")
+            if f"case {d}" not in enum_chunk.code
+        ]
+        assert not missing_cases, (
+            f"Missing enum cases {missing_cases} in: {enum_chunk.code!r}"
+        )
 
     def test_captures_actor_declaration(self):
         """Test that actor declarations are captured with concurrency metadata."""
@@ -100,19 +118,19 @@ actor BankAccount {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        assert len(chunks) > 0, "Should capture actor"
-        has_actor = any("BankAccount" in s for s in symbols)
-        assert has_actor, f"Expected 'BankAccount' in symbols, got: {sorted(symbols)}"
-
-        # Check for concurrency metadata
-        actor_chunks = [c for c in chunks if "BankAccount" in c.symbol]
-        if actor_chunks and actor_chunks[0].metadata:
-            # Actor should have concurrency metadata
-            metadata = actor_chunks[0].metadata
-            assert metadata.get("concurrency") is True or metadata.get("kind") == "actor", \
-                "Actor should have concurrency metadata or kind=actor"
+        actor_chunk = assert_chunk_contains(
+            chunks, "actor BankAccount", ChunkType.CLASS, "actor BankAccount"
+        )
+        assert actor_chunk.metadata.get("kind") == "actor", (
+            f"Expected kind='actor', got: {actor_chunk.metadata}"
+        )
+        assert actor_chunk.metadata.get("concurrency") is True, (
+            f"Actor should have concurrency=True, got: {actor_chunk.metadata}"
+        )
+        assert_chunk_contains(
+            chunks, "func deposit(amount: Double)", ChunkType.FUNCTION, "deposit"
+        )
 
 
 class TestSwiftFunctions:
@@ -126,11 +144,13 @@ func greet(name: String) -> String {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
-        func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
 
-        assert len(func_chunks) > 0, "Should capture function"
-        assert "greet" in symbols, f"Expected 'greet' in symbols, got: {sorted(symbols)}"
+        func_chunk = assert_chunk_contains(
+            chunks, "func greet(name: String)", ChunkType.FUNCTION, "greet"
+        )
+        assert func_chunk.metadata.get("kind") == "function", (
+            f"Expected kind='function', got: {func_chunk.metadata}"
+        )
 
     def test_captures_initializer(self):
         """Test that init methods are captured."""
@@ -146,11 +166,14 @@ class Person {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find init method
-        has_init = "init" in symbols
-        assert has_init, f"Expected 'init' in symbols, got: {sorted(symbols)}"
+        assert_chunk_contains(chunks, "class Person", ChunkType.CLASS, "Person")
+        init_chunk = assert_chunk_contains(
+            chunks, "init(name: String, age: Int)", ChunkType.CONSTRUCTOR, "init"
+        )
+        assert init_chunk.metadata.get("kind") == "initializer", (
+            f"Expected kind='initializer', got: {init_chunk.metadata}"
+        )
 
     def test_captures_failable_initializer(self):
         """Test that failable initializers (init?) are captured with metadata."""
@@ -167,16 +190,16 @@ struct Number {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find failable init
-        has_failable_init = "init?" in symbols
-        assert has_failable_init, f"Expected 'init?' in symbols, got: {sorted(symbols)}"
-
-        # Check metadata
-        init_chunks = [c for c in chunks if "init?" in c.symbol]
-        if init_chunks and init_chunks[0].metadata:
-            assert init_chunks[0].metadata.get("failable") is True, "Failable init should have failable=True"
+        init_chunk = assert_chunk_contains(
+            chunks, "init?(string: String)", ChunkType.CONSTRUCTOR, "init?"
+        )
+        assert init_chunk.metadata.get("kind") == "initializer", (
+            f"Expected kind='initializer', got: {init_chunk.metadata}"
+        )
+        assert init_chunk.metadata.get("failable") is True, (
+            f"Failable init should have failable=True, got: {init_chunk.metadata}"
+        )
 
     def test_captures_deinitializer(self):
         """Test that deinit methods are captured."""
@@ -243,18 +266,17 @@ func swap<T>(a: inout T, b: inout T) {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find swap function with generic parameter
-        has_swap = any("swap" in s for s in symbols)
-        assert has_swap, f"Expected 'swap' in symbols, got: {sorted(symbols)}"
-
-        # Check for generic parameters in metadata
-        swap_chunks = [c for c in chunks if "swap" in c.symbol]
-        if swap_chunks and swap_chunks[0].metadata:
-            generic_params = swap_chunks[0].metadata.get("generic_parameters", [])
-            if generic_params:
-                assert "T" in generic_params, "Should capture generic parameter T"
+        # Note: extract_generic_parameters looks for direct type_identifier
+        # children of type_parameters, whereas tree-sitter-swift wraps each
+        # parameter in a type_parameter node, so metadata["generic_parameters"]
+        # is currently omitted. Pin the FUNCTION chunk and its generic signature.
+        func_chunk = assert_chunk_contains(
+            chunks, "func swap<T>(a: inout T, b: inout T)", ChunkType.FUNCTION, "swap"
+        )
+        assert func_chunk.metadata.get("kind") == "function", (
+            f"Expected kind='function', got: {func_chunk.metadata}"
+        )
 
 
 class TestSwiftExtensions:
@@ -270,11 +292,14 @@ extension String {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Extension should be captured
-        has_extension = any("extension" in s.lower() or "String" in s for s in symbols)
-        assert has_extension, f"Expected extension in symbols, got: {sorted(symbols)}"
+        ext_chunk = assert_chunk_contains(
+            chunks, "extension String", ChunkType.CLASS, "extension String"
+        )
+        assert ext_chunk.metadata.get("kind") == "extension", (
+            f"Expected kind='extension', got: {ext_chunk.metadata}"
+        )
+        assert_chunk_contains(chunks, "func reversed()", ChunkType.FUNCTION, "reversed")
 
     def test_captures_extension_with_protocol_conformance(self):
         """Test that extensions with protocol conformance are captured."""
@@ -290,11 +315,22 @@ extension Array: Drawable {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Extension should include protocol conformance
-        has_extension = any("extension" in s.lower() and "Array" in s for s in symbols)
-        assert has_extension, f"Expected extension with Array, got: {sorted(symbols)}"
+        assert_chunk_contains(
+            chunks, "protocol Drawable", ChunkType.INTERFACE, "Drawable"
+        )
+        ext_chunk = assert_chunk_contains(
+            chunks,
+            "extension Array: Drawable",
+            ChunkType.CLASS,
+            "extension Array: Drawable",
+        )
+        assert ext_chunk.metadata.get("kind") == "extension", (
+            f"Expected kind='extension', got: {ext_chunk.metadata}"
+        )
+        assert ext_chunk.metadata.get("adds_conformance") == ["Drawable"], (
+            f"Expected adds_conformance=['Drawable'], got: {ext_chunk.metadata}"
+        )
 
     def test_extension_symbol_includes_protocol(self):
         """Test that extension symbols include protocol conformance in name."""
@@ -507,21 +543,19 @@ class Container<T> {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find Container with generic parameter
-        has_container = any("Container" in s for s in symbols)
-        assert has_container, f"Expected 'Container' in symbols, got: {sorted(symbols)}"
-
-        # Check for generic parameters
-        container_chunks = [c for c in chunks if "Container" in c.symbol and c.chunk_type == ChunkType.CLASS]
-        if container_chunks and container_chunks[0].metadata:
-            generic_params = container_chunks[0].metadata.get("generic_parameters", [])
-            if generic_params:
-                assert "T" in generic_params, "Should capture generic parameter T"
+        # Note: metadata["generic_parameters"] is omitted because
+        # tree-sitter-swift nests type_identifier inside type_parameter.
+        class_chunk = assert_chunk_contains(
+            chunks, "class Container<T>", ChunkType.CLASS, "Container"
+        )
+        assert class_chunk.metadata.get("kind") == "class", (
+            f"Expected kind='class', got: {class_chunk.metadata}"
+        )
+        assert_chunk_contains(chunks, "init(item: T)", ChunkType.CONSTRUCTOR, "init")
 
     def test_generic_function_parameters(self):
-        """Test that generic function parameters are extracted."""
+        """Test that generic functions with constraints are captured."""
         content = """
 func findIndex<T: Equatable>(of value: T, in array: [T]) -> Int? {
     for (index, element) in array.enumerated() {
@@ -533,11 +567,13 @@ func findIndex<T: Equatable>(of value: T, in array: [T]) -> Int? {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find function with generic
-        has_find_index = any("findIndex" in s for s in symbols)
-        assert has_find_index, f"Expected 'findIndex' in symbols, got: {sorted(symbols)}"
+        func_chunk = assert_chunk_contains(
+            chunks, "func findIndex<T: Equatable>", ChunkType.FUNCTION, "findIndex"
+        )
+        assert func_chunk.metadata.get("kind") == "function", (
+            f"Expected kind='function', got: {func_chunk.metadata}"
+        )
 
     def test_generic_type_constraints(self):
         """Test that generic type constraints are handled."""
@@ -552,14 +588,17 @@ class SortedArray<T: Comparable> {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find SortedArray
-        has_sorted_array = any("SortedArray" in s for s in symbols)
-        assert has_sorted_array, f"Expected 'SortedArray' in symbols, got: {sorted(symbols)}"
+        class_chunk = assert_chunk_contains(
+            chunks, "class SortedArray<T: Comparable>", ChunkType.CLASS, "SortedArray"
+        )
+        assert class_chunk.metadata.get("kind") == "class", (
+            f"Expected kind='class', got: {class_chunk.metadata}"
+        )
+        assert_chunk_contains(chunks, "func add(_ item: T)", ChunkType.FUNCTION, "add")
 
     def test_multiple_generic_parameters(self):
-        """Test that multiple generic parameters are extracted."""
+        """Test that classes with multiple generic parameters are captured."""
         content = """
 class Pair<T, U> {
     let first: T
@@ -572,18 +611,16 @@ class Pair<T, U> {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find Pair
-        has_pair = any("Pair" in s for s in symbols)
-        assert has_pair, f"Expected 'Pair' in symbols, got: {sorted(symbols)}"
-
-        # Check for multiple generic parameters
-        pair_chunks = [c for c in chunks if "Pair" in c.symbol and c.chunk_type == ChunkType.CLASS]
-        if pair_chunks and pair_chunks[0].metadata:
-            generic_params = pair_chunks[0].metadata.get("generic_parameters", [])
-            if generic_params:
-                assert len(generic_params) >= 2, f"Should capture 2 generic parameters, got: {generic_params}"
+        class_chunk = assert_chunk_contains(
+            chunks, "class Pair<T, U>", ChunkType.CLASS, "Pair"
+        )
+        assert class_chunk.metadata.get("kind") == "class", (
+            f"Expected kind='class', got: {class_chunk.metadata}"
+        )
+        assert_chunk_contains(
+            chunks, "init(first: T, second: U)", ChunkType.CONSTRUCTOR, "init"
+        )
 
 
 class TestSwiftMetadata:
@@ -800,18 +837,20 @@ func greet(name: String) {
         assert "greet" in symbols, f"Expected 'greet' in symbols, got: {sorted(symbols)}"
 
     def test_function_symbols_with_generics(self):
-        """Test that generic function symbols include type parameters."""
+        """Test that a generic function's symbol is its identifier without '<T>'."""
         content = """
 func identity<T>(value: T) -> T {
     return value
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Should find identity function (with or without <T>)
-        has_identity = any("identity" in s for s in symbols)
-        assert has_identity, f"Expected 'identity' in symbols, got: {sorted(symbols)}"
+        # extract_generic_parameters returns [] under tree-sitter-swift's
+        # type_parameter wrapper, so the symbol stays 'identity' while the
+        # chunk code retains '<T>'.
+        assert_chunk_contains(
+            chunks, "func identity<T>(value: T) -> T", ChunkType.FUNCTION, "identity"
+        )
 
     def test_protocol_symbol_has_no_keyword_prefix(self):
         """Test that a protocol's symbol is its name, without the 'protocol' keyword."""
@@ -837,11 +876,13 @@ actor DataStore {
 }
 """
         chunks = parse_swift(content)
-        symbols = {c.symbol for c in chunks}
 
-        # Actor should be identifiable
-        has_datastore = any("DataStore" in s for s in symbols)
-        assert has_datastore, f"Expected 'DataStore' in symbols, got: {sorted(symbols)}"
+        actor_chunk = assert_chunk_contains(
+            chunks, "actor DataStore", ChunkType.CLASS, "actor DataStore"
+        )
+        assert actor_chunk.metadata.get("kind") == "actor", (
+            f"Expected kind='actor', got: {actor_chunk.metadata}"
+        )
 
     def test_extension_symbols_with_protocols(self):
         """Test that extension symbols include protocol conformance."""
@@ -908,8 +949,11 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with block comments"
+        # Adjacent leading block comments are absorbed into the enclosing class chunk.
+        class_chunk = assert_chunk_contains(
+            chunks, "block comment", ChunkType.CLASS, "MyClass"
+        )
+        assert "/* This is a" in class_chunk.code
 
     def test_captures_doc_comments(self):
         """Test that documentation comments (///) are captured."""
@@ -923,8 +967,43 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse without errors and potentially capture doc comments
-        assert len(chunks) > 0, "Should parse file with doc comments"
+        # Leading doc comments stay attached to the declaration they document.
+        class_chunk = assert_chunk_contains(
+            chunks, "/// This is a documentation comment", ChunkType.CLASS, "MyClass"
+        )
+        assert "/// It can span multiple lines" in class_chunk.code
+        prop_chunk = find_chunk(chunks, ChunkType.PROPERTY)
+        assert "/// Property documentation" in prop_chunk.code, (
+            f"Expected property doc comment in PROPERTY chunk, got: {prop_chunk.code!r}"
+        )
+
+    def test_captures_standalone_block_and_doc_comments(self):
+        """Test standalone block and doc comments emit COMMENT chunks with metadata."""
+        content = """
+/* Standalone block comment */
+
+class FirstClass {
+    var x: Int = 0
+}
+
+/// Standalone doc comment
+
+class SecondClass {
+    var y: Int = 0
+}
+"""
+        chunks = parse_swift(content)
+
+        comment_chunks = [c for c in chunks if c.chunk_type == ChunkType.COMMENT]
+        assert len(comment_chunks) == 2, (
+            f"Expected 2 standalone COMMENT chunks, got: {comment_chunks}"
+        )
+        block_chunk, doc_chunk = comment_chunks
+        assert block_chunk.code == "/* Standalone block comment */"
+        assert block_chunk.metadata.get("comment_type") == "block"
+        assert doc_chunk.code == "/// Standalone doc comment"
+        assert doc_chunk.metadata.get("comment_type") == "doc"
+        assert doc_chunk.metadata.get("is_doc_comment") is True
 
 
 class TestSwiftImports:
@@ -1076,12 +1155,17 @@ struct ContentView: View {
 """
         chunks = parse_swift(content)
 
-        # Should capture SwiftUI view
-        assert len(chunks) > 0, "Should parse SwiftUI view"
-
-        # Check for ContentView
-        has_view = any("ContentView" in c.symbol for c in chunks)
-        assert has_view, "Should find ContentView"
+        import_chunk = find_chunk(chunks, ChunkType.IMPORT, "import SwiftUI")
+        assert import_chunk.metadata.get("module") == "SwiftUI"
+        view_chunk = assert_chunk_contains(
+            chunks, "struct ContentView: View", ChunkType.CLASS, "ContentView"
+        )
+        assert view_chunk.metadata.get("kind") == "struct"
+        assert view_chunk.metadata.get("value_type") is True
+        assert view_chunk.metadata.get("conforms_to") == ["View"]
+        prop_chunk = find_chunk(chunks, ChunkType.PROPERTY)
+        assert "@State private var count = 0" in prop_chunk.code
+        assert "var body: some View" in prop_chunk.code
 
     def test_property_wrappers(self):
         """Test that property wrappers like @State are handled."""
@@ -1161,12 +1245,41 @@ extension Person: CustomStringConvertible {
 """
         chunks = parse_swift(content)
 
-        # Should capture multiple chunks
-        assert len(chunks) > 0, "Should parse complete Swift file"
+        import_chunk = find_chunk(chunks, ChunkType.IMPORT, "import Foundation")
+        assert import_chunk.metadata.get("module") == "Foundation"
 
-        # Check for Person class
-        has_person = any("Person" in c.symbol for c in chunks)
-        assert has_person, "Should find Person class"
+        person_chunk = assert_chunk_contains(
+            chunks, "class Person", ChunkType.CLASS, "Person"
+        )
+        assert person_chunk.metadata.get("kind") == "class"
+
+        assert_chunk_contains(
+            chunks, "init(name: String, age: Int)", ChunkType.CONSTRUCTOR, "init"
+        )
+        greet_chunk = assert_chunk_contains(
+            chunks, "func greet()", ChunkType.FUNCTION, "greet"
+        )
+        assert "func celebrateBirthday()" in greet_chunk.code
+
+        ext_chunk = assert_chunk_contains(
+            chunks,
+            "extension Person: CustomStringConvertible",
+            ChunkType.CLASS,
+            "extension Person: CustomStringConvertible",
+        )
+        assert ext_chunk.metadata.get("kind") == "extension"
+        assert ext_chunk.metadata.get("adds_conformance") == [
+            "CustomStringConvertible"
+        ]
+
+        prop_chunks = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert any(
+            "var name: String" in c.code and "private(set) var age: Int" in c.code
+            for c in prop_chunks
+        ), f"Expected stored properties, got: {[c.code for c in prop_chunks]}"
+        assert any(
+            "var description: String" in c.code for c in prop_chunks
+        ), f"Expected description property, got: {[c.code for c in prop_chunks]}"
 
     def test_swift_realistic_module(self):
         """Test parsing a realistic Swift module with multiple advanced features."""

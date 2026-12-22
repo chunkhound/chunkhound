@@ -338,7 +338,6 @@ The delta-only gate above relies on structured error codes returned by `Config.v
 | `mcp_non_loopback_no_auth` | `mcp.host` binds to a non-loopback interface without `mcp.auth_token`. |
 | `mcp_cors_no_auth` | `mcp.cors` is enabled without `mcp.auth_token`. |
 | `db_readonly_wrong_command` | `database.read_only` is `true` for a command other than `mcp`. |
-| `db_readonly_non_duckdb` | During `mcp`, `database.read_only` is `true` with a non-DuckDB provider. (Non-`mcp` commands hit `db_readonly_wrong_command` first.) |
 
 ## Usage Analytics
 
@@ -509,7 +508,7 @@ The index therefore keeps the model and dimensions it was built with. Changing `
 
 If the index's dimensions are not valid for its model under the current settings, which can happen for an index built through a custom endpoint, ChunkHound keeps the model, warns that searches will not match, and still starts.
 
-Which model and dimensions an index uses is recorded in a small file beside the database (`chunks.db.embedding.json` for DuckDB, `lancedb.lancedb.embedding.json` for LanceDB). It is written the first time an index with vectors is opened and again when a switch is accepted, so a finished or interrupted switch is remembered rather than guessed from vector counts. It is never written for a read-only database. If the file cannot be read, ChunkHound warns, falls back to counting vectors, and leaves the file alone. Both DuckDB and LanceDB indexes are covered.
+Which model and dimensions an index uses is recorded in a small file beside the database (`chunks.db.embedding.json`, alongside `chunks.db`). It is written the first time an index with vectors is opened and again when a switch is accepted, so a finished or interrupted switch is remembered rather than guessed from vector counts. It is never written for a read-only database. If the file cannot be read, ChunkHound warns, falls back to counting vectors, and leaves the file alone. DuckDB indexes are covered.
 
 To adopt a new model deliberately, accept the prompt. To change dimensions, or to start clean, delete the database directory and re-index. To stop being asked, set `embedding.model` and `embedding.output_dims` to whatever the index already holds.
 
@@ -526,7 +525,6 @@ When `embedding.model` is unset, the VoyageAI provider falls back to `voyage-3.5
 | Backend | Status | Recommended |
 |---|---|---|
 | `duckdb` | Stable | Yes — use this |
-| `lancedb` | Experimental | No — for evaluation only |
 
 ### DuckDB (default)
 
@@ -598,19 +596,6 @@ To recover:
 > - `--config` does not override a project-local `.chunkhound.json` for the DB
 >   path — use an explicit `--db` when the target project has its own config.
 
-### LanceDB
-
-> **Experimental** — not recommended for production use. The LanceDB integration is actively developed but may have rough edges around index rebuilding, migration, and edge-case query correctness. Use DuckDB unless you are evaluating LanceDB specifically.
-
-```json
-{
-  "database": {
-    "provider": "lancedb",
-    "path": ".chunkhound/db"
-  }
-}
-```
-
 ### Database Options
 
 {{CONFIG_TABLE:database}}
@@ -668,6 +653,8 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Kunavo | `kunavo` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Must be set explicitly (configurator defaults to `claude-haiku-4-5`) | Use an exact model ID from `GET /v1/models` where `kunavo.endpoint` is `chat`. Kunavo may retain prompts and outputs for up to 180 days. |
 | bf16.ai | `bf16` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash-uncensored`) | bf16.ai OpenAI-compatible API (`GET /v1/models` lists 1M-context open-weight models and `bf16/auto*` routers). LLM-only (pair with a separate embedding provider); zero prompt retention ([privacy policy](https://bf16.ai/legal/privacy)). Registry providers require explicit `model`. |
 | WorldRouter | `worldrouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | [WorldRouter API](https://www.worldrouter.ai/dashboard/api-keys). Registry providers require explicit `model`. |
+| Atlara | `atlara` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Atlara API. Registry providers require explicit `model`. |
+| Hopscotch | `hopscotch` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `google-aistudio/gemini-4-neon`) | Must be set explicitly (configurator defaults to `google-aistudio/gemini-4-neon`) | [Hopscotch](https://docs.hopscotchlabs.ai/integrations/overview) API; model IDs are `provider/model`. LLM only: embeddings need another provider. Registry providers require explicit `model`. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
@@ -854,14 +841,12 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_EMBEDDING__API_VERSION` | Azure OpenAI API version (`YYYY-MM-DD`) |
 | `CHUNKHOUND_EMBEDDING__AZURE_ENDPOINT` | Azure OpenAI endpoint |
 | `CHUNKHOUND_EMBEDDING__AZURE_DEPLOYMENT` | Azure OpenAI deployment name |
-| `CHUNKHOUND_DATABASE__PROVIDER` | Database backend (`duckdb` or `lancedb`) |
+| `CHUNKHOUND_DATABASE__PROVIDER` | Database backend (`duckdb` only) |
 | `CHUNKHOUND_DATABASE__PATH` | Database storage path |
 | `CHUNKHOUND_DATABASE__MAX_DISK_USAGE_GB` | Max database size in GB |
 | `CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS` | Sync serial DB executor timeout in seconds (overrides 30s/660s defaults when set; async dispatch unbounded) |
 | `CHUNKHOUND_DATABASE__FRAGMENTATION_THRESHOLD_PCT` | Auto-compaction fragmentation threshold (%) |
 | `CHUNKHOUND_DATABASE__READ_ONLY` | Open DB read-only (`true`/`1`/`yes`) |
-| `CHUNKHOUND_DATABASE__LANCEDB_INDEX_TYPE` | LanceDB vector index type |
-| `CHUNKHOUND_DATABASE__LANCEDB_OPTIMIZE_FRAGMENT_THRESHOLD` | LanceDB fragment count to trigger optimize |
 | `CHUNKHOUND_REMOTE_CONFIG__URL` | URL to fetch remote configuration on startup (see [Remote Configuration](#remote-configuration)) |
 | `CHUNKHOUND_REMOTE_CONFIG__AUTH_HEADER` | Authorization header for the remote-config fetch; supports `${VAR}` interpolation against the environment at fetch time |
 | `CHUNKHOUND_ANALYTICS__ENABLED` | Opt in to usage analytics (`true`/`1`/`yes`; default: false) |
@@ -931,6 +916,7 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_OVERLAY` | Apply CH root .gitignore as global overlay across repos (default: false) |
 | `CHUNKHOUND_INDEXING__WORKSPACE_GITIGNORE_NONREPO` | Use CH root .gitignore only for non-repo paths (default: true) |
 | `CHUNKHOUND_INDEXING__REALTIME_BACKEND` | Filesystem monitoring backend: `watchman`, `watchdog`, or `polling` |
+| `CHUNKHOUND_MCP__REALTIME_INDEXING` | Watch and index changes while `chunkhound mcp` runs (default: true). Set `false` (or `mcp.realtime_indexing` in the config file) to serve the existing index without watching or an initial scan; to refresh it, stop the MCP server and run `chunkhound index` |
 | `CHUNKHOUND_DB_EXECUTE_TIMEOUT` | Legacy alias for `CHUNKHOUND_DATABASE__EXECUTE_TIMEOUT_SECONDS` |
 | `CHUNKHOUND_YAML_ENGINE` | YAML parser engine (`rapid` or `tree`) |
 | `CHUNKHOUND_CONFIG_FILE` | Path to config file (alternative to `--config`) |

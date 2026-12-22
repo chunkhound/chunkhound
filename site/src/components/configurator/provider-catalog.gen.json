@@ -31,6 +31,12 @@
       "authUrl": "https://www.api-route.com/api-keys"
     },
     {
+      "id": "atlara",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://cloud.atlara.ai"
+    },
+    {
       "id": "atlascloud",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
@@ -77,6 +83,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://console.x.ai/team/default/api-keys"
+    },
+    {
+      "id": "hopscotch",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://hopscotchlabs.ai"
     },
     {
       "id": "infer",

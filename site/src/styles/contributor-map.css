@@ -1,0 +1,198 @@
+/**
+ * ProvenAtScale contributor map (`#scale`).
+ *
+ * The section's object: one dot per contributor on a land grain. The left rail
+ * carries the star receipt and the facts cloud; the right column carries the
+ * generated contributor count and the map it describes. Wide viewports split
+ * asymmetrically. The figure stacks below 1100px in reading order.
+ *
+ * Grammar: the figure brackets its content with hairlines; land is structure
+ * (neutral) and contributors are the one accent fill. The SVG scales as one
+ * drawing, so the map needs no reflow tiers beyond the column stack.
+ */
+
+.cm {
+    border-block: var(--border-w-default) solid var(--border-color);
+    margin: var(--space-2) 0 0;
+    min-width: 0;
+    padding-block: var(--space-4) var(--space-5);
+}
+
+/* The star receipt: GitHub mark, live count, label, then the one CTA. */
+.cm-star-proof { display: flex; flex-direction: column; gap: var(--space-3); }
+
+.cm-stars {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    margin: 0;
+}
+
+.cm-stars-icon { color: var(--primary); display: inline-flex; }
+
+.cm-stars-count {
+    color: var(--text-primary);
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-3xl);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: var(--lh-3xl);
+}
+
+.cm-stars-label {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: var(--lh-sm);
+}
+
+/* The CTA reuses the shared button recipe; only its compact size is local. */
+.cm-star-cta {
+    align-self: flex-start;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    height: var(--target-sm);
+    padding: 0 var(--space-4);
+}
+
+.cm-star-cta-icon { display: inline-flex; }
+
+/* The map's own receipt: the generated count sits above the drawing in place
+   of a legend, so the number describes the marks directly. */
+.cm-contributors { margin: 0; }
+
+.cm-contributors div {
+    align-items: baseline;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+}
+
+.cm-contributors dt {
+    color: var(--text-primary);
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-3xl);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: var(--lh-3xl);
+}
+
+.cm-contributors dd {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: var(--lh-sm);
+    margin: 0;
+}
+
+/* ── The map ───────────────────────────────────────────────────────────── */
+
+/* The drawing owns its own scale: the viewBox fits width and height together,
+   so a narrow figure shrinks the grain instead of cropping the world. */
+.cm-map {
+    display: block;
+    height: auto;
+    margin-top: var(--space-4);
+    width: 100%;
+}
+
+/* Land is structure: the plate's hairline ink, never the accent. */
+.cm-land {
+    fill: var(--border-color);
+}
+
+/* The grain is texture, not data: it stays below the dot size so the accent
+   contributors remain the only readable marks. */
+
+/* Contributors are the figure's only accent. */
+.cm-dot {
+    fill: var(--primary);
+}
+
+/* ── The caption ───────────────────────────────────────────────────────── */
+
+/* The date receipt under the plate, anchored to its end edge. */
+.cm-caption {
+    color: var(--text-tertiary);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: var(--text-sm);
+    gap: var(--space-1) var(--space-4);
+    justify-content: flex-end;
+    line-height: var(--lh-sm);
+    margin-top: var(--space-4);
+}
+
+.cm-caption a {
+    color: var(--link);
+    text-decoration: none;
+}
+
+.cm-caption a:hover {
+    color: var(--link-hover);
+    text-decoration: underline;
+}
+
+.cm-caption a:focus-visible {
+    outline: var(--border-w-emphasis) solid var(--link-focus);
+    outline-offset: 2px;
+}
+
+
+/* ── Notes rail (slot) ─────────────────────────────────────────────────── */
+
+/* The left rail's fine print, passed from ProvenAtScale into the figure. */
+.cm-notes { margin-top: var(--space-5); }
+
+/* ── Desktop split ─────────────────────────────────────────────────────── */
+
+/* 5fr left rail / 7fr map, no seam rule, no 34rem cap. The left rail carries
+   the star receipt at top and the notes at its foot; the right column keeps
+   the contributor receipt, the map and the date caption together. The 1100px
+   threshold keeps the rail wide enough for the notes to fit without
+   stretching. Kept last so its overrides win the cascade. */
+@media (min-width: 1100px) {
+    .cm {
+        column-gap: var(--space-8);
+        display: grid;
+        grid-template-areas:
+            "stars right"
+            "notes right"
+            "notes caption";
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        grid-template-rows: auto 1fr auto;
+    }
+
+    .cm-star-proof {
+        align-self: start;
+        grid-area: stars;
+    }
+
+    .cm-stars-count {
+        font-size: var(--text-4xl);
+        line-height: var(--lh-4xl);
+    }
+
+    .cm-contributors dt {
+        font-size: var(--text-4xl);
+        line-height: var(--lh-4xl);
+    }
+
+    .cm-right {
+        grid-area: right;
+    }
+
+    .cm-map {
+        margin-top: var(--space-3);
+    }
+
+    .cm-notes {
+        align-self: end;
+        grid-area: notes;
+        margin-top: var(--space-5);
+    }
+
+    .cm-caption {
+        grid-area: caption;
+        margin-top: var(--space-3);
+    }
+}

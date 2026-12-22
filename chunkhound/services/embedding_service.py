@@ -881,7 +881,12 @@ class EmbeddingService(BaseService):
     def _get_chunk_ids_without_embeddings(
         self, provider: str, model: str, exclude_patterns: list[str] | None = None
     ) -> list[ChunkId]:
-        """Get just the IDs of chunks that don't have embeddings."""
+        """Get just the IDs of chunks that don't have embeddings.
+
+        The SQL path is used in production (DuckDB). The fallback path is
+        kept for custom or test providers that do not support targeted
+        embedding SQL queries.
+        """
         if getattr(self._db, "supports_embedding_sql_queries", False):
             embedding_tables = self._get_all_embedding_tables()
             return self._get_chunk_ids_without_embeddings_sql(
@@ -995,7 +1000,7 @@ class EmbeddingService(BaseService):
         model: str,
         exclude_patterns: list[str] | None,
     ) -> list[ChunkId]:
-        """Fallback for backends without SQL (e.g. LanceDB)."""
+        """Fallback for backends without SQL support."""
         from chunkhound.core.utils.chunk_utils import get_chunk_id
 
         all_chunks = self._db.get_all_chunks_with_metadata()
@@ -1044,7 +1049,12 @@ class EmbeddingService(BaseService):
         return "".join(result)
 
     def _get_chunks_by_ids(self, chunk_ids: list[ChunkId]) -> list[dict[str, Any]]:
-        """Get chunk data (id, code, symbol, path) for specific chunk IDs."""
+        """Get chunk data (id, code, symbol, path) for specific chunk IDs.
+
+        The SQL path is used in production (DuckDB). The fallback path is
+        kept for custom or test providers that do not support targeted
+        chunk SQL queries.
+        """
         if not chunk_ids:
             return []
 
@@ -1073,7 +1083,7 @@ class EmbeddingService(BaseService):
     def _get_chunks_by_ids_fallback(
         self, chunk_ids: list[int]
     ) -> list[dict[str, Any]]:
-        """Fallback for backends without SQL (e.g. LanceDB)."""
+        """Fallback for backends without SQL support."""
         from chunkhound.core.utils.chunk_utils import get_chunk_id
 
         chunk_id_set = set(chunk_ids)

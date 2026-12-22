@@ -64,6 +64,20 @@ fn emit_progress_gil_chunks(
     }
 }
 
+/// Resolve the database file this run indexes.
+///
+/// The configured path is used verbatim: a caller may point at any DuckDB
+/// filename (`--db ./foo.duckdb`). Only the empty and `:memory:` sentinels
+/// are normalized. File-vs-directory shape and lease identity are enforced
+/// separately by `database_coordination::lease`.
+pub(crate) fn requested_db_file(db_path: &Path) -> PathBuf {
+    if db_path.as_os_str().is_empty() || db_path.as_os_str() == ":memory:" {
+        PathBuf::from(":memory:")
+    } else {
+        db_path.to_path_buf()
+    }
+}
+
 /// Result of the store thread in the 3-stage streaming pipeline.
 struct StoreOutcome {
     chunks_written: u64,
@@ -77,6 +91,10 @@ struct StoreOutcome {
     skipped_paths: Vec<(String, String)>,
     /// Set when a mid-run disk-usage check tripped: `(current_mb, limit_mb)`.
     disk_limit_exceeded: Option<(f64, f64)>,
+    /// Orphaned DB rows actually deleted during scoped cleanup.
+    files_removed: u64,
+    /// Wall-clock seconds spent applying orphan deletes.
+    cleanup_secs: f64,
 }
 
 /// Result of one `embed_batch_parallel` call — one streamed batch.
@@ -150,13 +168,7 @@ impl IndexingPipeline {
                 "indexing cancelled",
             ));
         }
-        let requested_db_file = if self.config.db_path.as_os_str().is_empty()
-            || self.config.db_path.as_os_str() == ":memory:"
-        {
-            PathBuf::from(":memory:")
-        } else {
-            self.config.db_path.join("chunks.db")
-        };
+        let requested_db_file = requested_db_file(&self.config.db_path);
         let run_lease = match py.allow_threads(move || {
             crate::database_coordination::lease::acquire_shared(&requested_db_file)
         }) {
@@ -372,6 +384,8 @@ impl IndexingPipeline {
                 chunks_written: outcome.chunks_written,
                 embeddings_generated: outcome.embeddings_written,
                 elapsed_secs: total_secs,
+                files_removed: outcome.files_removed,
+                cleanup_secs: outcome.cleanup_secs,
                 errors: outcome.errors,
                 skipped_paths: outcome.skipped_paths,
                 peak_rss_mb: None,
@@ -440,6 +454,7 @@ impl IndexingPipeline {
         let compaction_min_size_bytes = self.config.compaction_min_size_mb * 1024 * 1024;
         let insert_batch_size = self.config.db_batch_size.max(1);
         let mtime_epsilon = self.config.mtime_epsilon_seconds;
+        let cleanup_scope = self.config.cleanup_scope.clone();
 
         let result = py.allow_threads(|| -> Result<DiffResult, DbError> {
             let db_config = DbConfig {
@@ -494,6 +509,7 @@ impl IndexingPipeline {
                     emit_progress_gil(&progress_cb, "diff", current as u64, total as u64);
                 }),
                 stop,
+                cleanup_scope.as_deref(),
             )
         })?;
 
@@ -524,12 +540,11 @@ impl IndexingPipeline {
     /// vectors — both are memory-heavy.
     ///
     /// The store thread owns the single DB connection for the whole run,
-    /// using the same HNSW "bulk mode" bracket
+    /// using the same native HNSW "bulk mode" bracket
     /// (`drop_all_hnsw_indexes()` → N incremental writes →
-    /// `ensure_all_hnsw_indexes()`) that the Python path already uses for
-    /// bulk indexing, so no new DB-layer mechanism is required. A run with
-    /// nothing to write, delete or compact skips the bracket and leaves
-    /// the indexes in place.
+    /// `ensure_all_hnsw_indexes()`), so no new DB-layer mechanism is required.
+    /// A run with nothing to write, delete or compact skips the bracket and
+    /// leaves the indexes in place.
     ///
     /// **Caller must release the GIL** before entering this method.
     /// Each thread re-acquires the GIL independently via ``Python::with_gil()``.
@@ -706,10 +721,10 @@ impl IndexingPipeline {
             };
 
             // ── Store thread ───────────────────────────────────────
-            // Owns the single DB connection for the whole run. Uses the same
-            // HNSW bulk-mode bracket the Python path already relies on for bulk
-            // indexing: drop all HNSW indexes once, write each streamed batch
-            // incrementally (prepare_write's own HNSW-drop step is a no-op
+            // Owns the single DB connection for the whole run. Uses the native
+            // HNSW bulk-mode bracket: drop all HNSW indexes once, write each
+            // streamed batch incrementally (prepare_write's own HNSW-drop step
+            // is a no-op
             // while bulk mode is on), then either compact (which rebuilds
             // indexes as part of its own rewrite) or rebuild indexes directly
             // once at the very end — never both, see the comment below.
@@ -1031,6 +1046,8 @@ impl IndexingPipeline {
                     errors: Vec::new(),
                     skipped_paths: Vec::new(),
                     disk_limit_exceeded: None,
+                    files_removed: 0,
+                    cleanup_secs: 0.0,
                 });
             }
             backend.open()?;
@@ -1054,6 +1071,8 @@ impl IndexingPipeline {
             // drop(store_rx) cannot discard them.
             // Chunked so a cancel stops between deletes. Each chunk commits on its
             // own and the paths are already gone from disk, so a partial set is safe.
+            let t_cleanup = Instant::now();
+            let mut files_removed = 0u64;
             for paths in delete_paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
                 if stop.is_cancelled() {
                     break;
@@ -1062,7 +1081,12 @@ impl IndexingPipeline {
                     files: Vec::new(),
                     delete_paths: paths.to_vec(),
                 })?;
+                // Count the delete instructions once prepare_write succeeds; a
+                // path with no matching row still counts (prepare_write returns
+                // Ok), so this is "requested deletes applied", not rows removed.
+                files_removed += paths.len() as u64;
             }
+            let cleanup_secs = t_cleanup.elapsed().as_secs_f64();
             progress("write-prepare", 0, batch_count_u64, None);
 
             // Write each batch as soon as it arrives (no window). The
@@ -1210,6 +1234,8 @@ impl IndexingPipeline {
                 errors: Vec::new(),
                 skipped_paths: Vec::new(),
                 disk_limit_exceeded: disk_limit_hit,
+                files_removed,
+                cleanup_secs,
             })
         })();
         log::debug!("[pipe] store blocked: embed-recv {store_wait_s:.1}s");
@@ -1416,10 +1442,17 @@ impl IndexingPipeline {
                 language,
                 file_size,
                 mtime,
-                // Computed by the diff phase (`differ::compute_diff`), which
-                // already read this file's bytes once to decide it needed
-                // reprocessing — reused here instead of hashing again.
-                content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
+                // Parse-time skip rows carry no content_hash, matching the
+                // parser's skip contract (skip reasons: unknown type, binary,
+                // an oversized structured config). Only successfully parsed and
+                // error rows keep the diff phase's hash, so a later mtime
+                // bump on a skipped file re-parses it rather than trusting a
+                // digest the parser never actually consumed.
+                content_hash: if skip_reason.is_some() {
+                    String::new()
+                } else {
+                    new_hashes.get(path).cloned().unwrap_or_default()
+                },
                 chunks,
                 skip_reason,
                 error: None,
@@ -1869,6 +1902,57 @@ mod tests {
     }
 
     #[test]
+    fn test_store_hnsw_rebuild_failure_surfaces() {
+        // Ports the Python HNSW DDL/rebuild-failure contract: a failing
+        // `ensure_all_hnsw_indexes()` at the end of the bracket must surface as
+        // an error (and mark cleanup not-ok), not be swallowed.
+        let mut backend = backend_with_compaction(Some(false));
+        backend.fail_at = Some("restore-hnsw");
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let result = run_store(backend, true, &cleanup_ok);
+        assert!(
+            matches!(result, Err(DbError::Other(message)) if message == "simulated restore-hnsw failure")
+        );
+        let events = events.lock().unwrap();
+        assert!(events.contains(&"restore-hnsw"));
+        assert_eq!(*events.last().unwrap(), "drop-backend");
+        assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_store_orphan_delete_failure_surfaces_and_counts_nothing() {
+        // Ports the Python orphan-cleanup failure-mode contract: a failed
+        // delete must abort the store (not silently report success), leave
+        // cleanup_ok false, and count no removed rows.
+        let mut backend = backend_with_compaction(Some(false));
+        backend.fail_at = Some("prepare");
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        drop(tx); // delete-only run: no insert batches arrive
+        let result = IndexingPipeline::store_batches(
+            Box::new(backend),
+            String::new(),
+            0,
+            vec!["gone.py".to_string()],
+            rx,
+            None,
+            |_, _, _, _| {},
+            &StopToken::default(),
+            &cleanup_ok,
+        );
+        assert!(
+            matches!(result, Err(DbError::Other(message)) if message == "simulated prepare failure")
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["open", "drop-hnsw", "prepare", "close", "drop-backend"]
+        );
+        assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
     fn test_store_success_restores_indexes_before_close() {
         let backend = backend_with_compaction(Some(false));
         let events = Arc::clone(&backend.events);
@@ -1990,5 +2074,32 @@ mod tests {
         // into an error at this point; the post-write check reports it.
         let backend = backend_with_compaction(None);
         assert!(!IndexingPipeline::can_skip_hnsw_bracket(&backend, false).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod requested_db_file_tests {
+    use super::requested_db_file;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn uses_the_configured_path_verbatim() {
+        assert_eq!(
+            requested_db_file(Path::new("/tmp/custom.duckdb")),
+            PathBuf::from("/tmp/custom.duckdb")
+        );
+        assert_eq!(
+            requested_db_file(Path::new("/tmp/chunks.db")),
+            PathBuf::from("/tmp/chunks.db")
+        );
+    }
+
+    #[test]
+    fn keeps_the_memory_sentinel_for_empty_and_memory_paths() {
+        assert_eq!(
+            requested_db_file(Path::new(":memory:")),
+            PathBuf::from(":memory:")
+        );
+        assert_eq!(requested_db_file(Path::new("")), PathBuf::from(":memory:"));
     }
 }

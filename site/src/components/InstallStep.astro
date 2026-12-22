@@ -8,7 +8,7 @@ import InstallCommand from "./InstallCommand.astro";
 // command field as a bookend; this one states the setup's first step.
 ---
 
-<div id="install" class="install-step" data-reveal>
+<div id="install" class="install-step">
   <p class="install-step-label">First, install ChunkHound</p>
   <InstallCommand variant="page" />
   <p class="install-step-note">
@@ -17,15 +17,14 @@ import InstallCommand from "./InstallCommand.astro";
 </div>
 
 <style>
-  /* One row: label, the shared command button, and the note. The button's
-     page-surface colour variant is selected at the call site, so this recipe
-     owns layout only (no palette, no geometry). */
+  /* One row: label, the page-surface primary command button, and the note.
+     The shared .btn recipe owns palette and geometry; this owns layout only. */
   .install-step {
     align-items: center;
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-4);
-    margin: 0 0 var(--space-5);
+    margin: 0 0 var(--space-4);
   }
 
   /* The step's own label, one tier above the note it qualifies. */

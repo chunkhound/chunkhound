@@ -1,14 +1,14 @@
-"""Cross-path consistency: native ``scan_files`` vs the matcher's ``should_index``.
+"""Cross-path consistency: the native scanner vs the matcher's ``should_index``.
 
 Phase 3 of the Rust ignore-matcher migration (wiki "Rust Ignore-Matcher Migration
-— Design"). Batch discovery enumerates candidate files with the native
-``scan_files`` walker and filters them with the ignore engine; the realtime path
-asks the matcher ``should_index`` for every event. A file indexed by one path and
-skipped by the other is the exact failure this migration exists to prevent, so
-the two must agree on every matrix path.
+— Design"). Batch discovery enumerates candidate files with the native scanner
+and filters them with the ignore engine; the realtime path asks the matcher
+``should_index`` for every event. A file indexed by one path and skipped by the
+other is the exact failure this migration exists to prevent, so the two must
+agree on every matrix path.
 
-``scan_files`` was rebuilt on the matcher in Phase 5 (for native backends), so
-the two now agree on every matrix layout and the former xfails are gone.
+The scanner was rebuilt on the matcher in Phase 5 (for native backends), so the
+two now agree on every matrix layout and the former xfails are gone.
 
 Only the Rust matcher exposes ``should_index`` (the Python engine has ``matches``
 only), so this suite runs on the two Rust backends.
@@ -20,21 +20,21 @@ import os
 from pathlib import Path
 
 from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
-from chunkhound_native import scan_files
+from chunkhound_native import scan_files_with_errors
 from tests.ignore._git_oracle import run_git, write_file
 
 
 def _scan_files_admitted(
     root: Path, backend: str, config_exclude: tuple[str, ...] = ()
 ) -> set[Path]:
-    """Mirror the batch walker: native ``scan_files`` on the matcher.
+    """Mirror the batch walker: the native scanner on the matcher.
 
-    The backend name selects the matcher's mode, and ``scan_files`` filters
+    The backend name selects the matcher's mode, and the native scanner filters
     through ``IgnoreMatcher`` for every backend since the Phase 6 cutover. Pass
     the same config excludes and backend the matcher gets, so the cross-path
     comparison isolates the two *wiring* paths, not config.
     """
-    raw = scan_files(
+    raw, _errors = scan_files_with_errors(
         str(root),
         [],
         exclude_patterns=list(config_exclude) or None,
@@ -67,7 +67,7 @@ def _all_files(root: Path) -> list[Path]:
 def _disagreements(
     root: Path, backend: str, config_exclude: tuple[str, ...] = ()
 ) -> list[str]:
-    """Paths where ``scan_files`` membership and ``should_index`` differ."""
+    """Paths where ``scan_files_with_errors`` membership and ``should_index`` differ."""
     admitted = _scan_files_admitted(root, backend, config_exclude)
     matcher = _matcher(root, backend, config_exclude)
     bad = [
@@ -121,10 +121,10 @@ def test_scan_files_and_should_index_agree_on_config_excludes(
 def test_scan_files_matches_should_index_for_info_exclude(
     tmp_path: Path, backend: str
 ) -> None:
-    """``.git/info/exclude`` is now honored by ``scan_files`` too.
+    """``.git/info/exclude`` is now honored by ``scan_files_with_errors`` too.
 
     libgit2 mode reads ``.git/info/exclude`` (the matcher ignores
-    ``secret/k.key``); Phase 5 rebuilt ``scan_files`` on the matcher, so it
+    ``secret/k.key``); Phase 5 rebuilt ``scan_files_with_errors`` on the matcher, so it
     ignores the file as well and the two agree.
     """
     repo = _init_repo(tmp_path / "repo")
@@ -139,11 +139,11 @@ def test_scan_files_matches_should_index_for_info_exclude(
 def test_scan_files_matches_should_index_for_nonrepo_overlay(
     tmp_path: Path, backend: str
 ) -> None:
-    """The non-repo root-only gitignore overlay is now honored by ``scan_files``.
+    """The non-repo root-only gitignore overlay is honored by the scanner.
 
     Python mode honors a workspace-root ``.gitignore`` for non-repo trees (the
-    matcher ignores ``a.tmp``); Phase 5 rebuilt ``scan_files`` on the matcher, so
-    it applies the same root-only overlay gate. libgit2 mode has no overlay, so
+    matcher ignores ``a.tmp``); Phase 5 rebuilt the scanner on the matcher, so it
+    applies the same root-only overlay gate. libgit2 mode has no overlay, so
     both admit it.
     """
     plain = tmp_path / "plain"

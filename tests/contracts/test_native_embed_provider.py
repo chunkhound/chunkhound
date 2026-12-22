@@ -71,7 +71,8 @@ def test_native_openai_path_orders_responses_and_skips_python_callback(
     with _EmbeddingServer() as server:
         pipeline = IndexingPipeline(
             {
-                "db_path": str(db_dir),
+                "db_path": str(db_dir / "chunks.db"),
+                "cleanup_scope": None,
                 "db_batch_size": 100,
                 "compaction_threshold": None,
                 "compaction_min_size_mb": 10,

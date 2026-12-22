@@ -54,7 +54,6 @@ class ConfigErrorCode(str, Enum):
     MCP_NON_LOOPBACK_NO_AUTH = "mcp_non_loopback_no_auth"
     MCP_CORS_NO_AUTH = "mcp_cors_no_auth"
     DB_READONLY_WRONG_COMMAND = "db_readonly_wrong_command"
-    DB_READONLY_NON_DUCKDB = "db_readonly_non_duckdb"
 
 
 # Commands whose `validate_for_command_structured` gate must be re-checked by
@@ -883,15 +882,6 @@ class Config(BaseModel):
                         ConfigErrorCode.DB_READONLY_WRONG_COMMAND,
                         "database.read_only=True is only valid for the 'mcp' "
                         "subcommand",
-                    )
-                )
-            elif command == "mcp" and self.database.provider != "duckdb":
-                errors.append(
-                    (
-                        ConfigErrorCode.DB_READONLY_NON_DUCKDB,
-                        "database.read_only=True is only supported with the DuckDB "
-                        f"provider (got '{self.database.provider}'). "
-                        "Use the DuckDB provider, or omit --read-only.",
                     )
                 )
 

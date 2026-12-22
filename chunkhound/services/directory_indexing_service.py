@@ -109,11 +109,6 @@ class DirectoryIndexingService:
         stats = IndexingStats()
 
         try:
-            # === Drop HNSW indexes before bulk indexing ===
-            # Eliminates per-batch index maintenance overhead during
-            # large embedding inserts and compaction steps.
-            await self._drop_hnsw_indexes()
-
             # File pattern resolution (extracted from run.py:61-65)
             include_patterns, exclude_patterns = self._resolve_file_patterns()
 
@@ -132,17 +127,8 @@ class DirectoryIndexingService:
             if stats.files_processed > 0 or stats.chunks_created > 0:
                 await self._run_batch_compaction(stats)
 
-            # Embedding generation (extracted from run.py:85-88, 287-312).
-            # Always run the missing-embeddings pass, whichever pipeline ran.
-            # The Python pipeline needs it to embed at all. The Rust pipeline
-            # embeds only the files it (re)processes, so this pass is what
-            # repairs (a) files whose embed failed in Rust (their content_hash
-            # is still written as up to date) and (b) chunks of UNCHANGED files
-            # that never got a vector (a realtime embed that was starved,
-            # failed, or cut off by a shutdown). Previously it was skipped after
-            # a clean Rust run, so `chunkhound index` never repaired (b). When
-            # nothing is missing the pass is one anti-join query.
-            used_rust_pipeline = process_result.get("pipeline") == "rust"
+            # Rust embeds only files it processes. Repair missing vectors even
+            # after a clean scan that skipped every unchanged file.
             if not no_embeddings:
                 self.progress_callback("Checking for missing embeddings...")
                 embed_result = await self._generate_missing_embeddings(exclude_patterns)
@@ -165,12 +151,6 @@ class DirectoryIndexingService:
             ):
                 await self._run_batch_compaction(stats)
 
-            # === Rebuild HNSW indexes as final step ===
-            # Must be last: compaction produces a clean DB file, and HNSW
-            # is built once on the clean DB instead of being rewritten on
-            # every checkpoint.
-            await self._ensure_hnsw_indexes(used_rust_pipeline)
-
             stats.processing_time = time.time() - start_time
 
         except Exception as e:
@@ -182,65 +162,6 @@ class DirectoryIndexingService:
     async def _run_batch_compaction(self, stats: IndexingStats) -> None:
         """Run one mandatory batch-compaction boundary."""
         await run_batch_compaction_boundary(self.indexing_coordinator, stats)
-
-    async def _drop_hnsw_indexes(self) -> None:
-        """Drop HNSW indexes before bulk indexing."""
-        # Rust pipeline handles HNSW internally when it actually ends up
-        # running for this provider/db_path — use the coordinator's resolved
-        # decision (same check process_directory() will make), not the raw
-        # feature flag, so a fallback run (e.g. LanceDB, non-chunks.db path)
-        # still gets its indexes pre-dropped instead of paying per-batch HNSW
-        # maintenance overhead during the bulk Python insert. log_reason=False
-        # since process_directory() logs the same resolution shortly after.
-        if self.indexing_coordinator.resolve_rust_pipeline_decision(log_reason=False):
-            return
-        db = getattr(self.indexing_coordinator, "_db", None)
-        if db is not None and hasattr(db, "drop_all_hnsw_indexes_async"):
-            task = (
-                self.progress.add_task(
-                    "  └─ Dropping HNSW indexes", total=None, speed="", info=""
-                )
-                if self.progress
-                else None
-            )
-            t0 = time.time()
-            # Cancellation stops waiting for the operation. Already-running DDL
-            # stays on the serial executor, ahead of queued provider disconnect.
-            await db.drop_all_hnsw_indexes_async()
-            elapsed_ms = (time.time() - t0) * 1000
-            if task is not None:
-                self.progress.update(task, total=1, completed=1, info="done")
-            logger.info(f"Dropped HNSW indexes in {elapsed_ms:.0f}ms")
-
-    async def _ensure_hnsw_indexes(self, used_rust_pipeline: bool) -> None:
-        """Rebuild HNSW indexes after bulk indexing completes.
-
-        Args:
-            used_rust_pipeline: the coordinator's actual resolved decision
-                for this run (`process_result["pipeline"] == "rust"`), not
-                the raw feature flag. The Rust pipeline handles HNSW
-                internally when it actually ran — but on the fallback path
-                (non-DuckDB provider or non-standard db filename) this must
-                still run, otherwise a newly-created embedding table from
-                that fallback run never gets its HNSW index built.
-        """
-        if used_rust_pipeline:
-            return
-        db = getattr(self.indexing_coordinator, "_db", None)
-        if db is not None and hasattr(db, "ensure_all_hnsw_indexes_async"):
-            task = (
-                self.progress.add_task(
-                    "  └─ Rebuilding HNSW indexes", total=None, speed="", info=""
-                )
-                if self.progress
-                else None
-            )
-            t0 = time.time()
-            await db.ensure_all_hnsw_indexes_async()
-            elapsed_ms = (time.time() - t0) * 1000
-            if task is not None:
-                self.progress.update(task, total=1, completed=1, info="done")
-            logger.info(f"Rebuilt HNSW indexes in {elapsed_ms:.0f}ms")
 
     def _resolve_file_patterns(self) -> tuple[list[str], list[str]]:
         """Extracted from run.py:152-175 - file pattern resolution logic."""
@@ -266,7 +187,6 @@ class DirectoryIndexingService:
             target_path,
             patterns=processed_patterns,
             exclude_patterns=exclude_patterns,
-            config_file_size_threshold_kb=self.config.indexing.config_file_size_threshold_kb,
         )
 
         if result["status"] not in ["complete", "success", "no_files"]:
@@ -305,10 +225,10 @@ class DirectoryIndexingService:
         stats.skipped_unchanged = result.get("skipped_unchanged", 0)
         stats.skipped_filtered = result.get("skipped_filtered", 0)
 
-        # Rust-mode compaction (Python-mode compaction is reported directly
-        # onto `stats` by run_batch_compaction_boundary(), called later in
-        # process_directory() — only overwrite here when Rust's pipeline
-        # actually ran compaction internally).
+        # Rust owns compaction; only overwrite here when its pipeline actually
+        # ran compaction internally (`run_batch_compaction_boundary()`, called
+        # later in process_directory(), reports the boundary compaction on
+        # `stats`).
         if result.get("compaction_ran"):
             stats.compaction_ran = True
             stats.compaction_size_before = result.get("compaction_size_before")
