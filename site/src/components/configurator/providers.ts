@@ -33,6 +33,7 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  FLUENCE_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -540,6 +541,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.hopscotchApiKey],
     recommendation:
       "<strong>Gemini 4 Neon</strong>, through Hopscotch's OpenAI-compatible API. Model IDs name the serving provider (<code>provider/model</code>).",
+  },
+  {
+    id: "fluence",
+    name: "Fluence",
+    svg: FLUENCE_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "fluence", model: "deepseek/deepseek-v4.1-flash" },
+    apiKeyPlaceholder: "<YOUR_FLUENCE_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.fluenceApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong>, through Fluence Inference's OpenAI-compatible API, with a 1M-token context window. Model IDs use the <code>vendor/model</code> form.",
   },
   {
     id: "anthropic",
