@@ -1,5 +1,6 @@
 """LLM Provider Interface for ChunkHound deep research."""
 
+import copy
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -13,27 +14,96 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
-def _normalize_schema_for_structured_outputs(schema: dict[str, Any]) -> dict[str, Any]:
-    """Recursively normalize a JSON schema for structured outputs.
+_SCHEMA_DICT_KEYS = (
+    "$defs",
+    "definitions",
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+)
+_SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "allOf", "prefixItems")
+_SCHEMA_SINGLE_KEYS = ("contains", "not", "if", "then", "else")
 
-    Forces 'additionalProperties: false' on all object types in the schema,
-    including nested objects and $defs. This is required by Anthropic's
-    structured outputs API - any other value will cause a 400 error.
+
+def _normalize_schema_for_structured_outputs(
+    schema: dict[str, Any], *, require_all_properties: bool = False
+) -> dict[str, Any]:
+    """Return a normalized copy of a JSON schema for structured outputs.
+
+    Forces ``additionalProperties: false`` on object schemas (``type == "object"``,
+    ``"object"`` in a ``type`` list, or a mapping-valued ``properties`` field).
+    This is required by Anthropic's and OpenAI's structured outputs APIs.
+
+    When ``require_all_properties`` is true (OpenAI ``strict: true``), also sets
+    each object's ``required`` array to every key in ``properties``, preserving
+    existing order, dropping keys not in ``properties``, and deduplicating entries.
+
+    Recurses through ``$defs``, ``definitions``, ``properties``,
+    ``patternProperties``, ``dependentSchemas``, ``items`` (dict or list),
+    ``prefixItems``, ``anyOf``, ``oneOf``, ``allOf``, ``contains``, ``not``,
+    ``if``, ``then``, and ``else`` without mutating the caller's schema.
 
     Args:
         schema: JSON schema dictionary to normalize
+        require_all_properties: When true, populate and deduplicate ``required``
+            with every key in ``properties`` for each object schema
 
     Returns:
-        Normalized schema with additionalProperties: false on all objects
+        Normalized copy of the schema
     """
     if not isinstance(schema, dict):
         return schema  # type: ignore[unreachable]  # Defensive guard for runtime
 
-    result = schema.copy()
+    result: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _SCHEMA_DICT_KEYS and isinstance(value, dict):
+            result[key] = {
+                entry_name: _normalize_schema_for_structured_outputs(
+                    entry_schema, require_all_properties=require_all_properties
+                )
+                if isinstance(entry_schema, dict)
+                else copy.deepcopy(entry_schema)
+                for entry_name, entry_schema in value.items()
+            }
+        elif key in _SCHEMA_SINGLE_KEYS and isinstance(value, dict):
+            result[key] = _normalize_schema_for_structured_outputs(
+                value, require_all_properties=require_all_properties
+            )
+        elif key == "items":
+            if isinstance(value, dict):
+                result[key] = _normalize_schema_for_structured_outputs(
+                    value, require_all_properties=require_all_properties
+                )
+            elif isinstance(value, list):
+                result[key] = [
+                    _normalize_schema_for_structured_outputs(
+                        item, require_all_properties=require_all_properties
+                    )
+                    if isinstance(item, dict)
+                    else copy.deepcopy(item)
+                    for item in value
+                ]
+            else:
+                result[key] = copy.deepcopy(value)
+        elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
+            result[key] = [
+                _normalize_schema_for_structured_outputs(
+                    sub_schema, require_all_properties=require_all_properties
+                )
+                if isinstance(sub_schema, dict)
+                else copy.deepcopy(sub_schema)
+                for sub_schema in value
+            ]
+        else:
+            result[key] = copy.deepcopy(value)
 
-    # Force additionalProperties: false on all object types
-    # Anthropic's structured outputs API does not support any other value
-    if result.get("type") == "object":
+    schema_type = result.get("type")
+    is_object = (
+        schema_type == "object"
+        or (isinstance(schema_type, list) and "object" in schema_type)
+        or isinstance(result.get("properties"), dict)
+    )
+    if is_object:
         existing = result.get("additionalProperties")
         if existing is not None and existing is not False:
             logger.warning(
@@ -43,38 +113,21 @@ def _normalize_schema_for_structured_outputs(schema: dict[str, Any]) -> dict[str
             )
         result["additionalProperties"] = False
 
-    # Recursively process $defs (Pydantic's way of defining nested models)
-    if "$defs" in result:
-        result["$defs"] = {
-            name: _normalize_schema_for_structured_outputs(def_schema)
-            for name, def_schema in result["$defs"].items()
-        }
-
-    # Recursively process properties
-    if "properties" in result:
-        result["properties"] = {
-            name: _normalize_schema_for_structured_outputs(prop_schema)
-            for name, prop_schema in result["properties"].items()
-        }
-
-    # Process array items
-    if "items" in result:
-        result["items"] = _normalize_schema_for_structured_outputs(result["items"])
-
-    # Process prefixItems (Pydantic tuples generate this)
-    if "prefixItems" in result:
-        result["prefixItems"] = [
-            _normalize_schema_for_structured_outputs(item_schema)
-            for item_schema in result["prefixItems"]
-        ]
-
-    # Process anyOf/oneOf/allOf
-    for key in ("anyOf", "oneOf", "allOf"):
-        if key in result:
-            result[key] = [
-                _normalize_schema_for_structured_outputs(sub_schema)
-                for sub_schema in result[key]
-            ]
+        properties = result.get("properties")
+        if require_all_properties and isinstance(properties, dict):
+            existing_required = result.get("required")
+            ordered_required: list[str] = []
+            seen: set[str] = set()
+            if isinstance(existing_required, list):
+                for prop_name in existing_required:
+                    if prop_name in properties and prop_name not in seen:
+                        ordered_required.append(prop_name)
+                        seen.add(prop_name)
+            for prop_name in properties:
+                if prop_name not in seen:
+                    ordered_required.append(prop_name)
+                    seen.add(prop_name)
+            result["required"] = ordered_required
 
     return result
 

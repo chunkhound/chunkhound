@@ -32,6 +32,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
+    _normalize_schema_for_structured_outputs,
 )
 from chunkhound.providers.llm.capability_cache import (
     ACCEPTED,
@@ -554,85 +555,6 @@ class OpenAICompatibleProvider(LLMProvider):
             "last_empty_ts": self._structured_reasoning_last_empty_ts,
         }
 
-    @classmethod
-    def _normalize_schema_for_strict_mode(
-        cls, json_schema: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Return a copy of ``json_schema`` compliant with OpenAI ``strict: true``.
-
-        OpenAI's native structured-output parser rejects schemas that violate two
-        invariants anywhere in the schema tree:
-        1. Every ``object`` schema must explicitly set ``additionalProperties: false``.
-        2. Every object's ``required`` array must list every key in ``properties``.
-
-        Callers' schemas are never mutated, and schemas that already satisfy both
-        invariants are returned with identical structure.
-        """
-        normalized: dict[str, Any] = {}
-        for key, value in json_schema.items():
-            if key in ("$defs", "definitions") and isinstance(value, dict):
-                normalized[key] = {
-                    def_name: cls._normalize_schema_for_strict_mode(def_schema)
-                    if isinstance(def_schema, dict)
-                    else copy.deepcopy(def_schema)
-                    for def_name, def_schema in value.items()
-                }
-            elif key == "properties" and isinstance(value, dict):
-                normalized[key] = {
-                    prop_name: cls._normalize_schema_for_strict_mode(prop_schema)
-                    if isinstance(prop_schema, dict)
-                    else copy.deepcopy(prop_schema)
-                    for prop_name, prop_schema in value.items()
-                }
-            elif key == "items":
-                if isinstance(value, dict):
-                    normalized[key] = cls._normalize_schema_for_strict_mode(value)
-                elif isinstance(value, list):
-                    normalized[key] = [
-                        cls._normalize_schema_for_strict_mode(item)
-                        if isinstance(item, dict)
-                        else copy.deepcopy(item)
-                        for item in value
-                    ]
-                else:
-                    normalized[key] = copy.deepcopy(value)
-            elif key in ("anyOf", "oneOf", "allOf", "prefixItems") and isinstance(
-                value, list
-            ):
-                normalized[key] = [
-                    cls._normalize_schema_for_strict_mode(variant)
-                    if isinstance(variant, dict)
-                    else copy.deepcopy(variant)
-                    for variant in value
-                ]
-            else:
-                normalized[key] = copy.deepcopy(value)
-
-        schema_type = normalized.get("type")
-        is_object = (
-            schema_type == "object"
-            or (isinstance(schema_type, list) and "object" in schema_type)
-            or isinstance(normalized.get("properties"), dict)
-        )
-        if is_object:
-            normalized["additionalProperties"] = False
-            properties = normalized.get("properties")
-            if isinstance(properties, dict):
-                existing_required = normalized.get("required")
-                ordered_required: list[str] = (
-                    [k for k in existing_required if k in properties]
-                    if isinstance(existing_required, list)
-                    else []
-                )
-                seen = set(ordered_required)
-                for prop_name in properties:
-                    if prop_name not in seen:
-                        ordered_required.append(prop_name)
-                        seen.add(prop_name)
-                normalized["required"] = ordered_required
-
-        return normalized
-
     async def complete_structured(
         self,
         prompt: str,
@@ -682,8 +604,8 @@ class OpenAICompatibleProvider(LLMProvider):
                             "json_schema": {
                                 "name": "structured_response",
                                 "strict": True,
-                                "schema": self._normalize_schema_for_strict_mode(
-                                    json_schema
+                                "schema": _normalize_schema_for_structured_outputs(
+                                    json_schema, require_all_properties=True
                                 ),
                             },
                         },

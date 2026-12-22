@@ -1020,6 +1020,195 @@ class TestStructuredOutputContract:
             is snapshot["defs_ap"]
         )
 
+    @pytest.mark.asyncio
+    async def test_native_json_schema_normalizes_all_traversal_branches(
+        self, mock_openai
+    ):
+        """Strict normalization covers all documented containers and edge cases."""
+        import copy
+
+        mock_openai.return_value = self._make_resp("{}")
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "dup": {
+                    "type": "object",
+                    "properties": {
+                        "a": {"type": "string"},
+                        "b": {"type": "integer"},
+                    },
+                    "required": ["b", "b", "ghost", "a", "b"],
+                },
+                "nullable_obj": {
+                    "type": ["object", "null"],
+                    "properties": {"name": {"type": "string"}},
+                },
+                "empty_obj": {"type": "object"},
+                "one": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {"x": {"type": "string"}},
+                        }
+                    ]
+                },
+                "all": {
+                    "allOf": [
+                        {
+                            "type": "object",
+                            "properties": {"y": {"type": "string"}},
+                        }
+                    ]
+                },
+                "tuple_prefix": {
+                    "type": "array",
+                    "prefixItems": [
+                        {
+                            "type": "object",
+                            "properties": {"p": {"type": "integer"}},
+                        }
+                    ],
+                },
+                "tuple_items": {
+                    "type": "array",
+                    "items": [
+                        {
+                            "type": "object",
+                            "properties": {"i": {"type": "boolean"}},
+                        }
+                    ],
+                },
+                "arr_contains": {
+                    "type": "array",
+                    "contains": {
+                        "type": "object",
+                        "properties": {"c": {"type": "string"}},
+                    },
+                },
+                "negated": {
+                    "not": {
+                        "type": "object",
+                        "properties": {"n": {"type": "string"}},
+                    }
+                },
+                "conditional": {
+                    "if": {
+                        "type": "object",
+                        "properties": {"kind": {"type": "string"}},
+                    },
+                    "then": {
+                        "type": "object",
+                        "properties": {"t": {"type": "string"}},
+                    },
+                    "else": {
+                        "type": "object",
+                        "properties": {"e": {"type": "string"}},
+                    },
+                },
+                "patterned": {
+                    "type": "object",
+                    "patternProperties": {
+                        "^x_": {
+                            "type": "object",
+                            "properties": {"v": {"type": "string"}},
+                        }
+                    },
+                },
+                "dependent": {
+                    "type": "object",
+                    "dependentSchemas": {
+                        "flag": {
+                            "type": "object",
+                            "properties": {"detail": {"type": "string"}},
+                        }
+                    },
+                },
+            },
+            "definitions": {
+                "Legacy": {
+                    "type": "object",
+                    "properties": {"d": {"type": "string"}},
+                }
+            },
+        }
+        snapshot = copy.deepcopy(caller_schema)
+
+        provider = _provider(supports_structured_outputs=True)
+        await provider.complete_structured("?", json_schema=caller_schema)
+
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        props = wire["properties"]
+
+        assert wire["additionalProperties"] is False
+        assert wire["required"] == list(caller_schema["properties"].keys())
+
+        assert props["dup"]["additionalProperties"] is False
+        assert props["dup"]["required"] == ["b", "a"]
+
+        assert props["nullable_obj"]["additionalProperties"] is False
+        assert props["nullable_obj"]["required"] == ["name"]
+
+        assert props["empty_obj"]["additionalProperties"] is False
+        assert "required" not in props["empty_obj"]
+
+        assert props["one"]["oneOf"][0]["additionalProperties"] is False
+        assert props["one"]["oneOf"][0]["required"] == ["x"]
+
+        assert props["all"]["allOf"][0]["additionalProperties"] is False
+        assert props["all"]["allOf"][0]["required"] == ["y"]
+
+        assert props["tuple_prefix"]["prefixItems"][0]["additionalProperties"] is False
+        assert props["tuple_prefix"]["prefixItems"][0]["required"] == ["p"]
+
+        assert props["tuple_items"]["items"][0]["additionalProperties"] is False
+        assert props["tuple_items"]["items"][0]["required"] == ["i"]
+
+        assert props["arr_contains"]["contains"]["additionalProperties"] is False
+        assert props["arr_contains"]["contains"]["required"] == ["c"]
+
+        assert props["negated"]["not"]["additionalProperties"] is False
+        assert props["negated"]["not"]["required"] == ["n"]
+
+        for branch, key in (("if", "kind"), ("then", "t"), ("else", "e")):
+            node = props["conditional"][branch]
+            assert node["additionalProperties"] is False
+            assert node["required"] == [key]
+
+        pat_node = props["patterned"]["patternProperties"]["^x_"]
+        assert pat_node["additionalProperties"] is False
+        assert pat_node["required"] == ["v"]
+
+        dep_node = props["dependent"]["dependentSchemas"]["flag"]
+        assert dep_node["additionalProperties"] is False
+        assert dep_node["required"] == ["detail"]
+
+        legacy_node = wire["definitions"]["Legacy"]
+        assert legacy_node["additionalProperties"] is False
+        assert legacy_node["required"] == ["d"]
+
+        assert caller_schema == snapshot
+
+    @pytest.mark.asyncio
+    async def test_complete_structured_typed_normalizes_for_strict_mode(
+        self, mock_openai
+    ):
+        """complete_structured_typed fills required on the OpenAI wire path."""
+        from pydantic import BaseModel
+
+        class TypedPayload(BaseModel):
+            title: str
+            note: str | None = None
+
+        mock_openai.return_value = self._make_resp('{"title": "ok", "note": null}')
+        provider = _provider(supports_structured_outputs=True)
+
+        parsed = await provider.complete_structured_typed("?", TypedPayload)
+
+        assert parsed == TypedPayload(title="ok", note=None)
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["additionalProperties"] is False
+        assert wire["required"] == ["title", "note"]
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured", [False, True], ids=["text", "structured"])

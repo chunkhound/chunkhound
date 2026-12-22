@@ -273,3 +273,39 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         # $defs/Item should have additionalProperties
         assert result["$defs"]["Item"]["additionalProperties"] is False
+
+    def test_require_all_properties_false_by_default(self):
+        """Default normalization preserves required without filling optional keys."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string"},
+                "b": {"type": "integer"},
+            },
+            "required": ["a", "a"],
+        }
+
+        result = _normalize_schema_for_structured_outputs(schema)
+
+        assert result["additionalProperties"] is False
+        assert result["required"] == ["a", "a"]
+
+    def test_require_all_properties_fills_and_deduplicates(self):
+        """Strict normalization fills missing required keys and dedupes in order."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string"},
+                "b": {"type": "integer"},
+                "c": {"type": "boolean"},
+            },
+            "required": ["c", "c", "ghost", "a"],
+        }
+
+        result = _normalize_schema_for_structured_outputs(
+            schema, require_all_properties=True
+        )
+
+        assert result["additionalProperties"] is False
+        assert result["required"] == ["c", "a", "b"]
+        assert schema["required"] == ["c", "c", "ghost", "a"]
