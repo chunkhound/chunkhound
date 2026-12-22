@@ -298,4 +298,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://docs.hopscotchlabs.ai",
         auth_url="https://hopscotchlabs.ai",
     ),
+    "fluence": OpenAICompatibleSpec(
+        name="fluence",
+        default_base_url="https://api.fluence.cloud/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://inference.fluence.cloud",
+        auth_url="https://inference.fluence.cloud/app/keys",
+    ),
 }
