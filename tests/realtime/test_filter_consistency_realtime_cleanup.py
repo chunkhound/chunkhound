@@ -798,6 +798,46 @@ async def test_polling_keeps_known_files_until_a_complete_walk(
         await asyncio.gather(monitor, return_exceptions=True)
 
 
+@pytest.mark.asyncio
+async def test_watchman_polling_fallback_keeps_linked_root_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chunkhound.watchman import PrivateWatchmanSidecar
+
+    async def unavailable(self):
+        raise RuntimeError("sidecar unavailable")
+
+    real = tmp_path / "real"
+    (real / "src").mkdir(parents=True)
+    (real / "src" / "app.py").write_text("X = 1\n", encoding="utf-8")
+    linked = tmp_path / "linked"
+    _link_directory(linked, real)
+    db = tmp_path / "fallback.duckdb"
+    config = _build_config(linked, db)
+    config.indexing = config.indexing.model_copy(update={"realtime_backend": None})
+    monkeypatch.setattr(
+        "chunkhound.services.realtime.service.default_realtime_backend_for_current_install",
+        lambda: "watchman",
+    )
+    monkeypatch.setattr(PrivateWatchmanSidecar, "start", unavailable)
+    services = create_services(db, config)
+    services.provider.connect()
+    service = RealtimeIndexingService(services, config)
+    try:
+        await service.start(linked)
+        app = linked / "src" / "app.py"
+        assert await service.wait_for_file_indexed(app)
+        health = await service.get_health()
+        assert health["effective_backend"] == "polling"
+        assert health["pipeline"]["last_processing_started_path"] == str(app)
+        row = services.provider.get_file_by_path(str(app))
+        assert row["path"] == "src/app.py"
+        assert services.provider.get_file_by_path(str(app.resolve())) == row
+    finally:
+        await service.stop()
+        services.provider.disconnect()
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 def test_polling_snapshot_reaches_admitted_file_in_repository_below_excluded_dir(
     tmp_path: Path,
