@@ -1019,7 +1019,7 @@ def _file_symlink(link: Path, target: Path) -> None:
 @pytest.mark.asyncio
 async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> None:
     """Writes may refresh a real file. Removing an alias owns only its name."""
-    from chunkhound_native import scan_files
+    from chunkhound_native import scan_files_with_errors
 
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
@@ -1081,7 +1081,7 @@ async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> No
         ("deleted", root.resolve() / "alias.py"),
     ]
 
-    scanned = scan_files(
+    scanned, _errors = scan_files_with_errors(
         str(root),
         ["py"],
         exclude_patterns=["**/node_modules/**"],
