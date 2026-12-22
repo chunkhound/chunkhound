@@ -16,6 +16,7 @@ from tree_sitter import Node as TSNode
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+from ._shared.jvm_imports import resolve_jvm_import
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 
@@ -581,25 +582,17 @@ class KotlinMapping(BaseMapping):
         Returns:
             Path to the imported file (empty list if not found)
         """
-        # Extract class path: import com.example.Foo or import com.example.Foo.bar
-        match = re.search(r"import\s+([\w.]+)", import_text)
+        # A static import, an alias or a wildcard can follow the class
+        match = re.search(r"import\s+(?:static\s+)?([\w.]+)", import_text)
         if not match:
             return []
 
-        class_path = match.group(1)
-        if not class_path:
-            return []
-
-        # Convert to file path (last part is class name)
-        rel_path = class_path.replace(".", "/") + ".kt"
-
-        # Try common source directories
-        for prefix in ["", "src/main/kotlin/", "src/", "app/src/main/kotlin/"]:
-            full_path = base_dir / prefix / rel_path
-            if full_path.exists():
-                return [full_path]
-
-        return []
+        return resolve_jvm_import(
+            match.group(1).rstrip("."),
+            (".kt", ".java", ".groovy"),
+            base_dir,
+            source_file,
+        )
 
     def extract_constants(
         self,
