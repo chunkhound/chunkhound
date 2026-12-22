@@ -29,7 +29,7 @@ Install [Rust and Cargo with rustup](https://rustup.rs/). Rust **1.82 or newer**
 The published wheel contains a pre-built extension. For changes to Rust code, build your branch locally so tests do not use the published binary:
 
 ```bash
-make dev        # Build and install the extension, copy the DuckDB runtime, run smoke tests
+make dev        # Build and install the extension, copy the DuckDB runtime
 make rust-check # Check Rust formatting and clippy
 make rust-test  # Run Rust unit tests
 ```
@@ -105,7 +105,9 @@ ChunkHound's testing approach is designed for a 100% AI-generated codebase:
 2. **Real components over mocks** - Exercise actual functionality whenever possible
    - Use real file systems, temporary directories, actual components
    - Only mock external services when absolutely necessary
-   - **Tests must pass 100% on all platforms** (Windows, macOS, Linux)
+   - **Tests must pass 100% on every platform CI runs them on** — Windows and
+     Linux on every PR; macOS on PRs that touch native, realtime or ignore code
+     (and on every push to main)
 
 3. **Fast feedback over coverage** - Prioritize immediate failure detection
    - Better fewer reliable tests than many flaky ones
