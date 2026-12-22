@@ -70,6 +70,17 @@ def test_split_parts_keep_their_own_lines(tmp_path: Path) -> None:
     _assert_spans_match(path, chunks)
 
 
+def test_split_list_with_blank_lines_after_it(tmp_path: Path) -> None:
+    items = "\n".join(f"- Item {n}: {'word ' * 12}" for n in range(60))
+    path = tmp_path / "list.md"
+    path.write_text(f"# Changes\n\n{items}\n\n\n\n# More\n", encoding="utf-8")
+    chunks = _parse(path, Language.MARKDOWN)
+    assert len(chunks) > 2
+    for chunk in chunks:
+        span = chunk.end_line - chunk.start_line + 1
+        assert len(chunk.code.split("\n")) <= span
+
+
 def test_leading_blank_lines_count(tmp_path: Path) -> None:
     path = tmp_path / "blank.py"
     path.write_text("\n\n\ndef first():\n    return 1\n", encoding="utf-8")

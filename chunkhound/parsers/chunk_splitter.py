@@ -451,15 +451,15 @@ class ChunkSplitter:
 
         original_line_span = original.end_line - original.start_line + 1
 
-        # A node that ends at the start of a line counts that line in its range.
-        if original_line_span - original.content.count("\n") in (1, 2):
-            # The text holds every line of the range, so count to the part's.
+        if original.content.count("\n") < original_line_span:
+            # The text starts on the first line of the range, so count its lines
             start_line = original.start_line + original.content.count(
                 "\n", 0, content_start_pos
             )
             end_line = compute_end_line(content, start_line)
         elif total_content_length > 0 and content_start_pos >= 0:
-            # Otherwise estimate from the part's position and length
+            # A mapping gave the chunk more text than its range has lines, so
+            # estimate from the part's position and length
             position_ratio = content_start_pos / total_content_length
             content_ratio = len(content) / total_content_length
 
