@@ -378,14 +378,13 @@ jobs:
         run: uv run python scripts/check_flaky_annotations.py site-test-results.xml
 
   rust-checks:
-    needs: changes
-    # Item A3 of the issue: on PRs the Rust checks belong to the same
-    # path-gated macOS workload as the test shards.  Every Rust input (src/**,
-    # build.rs, Cargo.toml, Cargo.lock) is in the macOS-sensitive list, so a
-    # docs-only or pure-Python PR skips them -- and the `tests` job still
-    # compiles the extension on every PR.  Pushes to main, the merge queue and
-    # manual dispatches always run them.
-    if: github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true'
+    # Item C: Rust lint runs on Linux only -- rustfmt/clippy results do not
+    # depend on the host OS -- while `cargo test` is kept on Windows and macOS,
+    # since behavior there can differ.  This job is deliberately NOT
+    # path-gated: the macOS-sensitive output is keyed on macOS risk, and gating
+    # Windows `cargo test` on it would drop the Windows half on docs-only PRs
+    # while the macOS Rust tests keep running in native-dev-macos (`make
+    # rust-test`, which has no gate).  Every PR runs both.
     strategy:
       matrix:
         # macos-latest is excluded to keep per-run macOS concurrency within

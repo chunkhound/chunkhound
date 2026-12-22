@@ -466,17 +466,16 @@ def test_rust_lint_is_linux_only_while_cargo_test_keeps_windows() -> None:
     )
 
 
-def test_rust_checks_job_is_path_gated_on_pull_requests() -> None:
+def test_rust_checks_job_is_not_path_gated() -> None:
     job = _jobs()["rust-checks"]
 
-    # Item A3: the Rust checks run on PRs only when the macOS-sensitive output
-    # is true.  Every Rust input (src/**, build.rs, Cargo.toml, Cargo.lock) is
-    # in that list, so no Rust change can slip past the gate, and the `tests`
-    # job still compiles the extension on every PR.
-    assert _needs(job) == [GATE_JOB]
-    assert _runs(job, _event_context("pull_request", macos="true"))
-    assert not _runs(job, _event_context("pull_request", macos="false"))
-    for event_name in ("push", "workflow_dispatch", "merge_group"):
+    # Item C2 keeps `cargo test` on Windows and macOS because behavior there can
+    # differ.  Gating this job on the macOS-sensitive output would drop the
+    # Windows half on docs-only PRs while the macOS Rust tests keep running in
+    # native-dev-macos, so the job runs on every event instead.
+    assert GATE_JOB not in _needs(job)
+    assert _runs(job, _event_context("pull_request", macos="false"))
+    for event_name in ("pull_request", "push", "workflow_dispatch", "merge_group"):
         assert _runs(job, _event_context(event_name)), event_name
 
 
