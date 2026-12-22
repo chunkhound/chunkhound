@@ -196,6 +196,7 @@ class RealtimePipelineMixin:
         retry_count: int = 0,
         source_generation: int | None = None,
         first_queued_at: str | None = None,
+        queued_monotonic: float | None = None,
     ) -> RealtimeMutation:
         self._next_mutation_id += 1
         return RealtimeMutation(
@@ -203,6 +204,9 @@ class RealtimePipelineMixin:
             operation=operation,
             path=self._normalize_mutation_path(file_path),
             first_queued_at=first_queued_at or self._utc_now(),
+            queued_monotonic=(
+                time.monotonic() if queued_monotonic is None else queued_monotonic
+            ),
             retry_count=retry_count,
             source_generation=source_generation,
         )
@@ -432,6 +436,7 @@ class RealtimePipelineMixin:
                 retry_count=mutation.retry_count,
                 source_generation=mutation.source_generation,
                 first_queued_at=mutation.first_queued_at,
+                queued_monotonic=mutation.queued_monotonic,
             )
             if not self._register_pending_mutation(parked_mutation):
                 return True
@@ -459,6 +464,7 @@ class RealtimePipelineMixin:
             retry_count=mutation.retry_count + 1,
             source_generation=mutation.source_generation,
             first_queued_at=mutation.first_queued_at,
+            queued_monotonic=mutation.queued_monotonic,
         )
         if not self._register_pending_mutation(retry_mutation):
             return True
@@ -582,6 +588,7 @@ class RealtimePipelineMixin:
             retry_count=mutation.retry_count + 1,
             source_generation=mutation.source_generation,
             first_queued_at=mutation.first_queued_at,
+            queued_monotonic=mutation.queued_monotonic,
         )
         if not self._register_pending_mutation(retry_mutation):
             return True
@@ -1621,13 +1628,8 @@ class RealtimePipelineMixin:
         ]
         if not pending:
             return []
-        oldest: float | None = None
-        for m in pending:
-            queued = self._parse_status_timestamp(m.first_queued_at)
-            if queued is not None:
-                ts = queued.timestamp()
-                oldest = ts if oldest is None else min(oldest, ts)
-        if oldest is None or time.time() - oldest < self._EMBED_MAX_WAIT_SECONDS:
+        oldest = min(m.queued_monotonic for m in pending)
+        if now - oldest < self._EMBED_MAX_WAIT_SECONDS:
             return []
         return pending
 

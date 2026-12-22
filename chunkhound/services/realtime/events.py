@@ -199,6 +199,7 @@ class RealtimeMutation:
     operation: str
     path: Path
     first_queued_at: str
+    queued_monotonic: float
     retry_count: int = 0
     source_generation: int | None = None
 

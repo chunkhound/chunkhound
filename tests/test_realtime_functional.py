@@ -951,12 +951,8 @@ class TestRealtimeFunctional:
         try:
             await watcher_event("modified")
             await _wait_for_realtime_condition(service, lambda h: h["queue_size"] > 0)
-            old = datetime.now(timezone.utc) - timedelta(minutes=5)
-            await service._enqueue_mutation(
-                service._build_mutation(
-                    "embed", target_file, first_queued_at=old.isoformat()
-                )
-            )
+            monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
+            await service._enqueue_mutation(service._build_mutation("embed", target_file))
             service.process_task = asyncio.create_task(service._process_loop())
             await asyncio.wait_for(promoted_pass_started.wait(), timeout=3.0)
 

@@ -1,9 +1,11 @@
 import asyncio
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from chunkhound.services.realtime import pipeline
 from tests.contracts.mock_embed import MockEmbeddingProvider
 
 pytestmark = [
@@ -38,8 +40,13 @@ async def test_overdue_embed_precedes_deletes_and_changes(
     embedded, changed = root / "embedded.py", root / "changed.py"
     await _seed_unembedded(services, embedded)
     changed.write_text("def changed():\n    return 2\n", encoding="utf-8")
-    monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
+    # The wall clock steps back while the embed waits its full interval.
+    now = time.monotonic()
+    clock = SimpleNamespace(monotonic=lambda: now, time=time.time)
+    monkeypatch.setattr(pipeline, "time", clock)
     await service.add_file(embedded, priority="embed")
+    now += service._EMBED_MAX_WAIT_SECONDS
+    clock.time = lambda: 0.0
     await service.add_file(changed, priority="scan")
     deleted = root / "deleted.py"
     await service.add_file(deleted, priority=delete_operation)
