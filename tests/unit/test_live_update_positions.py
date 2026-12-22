@@ -4,6 +4,7 @@ Each test edits an indexed file, runs the single-file update and compares every
 stored row with a fresh index of the edited file.
 """
 
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,12 @@ class _Index:
         result = await self.coordinator.process_file(path, skip_embeddings=True)
         assert result["status"] == "success", result
         await self.coordinator.generate_missing_embeddings()
+
+    async def update_inline(self, path: Path) -> None:
+        """Store and embed in one default process_file call, as direct callers do."""
+        result = await self.coordinator.process_file(path)
+        assert result["status"] == "success", result
+        assert result["embedding_error"] is None, result
 
     def rows(self) -> list[tuple]:
         """Every chunk with its position and vector, in file order."""
@@ -71,7 +78,11 @@ class _Index:
 
 
 async def _update_and_compare(
-    tmp_path: Path, before: str, after: str, name: str = "mod.py"
+    tmp_path: Path,
+    before: str,
+    after: str,
+    name: str = "mod.py",
+    update: Callable[[_Index, Path], Awaitable[None]] = _Index.update,
 ) -> list[tuple]:
     """Index ``before``, update to ``after`` and return the verified rows."""
     source_dir = tmp_path / "src"
@@ -81,10 +92,10 @@ async def _update_and_compare(
     fresh = _Index(tmp_path / "fresh.duckdb", source_dir)
     try:
         path.write_text(before)
-        await live.update(path)
+        await update(live, path)
         path.write_text(after)
-        await live.update(path)
-        await fresh.update(path)
+        await update(live, path)
+        await update(fresh, path)
 
         rows = live.rows()
         assert [row[:5] for row in rows] == [row[:5] for row in fresh.rows()]
@@ -135,3 +146,17 @@ async def test_length_change_above_unchanged_code_moves_its_byte_range(tmp_path:
     await _update_and_compare(
         tmp_path, "LIMIT = 1\n\n\n" + unchanged, "LIMIT = 1000000\n\n\n" + unchanged
     )
+
+
+@pytest.mark.asyncio
+async def test_direct_update_embeds_every_chunk_when_only_some_moved(tmp_path: Path):
+    lines = [
+        f"export function sum{i}(x: number) {{ return x + {i}; }}\n" for i in range(10)
+    ]
+    after = "".join([*lines[:5], "\n", *lines[5:]])
+
+    rows = await _update_and_compare(
+        tmp_path, "".join(lines), after, "helpers.ts", _Index.update_inline
+    )
+
+    assert len(rows) == 10

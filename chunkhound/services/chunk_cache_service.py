@@ -55,9 +55,7 @@ class ChunkCacheService:
             existing_chunks: Currently stored chunks from database
 
         Returns:
-            ChunkDiff object categorizing chunk changes. ``added`` keeps the
-            order of ``new_chunks``, which process_file relies on when it pairs
-            inserted ids with parsed chunks for embedding.
+            ChunkDiff object categorizing chunk changes
         """
         unmatched: dict[tuple[str, int, int, int | None, int | None], list[Chunk]] = {}
         for chunk in existing_chunks:

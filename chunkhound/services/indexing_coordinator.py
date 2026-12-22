@@ -605,18 +605,20 @@ class IndexingCoordinator(BaseService):
             embeddings_generated = 0
             embedding_error = None
             if not skip_embeddings and self._embedding_provider:
-                if stats["chunk_ids_needing_embeddings"]:
+                if stats["chunks_needing_embeddings"]:
                     # Generate embeddings
                     # NOTE: Transaction management is handled internally by the database provider
                     # to avoid transaction context issues during concurrent operations
                     try:
-                        embeddings_generated = await self._generate_embeddings(
-                            stats["chunk_ids_needing_embeddings"],
-                            [chunk for r in parsed_results for chunk in r.chunks],
+                        embeddings_generated = await self._generate_embeddings_batch(
+                            [
+                                (chunk.id, chunk.to_dict())
+                                for chunk in stats["chunks_needing_embeddings"]
+                            ]
                         )
 
                         # Verify embeddings were actually generated
-                        expected_embeddings = len(stats["chunk_ids_needing_embeddings"])
+                        expected_embeddings = len(stats["chunks_needing_embeddings"])
                         if embeddings_generated < expected_embeddings:
                             embedding_error = (
                                 f"Only generated {embeddings_generated}/{expected_embeddings} embeddings. "
@@ -944,7 +946,7 @@ class IndexingCoordinator(BaseService):
             "total_files": 0,
             "total_chunks": 0,
             "errors": [],
-            "chunk_ids_needing_embeddings": [],
+            "chunks_needing_embeddings": [],
         }
 
         # Check disk usage limit before storing data
@@ -1038,15 +1040,17 @@ class IndexingCoordinator(BaseService):
                     language=result.language,
                     content_hash=getattr(result, "content_hash", None),
                 )
-                file_id, _, ids = await self._db.store_file_result_async(
+                file_id, _, inserted = await self._db.store_file_result_async(
                     file_model, partial(self._plan_chunk_changes, result.chunks)
                 )
 
                 # Track file_id for single-file case
                 file_ids.append(file_id)
-                logger.debug(f"Batch inserted {len(ids)} chunks for file_id {file_id}")
-                stats["chunk_ids_needing_embeddings"].extend(ids)
-                stats["total_chunks"] += len(ids)
+                logger.debug(
+                    f"Batch inserted {len(inserted)} chunks for file_id {file_id}"
+                )
+                stats["chunks_needing_embeddings"].extend(inserted)
+                stats["total_chunks"] += len(inserted)
                 # Count this file as processed successfully (stored or updated)
                 stats["total_files"] += 1
 
