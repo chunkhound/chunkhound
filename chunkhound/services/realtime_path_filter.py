@@ -179,7 +179,7 @@ class RealtimePathFilter:
                 self._engine = None
                 logger.warning(
                     "RealtimePathFilter failed to build repo-aware ignore engine "
-                    f"for {self._root}: {error}; rejecting realtime writes because "
+                    f"for {self._root}: {error}; rejecting realtime events because "
                     "ignore policy could not be evaluated"
                 )
                 return False
