@@ -70,11 +70,22 @@ jobs:
             'tests/realtime/**'
             'tests/ignore/**'
           )
-          if git diff --name-only "$base" HEAD -- "${macos_paths[@]}" | grep -q .; then
-            echo "macos=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "macos=false" >> "$GITHUB_OUTPUT"
-          fi
+          # `git diff --quiet` exits 0 when nothing under the pathspec changed
+          # and 1 when something did; anything else is a real error and must
+          # fail the job rather than read as "no macOS-sensitive changes".  A
+          # piped `... | grep -q .` cannot be used here: grep closes the pipe on
+          # its first match, so with `pipefail` a large diff can die of SIGPIPE
+          # and silently report macos=false.
+          diff_status=0
+          git diff --quiet "$base" HEAD -- "${macos_paths[@]}" || diff_status=$?
+          case "$diff_status" in
+            0) echo "macos=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "macos=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::git diff against $base failed (exit $diff_status)"
+              exit "$diff_status"
+              ;;
+          esac
 
   site-build:
     runs-on: ubuntu-latest
@@ -367,6 +378,14 @@ jobs:
         run: uv run python scripts/check_flaky_annotations.py site-test-results.xml
 
   rust-checks:
+    needs: changes
+    # Item A3 of the issue: on PRs the Rust checks belong to the same
+    # path-gated macOS workload as the test shards.  Every Rust input (src/**,
+    # build.rs, Cargo.toml, Cargo.lock) is in the macOS-sensitive list, so a
+    # docs-only or pure-Python PR skips them -- and the `tests` job still
+    # compiles the extension on every PR.  Pushes to main, the merge queue and
+    # manual dispatches always run them.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true'
     strategy:
       matrix:
         # macos-latest is excluded to keep per-run macOS concurrency within

@@ -1,9 +1,10 @@
 """Behaviour contracts for the path-gated macOS CI work (issue #709).
 
 GitHub bills macOS runner minutes at 10x, so ``ci.yml`` runs the macOS test
-shards and the macOS native workflow only on PRs that touch macOS-sensitive
-paths, while pushes to main, merge-queue runs and manual dispatches always run
-them (`make dev` plus the cheaper checks stay on every PR).
+shards, the macOS native workflow and the Rust checks only on PRs that touch
+macOS-sensitive paths, while pushes to main, merge-queue runs and manual
+dispatches always run them (`make dev` plus the cheaper checks stay on every
+PR).
 
 The gate is exercised rather than grepped: the ``changes`` job's detection
 script is run in a throwaway git repository, and the job/step ``if`` conditions
@@ -301,6 +302,23 @@ def test_gate_fails_loudly_when_the_base_ref_cannot_be_resolved(
     assert outputs.get(GATE_OUTPUT) != "false"
 
 
+def test_gate_runs_macos_for_a_diff_larger_than_a_pipe_buffer(tmp_path: Path) -> None:
+    # A `... | grep -q .` gate dies of SIGPIPE once the diff output fills the
+    # pipe buffer (grep exits on its first match), and with `pipefail` that
+    # reads as macos=false.  Thousands of changed native files push the diff far
+    # past the 64 KiB buffer, so this case fails closed only if the gate tests
+    # `git diff`'s exit status instead of piping its output.
+    changed = [f"src/generated/module_{index:04d}.rs" for index in range(4000)]
+    repo = _pull_request_repo(tmp_path, changed)
+
+    returncode, outputs = _run_gate_script(
+        repo, event_name="pull_request", base_ref="main"
+    )
+
+    assert returncode == 0
+    assert outputs.get(GATE_OUTPUT) == "true"
+
+
 # --- A3/A4/A5: which macOS work each event runs --------------------------------
 
 
@@ -441,11 +459,18 @@ def test_rust_lint_is_linux_only_while_cargo_test_keeps_windows() -> None:
     )
 
 
-def test_rust_checks_job_is_not_path_gated() -> None:
+def test_rust_checks_job_is_path_gated_on_pull_requests() -> None:
     job = _jobs()["rust-checks"]
 
-    # Gating it would drop the Linux lint gate on PRs that touch no Rust file.
-    assert _runs(job, _event_context("pull_request", macos="false"))
+    # Item A3: the Rust checks run on PRs only when the macOS-sensitive output
+    # is true.  Every Rust input (src/**, build.rs, Cargo.toml, Cargo.lock) is
+    # in that list, so no Rust change can slip past the gate, and the `tests`
+    # job still compiles the extension on every PR.
+    assert _needs(job) == [GATE_JOB]
+    assert _runs(job, _event_context("pull_request", macos="true"))
+    assert not _runs(job, _event_context("pull_request", macos="false"))
+    for event_name in ("push", "workflow_dispatch", "merge_group"):
+        assert _runs(job, _event_context(event_name)), event_name
 
 
 # --- E1/E2/E3: superseded PR runs are cancelled, main runs never are ----------
