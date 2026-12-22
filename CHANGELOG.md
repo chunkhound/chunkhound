@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
 - **Search results show the right lines after a live update.** When an edit moved code without changing its text, realtime indexing kept the old line numbers and byte offsets of that code. Moved chunks are now deleted and stored again at their new position, and embedded again, as a full index run does.
 
 ### Security
