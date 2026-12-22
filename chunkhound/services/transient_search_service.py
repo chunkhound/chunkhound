@@ -13,6 +13,7 @@ import numpy as np
 import regex
 from loguru import logger
 
+from chunkhound.core.exceptions.embedding import EmbeddingConfigurationError
 from chunkhound.services.search_service_protocol import SearchServiceProtocol
 from chunkhound.services.vector_cache import VectorCache
 from chunkhound.utils.path_filter import normalize_path_filter, path_matches_filter
@@ -897,6 +898,9 @@ class TransientSearchService:
             rerank_results = await embedding_provider.rerank(
                 query=query, documents=documents, top_k=len(documents)
             )
+        except EmbeddingConfigurationError:
+            # Auth/config problems are the user's to fix; do not mask them.
+            raise
         except Exception as error:
             # A provider that rejects the request must not fail the whole search.
             # Cosine order is a single, consistent scale, unlike a partial rerank.

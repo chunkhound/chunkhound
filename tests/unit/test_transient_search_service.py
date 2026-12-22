@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from loguru import logger
 
+from chunkhound.core.exceptions.embedding import EmbeddingConfigurationError
 from chunkhound.embeddings import LocalEmbeddingResult
 from chunkhound.interfaces.embedding_provider import RerankResult
 from chunkhound.providers.embeddings.openai_provider import OpenAIEmbeddingProvider
@@ -752,6 +753,21 @@ async def test_both_mode_falls_back_to_cosine_when_the_reranker_fails() -> None:
     assert results
     assert results[0]["score"] == pytest.approx(1.0)  # cosine, not a reranker score
     assert any("reranker unavailable" in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_both_mode_does_not_mask_a_rerank_configuration_error() -> None:
+    manager, _ = reranking_manager(EmbeddingConfigurationError("bad api key"))
+    service = TransientSearchService(
+        make_original(),
+        stream_chunks([make_chunk("diff", code="target")]),
+        "both",
+        manager,
+        VectorCache(max_entries=0),
+    )
+
+    with pytest.raises(EmbeddingConfigurationError):
+        await service.search_semantic("query")
 
 
 @pytest.mark.asyncio

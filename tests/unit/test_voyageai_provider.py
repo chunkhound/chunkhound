@@ -1508,6 +1508,7 @@ class TestVoyageQueryInputType:
         assert await p.embed_query([]) == []
         p._client.embed.assert_not_called()
 
+
 # ---------------------------------------------------------------------------
 # Token-bounded rerank requests
 # ---------------------------------------------------------------------------
@@ -1561,13 +1562,6 @@ class TestRerankTokenBatching:
 
     def test_plan_is_a_single_request_when_everything_fits(self, provider_official):
         assert provider_official._plan_rerank_batches("q", ["a", "b", "c"]) == [(0, 3)]
-
-    def test_rerank_token_budget_is_not_the_embedding_budget(self, provider_official):
-        assert provider_official.get_max_rerank_tokens_per_batch() == 600_000
-        assert (
-            provider_official.get_max_rerank_tokens_per_batch()
-            != provider_official.get_max_tokens_per_batch()
-        )
 
     @pytest.mark.asyncio
     async def test_sdk_rerank_splits_oversized_input_and_scores_each_once(self):

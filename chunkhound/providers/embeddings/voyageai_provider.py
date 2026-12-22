@@ -200,6 +200,8 @@ DEFAULT_UNKNOWN_MODEL_CONFIG: VoyageModelConfig = {
 # embedding ``max_tokens_per_batch`` above; the API rejects any request whose query and
 # documents together exceed it ("max allowed tokens per submitted batch is 600000").
 RERANK_MAX_TOKENS_PER_BATCH = 600_000
+# estimate_tokens() assumes ~3 chars/token; code may be denser, so keep headroom.
+RERANK_TOKEN_SAFETY_FACTOR = 0.8
 
 # Base backoff (seconds) for each retry category. Network errors fall through
 # to the per-provider ``self._retry_delay`` so the existing instance setting
@@ -1050,7 +1052,7 @@ class VoyageAIEmbeddingProvider:
 
     def get_max_rerank_tokens_per_batch(self) -> int:
         """Get the token budget of a single rerank request."""
-        return RERANK_MAX_TOKENS_PER_BATCH
+        return int(RERANK_MAX_TOKENS_PER_BATCH * RERANK_TOKEN_SAFETY_FACTOR)
 
     def _plan_rerank_batches(
         self, query: str, documents: list[str]
