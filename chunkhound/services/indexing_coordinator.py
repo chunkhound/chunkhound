@@ -211,7 +211,7 @@ class IndexingCoordinator(BaseService):
         # Performance optimization: shared instances
         self._parser_cache: dict[Language, UniversalParser] = {}
 
-        # Chunk cache service for content-based comparison
+        # Chunk cache service for comparison by content and position
         self._chunk_cache = ChunkCacheService()
 
         # Chunk size validation (cached for performance)

@@ -1,4 +1,4 @@
-"""Chunk caching service for content-based chunk comparison and caching."""
+"""Chunk caching service for chunk comparison by content and position."""
 
 from dataclasses import dataclass
 
@@ -10,7 +10,7 @@ from chunkhound.utils.normalization import normalize_content
 class ChunkDiff:
     """Represents differences between new and existing chunks for smart updates."""
 
-    unchanged: list[Chunk]  # Chunks with matching content
+    unchanged: list[Chunk]  # Chunks with matching content and position
     modified: list[Chunk]  # Chunks with different content
     added: list[Chunk]  # New chunks not in existing set
     deleted: list[Chunk]  # Existing chunks not in new set
@@ -31,59 +31,50 @@ class ChunkCacheService:
         """
         return normalize_content(code)
 
+    def _match_key(self, chunk: Chunk) -> tuple[str, int, int, int | None, int | None]:
+        """Identify a chunk by its normalized content and its position."""
+        return (
+            self._normalize_code_for_comparison(chunk.code),
+            chunk.start_line,
+            chunk.end_line,
+            chunk.start_byte,
+            chunk.end_byte,
+        )
+
     def diff_chunks(
         self, new_chunks: list[Chunk], existing_chunks: list[Chunk]
     ) -> ChunkDiff:
-        """Compare chunks by normalized content comparison to identify changes.
+        """Compare chunks by normalized content and position to identify changes.
+
+        A chunk whose text is the same but whose position shifted is deleted and
+        added again, as the Rust pipeline does. Each stored chunk matches at most
+        one new chunk, so repeated identical chunks are neither lost nor doubled.
 
         Args:
             new_chunks: Newly parsed chunks from file
             existing_chunks: Currently stored chunks from database
 
         Returns:
-            ChunkDiff object categorizing chunk changes
+            ChunkDiff object categorizing chunk changes. ``added`` keeps the
+            order of ``new_chunks``, which process_file relies on when it pairs
+            inserted ids with parsed chunks for embedding.
         """
-        # Build content lookup for existing chunks using normalized comparison
-        # Use normalized content as key, but handle potential duplicates by using lists
-        existing_by_content: dict[str, list[Chunk]] = {}
+        unmatched: dict[tuple[str, int, int, int | None, int | None], list[Chunk]] = {}
         for chunk in existing_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in existing_by_content:
-                existing_by_content[normalized_code] = []
-            existing_by_content[normalized_code].append(chunk)
+            unmatched.setdefault(self._match_key(chunk), []).append(chunk)
 
-        # Build content lookup for new chunks
-        new_by_content: dict[str, list[Chunk]] = {}
-        for chunk in new_chunks:
-            normalized_code = self._normalize_code_for_comparison(chunk.code)
-            if normalized_code not in new_by_content:
-                new_by_content[normalized_code] = []
-            new_by_content[normalized_code].append(chunk)
-
-        # Find intersections and differences using content strings
-        existing_content = set(existing_by_content.keys())
-        new_content = set(new_by_content.keys())
-
-        unchanged_content = existing_content & new_content
-        deleted_content = existing_content - new_content
-        added_content = new_content - existing_content
-
-        # Flatten lists for result
         unchanged_chunks = []
-        for content in unchanged_content:
-            unchanged_chunks.extend(existing_by_content[content])
-
-        deleted_chunks = []
-        for content in deleted_content:
-            deleted_chunks.extend(existing_by_content[content])
-
         added_chunks = []
-        for content in added_content:
-            added_chunks.extend(new_by_content[content])
+        for chunk in new_chunks:
+            matches = unmatched.get(self._match_key(chunk))
+            if matches:
+                unchanged_chunks.append(matches.pop())
+            else:
+                added_chunks.append(chunk)
 
         return ChunkDiff(
             unchanged=unchanged_chunks,
             modified=[],  # Still using add/delete approach for simplicity
             added=added_chunks,
-            deleted=deleted_chunks,
+            deleted=[chunk for chunks in unmatched.values() for chunk in chunks],
         )
