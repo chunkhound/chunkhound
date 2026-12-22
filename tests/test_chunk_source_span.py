@@ -6,7 +6,9 @@ import pytest
 
 from chunkhound.core.models.chunk import Chunk
 from chunkhound.core.types.common import FileId, Language
+from chunkhound.parsers.chunk_splitter import CASTConfig, ChunkSplitter
 from chunkhound.parsers.parser_factory import create_parser_for_language
+from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
 from chunkhound.utils.normalization import normalize_content
 
 REPO = Path(__file__).parent.parent
@@ -70,15 +72,24 @@ def test_split_parts_keep_their_own_lines(tmp_path: Path) -> None:
     _assert_spans_match(path, chunks)
 
 
-def test_split_list_with_blank_lines_after_it(tmp_path: Path) -> None:
-    items = "\n".join(f"- Item {n}: {'word ' * 12}" for n in range(60))
-    path = tmp_path / "list.md"
-    path.write_text(f"# Changes\n\n{items}\n\n\n\n# More\n", encoding="utf-8")
-    chunks = _parse(path, Language.MARKDOWN)
-    assert len(chunks) > 2
-    for chunk in chunks:
-        span = chunk.end_line - chunk.start_line + 1
-        assert len(chunk.code.split("\n")) <= span
+def test_split_parts_when_the_range_ends_in_blank_lines() -> None:
+    source = [f"- Item {n}" for n in range(60)]
+    source += [f"- Item {n}: {'word' * 100}" for n in range(60, 70)]
+    # The node of a Markdown list includes the blank lines after it
+    chunk = UniversalChunk(
+        concept=UniversalConcept.BLOCK,
+        name="list",
+        content="\n".join(source),
+        start_line=1,
+        end_line=len(source) + 3,
+        metadata={},
+        language_node_type="list",
+    )
+    parts = ChunkSplitter(CASTConfig()).validate_and_split(chunk)
+    assert len(parts) > 1
+    for part in parts:
+        lines = source[part.start_line - 1 : part.end_line]
+        assert part.content.strip() in "\n".join(lines)
 
 
 def test_leading_blank_lines_count(tmp_path: Path) -> None:
