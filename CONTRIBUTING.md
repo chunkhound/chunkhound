@@ -34,6 +34,12 @@ make rust-check # Check Rust formatting and clippy
 make rust-test  # Run Rust unit tests
 ```
 
+`make dev` builds and installs only; it does not run the smoke suite. Run it explicitly (it is still mandatory before committing, see [Testing Philosophy](#testing-philosophy)):
+
+```bash
+uv run pytest tests/test_smoke.py -v -n auto
+```
+
 ### 4. Install Site Test Prerequisites
 
 The full suite builds the Astro site and runs browser contracts. The build runs backend scripts through the project Python environment, so install these prerequisites once:

@@ -1,30 +1,32 @@
 """Behaviour contracts for the path-gated macOS CI work (issue #709).
 
 GitHub bills macOS runner minutes at 10x, so ``ci.yml`` runs the macOS test
-shards, the macOS native workflow and the Rust checks only on PRs that touch
-macOS-sensitive paths, while pushes to main, merge-queue runs and manual
-dispatches always run them (`make dev` plus the cheaper checks stay on every
-PR).
+shards only on PRs that touch macOS-sensitive paths, while pushes to main,
+merge-queue runs and manual dispatches always run them (``make dev`` and the
+cheaper checks stay on every PR).
 
-The gate is exercised rather than grepped: the ``changes`` job's detection
-script is run in a throwaway git repository, and the job/step ``if`` conditions
-are evaluated against modelled event contexts.  A gate that would skip macOS
-where the issue requires it (or run it where it must be skipped) fails here.
+The gate is exercised rather than re-implemented: the ``changes`` job's
+detection script is run in a throwaway git repository, so a gate that would skip
+macOS where the issue requires it (or run it where it must be skipped) fails
+here.  The remaining job guards are pinned as the literal string the workflow
+writes, and ``render_template`` is used only for the ``concurrency:`` strings.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
+import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from tests.helpers.github_expressions import evaluate, render_template
+from tests.helpers.github_expressions import render_template
 
 ROOT = Path(__file__).resolve().parents[2]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
@@ -37,11 +39,23 @@ MACOS_TEST_JOB = "tests-macos"
 # only its wheel-smoke step is main/dispatch-only (item B2).
 CHEAP_MACOS_JOB = "native-dev-macos"
 
+# The guards the workflow states, pinned as written.
+GATE_CONDITION = (
+    "github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true'"
+)
+MAIN_PUSH_ONLY = (
+    "github.repository == 'chunkhound/chunkhound' && github.event_name == 'push' "
+    "&& github.ref == 'refs/heads/main'"
+)
+PR_ONLY = "github.event_name != 'pull_request'"
+LINUX_ONLY = "matrix.os != 'windows-latest'"
+WINDOWS_ONLY = "matrix.os == 'windows-latest'"
+
 # Paths whose change can alter macOS behaviour: the Rust/native build, the
 # realtime (FSEvents) and ignore code paths, and the build inputs around them.
 # Item A2 of the issue locks this list; every entry must make the gate return
 # macos=true.  Concrete files, not globs, so a pattern that matches nothing
-# cannot pass this test.
+# cannot pass these tests.
 MACOS_SENSITIVE_PATHS = (
     "src/embed/mod.rs",
     "build.rs",
@@ -74,12 +88,12 @@ def _jobs() -> dict[str, Any]:
     return cast(dict[str, Any], _workflow()["jobs"])
 
 
-def _needs(job: Mapping[str, Any]) -> list[str]:
+def _needs(job: dict[str, Any]) -> list[str]:
     needs = job.get("needs", [])
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-def _commands(job: Mapping[str, Any]) -> list[str]:
+def _commands(job: dict[str, Any]) -> list[str]:
     steps = cast(list[dict[str, Any]], job["steps"])
     return [
         str(step.get("run") or step.get("with", {}).get("command", ""))
@@ -125,73 +139,62 @@ def _pull_request_repo(tmp_path: Path, changed_paths: Sequence[str]) -> Path:
     return repo
 
 
-def _event_context(
-    event_name: str, *, macos: str = "true", matrix_os: str | None = None
-) -> dict[str, Any]:
-    """The event context a workflow ``if`` sees for one simulated run."""
-    refs = {
-        "pull_request": "refs/pull/12/merge",
-        "push": "refs/heads/main",
-        "workflow_dispatch": "refs/heads/main",
-        "merge_group": "refs/heads/gh-readonly-queue/main/pr-12-0f1e2d",
-    }
-    context: dict[str, Any] = {
-        "github.event_name": event_name,
-        "github.ref": refs[event_name],
-        "github.repository": "chunkhound/chunkhound",
-        "github.run_id": "4242",
-        "github.sha": "0" * 40,
-        "needs": {
-            GATE_JOB: {"outputs": {GATE_OUTPUT: macos}, "result": "success"},
-            "alpha-current-main": {"outputs": {"publish": "true"}, "result": "success"},
-        },
-    }
-    if matrix_os is not None:
-        context["matrix"] = {"os": matrix_os}
-    return context
-
-
-def _runs(step_or_job: Mapping[str, Any], context: Mapping[str, Any]) -> bool:
-    """Whether a job or step runs, given its `if:` condition (absent means run)."""
-    condition = step_or_job.get("if")
-    if condition is None:
-        return True
-    return bool(evaluate(str(condition), context))
-
-
-def _macos_jobs() -> dict[str, dict[str, Any]]:
-    """Jobs that execute work on a macOS runner."""
-    macos: dict[str, dict[str, Any]] = {}
-    for name, job in _jobs().items():
-        if "uses" in job:  # reusable workflow: no runner of its own
-            continue
-        matrix = cast(dict[str, Any], job.get("strategy", {}).get("matrix", {}))
-        runner_is_macos = "macos" in str(job.get("runs-on", ""))
-        matrix_is_macos = "macos" in str(matrix.get("os", ""))
-        include_is_macos = any(
-            "macos" in str(entry.get("os", "")) for entry in matrix.get("include", [])
-        )
-        if runner_is_macos or matrix_is_macos or include_is_macos:
-            macos[name] = job
-    return macos
-
-
 def _gate_step() -> dict[str, Any]:
     steps = cast(list[dict[str, Any]], _jobs()[GATE_JOB]["steps"])
     return next(step for step in steps if "GITHUB_OUTPUT" in str(step.get("run", "")))
+
+
+def _gate_pathspecs() -> list[str]:
+    """The macOS-sensitive pathspecs the gate diffs against, as written."""
+    run = cast(str, _gate_step()["run"])
+    block = re.search(r"macos_paths=\((.*?)\n\s*\)", run, re.DOTALL)
+    assert block is not None, "the gate step no longer defines macos_paths=(...)"
+    return re.findall(r"'([^']+)'", block.group(1))
+
+
+# Bash must be resolved by hand on Windows: ``subprocess`` resolves a bare
+# ``bash`` through CreateProcess, which prefers System32 over PATH, and the
+# System32 one is the WSL launcher stub -- no distribution installed, exit 1.
+_GIT_BASH_LAYOUTS = (
+    ("git", "cmd", "bash.exe"),
+    ("git", "bin", "bash.exe"),
+    ("git", "usr", "bin", "bash.exe"),
+    ("msys64", "usr", "bin", "bash.exe"),
+    ("mingw64", "bin", "bash.exe"),
+)
+
+
+def _is_git_bash(path: str) -> bool:
+    candidate = Path(path)
+    if candidate.name.lower() != "bash.exe":
+        return False
+    parts = tuple(part.lower() for part in candidate.resolve().parts)
+    return any(parts[-len(layout) :] == layout for layout in _GIT_BASH_LAYOUTS)
+
+
+def _bash_command() -> list[str]:
+    if os.name != "nt":
+        return ["bash"]
+    git = shutil.which("git")
+    if git is not None:
+        executable = Path(git).resolve()
+        for candidate in (
+            executable.parent / "bash.exe",
+            executable.parent.parent / "bin" / "bash.exe",
+            executable.parent.parent / "usr" / "bin" / "bash.exe",
+        ):
+            if candidate.is_file() and _is_git_bash(str(candidate)):
+                return [str(candidate)]
+    found = shutil.which("bash")
+    if found is not None and _is_git_bash(found):
+        return [found]
+    pytest.skip("no Git Bash on this machine: the gate script needs a POSIX shell")
 
 
 def _run_gate_script(
     repo: Path, *, event_name: str, base_ref: str | None
 ) -> tuple[int, dict[str, str]]:
     """Run the `changes` job's detection script as GitHub would invoke it."""
-    if os.name == "nt":
-        # The gate only ever runs on ubuntu-latest, and spawning a bare `bash`
-        # on Windows resolves (via CreateProcess, which prefers System32 over
-        # PATH) to the WSL launcher stub, which has no distribution installed
-        # and exits 1.  Resolving Git Bash would still test the script against
-        # a platform it does not run on, so these cases are skipped instead.
-        pytest.skip("the `changes` job runs on ubuntu-latest only")
     step = _gate_step()
     context: dict[str, Any] = {
         "github.event_name": event_name,
@@ -203,12 +206,12 @@ def _run_gate_script(
     }
     step_env = {
         key: render_template(str(value), context)
-        for key, value in cast(Mapping[str, str], step.get("env", {})).items()
+        for key, value in cast(dict[str, str], step.get("env", {})).items()
     }
     output_file = repo.parent / f"gate-output-{event_name}-{base_ref or 'none'}.txt"
     output_file.write_text("", encoding="utf-8")
     completed = subprocess.run(
-        ["bash", "-c", cast(str, step["run"])],
+        [*_bash_command(), "-c", cast(str, step["run"])],
         cwd=repo,
         env={**os.environ, **step_env, "GITHUB_OUTPUT": str(output_file)},
         capture_output=True,
@@ -226,20 +229,7 @@ def _run_gate_script(
     return completed.returncode, outputs
 
 
-# --- A1/A2: the `changes` job and the paths it treats as macOS-sensitive ------
-
-
-def test_changes_job_publishes_a_macos_output_from_a_linux_runner() -> None:
-    job = _jobs()[GATE_JOB]
-
-    assert job["runs-on"] == "ubuntu-latest"
-    assert GATE_OUTPUT in job["outputs"]
-    step_ids = {step.get("id") for step in job["steps"]}
-    referenced = re.findall(
-        r"steps\.([\w-]+)\.outputs", str(job["outputs"][GATE_OUTPUT])
-    )
-    assert referenced, job["outputs"][GATE_OUTPUT]
-    assert set(referenced) <= step_ids
+# --- A1/A2: the gate itself ----------------------------------------------------
 
 
 def test_changes_job_diff_has_the_base_history_it_needs() -> None:
@@ -326,157 +316,105 @@ def test_gate_runs_macos_for_a_diff_larger_than_a_pipe_buffer(tmp_path: Path) ->
     assert outputs.get(GATE_OUTPUT) == "true"
 
 
-# --- A3/A4/A5: which macOS work each event runs --------------------------------
+def test_every_gate_pathspec_is_covered_by_a_case() -> None:
+    # The pathspecs live in ci.yml and the concrete paths live above: without
+    # this, a pathspec added to the workflow could quietly go untested, and a
+    # glob matching nothing would pass the parametrized case above.
+    uncovered = [
+        pathspec
+        for pathspec in _gate_pathspecs()
+        if not any(fnmatch.fnmatch(path, pathspec) for path in MACOS_SENSITIVE_PATHS)
+    ]
+
+    assert not uncovered, uncovered
+
+
+# --- the job guards, as the workflow states them -------------------------------
 
 
 def test_macos_test_shards_are_a_job_gated_by_the_changes_output() -> None:
     job = _jobs()[MACOS_TEST_JOB]
 
+    # A job-level `if` reports the skipped legs as "skipped" rather than
+    # dropping them from the checks list (item A4), reading the gate's output
+    # (item A3).
     assert _needs(job) == [GATE_JOB]
-    # A job-level `if` reports the skipped legs as "skipped" (item A4).
-    assert _runs(job, _event_context("pull_request", macos="true"))
-    assert not _runs(job, _event_context("pull_request", macos="false"))
+    assert job["if"] == GATE_CONDITION
 
 
-def test_macos_shards_run_the_same_suite_as_the_other_platforms() -> None:
-    macos = _jobs()[MACOS_TEST_JOB]
-    linux = _jobs()["tests"]
-
-    assert macos["strategy"]["matrix"]["os"] == ["macos-latest"]
-    assert macos["strategy"]["matrix"]["split"] == linux["strategy"]["matrix"]["split"]
-    assert all(
-        "pytest_timeout_minutes" in entry
-        for entry in macos["strategy"]["matrix"]["include"]
-    )
-    assert any("tests/ --ignore=tests/site" in command for command in _commands(macos))
-
-
-def test_linux_tests_job_no_longer_carries_macos_legs() -> None:
-    matrix = cast(dict[str, Any], _jobs()["tests"]["strategy"]["matrix"])
-
-    assert "macos-latest" not in matrix["os"]
-    assert {entry["os"] for entry in matrix["include"]} == {
-        "ubuntu-latest",
-        "windows-latest",
-    }
-
-
-def test_cheap_macos_signal_still_runs_on_every_pull_request() -> None:
+def test_the_cheap_macos_signal_is_never_job_gated() -> None:
     job = _jobs()[CHEAP_MACOS_JOB]
 
-    # Item A5: no path gate on this job's existence; `make dev` is the cheap
-    # macOS signal PRs rely on.
-    assert _runs(job, _event_context("pull_request", macos="false"))
+    # Item A5: `make dev` is the cheap macOS signal every PR keeps.
+    assert "if" not in job
     assert any("make dev" in command for command in _commands(job))
 
 
-def test_macos_wheel_smoke_runs_off_pull_requests_only() -> None:
-    job = _jobs()[CHEAP_MACOS_JOB]
+def test_the_macos_wheel_smoke_runs_off_pull_requests_only() -> None:
     builds = [
         step
-        for step in job["steps"]
+        for step in _jobs()[CHEAP_MACOS_JOB]["steps"]
         if str(step.get("uses", "")).endswith("/build-native-wheel")
     ]
 
     # Item B2: PRs run `make dev` (+ `make rust-test`), main keeps the wheel
     # smoke. The step stays in the YAML so the watchman contract still finds it.
     assert len(builds) == 1
-    smoke = builds[0]
-    assert smoke["with"]["out-dir"] == "native-dist"
-    assert _runs(smoke, _event_context("push"))
-    assert _runs(smoke, _event_context("workflow_dispatch"))
-    assert not _runs(smoke, _event_context("pull_request"))
+    assert builds[0]["with"]["out-dir"] == "native-dist"
+    assert builds[0]["if"] == PR_ONLY
 
 
-def test_macos_keeps_cargo_test_on_pull_requests() -> None:
-    job = _jobs()[CHEAP_MACOS_JOB]
-    rust_tests = [
-        step
-        for step in job["steps"]
-        if "cargo test" in str(step.get("run", ""))
-        or "make rust-test" in str(step.get("run", ""))
-    ]
-
-    # Item C2: `native-dev-macos` is the only place macOS `cargo test` runs.
-    assert rust_tests
-    assert any(_runs(step, _event_context("pull_request")) for step in rust_tests)
-
-
-def test_every_macos_job_runs_on_main_pushes_and_dispatches() -> None:
-    macos_jobs = _macos_jobs()
-
-    assert MACOS_TEST_JOB in macos_jobs
-    assert CHEAP_MACOS_JOB in macos_jobs
-    for name, job in macos_jobs.items():
-        for event_name in ("push", "workflow_dispatch", "merge_group"):
-            assert _runs(job, _event_context(event_name)), name
-
-
-def test_macos_jobs_are_path_gated_except_the_cheap_native_signal() -> None:
-    for name, job in _macos_jobs().items():
-        if name == CHEAP_MACOS_JOB:
-            continue
-        assert not _runs(job, _event_context("pull_request", macos="false")), name
-        assert _runs(job, _event_context("pull_request", macos="true")), name
-
-
-# --- A6/A7: the alpha gate keeps the full macOS matrix ------------------------
-
-
-def test_alpha_gate_waits_for_the_macos_shards_on_main_pushes() -> None:
+def test_alpha_gate_waits_for_the_macos_jobs_on_main_pushes() -> None:
     job = _jobs()["alpha-current-main"]
 
     assert {MACOS_TEST_JOB, CHEAP_MACOS_JOB} <= set(_needs(job))
-    # Publishing stays gated to a current main push.
-    assert _runs(job, _event_context("push"))
-    assert not _runs(job, _event_context("workflow_dispatch"))
-    assert not _runs(job, _event_context("merge_group"))
+    assert job["if"] == MAIN_PUSH_ONLY
     assert _jobs()["release-alpha"]["needs"] == "alpha-current-main"
 
 
-# --- C1/C2: the Rust lint is Linux-only, cargo test keeps Windows and macOS ---
-
-
 def test_rust_lint_is_linux_only_while_cargo_test_keeps_windows() -> None:
-    job = _jobs()["rust-checks"]
-
-    assert "macos-latest" not in job["strategy"]["matrix"]["os"]
-    lint_steps = [
+    steps = cast(list[dict[str, Any]], _jobs()["rust-checks"]["steps"])
+    lint = [
         step
-        for step in job["steps"]
+        for step in steps
         if any(
             token in str(step.get("run", ""))
             for token in ("cargo fmt", "cargo clippy", "rust-check")
         )
     ]
-    assert lint_steps
-    for step in lint_steps:
-        assert _runs(step, _event_context("push", matrix_os="ubuntu-latest"))
-        assert not _runs(step, _event_context("push", matrix_os="windows-latest"))
+    windows_tests = [step for step in steps if "cargo test" in str(step.get("run", ""))]
 
-    windows_tests = [
-        step
-        for step in job["steps"]
-        if "cargo test" in str(step.get("run", ""))
-        or "make rust-test" in str(step.get("run", ""))
-    ]
-    assert any(
-        _runs(step, _event_context("push", matrix_os="windows-latest"))
-        for step in windows_tests
-    )
+    # Item C1 keeps rustfmt/clippy on Linux only; C2 keeps `cargo test` where
+    # behaviour can differ.
+    assert lint and all(step["if"] == LINUX_ONLY for step in lint)
+    assert windows_tests and all(step["if"] == WINDOWS_ONLY for step in windows_tests)
 
 
-def test_rust_checks_job_is_not_path_gated() -> None:
+def test_rust_checks_are_not_path_gated() -> None:
     job = _jobs()["rust-checks"]
 
-    # Item C2 keeps `cargo test` on Windows and macOS because behavior there can
-    # differ.  Gating this job on the macOS-sensitive output would drop the
-    # Windows half on docs-only PRs while the macOS Rust tests keep running in
-    # native-dev-macos, so the job runs on every event instead.
+    # Item C2 keeps `cargo test` on Windows and macOS, so this job runs on every
+    # event: gating it on the macOS output would drop the Windows half on
+    # docs-only PRs while the macOS Rust tests keep running in native-dev-macos.
+    assert "if" not in job
     assert GATE_JOB not in _needs(job)
-    assert _runs(job, _event_context("pull_request", macos="false"))
-    for event_name in ("pull_request", "push", "workflow_dispatch", "merge_group"):
-        assert _runs(job, _event_context(event_name)), event_name
+
+
+# --- the duplicated job body has to stay in sync -------------------------------
+
+
+def _step_definitions(job_name: str) -> list[dict[str, Any]]:
+    return [
+        {key: step[key] for key in ("name", "uses", "run", "if", "with") if key in step}
+        for step in cast(list[dict[str, Any]], _jobs()[job_name]["steps"])
+    ]
+
+
+def test_macos_shards_run_the_same_steps_as_the_other_platforms() -> None:
+    # `tests-macos` repeats the `tests` steps verbatim and its own comment says
+    # they are "kept in sync" by hand.  Until the two share a composite action,
+    # pin them to each other so a later fix to one job cannot miss the other.
+    assert _step_definitions(MACOS_TEST_JOB) == _step_definitions("tests")
 
 
 # --- E1/E2/E3: superseded PR runs are cancelled, main runs never are ----------

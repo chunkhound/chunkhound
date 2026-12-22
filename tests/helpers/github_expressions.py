@@ -1,14 +1,13 @@
-"""Evaluate the tiny GitHub Actions expression subset the CI workflows use.
+"""Render the tiny GitHub Actions expression subset the CI workflows use.
 
-The workflow contracts under ``tests/`` assert behaviour ("would this job run
-for this event?") rather than YAML spelling, so the expressions written into
-``ci.yml`` are evaluated here against a modelled event context.
+Only the ``concurrency:`` strings need this: the workflow contracts under
+``tests/`` assert behaviour, and everything else in ``ci.yml`` that is guarded
+is pinned as the literal string it is written as, so there is no need to model
+job ``if:`` conditions in Python.
 
-Supported grammar: ``||``, ``&&``, ``==``, ``!=``, unary ``!``, parentheses,
-single-quoted string literals, integers, ``true``/``false``/``null`` and dotted
-context references.  ``contains``/``startsWith``/``endsWith`` and the status
-functions ``always``/``cancelled``/``success``/``failure`` are supported as
-calls.  Anything else raises :class:`UnsupportedExpressionError`, so an expression a
+Supported grammar: ``||``, ``&&``, ``==``, ``!=``, parentheses, single-quoted
+string literals, ``true``/``false``/``null`` and dotted context references.
+Anything else raises :class:`UnsupportedExpressionError`, so an expression a
 contract test cannot model fails loudly instead of passing by accident.
 """
 
@@ -21,16 +20,8 @@ from typing import Any, NamedTuple
 __all__ = [
     "UnknownContextError",
     "UnsupportedExpressionError",
-    "evaluate",
     "render_template",
 ]
-
-_STATUS_FUNCTIONS: dict[str, bool] = {
-    "always": True,
-    "cancelled": False,
-    "failure": False,
-    "success": True,
-}
 
 
 class UnsupportedExpressionError(ValueError):
@@ -49,9 +40,8 @@ class _Token(NamedTuple):
 _TOKEN = re.compile(
     r"\s*(?:"
     r"'(?P<string>(?:''|[^'])*)'"
-    r"|(?P<number>\d+)"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_.]*)"
-    r"|(?P<operator>\|\||&&|==|!=|<=|>=|!|\(|\)|,)"
+    r"|(?P<operator>\|\||&&|==|!=|\(|\))"
     r")"
 )
 _TEMPLATE_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
@@ -100,13 +90,11 @@ def _text(value: Any) -> str:
 
 def _comparable(value: Any) -> str:
     """GitHub compares strings case-insensitively and coerces other scalars."""
-    if isinstance(value, str):
-        return value.lower()
     return _text(value).lower()
 
 
 def _lookup(context: Mapping[str, Any], name: str) -> Any:
-    if name in context:
+    if name in context:  # flat keys such as "github.event_name"
         return context[name]
     value: Any = context
     for part in name.split("."):
@@ -115,23 +103,6 @@ def _lookup(context: Mapping[str, Any], name: str) -> Any:
         else:
             raise UnknownContextError(name)
     return value
-
-
-def _call(name: str, args: Sequence[Any], context: Mapping[str, Any]) -> Any:
-    if name in _STATUS_FUNCTIONS:
-        if args:
-            raise UnsupportedExpressionError(f"{name}() takes no arguments")
-        return context.get(f"__status__.{name}", _STATUS_FUNCTIONS[name])
-    if name in {"contains", "startsWith", "endsWith"}:
-        if len(args) != 2:
-            raise UnsupportedExpressionError(f"{name}() takes two arguments")
-        haystack, needle = _text(args[0]), _text(args[1])
-        if name == "contains":
-            return needle in haystack
-        if name == "startsWith":
-            return haystack.startswith(needle)
-        return haystack.endswith(needle)
-    raise UnsupportedExpressionError(f"unsupported function {name!r}")
 
 
 class _Parser:
@@ -184,8 +155,6 @@ class _Parser:
         return equal if operator.value == "==" else not equal
 
     def _unary(self) -> Any:
-        if self._accept("operator", "!"):
-            return not _truthy(self._unary())
         if self._accept("operator", "("):
             value = self._or()
             if not self._accept("operator", ")"):
@@ -200,9 +169,6 @@ class _Parser:
         if token.kind == "string":
             self._position += 1
             return token.value.replace("''", "'")
-        if token.kind == "number":
-            self._position += 1
-            return int(token.value)
         if token.kind != "name":
             raise UnsupportedExpressionError(f"unexpected token {token.value!r}")
         self._position += 1
@@ -212,20 +178,10 @@ class _Parser:
             return False
         if token.value == "null":
             return None
-        if self._accept("operator", "("):
-            args: list[Any] = []
-            if not self._accept("operator", ")"):
-                args.append(self._or())
-                while self._accept("operator", ","):
-                    args.append(self._or())
-                if not self._accept("operator", ")"):
-                    raise UnsupportedExpressionError("unbalanced function call")
-            return _call(token.value, args, self._context)
         return _lookup(self._context, token.value)
 
 
-def evaluate(expression: str, context: Mapping[str, Any]) -> Any:
-    """Evaluate a GitHub Actions expression (without the ``${{ }}`` wrapper)."""
+def _evaluate(expression: str, context: Mapping[str, Any]) -> Any:
     return _Parser(_tokenize(expression), context).parse()
 
 
@@ -233,6 +189,6 @@ def render_template(template: str, context: Mapping[str, Any]) -> str:
     """Render a workflow value, evaluating every embedded ``${{ }}`` expression."""
 
     def replace(match: re.Match[str]) -> str:
-        return _text(evaluate(match.group(1), context))
+        return _text(_evaluate(match.group(1), context))
 
     return _TEMPLATE_EXPRESSION.sub(replace, template)
