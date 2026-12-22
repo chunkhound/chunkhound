@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
 - **Realtime embeds no longer starve, and an idle daemon repairs missing vectors.** An embed that waits past its limit runs before the next queued change, scan, directory index, delete batch or directory deletion. When the daemon is idle it measures embedding coverage, at start-up, after the initial scan, after each resync and after queued work, and queues one whole-index repair when chunks lack a vector and no pass has run since the last change. Chunks a pass cannot embed stay reported without a retry loop. A pass the busy database blocked does not count, so repair follows once the database answers.
 
 ### Security
