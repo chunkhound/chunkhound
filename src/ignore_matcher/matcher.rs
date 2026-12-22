@@ -274,6 +274,9 @@ impl IgnoreMatcher {
     /// Only regular files count toward the polling budget, before file rules.
     pub fn walk_files(&self, top: &Path, limit: Option<usize>) -> Vec<PathBuf> {
         let mut files = Vec::new();
+        if limit == Some(0) {
+            return files;
+        }
         let mut pending = vec![top.to_owned()];
         let repos = RepoPresence::default();
         while let Some(dir) = pending.pop() {
@@ -1000,6 +1003,83 @@ mod tests {
     }
 
     const BOTH: [Backend; 2] = [Backend::Python, Backend::Libgit2];
+
+    #[test]
+    fn walk_files_prunes_links_and_excludes_but_reaches_nested_repos() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(&r.join("outer"));
+        git_init(&r.join("outer/cache/inner"));
+        write(r, "outer/cache/inner/app.py", "x");
+        write(r, "outer/cache/junk/skip.py", "x");
+        write(r, "main.py", "x");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(r.join("outer/cache/inner"), r.join("alias")).expect("link");
+        #[cfg(windows)]
+        junction::create(r.join("outer/cache/inner"), r.join("alias")).expect("junction");
+        let mx = m(r, Backend::Python, &["/cache/**"], &["gitignore"]);
+        let mut files = mx.walk_files(r, None);
+        files.sort();
+        assert_eq!(
+            files,
+            [r.join("main.py"), r.join("outer/cache/inner/app.py")]
+        );
+        assert_eq!(mx.walk_files(r, Some(1)).len(), 1);
+        assert!(mx.walk_files(r, Some(0)).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn realtime_target_preserves_deletes_and_rejects_disallowed_writes() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path().join("repo");
+        write(&r, "hidden/secret.py", "x");
+        write(t.path(), "outside.py", "x");
+        let alias = r.join("alias.py");
+        symlink(r.join("hidden/secret.py"), &alias).expect("replacement");
+        symlink(t.path().join("outside.py"), r.join("escape.py")).expect("escape");
+        let mx = m(&r, Backend::Python, &["hidden/**"], &[]);
+        assert_eq!(
+            mx.realtime_target(&alias, false, true, false),
+            Some((alias.clone(), false))
+        );
+        assert_eq!(mx.realtime_target(&alias, false, false, false), None);
+        assert_eq!(
+            mx.realtime_target(&r.join("escape.py"), false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn cached_repo_probes_agree_with_fresh_searches() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(&r.join("with/inner"));
+        write(r, "without/pkg/a.py", "x");
+        let cache = RepoPresence::default();
+        assert!(!has_repo_below(&r.join("without"), None, Some(&cache)));
+        assert!(has_repo_below(&r.join("with"), None, Some(&cache)));
+        for path in ["without/pkg", "with/inner"] {
+            let dir = r.join(path);
+            assert_eq!(
+                has_repo_below(&dir, None, Some(&cache)),
+                has_repo_below(&dir, None, None)
+            );
+        }
+    }
+
+    #[test]
+    fn contents_glob_prunes_only_without_negations() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        let excluded = m(r, Backend::Python, &["X/**"], &[]);
+        assert!(excluded.matches(&r.join("X"), true));
+        let exceptions = m(r, Backend::Python, &["X/**", "!X/keep.py"], &[]);
+        assert!(!exceptions.matches(&r.join("X"), true));
+        assert!(!exceptions.matches(&r.join("X/keep.py"), false));
+        assert!(exceptions.matches(&r.join("X/skip.py"), false));
+    }
 
     #[test]
     fn gitignore_file_and_dir_rules() {
