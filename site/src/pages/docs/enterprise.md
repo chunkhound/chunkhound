@@ -66,8 +66,7 @@ Envelope schema, analytics fields, and precedence: [Configuration](/docs/configu
   <section class="d-band d-row" data-cols="2">
     <header class="d-row-rail">
       <span class="d-row-mark" aria-hidden="true">
-        <img src="/logo.svg" alt="" class="d-row-mark-light" />
-        <img src="/logo-light.svg" alt="" class="d-row-mark-dark" />
+        <svg class="brand-mark"><use href="#brand-mark"></use></svg>
       </span>
       <span class="d-band-label d-row-label">ChunkHound fleet</span>
       <span class="d-band-caption d-row-caption">thousands, no coordination between them</span>

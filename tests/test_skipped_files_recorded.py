@@ -13,15 +13,20 @@ from chunkhound.parsers.parser_factory import create_parser_for_language
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 
-_PATTERNS = ["**/*"]  # discover all files; binary/unknown filtering happens in batch_processor
+_PATTERNS = ["**/*"]  # discover all files; binary/unknown filtering happens in the shared parser
+_EXCLUDES = ["db/**"]  # keep the test's own DuckDB files out of discovery
 
 
 @pytest.fixture
 def coordinator(tmp_path):
-    db = DuckDBProvider(":memory:", base_directory=tmp_path)
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    db = DuckDBProvider(db_dir / "skipped.duckdb", base_directory=tmp_path)
     db.connect()
     parser = create_parser_for_language(Language.PYTHON)
-    return IndexingCoordinator(db, tmp_path, None, {Language.PYTHON: parser})
+    coordinator = IndexingCoordinator(db, tmp_path, None, {Language.PYTHON: parser})
+    yield coordinator
+    db.disconnect()
 
 
 @pytest.mark.asyncio
@@ -31,7 +36,9 @@ async def test_skipped_file_is_recorded_in_db(coordinator, tmp_path):
     unknown = tmp_path / "data.xyzunk"
     unknown.write_text("some content\n")
 
-    await coordinator.process_directory(tmp_path, patterns=_PATTERNS)
+    await coordinator.process_directory(
+        tmp_path, patterns=_PATTERNS, exclude_patterns=_EXCLUDES
+    )
 
     rows = coordinator._db.execute_query(
         "SELECT path, skip_reason FROM files WHERE skip_reason IS NOT NULL"
@@ -49,7 +56,9 @@ async def test_skipped_file_not_reparsed_on_second_run(coordinator, tmp_path):
     unknown.write_text("some content\n")
 
     # Run 1: unknown-extension file is parsed-and-skipped, then recorded in DB.
-    result1 = await coordinator.process_directory(tmp_path, patterns=_PATTERNS)
+    result1 = await coordinator.process_directory(
+        tmp_path, patterns=_PATTERNS, exclude_patterns=_EXCLUDES
+    )
     assert result1["status"] == "success"
     assert result1.get("skipped_filtered", 0) >= 1, (
         "Unknown-type file should be counted as a parse-time skip on run 1"
@@ -57,7 +66,9 @@ async def test_skipped_file_not_reparsed_on_second_run(coordinator, tmp_path):
 
     # Run 2: no file changes — binary should be caught by change detection,
     # NOT re-sent to the parser.  Parse-time skip count must be 0.
-    result2 = await coordinator.process_directory(tmp_path, patterns=_PATTERNS)
+    result2 = await coordinator.process_directory(
+        tmp_path, patterns=_PATTERNS, exclude_patterns=_EXCLUDES
+    )
     assert result2["status"] == "success"
     assert result2.get("skipped_filtered", 0) == 0, (
         "Binary file must not be re-parsed on run 2 (should be skipped by "
@@ -74,7 +85,9 @@ async def test_successfully_indexed_file_has_no_skip_reason(coordinator, tmp_pat
     pyfile = tmp_path / "code.py"
     pyfile.write_text("x = 1\n")
 
-    await coordinator.process_directory(tmp_path, patterns=_PATTERNS)
+    await coordinator.process_directory(
+        tmp_path, patterns=_PATTERNS, exclude_patterns=_EXCLUDES
+    )
 
     rows = coordinator._db.execute_query(
         "SELECT path, skip_reason FROM files WHERE path LIKE '%code.py'"

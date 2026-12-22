@@ -23,7 +23,6 @@ import pytest
 from loguru import logger
 
 import chunkhound.pipeline_bridge as pipeline_bridge
-import chunkhound.services.indexing_coordinator as indexing_coordinator
 from chunkhound.core.config.config import Config
 from chunkhound.registry import configure_registry, create_indexing_coordinator
 from chunkhound.services.directory_indexing_service import (
@@ -120,19 +119,3 @@ async def test_a_scan_that_lost_a_worker_fails_as_transient(
     assert "BrokenProcessPool" in str(failure)
 
 
-@pytest.mark.asyncio
-async def test_a_python_path_scan_that_lost_a_worker_fails_as_transient(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Without the Rust pipeline, the run's own parse pool breaks. A retry gets a
-    new pool, so this failure is transient too."""
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "0")
-    monkeypatch.setattr(
-        indexing_coordinator,
-        "ProcessPoolExecutor",
-        lambda *args, **kwargs: _pool_whose_worker_dies(),
-    )
-    # Two files: a single file is parsed without a process pool.
-    failure = await _scan_failure(tmp_path, ("a.py", "b.py"))
-
-    assert failure.transient is True

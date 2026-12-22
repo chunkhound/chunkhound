@@ -72,10 +72,7 @@ pub(super) fn install_with(
     if metadata_optional(&candidate)?.is_none() {
         return Err(LeaseError::Layout("candidate is absent"));
     }
-    if candidate.file_name() != Some(std::ffi::OsStr::new(backend.filename()))
-        || candidate == target
-        || candidate.starts_with(target)
-    {
+    if !backend.accepts_leaf(&candidate) || candidate == target || candidate.starts_with(target) {
         return Err(LeaseError::Layout(
             "candidate must be a separate private database",
         ));

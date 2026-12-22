@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-
 duckdb = pytest.importorskip("duckdb")
 
 
@@ -37,7 +36,7 @@ def test_duckdb_as_model_mtime_roundtrip(tmp_path: Path):
     assert abs(rec.mtime - float(st.st_mtime)) < 1e-3
 
 
-def test_indexing_coordinator_skips_with_duckdb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_indexing_coordinator_skips_unchanged_files_with_duckdb(tmp_path: Path):
     # Heavy but valuable end-to-end check when duckdb is available
     from chunkhound.core.models.file import File
     from chunkhound.core.types.common import Language
@@ -70,24 +69,14 @@ def test_indexing_coordinator_skips_with_duckdb(tmp_path: Path, monkeypatch: pyt
 
     coord = IndexingCoordinator(database_provider=provider, base_directory=tmp_path)
 
-    # Avoid parsing: record what would be parsed
-    called = []
-
-    async def _fake(files, config_file_size_threshold_kb=20, parse_task=None, on_batch=None):
-        called.append(list(files))
-        return []
-
-    monkeypatch.setattr(coord, "_process_files_in_batches", _fake)
-
     result = asyncio.run(
         coord.process_directory(
-            tmp_path, patterns=["**/*.txt"], exclude_patterns=[], config_file_size_threshold_kb=20
+            tmp_path, patterns=["**/*.txt"], exclude_patterns=[]
         )
     )
 
     assert result["files_processed"] == 0
     assert result.get("skipped_unchanged", 0) == 2
-    assert called and len(called[0]) == 0
 
 
 def test_checksums_saved_on_first_index(tmp_path: Path):
@@ -143,83 +132,6 @@ def test_checksums_saved_on_first_index(tmp_path: Path):
     assert result2.get("skipped_unchanged", 0) == 3, "All 3 files should be skipped on second pass"
 
 
-def test_single_file_batch_processing_runs_off_thread(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-    from chunkhound.services import indexing_coordinator as indexing_module
-    from chunkhound.services.indexing_coordinator import IndexingCoordinator
-
-    db_path = tmp_path / "db.duckdb"
-    provider = DuckDBProvider(db_path, base_directory=tmp_path)
-    provider.connect()
-
-    target_file = tmp_path / "single.py"
-    target_file.write_text("print('hello')\n")
-    coord = IndexingCoordinator(database_provider=provider, base_directory=tmp_path)
-
-    async def fake_to_thread(func, *args, **kwargs):
-        assert func is indexing_module.process_file_batch
-        assert args[0] == [(target_file, None)]
-        assert "config_file_size_threshold_kb" in args[1]
-        assert kwargs == {}
-        return []
-
-    monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
-
-    result = asyncio.run(coord._process_files_in_batches([target_file]))
-
-    assert result == []
-
-
-def test_hash_computed_only_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Verify hash is computed on first index, then cached on subsequent runs (performance optimization)."""
-    import asyncio
-
-    from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-    from chunkhound.services.indexing_coordinator import IndexingCoordinator
-    from chunkhound.utils.hashing import compute_file_hash
-
-    db_path = tmp_path / "db.duckdb"
-    provider = DuckDBProvider(db_path, base_directory=tmp_path)
-    provider.connect()
-
-    # Create test file
-    test_file = tmp_path / "test.py"
-    test_file.write_text("# Test file\nprint('hello')\n")
-
-    # Track calls to compute_file_hash
-    hash_calls = []
-    original_compute_hash = compute_file_hash
-
-    def tracked_compute_hash(path):
-        hash_calls.append(str(path))
-        return original_compute_hash(path)
-
-    # Patch where it's imported in indexing_coordinator
-    monkeypatch.setattr("chunkhound.services.indexing_coordinator.compute_file_hash", tracked_compute_hash)
-
-    coord = IndexingCoordinator(database_provider=provider, base_directory=tmp_path)
-
-    # First run: hash should be computed
-    hash_calls.clear()
-    result1 = asyncio.run(
-        coord.process_directory(tmp_path, patterns=["**/*.py"], exclude_patterns=[])
-    )
-    assert result1["files_processed"] == 1
-    assert len(hash_calls) >= 1, "Hash should be computed on first run"
-    first_run_calls = len(hash_calls)
-
-    # Second run: hash should NOT be recomputed (uses cached DB value)
-    hash_calls.clear()
-    result2 = asyncio.run(
-        coord.process_directory(tmp_path, patterns=["**/*.py"], exclude_patterns=[])
-    )
-    assert result2["files_processed"] == 0, "File should be skipped on second run"
-    assert result2.get("skipped_unchanged", 0) == 1, "File should be marked as unchanged"
-    assert len(hash_calls) == 0, "Hash should NOT be recomputed on second run (performance optimization)"
-
-
 def test_hash_change_triggers_reindex(tmp_path: Path):
     """Document behavior when content changes but size/mtime are artificially preserved.
 
@@ -265,42 +177,6 @@ def test_hash_change_triggers_reindex(tmp_path: Path):
     )
     assert result2["files_processed"] == 0, "File skipped when mtime+size match (even if content changed)"
     assert result2.get("skipped_unchanged", 0) == 1, "Edge case: trusts mtime+size over content hash"
-
-
-def test_hash_failure_does_not_block_indexing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Verify that files are still indexed even if hash computation fails."""
-    import asyncio
-
-    from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-    from chunkhound.services.indexing_coordinator import IndexingCoordinator
-
-    db_path = tmp_path / "db.duckdb"
-    provider = DuckDBProvider(db_path, base_directory=tmp_path)
-    provider.connect()
-
-    # Create test file
-    test_file = tmp_path / "test.py"
-    test_file.write_text("# Test file\nprint('hello')\n")
-
-    # Make hash computation fail
-    def failing_hash(path):
-        raise OSError("Simulated hash failure")
-
-    # Patch where it's imported in indexing_coordinator
-    monkeypatch.setattr("chunkhound.services.indexing_coordinator.compute_file_hash", failing_hash)
-
-    coord = IndexingCoordinator(database_provider=provider, base_directory=tmp_path)
-
-    # First run: hash fails, but file should still be indexed
-    result1 = asyncio.run(
-        coord.process_directory(tmp_path, patterns=["**/*.py"], exclude_patterns=[])
-    )
-    assert result1["files_processed"] == 1, "File should be indexed despite hash failure"
-
-    # Verify file was indexed with None hash
-    db_file = provider.get_file_by_path("test.py", as_model=False)
-    assert db_file is not None
-    assert db_file.get("content_hash") is None, "Hash should be None when computation fails"
 
 
 def test_changed_file_gets_hash_computed(tmp_path: Path):

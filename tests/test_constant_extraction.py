@@ -1282,21 +1282,23 @@ end
 
 
 @pytest.mark.parametrize(
-    "code,should_extract",
+    "code,expected",
     [
         # Valid UPPER_SNAKE_CASE patterns
-        ("local MAX_VALUE = 100", True),
-        ("local API_KEY_V2 = 'secret'", True),
-        ("local _PRIVATE = 1", True),
-        ("local MAX123 = 1", True),
-        ("local A = 1", True),  # Single letter uppercase
+        ("local MAX_VALUE = 100", {"name": "MAX_VALUE", "value": "100"}),
+        ("local API_KEY_V2 = 'secret'", {"name": "API_KEY_V2", "value": "'secret'"}),
+        ("local _PRIVATE = 1", {"name": "_PRIVATE", "value": "1"}),
+        ("local MAX123 = 1", {"name": "MAX123", "value": "1"}),
+        ("local A = 1", {"name": "A", "value": "1"}),  # Single letter uppercase
     ],
     ids=["max_value", "api_key_v2", "private_underscore", "max_with_numbers", "single_letter"],
 )
-def test_lua_upper_snake_case_valid(parse_constants, code, should_extract):
+def test_lua_upper_snake_case_valid(parse_constants, code, expected):
     """Test Lua UPPER_SNAKE_CASE constant detection (valid patterns)."""
     constants = parse_constants(code, Language.LUA)
-    assert len(constants) > 0, f"Expected constant from '{code}' but got none"
+    assert constants == [expected], (
+        f"Expected {expected} from '{code}', got {constants}"
+    )
 
 
 @pytest.mark.parametrize(

@@ -26,9 +26,9 @@ if TYPE_CHECKING:
 class SerialDatabaseProvider(ABC):
     """Base class for database providers requiring single-threaded execution.
 
-    This class provides the common serial execution pattern for databases like
-    DuckDB and LanceDB that require all operations to be serialized through
-    a single connection.
+    This class provides the common serial execution pattern for providers
+    whose connection must be driven from a single thread. ChunkHound drives
+    DuckDB this way so locking and checkpointing stay predictable.
 
     Subclasses must implement:
     - _create_connection(): Create and return a database connection
@@ -102,13 +102,6 @@ class SerialDatabaseProvider(ABC):
     def db_path(self) -> Path | str:
         """Database connection path or identifier."""
         return self._db_path
-
-    @property
-    def supports_rust_pipeline(self) -> bool:
-        """The Rust pipeline only implements a DuckDB backend; override to
-        True in providers it actually supports.
-        """
-        return False
 
     @property
     def is_connected(self) -> bool:
@@ -829,18 +822,11 @@ class SerialDatabaseProvider(ABC):
         Default returns False: assumes database self-manages optimization
         (e.g., DuckDB's WAL/MVCC automatic checkpointing).
 
-        Override in providers that require explicit optimization decisions
-        (e.g., LanceDB fragment compaction threshold).
+        Override in providers that make an explicit optimization decision
+        (for example, DuckDB compaction once `fragmentation_threshold_pct`
+        is exceeded).
         """
         return False
-
-    def drop_all_hnsw_indexes(self) -> None:
-        """Drop provider-managed HNSW indexes when the backend exposes them.
-
-        Compatibility no-op for providers whose vector layer is engine-managed
-        or does not expose standalone HNSW index DDL.
-        """
-        pass
 
     def ensure_all_hnsw_indexes(self) -> None:
         """Create provider-managed HNSW indexes when the backend exposes them.
@@ -859,10 +845,6 @@ class SerialDatabaseProvider(ABC):
         raise NotImplementedError(
             f"{self.__class__.__name__} does not support compaction"
         )
-
-    async def drop_all_hnsw_indexes_async(self) -> None:
-        """Compatibility no-op for providers without standalone HNSW indexes."""
-        pass
 
     async def ensure_all_hnsw_indexes_async(self) -> None:
         """Compatibility no-op for providers without standalone HNSW indexes."""

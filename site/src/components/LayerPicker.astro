@@ -1,0 +1,260 @@
+---
+import {
+  optionSearchText,
+  renderRequirements,
+} from "./configurator/index.ts";
+import type { StageOption } from "./configurator/index.ts";
+
+// Editors carry no description; providers do — keep it optional on both.
+type DetailOption = StageOption & {
+  description?: string;
+  recommended?: boolean;
+  recommendation?: string;
+};
+
+interface StageGroup {
+  label?: string;
+  options: DetailOption[];
+}
+
+interface Props {
+  number: string;
+  role: string;
+  heading: string;
+  description: string;
+  defaultOption: DetailOption;
+  groups: StageGroup[];
+  searchPlaceholder: string;
+  /** First-paint open state; one layer stays open at all times. */
+  defaultOpen?: boolean;
+}
+
+const {
+  number,
+  role,
+  heading,
+  description,
+  defaultOption,
+  groups,
+  searchPlaceholder,
+  defaultOpen = false,
+} = Astro.props;
+---
+
+<!-- One layer of the setup bench: a trigger that shows the current pick and
+     opens its picker. The first layer ships open so the left column is never
+     empty; the script keeps exactly one picker open after that. -->
+<section class="stage-detail" data-stage-panel={role} aria-labelledby={`tab-${role}`}>
+  <button
+    type="button"
+    class="layer-trigger"
+    id={`tab-${role}`}
+    data-stage-trigger={role}
+    aria-expanded={defaultOpen ? "true" : "false"}
+    aria-controls={`picker-${role}`}
+  >
+    <span class="stage-number" aria-hidden="true">{number}</span>
+    <span class="stage-title">{heading}</span>
+    <span class="layer-selection">
+      <span class="layer-icon" data-layer-icon set:html={defaultOption.svg} />
+      <span class="layer-value" data-layer-value>{defaultOption.name}</span>
+      <span class="layer-badge" data-layer-badge hidden={!defaultOption.recommended}>Recommended</span>
+    </span>
+    <span class="layer-chevron" aria-hidden="true"></span>
+  </button>
+
+  <!-- Open/closed is driven by the trigger's aria-expanded in CSS. The grid
+       track animates height while visibility removes collapsed controls from
+       the tab order once the exit finishes; no `hidden` toggle to fight it. -->
+  <div
+    class="layer-picker"
+    id={`picker-${role}`}
+    role="region"
+    aria-labelledby={`tab-${role}`}
+  >
+    <div class="layer-picker-clip">
+      <div class="layer-picker-content">
+        <p class="stage-lead">{description}</p>
+        <div class="detail-body">
+          <label class="provider-search-label">
+            <span class="sr-only">Filter {searchPlaceholder}</span>
+            <input
+              type="search"
+              class="provider-search"
+              data-provider-search={role}
+              placeholder={`Filter ${searchPlaceholder}`}
+              autocomplete="off"
+            />
+          </label>
+          <p class="provider-search-status" data-search-status={role} aria-live="polite" />
+          <div class="provider-list scrollbar-slim" data-provider-list={role}>
+            {groups.map((group) => (
+              <section class="provider-group" data-provider-group={role}>
+                {group.label && <h4>{group.label}</h4>}
+                <div class="provider-options">
+                  {group.options.map((option) => (
+                    /* Rows are containers, not <label> wrappers: the reveal below
+                       holds real links, and a link nested inside a label would select
+                       the radio it points at. `for` keeps the text block clickable. */
+                    <div
+                      class="provider-option"
+                      data-provider-option={role}
+                      data-search-text={optionSearchText(option)}
+                    >
+                      <input
+                        type="radio"
+                        id={`option-${role}-${option.id}`}
+                        name={`configurator-${role}`}
+                        value={option.id}
+                        checked={option.id === defaultOption.id}
+                        {...{ [`data-${role}`]: option.id }}
+                      />
+                      <label class="provider-option-label" for={`option-${role}-${option.id}`}>
+                        {/* Template-rendered (not set:html) so scoped input styles apply. */}
+                        <span class="provider-option-icon" set:html={option.svg} />
+                        <span class="provider-option-text">
+                          <span class="option-title">
+                            <strong>{option.name}</strong>
+                            {option.recommended && <span class="option-badge">Recommended</span>}
+                          </span>
+                          {option.description && <small class="option-description">{option.description}</small>}
+                        </span>
+                      </label>
+                      {/* The row's own reveal, opened by `:has(input:checked)` in CSS:
+                          one quiet meta line under the checked row only. Server-rendered
+                          for every option so a pick never needs script to show it. */}
+                      <div class="option-reveal">
+                        <div class="option-reveal-clip">
+                          <div class="option-reveal-content">
+                            {option.recommendation && <p class="option-recommendation" set:html={option.recommendation} />}
+                            <ul class="option-requirements" data-option-requirements={option.id} set:html={renderRequirements(option.requirements)} />
+                            {/* Stage-level controls that only make sense for the
+                                picked option (the retrieval reranker) belong in the
+                                row they override, not below the list. Rendered for
+                                the default row only; the script relocates the single
+                                element when the pick changes. */}
+                            {option.id === defaultOption.id && <slot />}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .stage-detail { --reveal-enter-ms: 200ms; --reveal-exit-ms: 120ms; min-width: 0; }
+  .stage-detail + .stage-detail { border-top: var(--border-w-subtle) solid var(--border-separator); }
+
+  /* Trigger row: number, layer name, the current pick, and a disclosure chevron.
+     The box is the AA target height; all type stays on the caption tier so the
+     bench reads as controls, not headings. */
+  .layer-trigger {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: var(--target-md);
+    padding: var(--space-2) var(--space-4);
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.2s;
+  }
+  .layer-trigger:hover { background: var(--bg-page); }
+  .layer-trigger:focus-visible { outline: var(--border-w-emphasis) solid var(--primary); outline-offset: -2px; }
+  .stage-number { flex: 0 0 auto; color: var(--text-tertiary); font: 600 var(--text-xs)/var(--lh-xs) "JetBrains Mono", monospace; letter-spacing: .08em; }
+  .stage-title { flex: 0 0 auto; font-size: var(--text-sm); font-weight: 600; }
+  .layer-selection { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin-left: auto; }
+  .layer-icon { display: grid; flex: 0 0 auto; place-items: center; width: 16px; height: 16px; }
+  .layer-icon :global(svg) { width: 16px; height: 16px; }
+  .layer-value { min-width: 0; overflow: hidden; color: var(--text-primary); font-size: var(--text-sm); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+  /* Same badge recipe as the row badge: raised-surface fill keeps it legible
+     over both the card and the hover tone. */
+  .layer-badge { flex: 0 0 auto; padding: 1px var(--space-2); border: var(--border-w-default) solid var(--border-accent); border-radius: var(--radius-full); background: var(--bg-surface); color: var(--primary); font: 600 var(--text-xs)/var(--lh-xs) "JetBrains Mono", monospace; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+  .layer-badge[hidden] { display: none; }
+  .layer-chevron { flex: 0 0 auto; width: 7px; height: 7px; border-right: var(--border-w-default) solid var(--text-tertiary); border-bottom: var(--border-w-default) solid var(--text-tertiary); transform: rotate(45deg); transition: transform 0.2s; }
+  .layer-trigger[aria-expanded="true"] .layer-chevron { transform: rotate(-135deg); }
+
+  /* Drawer collapse via grid tracks, opened by the trigger's aria-expanded.
+     Enter and exit share one duration and easing so the outgoing picker's
+     height and the incoming picker's height always sum to the same constant;
+     the bench never grows or dips mid-swap. visibility hides only after exit. */
+  .layer-picker { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows var(--reveal-enter-ms) cubic-bezier(.2, 0, 0, 1), visibility 0s linear var(--reveal-enter-ms); }
+  .layer-picker-clip { min-height: 0; overflow: hidden; }
+  .layer-picker-content { display: grid; gap: var(--space-3); padding: var(--space-2) var(--space-4) var(--space-4); opacity: 0; transition: opacity var(--reveal-enter-ms) cubic-bezier(.2, 0, 0, 1); }
+  .stage-detail:has(.layer-trigger[aria-expanded="true"]) .layer-picker { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows var(--reveal-enter-ms) cubic-bezier(.2, 0, 0, 1), visibility 0s; }
+  .stage-detail:has(.layer-trigger[aria-expanded="true"]) .layer-picker-content { opacity: 1; transition: opacity var(--reveal-enter-ms) cubic-bezier(.2, 0, 0, 1); }
+  .stage-lead { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--lh-xs); }
+
+  .detail-body { display: grid; gap: var(--space-3); min-width: 0; }
+  .provider-search-label { display: block; }
+  .provider-search { width: 100%; min-height: var(--target-md); padding: var(--space-2) var(--space-3); border: var(--border-w-default) solid var(--border-color); border-radius: var(--radius-control); background: var(--bg-page); color: var(--text-primary); font-size: var(--text-sm); line-height: var(--lh-sm); }
+  .provider-search-status { margin: 0; color: var(--text-tertiary); font-size: var(--text-xs); }
+  .provider-search-status:empty { display: none; }
+
+  /* Bounded picker: the list scrolls inside a capped box, so a longer option or
+     an open required-reranker form never stretches the bench. */
+  .provider-list { display: grid; align-content: start; gap: var(--space-1); max-height: min(18rem, 45vh); min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .provider-group { display: grid; gap: var(--space-1); }
+  .provider-group[hidden] { display: none; }
+  .provider-group h4 { margin: var(--space-2) 0 0; color: var(--text-tertiary); font-size: var(--text-xs); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+  .provider-options { display: grid; gap: 2px; }
+
+  /* Compact radio row: one line of description, no requirement echo (the
+     checked row's reveal owns the links). */
+  .provider-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: var(--border-w-default) solid transparent; border-radius: var(--radius-control); transition: border-color 200ms, background-color 200ms, box-shadow 200ms; }
+  .provider-option:hover { border-color: var(--primary); }
+  .provider-option:has(input:checked) { border-color: var(--primary); box-shadow: inset 0 0 0 var(--border-w-default) var(--primary); background: var(--primary-bg); }
+  .provider-option[hidden] { display: none; }
+  .provider-option input { margin-top: 3px; accent-color: var(--primary); }
+  .provider-option-label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-2); cursor: pointer; }
+  .provider-option strong, .provider-option small { display: block; }
+  .option-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .option-badge { padding: 1px var(--space-2); border: var(--border-w-default) solid var(--border-accent); border-radius: var(--radius-full); background: var(--bg-surface); color: var(--primary); font: 600 var(--text-xs)/var(--lh-xs) "JetBrains Mono", monospace; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+  .provider-option strong { color: var(--text-primary); font-size: var(--text-sm); line-height: var(--lh-sm); }
+  .provider-option small { margin-top: 2px; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--lh-xs); }
+  .option-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .provider-option-text { min-width: 0; }
+  .provider-option-icon { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 2px; }
+  .provider-option-icon :global(svg) { width: 16px; height: 16px; }
+
+  /* Collapse via grid tracks: `visibility: hidden` removes the collapsed
+     links from the tab order; the clip lets the track reach 0fr. */
+  .option-reveal { grid-column: 1 / -1; min-width: 0; display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows var(--reveal-exit-ms) cubic-bezier(.3, 0, 1, 1), visibility 0s linear var(--reveal-exit-ms); }
+  .option-reveal-clip { min-height: 0; overflow: hidden; }
+  .option-reveal-content { display: grid; gap: var(--space-1); padding-top: var(--space-2); opacity: 0; transition: opacity var(--reveal-enter-ms) linear; }
+  .provider-option:has(input:checked) .option-reveal { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows var(--reveal-enter-ms) cubic-bezier(0, 0, .2, 1), visibility 0s; }
+  .provider-option:has(input:checked) .option-reveal-content { opacity: 1; }
+  .option-recommendation { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--lh-xs); }
+  .option-recommendation :global(strong) { color: var(--text-primary); }
+
+  /* Inline prerequisite links, not boxed chips: the selected row already carries
+     the accent fill, so the links stay a quiet inline meta line. */
+  .option-requirements { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; padding: 0; list-style: none; }
+  :global(.prerequisite-item) { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-secondary); font: var(--text-xs)/var(--lh-xs) "JetBrains Mono", monospace; overflow-wrap: anywhere; }
+  :global(.prerequisite-item-optional .prerequisite-link) { color: var(--text-tertiary); }
+  :global(.prerequisite-link) { display: inline-flex; align-items: center; gap: var(--space-1); color: inherit; text-decoration: none; }
+  :global(.prerequisite-link:hover) { color: var(--text-primary); text-decoration: underline; }
+  :global(.prerequisite-link:focus-visible) { outline: var(--border-w-emphasis) solid var(--primary); outline-offset: 3px; }
+  :global(.prerequisite-logo) { display: grid; flex: 0 0 auto; place-items: center; width: 12px; height: 12px; }
+  :global(.prerequisite-logo svg) { width: 12px; height: 12px; }
+
+  @media (max-width: 639px) {
+    .layer-trigger { min-height: var(--target-lg); padding-inline: var(--space-3); }
+    .layer-picker-content { padding-inline: var(--space-3); }
+    .provider-option { padding: var(--space-3) var(--space-2); }
+    :global(.prerequisite-item) { display: inline-flex; align-items: center; min-height: var(--target-sm); }
+  }
+  @media (prefers-reduced-motion: reduce) { .stage-detail { --reveal-enter-ms: 0s; --reveal-exit-ms: 0s; } }
+</style>

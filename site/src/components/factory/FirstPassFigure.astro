@@ -1,0 +1,61 @@
+---
+// Two research routes between the same question and outcome. The
+// comparison is the drawing: the route without ChunkHound turns, retreats, and
+// crosses itself; the route with it runs straight. Only the labels are words,
+// so the figure states a mechanism and never a measurement.
+
+// An orthogonal search that doubles back: long runs, two hairpins, one
+// self-crossing. The last stretch matches the direct route, so both arrive the
+// same way. Coordinates share the direct row's 520-unit axis.
+const detour =
+  "M6 48 H44 V24 H96 V56 H140 V8 H188 V40 H232 V64 H268 V24 H316 V48 H352 V16 H392 V56 H360 V8 H420 V32 H456 V64 H430 V48 H512";
+
+// One source of truth for the shared grammar: both rows draw the same start
+// and end nodes at the same x. Viewboxes share width 520, so the anchors stay
+// aligned at every rendered size; only the row height differs.
+const routes = [
+  {
+    label: "Without ChunkHound",
+    viewBox: "0 0 520 72",
+    baseline: 48,
+    path: detour,
+    direct: false,
+  },
+  {
+    label: "With ChunkHound",
+    viewBox: "0 0 520 24",
+    baseline: 12,
+    path: "M6 12 H512",
+    direct: true,
+  },
+];
+---
+
+<figure class="ff">
+  <figcaption class="eyebrow">From question to outcome</figcaption>
+  <p class="sr-only">
+    An illustrative comparison shows a winding route without ChunkHound and a
+    direct route with it, from a question to an outcome. Actual results
+    depend on the task, model, and configuration.
+  </p>
+
+  <div class="routes" aria-hidden="true">
+    {routes.map((route) => (
+      <div class="route">
+        <p class="ff-tag route-label">{route.label}</p>
+        <svg class="route-svg" viewBox={route.viewBox}>
+          <circle class="route-node route-start" cx="6" cy={route.baseline} r="4.5" />
+          <path
+            class={`route-path ${route.direct ? "route-path--direct" : "route-path--detour"}`}
+            d={route.path}
+          />
+          <circle class="route-node route-end" cx="512" cy={route.baseline} r="6" />
+        </svg>
+      </div>
+    ))}
+    <p class="route-axis">
+      <span class="ff-tag">Question</span>
+      <span class="ff-tag">Outcome</span>
+    </p>
+  </div>
+</figure>

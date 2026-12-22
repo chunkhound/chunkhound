@@ -191,6 +191,7 @@ def test_metadata_abstract(php_parser):
     # Find class with abstract metadata
     abstract_classes = [c for c in chunks if c.metadata and c.metadata.get("is_abstract")]
     assert len(abstract_classes) > 0, "No abstract classes found"
+    assert any("AbstractClass" in (c.symbol or "") for c in abstract_classes)
 
 
 def test_metadata_final(php_parser):
@@ -204,6 +205,7 @@ def test_metadata_final(php_parser):
     # Find class with final metadata
     final_classes = [c for c in chunks if c.metadata and c.metadata.get("is_final")]
     assert len(final_classes) > 0, "No final classes found"
+    assert any("FinalClass" in (c.symbol or "") for c in final_classes)
 
 
 def test_metadata_parameters(php_parser):
@@ -219,6 +221,7 @@ def test_metadata_parameters(php_parser):
     # Find function with parameters
     funcs_with_params = [c for c in chunks if c.metadata and "parameters" in c.metadata]
     assert len(funcs_with_params) > 0, "No functions with parameters found"
+    assert any("myFunc" in (c.symbol or "") for c in funcs_with_params)
 
     # Check parameter structure
     params = funcs_with_params[0].metadata["parameters"]
@@ -238,6 +241,8 @@ def test_metadata_return_type(php_parser):
     # Find function with return type
     funcs_with_return = [c for c in chunks if c.metadata and "return_type" in c.metadata]
     assert len(funcs_with_return) > 0, "No functions with return type found"
+    assert any("myFunc" in (c.symbol or "") for c in funcs_with_return)
+    assert funcs_with_return[0].metadata["return_type"] == "bool"
 
 
 def test_parse_comments(php_parser):

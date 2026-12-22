@@ -160,7 +160,7 @@ def test_stale_build_missing_symbol_does_not_blame_duckdb(monkeypatch):
         importlib.reload(sys.modules["chunkhound_native"])
 
     message = str(exc_info.value)
-    assert "scan_files" in message
+    assert "scan_files_with_errors" in message
     assert "duckdb" not in message.lower()
 
 

@@ -376,15 +376,24 @@ function handleClick() {
         parser = VueParser()
         chunks = parser.parse_content(content)
 
-        # Should have some chunks
-        assert len(chunks) > 0
-
-        # Should have script chunks
+        # Both script sections are parsed separately, plus the template.
         script_chunks = [c for c in chunks if c.metadata.get('vue_section') == 'script']
+        template_chunks = [
+            c for c in chunks if c.metadata.get('vue_section') == 'template'
+        ]
+        assert len(chunks) == 3
+        assert len(template_chunks) == 1
+        assert template_chunks[0].metadata['handler_expression'] == 'handleClick'
 
-        # Check that we have script chunks parsed
-        # Note: Multiple script sections are parsed separately
-        assert len(script_chunks) > 0
+        # The regular script contributes its default export; the setup
+        # script contributes handleClick and records the defineProps macro.
+        by_symbol = {c.symbol: c for c in script_chunks}
+        assert set(by_symbol) == {'export_default', 'handleClick'}
+        assert by_symbol['export_default'].metadata['vue_script_setup'] is False
+        assert "'MyComponent'" in by_symbol['export_default'].code
+        assert by_symbol['handleClick'].metadata['vue_script_setup'] is True
+        assert by_symbol['handleClick'].metadata['vue_macros'] == ['defineProps']
+        assert all(c.metadata['vue_script_lang'] == 'ts' for c in script_chunks)
 
     def test_parse_empty_sections(self):
         """Test parsing SFC with empty sections."""

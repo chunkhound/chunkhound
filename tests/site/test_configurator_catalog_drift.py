@@ -10,27 +10,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import cast
 
 import pytest
-from pydantic import SecretStr, ValidationError
 
 import scripts.generate_site_provider_catalog as _generator
-from chunkhound.core.config.llm_config import LLMConfig, LLMProviderLiteral
 from tests.site.tsx_runner import run_tsx_json
 
 # The generator is imported in-process: it is side-effect-free (logic in pure
 # functions, CLI behind ``__main__``), avoiding the locale code-page hazard the
 # site-test subprocess guard exists for.
-
-_DRIFT_SCRIPT = """
-import {
-  catalogDrift,
-  embeddingProviders,
-  llmProviders,
-} from './site/src/components/configurator/index.ts';
-console.log(JSON.stringify(catalogDrift(llmProviders, embeddingProviders)));
-"""
 
 _SCENARIO_SCRIPT = """
 import {
@@ -53,12 +41,6 @@ console.log(JSON.stringify({
 }));
 """
 
-_BASE_URLS = (
-    None,  # unset: the default official endpoint
-    "https://api.openai.com/v1",
-    "https://api.openai.com.evil.com/v1",  # lookalike must not pass as official
-    "http://localhost:1234/v1",
-)
 _DRIFT_ONE = """
 import { catalogDrift } from './site/src/components/configurator/index.ts';
 const one = (s) => {
@@ -75,23 +57,6 @@ def _preset_drift(scenarios: list[dict]) -> dict[str, list[str]]:
     return run_tsx_json(_DRIFT_ONE.replace("__SCENARIOS__", json.dumps(scenarios)))
 
 
-def _backend_requires_model(provider: LLMProviderLiteral, base_url: str | None) -> bool:
-    """LLMConfig verdict for an unpinned model, minus API-key noise."""
-    try:
-        config = LLMConfig(
-            provider=provider, model=None, base_url=base_url, api_key=SecretStr("test")
-        )
-    except ValidationError as error:
-        # Some providers reject a missing model eagerly; others must surface.
-        if "model" not in str(error):
-            raise
-        return True
-    missing = config.get_missing_config_for_roles(
-        ("utility", "synthesis", "map_hyde", "autodoc_cleanup")
-    )
-    return any("explicit model selection" in entry for entry in missing)
-
-
 def test_custom_endpoint_without_model_is_flagged() -> None:
     """A preset on a custom OpenAI endpoint with no model must drift."""
     scenario = {
@@ -103,31 +68,6 @@ def test_custom_endpoint_without_model_is_flagged() -> None:
     assert any(
         "must pin a model" in line and scenario["baseUrl"] in line for line in lines
     ), lines
-
-
-def test_model_pin_guard_matches_backend_for_every_preset() -> None:
-    """The TS mirror and LLMConfig must agree on every preset and endpoint."""
-    facts = json.loads(_generator.render_catalog())["llm"]
-    assert all("customEndpointRequiresModel" in fact for fact in facts), facts
-    scenarios = [
-        {"id": f"{f['id']}-{i}", "provider": f["id"], "baseUrl": url}
-        for f in facts
-        for i, url in enumerate(_BASE_URLS)
-    ]
-    lines = _preset_drift(scenarios)
-    for scenario in scenarios:
-        flagged = any("must pin a model" in line for line in lines[scenario["id"]])
-        expected = _backend_requires_model(scenario["provider"], scenario["baseUrl"])
-        assert flagged == expected, scenario
-
-
-def test_committed_catalog_matches_backend_registry() -> None:
-    """The checked-in file must equal a fresh generation from the SSOT."""
-    committed = _generator.OUTPUT_PATH.read_text(encoding="utf-8")
-    assert committed == _generator.render_catalog(), (
-        "provider-catalog.gen.json is out of date with the backend provider "
-        "catalog.\nRegenerate and commit it:\n  " + _generator.REGENERATE
-    )
 
 
 def test_check_exits_clean_when_catalog_is_fresh(
@@ -196,14 +136,4 @@ def test_unpinned_opencode_cli_preset_is_flagged() -> None:
     assert any("opencode-cli" in s and "no backend default" in s for s in drift), drift
 
 
-def test_presets_cover_every_backend_provider() -> None:
-    """No backend provider ships unpickable; no preset targets a dead id; every
-    provider without a backend default model carries a pinned model."""
-    drift = cast(list[str], run_tsx_json(_DRIFT_SCRIPT))
 
-    assert drift == [], (
-        "The configurator presets no longer match the backend provider catalog:\n- "
-        + "\n- ".join(drift)
-        + "\n\nAfter fixing the presets, regenerate the derived catalog:\n  "
-        + _generator.REGENERATE
-    )

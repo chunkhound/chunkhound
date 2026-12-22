@@ -1,239 +1,114 @@
 ---
-import { ENTRY_POINTS, PROMISES } from "../scripts/conditions";
+import { FACTS } from "../scripts/conditions";
 import PhosphorIcon from "./PhosphorIcon.astro";
-// Generated before the build by scripts/sync-contributors.mjs: one number for
-// the receipt, its as-of date, and the page where readers can verify it.
-import contributors from "../lib/contributors.json";
-import positioning from "../lib/positioning.json";
-
-const contributorCount = contributors.count;
-const contributorLabel = `${contributorCount} contributors`;
-const contributorAsOf = new Intl.DateTimeFormat("en-US", {
-  dateStyle: "medium",
-  timeZone: "UTC",
-}).format(new Date(contributors.asOf));
-
-// Origin story + the scale receipt, and the engine teaser.
-// The terms rail (the conditions + interfaces, relocated from the hero) follows
-// the engine lede: that sentence claims "running on your machine", so the rail
-// names the terms it implies and the interfaces you reach it through.
-// Header + footnote compose the shared landing recipes (.intro / .disclaimer,
-// global.css); the receipt reuses .card-grid so it lands on the same three
-// columns as every tile row.
+import ContributorMap from "./ContributorMap.astro";
+// The section tells one origin story: a 180-million-line, 24-year-old codebase
+// at Applied Materials, and the community it produced. The head states the
+// scale and the origin; the plate (ContributorMap) states the people. Its left
+// rail carries the GitHub star receipt above the facts cloud, the engine link,
+// and the legal note; the map owns the generated contributor count.
 ---
 
 <section id="scale" class="proven" aria-labelledby="scale-heading">
   <div class="container">
-    <header class="intro" data-reveal>
-      <p class="eyebrow">BORN AT APPLIED MATERIALS</p>
-      <h2 id="scale-heading">Give your agent the whole system — not the slice you had time to paste.</h2>
-      <p set:html={positioning.provenance} />
+    <header class="intro">
+      <p class="eyebrow">PROVEN WHERE SHALLOW ANSWERS FAIL</p>
+      <h2 id="scale-heading">Built on a codebase that punishes shallow answers.</h2>
+      <p>
+        ChunkHound was created by engineers at
+        <a href="https://www.appliedmaterials.com">Applied Materials</a> to
+        reverse-engineer a 180-million-line, 24-year-old codebase; today it is
+        an independent, MIT-licensed community project.
+      </p>
     </header>
-    <!-- Final metric values are server-rendered; count-reveal.ts animates them
-         in place on scroll (progressive enhancement — no JS shows final text). -->
-    <dl class="proof-grid card-grid">
-      <div class="featured" data-reveal>
-        <dt>
-          <span class="sr-only">months to days</span>
-          <span class="before">months</span>
-          <span class="arrow" aria-hidden="true">→</span>
-          <span class="after">days</span>
-        </dt>
-        <dd>feature characterization time</dd>
-      </div>
-      <div data-reveal><dt aria-label="180 million" data-count-to="180" data-suffix="M">180M</dt><dd>lines indexed from one developer laptop</dd></div>
-      <div data-reveal><dt aria-label={contributorLabel} data-count-to={contributorCount}>{contributorCount}</dt><dd>contributors from multiple companies · <a href={contributors.source}>as of {contributorAsOf}</a></dd></div>
-    </dl>
-    <div class="engine-fold" data-reveal>
-      <p class="engine-lede">That result comes from a single engine, running on your machine — <a href="/docs/architecture/">see how the engine works <span aria-hidden="true">→</span></a></p>
-    </div>
-    {/* The terms rail: the conditions + interfaces relocated from the hero.
-        Icon-led, no chip chrome, so a promise reads as a term, not a control.
-        Two wrap units (conditions, then interfaces + repo) split by a hairline
-        the way the receipt above splits its columns, so a narrow container peels
-        them apart instead of splitting the interface pair. Always lit: chrome
-        naming the terms, so nothing tracks the run. */}
-    <div
-      class="terms"
-      role="group"
-      aria-label="Conditions and interfaces"
-      data-reveal
-    >
-      <span class="terms-group">
-        {PROMISES.map((item) => (
-          <span class="terms-item" data-promise={item.id}>
-            <span class="terms-icon" aria-hidden="true">
-              <PhosphorIcon name={item.icon} size="16" weight="duotone" />
-            </span>
-            <span>{item.label}</span>
-          </span>
-        ))}
-      </span>
-      {/* The seam's hairline: a mark, not a box, so it can be dropped alone in
-          the tier where the groups stack (a border on the group would take its
-          padding with it). Decorative: it carries no content. */}
-      <span class="terms-divider" aria-hidden="true"></span>
-      <span class="terms-group">
-        {ENTRY_POINTS.map((item) => (
-          <span class="terms-item">
-            <span class="terms-icon" aria-hidden="true">
-              <PhosphorIcon name={item.icon} size="16" weight="duotone" />
-            </span>
-            <span>{item.label}</span>
-          </span>
-        ))}
-        <a
-          class="terms-item terms-link"
-          href="https://github.com/chunkhound/chunkhound"
+    <ContributorMap>
+      <div class="cm-notes">
+        {/* The product record in narrative order: license, deployment,
+            interfaces, then the outcomes they protect and save. Bare icon-led
+            facts in one cloud — no chip chrome. Always lit. */}
+        <div
+          class="terms"
+          role="group"
+          aria-label="Product facts and interfaces"
         >
-          <span class="terms-icon" aria-hidden="true">
-            <PhosphorIcon name="ph-github-logo" size="16" weight="duotone" />
-          </span>
-          <span>GitHub</span>
-          <span class="terms-star" aria-hidden="true">★</span>
-          <span data-star-count>--</span>
-          <span class="sr-only">GitHub stars</span>
-        </a>
-      </span>
-    </div>
-    <blockquote class="trust-quote" data-reveal>
-      <p>We&rsquo;ve repeatedly demonstrated compressing what used to take
-      2&ndash;3 months down to 2&ndash;3 days. Claude Code orchestrates
-      tens to hundreds of deep research calls over our monorepo, zooming
-      into each subsection systematically.</p>
-      <cite>— <span class="trust-quote-name">Ofir Rozenfeld</span>, AI Transformation Product Manager at <a href="https://www.appliedmaterials.com" target="_blank" rel="noopener">Applied Materials</a></cite>
-    </blockquote>
-    <div class="disclaimer" role="note">
-      <p class="eyebrow">Disclaimer</p>
-      <p class="disclaimer-text">ChunkHound is an independent open-source project, not affiliated with, endorsed, or sponsored by Applied Materials.</p>
-    </div>
+          {FACTS.map((item) => (
+            <span class="terms-item" data-promise={item.id}>
+              <span class="terms-icon" aria-hidden="true">
+                <PhosphorIcon name={item.icon} size="16" weight="duotone" />
+              </span>
+              <span>{item.label}</span>
+            </span>
+          ))}
+        </div>
+        <p class="cm-engine">
+          One engine, on your machine.
+          <a href="/docs/architecture/">How the engine works <span aria-hidden="true">→</span></a>
+        </p>
+        <div class="disclaimer" role="note">
+          <p class="eyebrow">Disclaimer</p>
+          <p class="disclaimer-text">ChunkHound is an independent, MIT-licensed open-source project, not affiliated with, endorsed, or sponsored by Applied Materials.</p>
+        </div>
+      </div>
+    </ContributorMap>
   </div>
 </section>
 
 <script>
-  import "@phosphor-icons/webcomponents/PhGitFork";
+  import "@phosphor-icons/webcomponents/PhCurrencyCircleDollar";
   import "@phosphor-icons/webcomponents/PhGithubLogo";
   import "@phosphor-icons/webcomponents/PhLaptop";
+  import "@phosphor-icons/webcomponents/PhLockOpen";
   import "@phosphor-icons/webcomponents/PhPlugsConnected";
   import "@phosphor-icons/webcomponents/PhShieldCheck";
-  import "@phosphor-icons/webcomponents/PhSlidersHorizontal";
+  import "@phosphor-icons/webcomponents/PhStar";
   import "@phosphor-icons/webcomponents/PhTerminalWindow";
-  import "../scripts/count-reveal.ts";
+  import "../scripts/count-up.ts";
 </script>
 
 <style>
-  /* Token contract: marketing-surface tokens only (no --code-*); metrics
-     --primary, receipt dividers --border-color, footnote --text-tertiary —
-     all pass WCAG AA in both themes. */
+  /* Token contract: marketing-surface tokens only (no --code-*); the proof's
+     accent is --primary, its dividers --border-color, and its fine print
+     --text-tertiary — all pass WCAG AA in both themes. */
   .proven { padding: var(--space-10) 0; text-align: start; }
-  /* Proof receipt: an accent bar laid on the tile grid. .card-grid supplies the
-     three columns, the gutters and the peer entrance stagger; each metric
-     centers inside its column so the row spans the container exactly like the
-     tile rows above and below it. No card chrome — the section keeps a single
-     accent surface. */
-  .proof-grid { align-items: baseline; }
-  .proof-grid > div { align-items: baseline; display: flex; gap: var(--space-3); justify-content: center; padding: 0 var(--space-3); text-align: center; }
-  .proof-grid > div + div { border-left: var(--border-w-default) solid var(--border-color); }
-  /* Months → days: the old cost shrinks to context, the new unit is the focal
-     point. The precise 2–3 figures live in the quote below. */
-  .featured dt { align-items: baseline; display: inline-flex; flex-wrap: wrap; gap: var(--space-2); justify-content: center; }
-  .featured .before, .featured .arrow { color: var(--text-secondary); font-size: var(--text-lg); line-height: var(--lh-lg); }
-  .featured .arrow { color: var(--text-tertiary); }
-  dt { color: var(--primary); font-family: "JetBrains Mono", monospace; font-size: var(--text-2xl); font-weight: 600; font-variant-numeric: tabular-nums; line-height: var(--lh-2xl); }
-  dd { color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--lh-sm); }
-  /* Reveal/pending styling lives in global.css (shared variant vocabulary). */
-  /* The human voice behind the "months → days" metric above. The quote stands
-     one rung above the lead tier (--text-xl vs the .engine-lede's --text-lg) so
-     it outranks adjacent prose; the mark stays inline so the block shares the
-     hero copy column's left edge (DESIGN_SYSTEM Layout). */
-  .trust-quote { margin: var(--space-8) 0 0; padding: 0; text-align: start; }
-  .trust-quote p { color: var(--text-primary); font-size: var(--text-xl); font-weight: 400; line-height: var(--lh-xl); margin: 0; text-wrap: pretty; }
-  /* Accent mark pair, subordinate to the copy (2xl vs xl): line-height 1 keeps
-     the glyph inside the line box, so it frames the voice without inflating
-     leading. A mark near 2x the copy reads as decoration, not quotation. */
-  .trust-quote p::before, .trust-quote p::after { color: var(--primary); font-size: var(--text-2xl); font-weight: 700; line-height: 1; }
-  .trust-quote p::before { content: "\201C"; }
-  .trust-quote p::after { content: "\201D"; }
-  .trust-quote cite { color: var(--text-tertiary); display: block; font-size: var(--text-sm); font-style: normal; font-weight: 400; letter-spacing: .04em; margin-top: var(--space-3); }
-  .trust-quote-name { font-weight: 600; }
-  .trust-quote a { color: var(--link); text-decoration: none; }
-  .trust-quote a:hover { color: var(--link-hover); text-decoration: underline; }
-  /* Engine teaser: one sentence continuing the origin story; the five-stage
-     detail lives on /docs/architecture/. */
-  .engine-fold { margin: var(--space-8) 0 0; }
-  .engine-lede { color: var(--text-secondary); font-size: var(--text-lg); line-height: var(--lh-lg); margin: 0; text-wrap: pretty; }
-  .engine-lede a { color: var(--link); font-weight: 600; text-decoration: none; }
-  .engine-lede a:hover { text-decoration: underline; }
-  /* Terms rail: the conditions + interfaces relocated from the hero. Bare
-     grammar only — accent icons and muted labels, no chip chrome, so a promise
-     reads as a term rather than a control. Marketing-surface tokens (this
-     section's contract: no --code-*): --primary icons, --text-secondary labels
-     at the section's body register, group labels and star count --text-tertiary
-     — all AA on the band in both themes. Always lit: nothing tracks the run. */
+
+  /* The left rail's notes: engine link, terms and legal note at the fine-print
+     register. No enclosing rule or band: the rail's facts sit above them and
+     the figure border closes the plate. */
+  .cm-notes { display: flex; flex-direction: column; gap: var(--space-4); }
+  .cm-engine { color: var(--text-secondary); font-size: var(--text-sm); line-height: var(--lh-sm); margin: 0; }
+  .cm-engine a { color: var(--link); font-weight: 600; text-decoration: none; }
+  .cm-engine a:hover { color: var(--link-hover); text-decoration: underline; }
+  .cm-notes a:focus-visible { outline: var(--border-w-emphasis) solid var(--link-focus); outline-offset: 2px; }
+  .cm-notes .disclaimer { align-items: baseline; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+  .cm-notes .disclaimer .eyebrow { margin: 0; }
+  .cm-notes .disclaimer .disclaimer-text { max-width: none; }
+
+  /* Facts cloud: the conditions + interfaces as one bare, icon-led cloud.
+     A fixed two-column field gives the facts an even rhythm instead of a
+     ragged wrap; the interfaces close the cloud in the final row. No chip
+     chrome and no divider — the facts read as claims, not controls.
+     Marketing-surface tokens only: --primary icons, --text-secondary labels —
+     both AA on the band in both themes. Always lit. */
   .terms {
-    align-items: center;
-    display: flex;
-    flex-wrap: wrap;
-    /* 16px on each side of the seam's hairline, against 8px between items: with
-       no group label, that rule is the row's only structure. */
-    gap: var(--space-2) var(--space-4);
-    margin-top: var(--space-8);
+    align-items: start;
+    display: grid;
+    gap: var(--space-3) var(--space-8);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
   }
-  /* The conditions | the interfaces — the section's one hairline grammar (see
-     the receipt's column dividers above). 1em tall so it marks the seam at the
-     text's own height, never a full-height fence, and drawn as a border so the
-     mark never enters the contrast matrix as a text surface. */
-  .terms-divider { align-self: center; border-left: var(--border-w-default) solid var(--border-color); height: 1em; }
-  /* Two wrap units: the conditions, then the interfaces + repo. They peel at
-     the meaningful seam when the container is too narrow for one line. */
-  .terms-group {
-    align-items: center;
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
+  @media (max-width: 600px) {
+    .terms { grid-template-columns: 1fr; }
   }
   .terms-item {
     align-items: center;
     color: var(--text-secondary);
     display: inline-flex;
-    /* The body tier: the rail names the terms behind the lede above it, so it
-       sits below that section's lead prose (--text-lg) and above its labels
-       (--text-sm) instead of out-shouting the prose — ink labels at the lead
-       size read as 2.5x the sentence above and floated as a foreign row. The
-       icons step down with it: an icon a size above the label is what made the
-       row read as a toolbar. */
     font-size: var(--text-base);
     font-weight: 500;
     gap: var(--space-2);
-    line-height: var(--lh-base);
+    line-height: var(--lh-sm);
     white-space: nowrap;
   }
   .terms-icon { color: var(--primary); display: inline-flex; }
-  a.terms-link { text-decoration: none; }
-  a.terms-link:hover { color: var(--link-hover); }
-  a.terms-link:focus-visible { outline: var(--border-w-emphasis) solid var(--link-focus); outline-offset: 2px; }
-  /* The count is meta, not a claim: tertiary ink, so the row's last token
-     cannot read as a stray control. */
-  .terms-star { color: var(--text-tertiary); }
-  /* Reserve the compact-count width: Base.astro rewrites this node from "--"
-     to "1.4K" after load, which would otherwise reflow the rail. The slack
-     trails the number, so no gap opens before it. */
-  [data-star-count] { color: var(--text-tertiary); display: inline-block; font-variant-numeric: tabular-nums; min-width: 4ch; }
-  /* .card-grid stacks at 800px, but the three metrics need ~1120px to share one
-     baseline row, so stack earlier — before a divider can strand at the start
-     of a wrapped row. The terms rail's seam hairline goes with them: it would
-     strand the same way the moment the two groups fall onto separate rows. */
-  @media (max-width: 1250px) {
-    .proof-grid { grid-template-columns: 1fr; }
-    .proof-grid > div + div { border-left: none; }
-    .terms-divider { display: none; }
-  }
-  /* Phones: the figure and its label can no longer share one line, so stack
-     the pair (figure over label). Baseline-aligning a wrapped pair pins the
-     label to the figure's FIRST line and strands the focal word ("days",
-     "laptop"). 600px sits above the ~420px where the widest pair stops
-     fitting and stacks every metric uniformly. */
-  @media (max-width: 600px) {
-    .proof-grid > div { align-items: center; flex-direction: column; }
-  }
+
 </style>

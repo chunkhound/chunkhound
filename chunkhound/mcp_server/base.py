@@ -533,11 +533,15 @@ class MCPServerBase(ABC):
         """Return an absolute target path without resolving junctions/symlinks."""
         return path.expanduser().absolute()
 
+    def _realtime_disabled(self) -> bool:
+        """Return whether deferred startup skips realtime and the initial scan."""
+        return self.config.database.read_only or not self.config.mcp.realtime_indexing
+
     def requires_strict_startup_barrier(self) -> bool:
         """Return whether daemon startup must block on realtime readiness."""
-        if self.config.database.read_only:
-            # Read-only deferred startup skips realtime entirely (no scan, no
-            # monitoring task), so there is nothing for the barrier to block on.
+        if self._realtime_disabled():
+            # Deferred startup skips realtime entirely (no scan, no monitoring
+            # task), so there is nothing for the barrier to block on.
             return False
         backend = self._configured_realtime_backend()
         if backend is None:
@@ -576,6 +580,27 @@ class MCPServerBase(ABC):
                 # Read-only sessions have nothing to scan; mark the index queryable now.
                 self._scan_progress["query_ready_at"] = datetime.now().isoformat()
                 self._complete_startup()
+                return
+
+            if not self.config.mcp.realtime_indexing:
+                self._startup_log(
+                    "mcp.realtime_indexing=false: skipping realtime indexing "
+                    "and initial scan"
+                )
+                # The connect creates a missing database and nothing here fills
+                # it, so judge the index by its contents, not by the file.
+                stats = await self.services.provider.get_stats_async()
+                if stats["files"] == 0:
+                    self._scan_progress["scan_error"] = (
+                        "The index is empty and mcp.realtime_indexing=false means "
+                        "nothing fills it. Stop the MCP server and run "
+                        "`chunkhound index`."
+                    )
+                else:
+                    self._scan_progress["query_ready_at"] = datetime.now().isoformat()
+                # The daemon completes startup itself after it publishes.
+                if self._realtime_startup_mode() == "stdio":
+                    self._complete_startup()
                 return
 
             # Start real-time indexing service
