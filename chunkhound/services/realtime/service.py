@@ -121,12 +121,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         "dir_index": 1,
         "embed": 2,
     }
-    # Embeds rank last, so a steady stream of edits starves them: every change
-    # outranks every waiting embed, and re-parsed files stay unsearchable by meaning
-    # for as long as editing continues (observed: 918 files unembedded for over two
-    # hours). Once an embed has waited this long, the loop runs one embed pass ahead
-    # of the next change; that pass embeds every chunk still missing a vector, so it
-    # settles all waiting embeds.
+    # All other mutations outrank embeds. Bound their wait even during
+    # continuous edits or deletes by promoting one whole-index pass.
     _EMBED_MAX_WAIT_SECONDS = 60.0
     # Idle retry for a coverage check the database could not answer yet (the Rust
     # pipeline or compaction owns it during start-up).

@@ -30,7 +30,10 @@ async def _wait_for_coverage(service, status, missing=None):
     return await asyncio.wait_for(poll(), timeout=5)
 
 
-async def test_overdue_embed_runs_ahead_of_queued_changes(realtime_setup, monkeypatch):
+@pytest.mark.parametrize("delete_operation", ["delete", "dir_delete"])
+async def test_overdue_embed_precedes_deletes_and_changes(
+    realtime_setup, monkeypatch, delete_operation
+):
     service, root, _, services = realtime_setup
     embedded, changed = root / "embedded.py", root / "changed.py"
     await _seed_unembedded(services, embedded)
@@ -39,7 +42,7 @@ async def test_overdue_embed_runs_ahead_of_queued_changes(realtime_setup, monkey
     await service.add_file(embedded, priority="embed")
     await service.add_file(changed, priority="scan")
     deleted = root / "deleted.py"
-    await service.add_file(deleted, priority="delete")
+    await service.add_file(deleted, priority=delete_operation)
 
     completed_paths = []
     changed_done = asyncio.Event()
@@ -62,7 +65,7 @@ async def test_overdue_embed_runs_ahead_of_queued_changes(realtime_setup, monkey
     health = await service.get_health()
     assert health["service_state"] == "stopped"
     assert health["pending_mutations"]["total"] == 0
-    assert completed_paths[:3] == [str(deleted), str(embedded), str(changed)]
+    assert completed_paths[:3] == [str(embedded), str(deleted), str(changed)]
     rows = services.provider.execute_query(
         "SELECT COUNT(*) AS n FROM embeddings_8 WHERE provider = ? AND model = ?",
         [MockEmbeddingProvider.name, MockEmbeddingProvider.model],

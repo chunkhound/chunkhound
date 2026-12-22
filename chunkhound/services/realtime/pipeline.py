@@ -1664,7 +1664,10 @@ class RealtimePipelineMixin:
             self._record_processing_finished(mutation.path, completed=completed)
         return completed
 
-    async def _run_promoted_embed_pass(self, overdue: list[RealtimeMutation]) -> None:
+    async def _promote_overdue_embeds(self) -> None:
+        overdue = self._overdue_embed_mutations()
+        if not overdue:
+            return
         self._last_promoted_embed_attempt = time.monotonic()
         if await self._run_embed_pass(overdue[0], promoted=True):
             # Superseded heap entries will be skipped when dequeued.
@@ -1822,9 +1825,7 @@ class RealtimePipelineMixin:
 
                 if mutation.operation in {"change", "scan", "dir_index"}:
                     async with self._active_index_mutation(mutation):
-                        overdue = self._overdue_embed_mutations()
-                        if overdue:
-                            await self._run_promoted_embed_pass(overdue)
+                        await self._promote_overdue_embeds()
                         if mutation.operation == "dir_index":
                             await self._index_directory(mutation.path)
                         else:
@@ -1836,6 +1837,7 @@ class RealtimePipelineMixin:
                         await self._run_embed_pass(mutation)
                     continue
 
+                await self._promote_overdue_embeds()
                 if mutation.operation == "delete":
                     delete_batch, buffered_mutation = self._collect_delete_batch(
                         mutation,
