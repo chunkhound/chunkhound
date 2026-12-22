@@ -11,18 +11,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 ### Changed
-- **Workspace config excludes like `**/.mypy_cache/**` allow the scanner to prune the matching directory itself when the config has no negated patterns.** If any config exclude starts with `!`, the contents glob alone does not add a rule for the directory itself. The scanner still skips directories on the built-in skip list (`.git`, `node_modules`, `.venv`, `venv`, `dist`, `build`, `target`) by name below the scan root, regardless of config excludes.
+- **Workspace config excludes like `**/.mypy_cache/**` allow the scanner to prune the matching directory itself when the config has no negated patterns.** If any config exclude starts with `!`, the contents glob alone does not add a rule for the directory itself. The scanner still skips directories on the built-in skip list (`.git`, `node_modules`, `.venv`, `venv`, `dist`, `build`, `target`) by name below the scan root, regardless of config excludes. (#485)
 
 ### Deprecated
 
 ### Removed
 
 ### Fixed
-- **Polling keeps its last good snapshot when path filtering fails.** A failed walk reports an error and queues no deletes. New-directory indexing reports the same failure.
-- **Watchdog still removes indexed files on explicit deletes when the ignore engine is unavailable.** A replacement link at the deleted name cannot redirect cleanup.
-- Polling reports truncation only when more than 5,000 candidate files exist. Realtime checks without configuration also apply language filtering to resolved link targets.
-- **Watchdog checks the event path before following links.** It rejects targets outside the watch root. Watchman retains logical paths for its explicit Windows junction scopes. Polling and new-directory expansion skip file aliases and linked directories. A watchdog write through an allowed alias refreshes the real file, while deleting the alias leaves the target alone.
-- **Polling and native scans reach admitted files in nested repositories.** A repository-specific exclusion keeps the path to an inner repository open when its own rules govern the files. Workspace exclusions still apply throughout the tree, and polling skips default dependency directories such as `node_modules` without opening them.
+- **Polling keeps its last good snapshot when path filtering fails.** A failed walk reports an error and queues no deletes. New-directory indexing reports the same failure. (#485)
+- **Watchdog still removes indexed files on explicit deletes when the ignore engine is unavailable.** A replacement link at the deleted name cannot redirect cleanup. (#485)
+- Polling reports truncation only when more than 5,000 candidate files exist. Realtime checks without configuration also apply language filtering to resolved link targets. (#485)
+- **Watchdog checks the event path before following links.** It rejects targets outside the watch root. Watchman retains logical paths for its explicit Windows junction scopes. Polling and new-directory expansion skip file aliases and linked directories. A watchdog write through an allowed alias refreshes the real file, while deleting the alias leaves the target alone. (#485)
+- **Polling and native scans reach admitted files in nested repositories.** A repository-specific exclusion keeps the path to an inner repository open when its own rules govern the files. Workspace exclusions still apply throughout the tree, and polling skips default dependency directories such as `node_modules` without opening them. (#485)
+- **Polling keeps indexed files beyond its 5,000-file limit.** When a walk stops at the limit, polling retains regular files it can still reach without following links and removes missing or newly excluded files. (#485)
 
 ### Security
 

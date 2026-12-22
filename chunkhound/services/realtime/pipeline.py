@@ -927,13 +927,17 @@ class RealtimePipelineMixin:
                 details = self._last_resync_details
         finally:
             self._resync_dispatch_task = None
+
+    def _polling_filter(self, root: Path) -> RealtimePathFilter:
+        return RealtimePathFilter(config=self.config, root_path=root)
+
     def _polling_snapshot(
         self, watch_path: Path
     ) -> tuple[dict[Path, tuple[int, int]], int, bool]:
         """Collect a filesystem snapshot off the event loop for polling mode."""
         current_files: dict[Path, tuple[int, int]] = {}
         root = watch_path.resolve()
-        path_filter = RealtimePathFilter(config=self.config, root_path=root)
+        path_filter = self._polling_filter(root)
         files, files_checked, truncated = path_filter.walk_files(
             root, limit=_POLLING_FILE_LIMIT
         )
@@ -945,15 +949,21 @@ class RealtimePipelineMixin:
             current_files[file_path] = (result.st_mtime_ns, result.st_size)
         return current_files, files_checked, truncated
 
-    @staticmethod
-    def _files_on_disk(paths: set[Path]) -> set[Path]:
-        """Return the paths a polling walk could still reach: files, not via links."""
-        return {
+    def _admitted_unseen_files(self, watch_path: Path, paths: set[Path]) -> set[Path]:
+        """Keep only ordinary files still in scope beyond the polling limit."""
+        path_filter = self._polling_filter(watch_path.resolve())
+        admitted = {
             path
             for path in paths
             if path.is_file(follow_symlinks=False)
             and path.parent.resolve() == path.parent
+            and path_filter.should_index(path, check_target=False)
         }
+        if path_filter.is_degraded:
+            raise RuntimeError(
+                f"Realtime path filtering failed while walking {watch_path}"
+            )
+        return admitted
 
     def _collect_supported_files(self, dir_path: Path) -> list[Path]:
         """Collect supported files in a directory off the event loop."""
@@ -994,6 +1004,14 @@ class RealtimePipelineMixin:
                     current_files, files_checked, truncated = await asyncio.to_thread(
                         self._polling_snapshot, watch_path
                     )
+                    deleted = known_files.keys() - current_files.keys()
+                    if truncated and deleted:
+                        retained = await asyncio.to_thread(
+                            self._admitted_unseen_files, watch_path, deleted
+                        )
+                        deleted -= retained
+                        current_files.update((p, known_files[p]) for p in retained)
+
                     self._last_poll_snapshot_at = self._utc_now()
                     self._last_poll_files_checked = files_checked
                     self._last_poll_snapshot_truncated = truncated
@@ -1044,12 +1062,6 @@ class RealtimePipelineMixin:
                                 )
 
                     # Check for deleted files.
-                    deleted = set(known_files.keys()) - set(current_files.keys())
-                    if truncated and deleted:
-                        # A cut-off walk does not show that an unseen file is gone.
-                        on_disk = await asyncio.to_thread(self._files_on_disk, deleted)
-                        deleted -= on_disk
-                        current_files.update((p, known_files[p]) for p in on_disk)
                     for file_path in deleted:
                         logger.debug(f"Polling detected deleted file: {file_path}")
                         self._record_source_event("deleted", file_path)

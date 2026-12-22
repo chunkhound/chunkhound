@@ -784,15 +784,15 @@ async def test_polling_keeps_known_files_until_a_complete_walk(
 
 
 @pytest.mark.asyncio
-async def test_truncated_polling_walk_deletes_only_files_gone_from_disk(
+async def test_truncated_polling_walk_deletes_missing_and_excluded_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A walk cut off at the file limit does not show that an unseen file is gone."""
     from chunkhound.services.realtime import pipeline
 
     root = tmp_path / "repo"
-    kept, gone = root / "kept.py", root / "gone.py"
-    for path in (kept, gone):
+    kept, gone, excluded = root / "kept.py", root / "gone.py", root / "ignored.py"
+    for path in (kept, gone, excluded):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("X = 1\n", encoding="utf-8")
     config = _build_config(root, tmp_path / "cut.duckdb", realtime_backend="polling")
@@ -819,8 +819,8 @@ async def test_truncated_polling_walk_deletes_only_files_gone_from_disk(
                 await asyncio.sleep(0.05)
 
     try:
-        assert await next_mutations(2) == {
-            ("change", path) for path in (kept, gone)
+        assert await next_mutations(3) == {
+            ("change", path) for path in (kept, gone, excluded)
         }
 
         monkeypatch.setattr(pipeline, "_POLLING_FILE_LIMIT", 0)
@@ -829,7 +829,13 @@ async def test_truncated_polling_walk_deletes_only_files_gone_from_disk(
         assert service.file_queue.empty()
 
         gone.unlink()
-        assert await next_mutations(1) == {("delete", gone)}
+        (root / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
+        await poll_truncated()
+        await poll_truncated()
+        assert await next_mutations(service.file_queue.qsize()) == {
+            ("delete", gone),
+            ("delete", excluded),
+        }
         await poll_truncated()
         assert service.file_queue.empty()
     finally:
