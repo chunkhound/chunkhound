@@ -4,6 +4,7 @@ import asyncio
 import gc
 import os
 import random
+import stat
 import time
 from collections.abc import Awaitable
 from dataclasses import replace
@@ -13,19 +14,18 @@ from typing import Any
 from loguru import logger
 
 from chunkhound.core.utils.path_utils import normalize_realtime_path
-from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConflictError
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
+from chunkhound.utils.logging_guard import log_if_not_mcp
 
 from .events import (
     RealtimeMutation,
     normalize_file_path,
     watchdog_event_filter,
 )
-
 
 _POLLING_FILE_LIMIT = 5_000
 
@@ -928,50 +928,62 @@ class RealtimePipelineMixin:
         finally:
             self._resync_dispatch_task = None
 
-    def _polling_filter(self, root: Path) -> RealtimePathFilter:
+    def _walk_filter(self, root: Path) -> RealtimePathFilter:
         return RealtimePathFilter(config=self.config, root_path=root)
 
     def _polling_snapshot(
         self, watch_path: Path
-    ) -> tuple[dict[Path, tuple[int, int]], int, bool]:
+    ) -> tuple[dict[Path, tuple[int, int]], int, bool, list[Path]]:
         """Collect a filesystem snapshot off the event loop for polling mode."""
         current_files: dict[Path, tuple[int, int]] = {}
         root = watch_path.resolve()
-        path_filter = self._polling_filter(root)
-        files, files_checked, truncated = path_filter.walk_files(
+        path_filter = self._walk_filter(root)
+        files, files_checked, truncated, unreadable = path_filter.walk_files(
             root, limit=_POLLING_FILE_LIMIT
         )
         for file_path in files:
             try:
                 result = file_path.stat()
+            except FileNotFoundError:
+                continue
             except OSError:
+                unreadable.append(file_path)
                 continue
             current_files[file_path] = (result.st_mtime_ns, result.st_size)
-        return current_files, files_checked, truncated
+        return current_files, files_checked, truncated, unreadable
 
-    def _admitted_unseen_files(self, watch_path: Path, paths: set[Path]) -> set[Path]:
-        """Keep only ordinary files still in scope beyond the polling limit."""
-        path_filter = self._polling_filter(watch_path.resolve())
-        admitted = {
-            path
-            for path in paths
-            if path.is_file(follow_symlinks=False)
-            and path.parent.resolve() == path.parent
-            and path_filter.should_index(path, check_target=False)
+    def _admitted_unseen_files(
+        self, watch_path: Path, paths: set[Path], truncated: bool, unreadable: set[Path]
+    ) -> set[Path]:
+        """Keep unreadable paths and admitted files beyond the polling limit."""
+        retained = {
+            p for p in paths if p in unreadable or not unreadable.isdisjoint(p.parents)
         }
+        if not truncated:
+            return retained
+        path_filter = self._walk_filter(watch_path.resolve())
+        for path in paths - retained:
+            try:
+                mode = path.stat(follow_symlinks=False).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if (
+                stat.S_ISREG(mode)
+                and path.parent.resolve() == path.parent
+                and path_filter.should_index(path, check_target=False)
+            ):
+                retained.add(path)
         if path_filter.is_degraded:
             raise RuntimeError(
                 f"Realtime path filtering failed while walking {watch_path}"
             )
-        return admitted
+        return retained
 
-    def _collect_supported_files(self, dir_path: Path) -> list[Path]:
+    def _collect_supported_files(self, dir_path: Path) -> tuple[list[Path], list[Path]]:
         """Collect supported files in a directory off the event loop."""
-        path_filter = RealtimePathFilter(
-            config=self.config, root_path=self._path_filter_root(dir_path)
-        )
-        files, _, _ = path_filter.walk_files(dir_path)
-        return files
+        path_filter = self._walk_filter(self._path_filter_root(dir_path))
+        files, _, _, unreadable = path_filter.walk_files(dir_path)
+        return files, unreadable
 
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
         """Return the logical workspace root for realtime scope decisions."""
@@ -1001,13 +1013,20 @@ class RealtimePipelineMixin:
         try:
             while True:
                 try:
-                    current_files, files_checked, truncated = await asyncio.to_thread(
+                    snapshot = await asyncio.to_thread(
                         self._polling_snapshot, watch_path
                     )
+                    current_files, files_checked, truncated, unreadable = snapshot
                     deleted = known_files.keys() - current_files.keys()
-                    if truncated and deleted:
+                    if unreadable:
+                        self._set_error(f"Polling could not read {unreadable[0]}")
+                    if (unreadable or truncated) and deleted:
                         retained = await asyncio.to_thread(
-                            self._admitted_unseen_files, watch_path, deleted
+                            self._admitted_unseen_files,
+                            watch_path,
+                            deleted,
+                            truncated,
+                            set(unreadable),
                         )
                         deleted -= retained
                         current_files.update((p, known_files[p]) for p in retained)
@@ -1598,13 +1617,15 @@ class RealtimePipelineMixin:
         self._record_processing_started(dir_path)
         completed = False
         try:
-            supported_files = await asyncio.to_thread(
+            supported_files, unreadable = await asyncio.to_thread(
                 self._collect_supported_files, dir_path
             )
 
             # Add files to processing queue
             for file_path in supported_files:
                 await self.add_file(file_path, priority="change")
+            if unreadable:
+                raise OSError(f"Could not read {unreadable[0]}")
 
             logger.debug(
                 f"Queued {len(supported_files)} files from new directory: {dir_path}"

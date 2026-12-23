@@ -271,11 +271,12 @@ impl IgnoreMatcher {
         Some((target, !is_dir))
     }
 
-    /// Only regular files count toward the polling budget, before file rules.
-    pub fn walk_files(&self, top: &Path, limit: Option<usize>) -> Vec<PathBuf> {
+    /// Return regular files (counted before file rules) and unreadable paths.
+    pub fn walk_files(&self, top: &Path, limit: Option<usize>) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut files = Vec::new();
+        let mut unreadable = Vec::new();
         if limit == Some(0) {
-            return files;
+            return (files, unreadable);
         }
         let mut pending = vec![top.to_owned()];
         let repos = RepoPresence::default();
@@ -286,11 +287,17 @@ impl IgnoreMatcher {
             {
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(dir) else {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                unreadable.push(dir);
                 continue;
             };
-            for entry in entries.flatten() {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    unreadable.push(dir.clone());
+                    continue;
+                };
                 let Ok(kind) = entry.file_type() else {
+                    unreadable.push(entry.path());
                     continue;
                 };
                 if kind.is_dir() {
@@ -298,12 +305,12 @@ impl IgnoreMatcher {
                 } else if kind.is_file() {
                     files.push(entry.path());
                     if Some(files.len()) == limit {
-                        return files;
+                        return (files, unreadable);
                     }
                 }
             }
         }
-        files
+        (files, unreadable)
     }
 
     /// Decision for `x` using only the rules that govern it inside `scope`.
@@ -707,7 +714,7 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
         // A contents glob such as **/node_modules/** also permits pruning
         // the directory itself unless config can re-include a descendant.
         if !has_negations && !p.starts_with('#') {
-            if let Some(dir) = p.strip_suffix("/**") {
+            if let Some(dir) = p.trim_end().strip_suffix("/**") {
                 let dir = dir.trim_start_matches('/');
                 if dir.is_empty() {
                     continue;
@@ -774,13 +781,20 @@ fn has_repo_below(root: &Path, config: Option<&Gitignore>, repos: Option<&RepoPr
             return true;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
+            // A walk must visit and report a failed probe, never prune on it.
+            if repos.is_some() {
+                return true;
+            }
             continue;
         };
         if repos.is_some() {
             stack.push((dir, true));
         }
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
+        for entry in entries {
+            let Ok((entry, ft)) = entry.and_then(|e| e.file_type().map(|ft| (e, ft))) else {
+                if repos.is_some() {
+                    return true;
+                }
                 continue;
             };
             if !ft.is_dir() || entry.file_name() == ".git" {
@@ -1014,18 +1028,19 @@ mod tests {
         write(r, "outer/cache/junk/skip.py", "x");
         write(r, "main.py", "x");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(r.join("outer/cache/inner"), r.join("alias")).expect("link");
+        std::os::unix::fs::symlink(r, r.join("alias")).expect("loop");
         #[cfg(windows)]
         junction::create(r.join("outer/cache/inner"), r.join("alias")).expect("junction");
         let mx = m(r, Backend::Python, &["/cache/**"], &["gitignore"]);
-        let mut files = mx.walk_files(r, None);
+        let (mut files, unreadable) = mx.walk_files(r, None);
+        assert!(unreadable.is_empty());
         files.sort();
         assert_eq!(
             files,
             [r.join("main.py"), r.join("outer/cache/inner/app.py")]
         );
-        assert_eq!(mx.walk_files(r, Some(1)).len(), 1);
-        assert!(mx.walk_files(r, Some(0)).is_empty());
+        assert_eq!(mx.walk_files(r, Some(1)).0.len(), 1);
+        assert!(mx.walk_files(r, Some(0)).0.is_empty());
     }
 
     #[cfg(unix)]
@@ -1302,6 +1317,7 @@ mod tests {
         // libgit2 mode asks only the nearest repo, so the nested repo's own
         // rules decide; the parent `vendor/` rule does not reach it.
         let lg = m(r, Backend::Libgit2, &[], &["gitignore"]);
+        assert!(!lg.matches(&r.join("vendor"), true));
         assert!(!lg.matches(&r.join("vendor/a/b/x.py"), false));
     }
 

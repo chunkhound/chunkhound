@@ -72,7 +72,12 @@ impl PyIgnoreMatcher {
     }
 
     #[pyo3(signature = (top, limit=None))]
-    fn walk_files(&self, py: Python<'_>, top: PathBuf, limit: Option<usize>) -> Vec<PathBuf> {
+    fn walk_files(
+        &self,
+        py: Python<'_>,
+        top: PathBuf,
+        limit: Option<usize>,
+    ) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let inner = &self.inner;
         py.allow_threads(move || inner.walk_files(&top, limit))
     }
