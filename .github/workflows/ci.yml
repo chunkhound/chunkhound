@@ -10,13 +10,83 @@ on:
 permissions:
   contents: read
 
-# Every main push must finish its own validation/release path. A shared group
-# replaces pending runs even with cancel-in-progress disabled.
+# PR runs are grouped by ref, so a newer push cancels the superseded one. The
+# run_id group keeps every main push (and every merge-queue run) on its own
+# path, since a shared group replaces pending runs even with
+# cancel-in-progress disabled.
 concurrency:
-  group: ci-${{ github.run_id }}
-  cancel-in-progress: false
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # GitHub bills macOS minutes at 10x, so the macOS test shards and the macOS
+  # native workflow only run on PRs that touch macOS-sensitive paths. Pushes to
+  # main, merge-queue runs and manual dispatches always run them: main is the
+  # last gate before an alpha is published.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.filter.outputs.macos }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # the diff needs the PR base commit
+      - name: Detect macOS-sensitive changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            # main pushes, the merge queue and manual dispatches always run macOS.
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A silent false here would skip macOS on every PR, so a base ref that
+          # cannot be resolved fails the job instead.
+          git fetch --no-tags origin "$BASE_REF"
+          base="$(git merge-base "origin/$BASE_REF" HEAD)"
+          macos_paths=(
+            'src/**'
+            'build.rs'
+            'Cargo.toml'
+            'Cargo.lock'
+            'chunkhound_native/**'
+            'chunkhound/services/realtime/**'
+            'chunkhound/services/realtime_path_filter.py'
+            'chunkhound/watchman_runtime/**'
+            'chunkhound/utils/ignore_engine.py'
+            'chunkhound/utils/gitignore_rules.py'
+            'chunkhound/utils/rust_ignore_matcher.py'
+            'scripts/install_native.py'
+            'scripts/copy_duckdb_runtime.py'
+            'Makefile'
+            'pyproject.toml'
+            'uv.lock'
+            '.github/**'
+            'tests/realtime/**'
+            'tests/ignore/**'
+          )
+          # `git diff --quiet` exits 0 when nothing under the pathspec changed
+          # and 1 when something did; anything else is a real error and must
+          # fail the job rather than read as "no macOS-sensitive changes".  A
+          # piped `... | grep -q .` cannot be used here: grep closes the pipe on
+          # its first match, so with `pipefail` a large diff can die of SIGPIPE
+          # and silently report macos=false.
+          diff_status=0
+          git diff --quiet "$base" HEAD -- "${macos_paths[@]}" || diff_status=$?
+          case "$diff_status" in
+            0) echo "macos=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "macos=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::git diff against $base failed (exit $diff_status)"
+              exit "$diff_status"
+              ;;
+          esac
+
   site-build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -74,7 +144,8 @@ jobs:
   tests:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS legs live in the path-gated tests-macos job below.
+        os: [ubuntu-latest, windows-latest]
         python: ["3.14"]
         split: [1, 2, 3]
         include:
@@ -82,11 +153,6 @@ jobs:
             job_timeout_minutes: 30
             pytest_timeout_minutes: 13
             pytest_timeout_seconds: 300
-            pytest_extra_args: "--reruns 2 --reruns-delay 5"
-          - os: macos-latest
-            job_timeout_minutes: 60
-            pytest_timeout_minutes: 20
-            pytest_timeout_seconds: 600
             pytest_extra_args: "--reruns 2 --reruns-delay 5"
           # Windows CI polling monitor occasionally misses second file write within
           # 45s window — retry individual flaky tests before failing the run.
@@ -125,6 +191,82 @@ jobs:
         # new flaky annotations to make a timed-out shard appear successful.
         # Budget setup + attempts * pytest + termination/retry + reporting,
         # not only attempts * pytest, against the job timeout.
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08  # v3
+        with:
+          timeout_minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
+          max_attempts: 2
+          command: >-
+            uv run python scripts/run_ci_attempt.py run
+            --evidence ci-evidence --results test-results.xml --
+            tests/ --ignore=tests/site -v
+            --ci-splits 3 --ci-group ${{ matrix.split }}
+            --timeout=${{ matrix.pytest_timeout_seconds || 300 }}
+            ${{ matrix.pytest_extra_args || '' }}
+
+      - name: Upload test results and attempt evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}-py${{ matrix.python }}-split${{ matrix.split }}
+          path: ci-evidence/
+          if-no-files-found: warn
+
+      - name: Require a completed test attempt
+        if: always()
+        # Exit status 0/1 only: collection errors, interrupts and killed
+        # attempts cannot use flaky relief.
+        run: uv run python scripts/run_ci_attempt.py require --evidence ci-evidence
+
+      - name: Check flaky annotations
+        if: steps.tests.outcome == 'failure'
+        run: uv run python scripts/check_flaky_annotations.py test-results.xml
+
+  # macOS test shards, path-gated on PRs by the `changes` job. A separate job
+  # (rather than a leg of the `tests` matrix) keeps the gate expressible as a
+  # job-level `if`, so a skipped run reports as "skipped" instead of vanishing
+  # from the checks list. Steps are kept in sync with the `tests` job.
+  tests-macos:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true'
+    strategy:
+      matrix:
+        os: [macos-latest]
+        python: ["3.14"]
+        split: [1, 2, 3]
+        include:
+          - os: macos-latest
+            job_timeout_minutes: 60
+            pytest_timeout_minutes: 20
+            pytest_timeout_seconds: 600
+            pytest_extra_args: "--reruns 2 --reruns-delay 5"
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.job_timeout_minutes || 30 }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # hatch-vcs derives the package version from git tags
+
+      - uses: ./.github/actions/ci-python-setup
+        with:
+          python-version: ${{ matrix.python }}
+          opencode: "true"
+
+      - name: Test collection check
+        run: >-
+          uv run python scripts/check_ci_shards.py
+          --shards 3 --output ci-evidence/collection -- tests/ --ignore=tests/site
+
+      - name: Run tests
+        id: tests
+        continue-on-error: true
+        env:
+          CHUNKHOUND_REQUIRE_OPENCODE: "1"
+        # See the `tests` job: the retry action restarts pytest on process-level
+        # failures; do not add exclusions or new flaky annotations to make a
+        # timed-out shard appear successful.
         uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08  # v3
         with:
           timeout_minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
@@ -236,6 +378,13 @@ jobs:
         run: uv run python scripts/check_flaky_annotations.py site-test-results.xml
 
   rust-checks:
+    # Item C: Rust lint runs on Linux only -- rustfmt/clippy results do not
+    # depend on the host OS -- while `cargo test` is kept on Windows and macOS,
+    # since behavior there can differ.  This job is deliberately NOT
+    # path-gated: the macOS-sensitive output is keyed on macOS risk, and gating
+    # Windows `cargo test` on it would drop the Windows half on docs-only PRs
+    # while the macOS Rust tests keep running in native-dev-macos (`make
+    # rust-test`, which has no gate).  Every PR runs both.
     strategy:
       matrix:
         # macos-latest is excluded to keep per-run macOS concurrency within
@@ -267,16 +416,10 @@ jobs:
         run: make rust-test
 
       # windows-latest runners don't reliably have GNU Make on PATH (MSYS2 ships
-      # on the image but isn't added to PATH) -- run the equivalent cargo
-      # commands directly. Keep in sync with Makefile's rust-check/rust-test.
-      - name: Rust lint (fmt + clippy) [Windows]
-        if: matrix.os == 'windows-latest'
-        env:
-          DUCKDB_DOWNLOAD_LIB: "1"
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-
+      # on the image but isn't added to PATH) -- run the equivalent cargo test
+      # directly. Keep in sync with Makefile's rust-test. Lint stays on Linux
+      # only: rustfmt/clippy results do not depend on the host OS, so running
+      # them on Windows only spends 2x-billed minutes.
       - name: Run Rust unit tests [Windows]
         if: matrix.os == 'windows-latest'
         env:
@@ -438,7 +581,10 @@ jobs:
       - name: Run Rust unit tests
         run: make rust-test
 
+      # The release workflow already builds and smokes the macOS wheel on every
+      # alpha; on PRs the cheap macOS signal is make dev + make rust-test.
       - name: Smoke-test repaired macOS native wheel
+        if: github.event_name != 'pull_request'
         uses: ./.github/actions/build-native-wheel
         with:
           skip-tag-version-patch: 'true'
@@ -457,6 +603,7 @@ jobs:
       - native-wheel-smoke-arm64
       - old-linux-wheel-smoke
       - native-dev-macos
+      - tests-macos
     # Forks, PRs, merge queues and dispatches never publish automatic alphas.
     # Docs-site validation is intentionally not a release prerequisite, and the
     # automatic alpha never republishes the docs: deployment lives in
