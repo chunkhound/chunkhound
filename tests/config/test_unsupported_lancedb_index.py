@@ -87,7 +87,7 @@ async def test_only_index_opening_commands_run_the_leftover_guard(
     tmp_path: Path,
 ) -> None:
     """Commands that never open the project index must not be blocked by a
-    leftover LanceDB directory (fetchurl, ``autodoc --assets-only``)."""
+    leftover LanceDB directory (fetchurl)."""
     from types import SimpleNamespace
 
     from chunkhound.api.cli.utils.config_factory import create_validated_config
@@ -100,16 +100,11 @@ async def test_only_index_opening_commands_run_the_leftover_guard(
         return SimpleNamespace(
             path=tmp_path,
             no_embeddings=False,
-            assets_only=True,
             verbose=False,
         )
 
-    for command in ("fetchurl", "autodoc"):
-        _, errors = await create_validated_config(_args(), command)
-        assert not any("lancedb" in error.lower() for error in errors), (
-            command,
-            errors,
-        )
+    _, errors = await create_validated_config(_args(), "fetchurl")
+    assert not any("lancedb" in error.lower() for error in errors), errors
 
     _, search_errors = await create_validated_config(_args(), "search")
     assert any("lancedb" in error.lower() for error in search_errors)
