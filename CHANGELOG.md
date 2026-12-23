@@ -19,8 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 - **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
-- **Realtime filtering reuses workspace exclusions for files in the same directory.** Both native modes still check repository rules and ignore files for every event. (#490)
-- **A negated exclude with a path, such as `!cache/keep.py`, keeps the directories leading to that path open.** Scans and polling skipped a file that realtime events accepted when `cache/` was also excluded. (#490)
+- **Realtime filtering reuses workspace exclusions for files in the same directory.** Both modes cache only fixed workspace exclusions. Repository and ignore-file decisions are rechecked when needed. (#490)
 - **Polling keeps its last good snapshot when path filtering fails.** A failed walk reports an error and queues no deletes. New-directory indexing reports the same failure. (#485)
 - **Watchdog still removes indexed files on explicit deletes when the ignore engine is unavailable.** A replacement link at the deleted name cannot redirect cleanup. (#485)
 - Polling reports truncation only when more than 5,000 candidate files exist. Realtime checks without configuration also apply language filtering to resolved link targets. (#485)

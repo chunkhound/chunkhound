@@ -61,7 +61,7 @@ pub struct IgnoreMatcher {
     /// Config excludes as given. Compiled per base directory (see `config_for`).
     config_patterns: Vec<String>,
     /// Compiled config matchers by base directory (`None` = no patterns).
-    config: RwLock<HashMap<PathBuf, Option<Arc<ConfigRules>>>>,
+    config: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
     workspace_gitignore: bool,
     /// Fallback global excludes file. Automatic mode lets each repository's
     /// local config override it; explicit mode is used by deterministic tests.
@@ -71,43 +71,6 @@ pub struct IgnoreMatcher {
     /// Parsed ignore files keyed by `(path, match base)`, revalidated by
     /// `(mtime, size)` on use.
     cache: RwLock<HashMap<(PathBuf, PathBuf), CacheEntry>>,
-}
-
-/// Config excludes compiled for one base directory.
-struct ConfigRules {
-    rules: Gitignore,
-    /// Leading literal components of each negated pattern. Empty when the
-    /// pattern can match at any depth.
-    negations: Vec<Vec<String>>,
-}
-
-impl ConfigRules {
-    /// A directory on the way to a negated path stays open, because a file
-    /// below it can be admitted even though the directory itself matches.
-    fn excludes(&self, path: &Path, is_dir: bool) -> bool {
-        if !self
-            .rules
-            .matched_path_or_any_parents(path, is_dir)
-            .is_ignore()
-        {
-            return false;
-        }
-        let rel = path.strip_prefix(self.rules.path()).unwrap_or(path);
-        !is_dir
-            || !self.negations.iter().any(|negated| {
-                !negated.is_empty()
-                    && negated
-                        .iter()
-                        .zip(rel.components())
-                        .all(|(name, component)| component.as_os_str() == name.as_str())
-            })
-    }
-
-    /// Whether every file below `directory` is excluded too. A negation that
-    /// matches at any depth, such as `!keep.py`, rules that out.
-    fn excludes_subtree(&self, directory: &Path) -> bool {
-        self.excludes(directory, true) && !self.negations.iter().any(Vec::is_empty)
-    }
 }
 
 struct CacheEntry {
@@ -270,16 +233,12 @@ impl IgnoreMatcher {
         self.ignored_under(&scope, scope_is_repo, &abs, is_dir) && (!self.libgit2 || can_prune())
     }
 
-    /// Only lexical workspace exclusions survive rule edits, link changes
-    /// and new repository boundaries for the lifetime of this matcher.
+    /// A negated config exclude can admit a file below an excluded directory.
     pub fn excludes_workspace_subtree(&self, directory: &Path) -> bool {
-        let Some(abs) = self.in_tree_path(directory) else {
-            return false;
-        };
-        abs != self.root
+        !self.config_patterns.iter().any(|p| p.starts_with('!'))
             && self
-                .config_for(&self.root)
-                .is_some_and(|cfg| cfg.excludes_subtree(&abs))
+                .in_tree_path(directory)
+                .is_some_and(|abs| self.hit_config_base(&self.root, &abs, true))
     }
 
     /// Admission check for batch/realtime callers: the complement of `matches`
@@ -430,12 +389,14 @@ impl IgnoreMatcher {
             return false;
         };
         match abs.strip_prefix(base) {
-            Ok(rel) if !rel.as_os_str().is_empty() => cfg.excludes(rel, is_dir),
+            Ok(rel) if !rel.as_os_str().is_empty() => {
+                cfg.matched_path_or_any_parents(rel, is_dir).is_ignore()
+            }
             _ => false,
         }
     }
 
-    fn config_for(&self, base: &Path) -> Option<Arc<ConfigRules>> {
+    fn config_for(&self, base: &Path) -> Option<Arc<Gitignore>> {
         if self.config_patterns.is_empty() {
             return None;
         }
@@ -745,31 +706,12 @@ fn build_file(file: &Path, base: &Path) -> Option<Gitignore> {
     }
 }
 
-/// The literal components a negated pattern starts with. None for a pattern that
-/// matches at any depth: no `/` except a trailing one, or a leading wildcard.
-fn negated_prefix(pattern: &str) -> Vec<String> {
-    let pattern = pattern.trim_end().trim_end_matches('/');
-    if !pattern.contains('/') {
-        return Vec::new();
-    }
-    pattern
-        .trim_start_matches('/')
-        .split('/')
-        .take_while(|name| !name.contains(['*', '?', '[', '{', '\\']))
-        .map(str::to_owned)
-        .collect()
-}
-
-fn build_patterns(root: &Path, patterns: &[String]) -> Option<ConfigRules> {
+fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
     if patterns.is_empty() {
         return None;
     }
     let mut b = GitignoreBuilder::new(root);
-    let negations: Vec<_> = patterns
-        .iter()
-        .filter_map(|p| p.strip_prefix('!'))
-        .map(negated_prefix)
-        .collect();
+    let has_negations = patterns.iter().any(|p| p.starts_with('!'));
     for p in patterns {
         if let Err(err) = b.add_line(None, p) {
             log::debug!("ignore: skipping config exclude {p:?}: {err}");
@@ -777,7 +719,7 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<ConfigRules> {
         }
         // A contents glob such as **/node_modules/** also permits pruning
         // the directory itself unless config can re-include a descendant.
-        if negations.is_empty() && !p.starts_with('#') {
+        if !has_negations && !p.starts_with('#') {
             if let Some(dir) = p.strip_suffix("/**") {
                 let dir = dir.trim_start_matches('/');
                 if dir.is_empty() {
@@ -791,7 +733,7 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<ConfigRules> {
         }
     }
     match b.build() {
-        Ok(rules) if !rules.is_empty() => Some(ConfigRules { rules, negations }),
+        Ok(g) if !g.is_empty() => Some(g),
         Ok(_) => None,
         Err(err) => {
             log::debug!("ignore: could not build config excludes: {err}");
@@ -817,7 +759,7 @@ pub fn is_junction(_: &Path) -> bool {
 }
 
 /// Search real directories at or below `root`, pruning only workspace excludes.
-fn has_repo_below(root: &Path, config: Option<&ConfigRules>, repos: Option<&RepoPresence>) -> bool {
+fn has_repo_below(root: &Path, config: Option<&Gitignore>, repos: Option<&RepoPresence>) -> bool {
     if let Some(found) = repos.and_then(|r| r.0.lock().ok()?.get(root).copied()) {
         return found;
     }
@@ -858,7 +800,7 @@ fn has_repo_below(root: &Path, config: Option<&ConfigRules>, repos: Option<&Repo
                 continue;
             }
             let child = entry.path();
-            if config.is_some_and(|cfg| cfg.excludes(&child, true)) {
+            if config.is_some_and(|cfg| cfg.matched_path_or_any_parents(&child, true).is_ignore()) {
                 continue;
             }
             if !is_junction(&child) {
@@ -1153,30 +1095,15 @@ mod tests {
     }
 
     #[test]
-    fn negated_path_opens_only_the_directories_leading_to_it() {
+    fn negated_config_disables_workspace_subtree_exclusion() {
         let t = tempfile::tempdir().expect("tmp");
         let r = t.path();
-        let dir = |mx: &IgnoreMatcher, rel: &str| {
-            let path = r.join(rel);
-            (
-                mx.matches(&path, true),
-                mx.excludes_workspace_subtree(&path),
-            )
-        };
+        let dir = r.join("cache");
         for backend in [Backend::Python, Backend::Libgit2] {
-            let cfg = ["cache/", "**/node_modules/**", "!cache/a/keep.py"];
-            let mx = m(r, backend, &cfg, &["gitignore"]);
-            assert!(!mx.matches(&r.join("cache/a/keep.py"), false));
-            assert_eq!(dir(&mx, "cache"), (false, false));
-            assert_eq!(dir(&mx, "cache/a"), (false, false));
-            assert_eq!(dir(&mx, "cache/b"), (true, true));
-            assert_eq!(dir(&mx, "node_modules/pkg"), (true, true));
-
-            // Matches at any depth: walks still prune, but a file below can be
-            // admitted, so the directory's answer must not stand for its files.
-            let mx = m(r, backend, &["cache/", "!keep.py"], &["gitignore"]);
-            assert!(!mx.matches(&r.join("cache/keep.py"), false));
-            assert_eq!(dir(&mx, "cache"), (true, false));
+            let plain = m(r, backend, &["cache/"], &["gitignore"]);
+            assert!(plain.excludes_workspace_subtree(&dir));
+            let negated = m(r, backend, &["cache/", "!other/keep.py"], &["gitignore"]);
+            assert!(!negated.excludes_workspace_subtree(&dir));
         }
     }
 

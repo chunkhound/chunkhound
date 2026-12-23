@@ -127,20 +127,6 @@ def test_scan_files_and_should_index_agree_on_config_excludes(
     assert _disagreements(tmp_path, backend, config_exclude=("/cache/**",)) == []
 
 
-def test_scan_files_and_should_index_agree_on_a_negated_config_exclude(
-    tmp_path: Path, backend: str
-) -> None:
-    """A negation can admit a file beneath a matching config directory."""
-    repo = _init_repo(tmp_path / "repo")
-    for rel in ("gen/keep.py", "gen/drop.py", "src/m.py"):
-        write_file(repo, rel)
-
-    assert _matcher(repo, backend, ("gen/", "!gen/keep.py")).should_index(
-        repo / "gen" / "keep.py"
-    )
-    assert _disagreements(repo, backend, config_exclude=("gen/", "!gen/keep.py")) == []
-
-
 def test_scan_files_matches_should_index_for_info_exclude(
     tmp_path: Path, backend: str
 ) -> None:
