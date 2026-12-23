@@ -242,16 +242,7 @@ class SimpleEventHandler:
         self._filtered_event_callback = filtered_event_callback
         self._admission_callback = admission_callback
         self._events_lost_callback = events_lost_callback
-        if root_path is not None:
-            self._root = root_path.resolve()
-        else:
-            try:
-                self._root = (
-                    config.target_dir if config and config.target_dir else Path.cwd()
-                ).resolve()
-            except Exception:
-                self._root = Path.cwd().resolve()
-        self._path_filter = RealtimePathFilter(config=config, root_path=self._root)
+        self._path_filter = RealtimePathFilter(config=config, root_path=root_path)
 
     def on_any_event(self, event: Any) -> None:
         """Handle filesystem events - simple queue operation."""
@@ -266,55 +257,37 @@ class SimpleEventHandler:
         if event_type is None:
             return
 
-        # Handle directory creation
-        if event_type == "created" and event.is_directory:
-            # An excluded directory is never resolved or walked. Judge it where
-            # it sits in the tree: resolving first would turn a link under
-            # node_modules/ into its target outside the root, which no exclude
-            # rule matches.
-            in_tree = lexical_absolute_path(event.src_path)
-            self._record_source_event("dir_created", in_tree)
-            if self._path_filter.excludes_directory(in_tree):
-                self._record_filtered_event("dir_created", in_tree)
-                return
-            # Queue directory creation for processing
-            self._queue_admitted("dir_created", in_tree)
-            return
-
-        # Handle directory deletion
-        if event_type == "deleted" and event.is_directory:
-            # Queue directory deletion for cleanup
-            file_path = Path(normalize_file_path(event.src_path))
-            self._record_source_event("dir_deleted", file_path)
-            self._queue_event("dir_deleted", file_path)
-            return
-
-        # Skip other directory events (modified, moved)
         if event.is_directory:
+            if event_type == "created":
+                self._handle_path("dir_created", lexical_absolute_path(event.src_path))
+            elif event_type == "deleted":
+                path = Path(normalize_file_path(event.src_path))
+                self._record_source_event("dir_deleted", path)
+                self._queue_event("dir_deleted", path)
             return
 
-        # Handle move events for atomic writes
         if event_type == "moved" and hasattr(event, "dest_path"):
-            self._handle_move_event(event.src_path, event.dest_path)
+            self._handle_path("deleted", lexical_absolute_path(event.src_path))
+            self._handle_path("created", lexical_absolute_path(event.dest_path))
             return
+        self._handle_path(event_type, lexical_absolute_path(event.src_path))
 
-        # Admission judges the file where it sits in the tree, not at the
-        # resolved target of a link above it (e.g. under node_modules/), and a
-        # rejected event is never resolved: a burst of excluded events must not
-        # pay for path resolution.
-        in_tree = lexical_absolute_path(event.src_path)
+    def _handle_path(self, event_type: str, in_tree: Path) -> None:
+        """Check the event's position before asking Rust for its queue path."""
         self._record_source_event(event_type, in_tree)
+        if event_type == "dir_created":
+            admitted = not self._path_filter.excludes_directory(in_tree)
+        else:
+            admitted = self._path_filter.should_index(in_tree, check_target=False)
+            if self._admission_callback is not None:
+                admitted = self._admission_callback(event_type, in_tree, admitted)
 
-        # Simple filtering for supported file types, with a shared
-        # previously-indexed delete exception for cleanup correctness.
-        allowed, checked_target = self._path_filter.should_index_with_target(
-            in_tree, check_target=event_type != "deleted"
-        )
-        if not self._should_admit_event(event_type, in_tree, should_index=allowed):
-            self._record_filtered_event(event_type, in_tree)
-            return
-
-        self._queue_admitted(event_type, in_tree, checked_target)
+        if admitted:
+            path = self._path_filter.watchdog_path(in_tree, event_type)
+            if path is not None:
+                self._queue_event(event_type, path)
+                return
+        self._record_filtered_event(event_type, in_tree)
 
     def _should_index(self, file_path: Path) -> bool:
         """Check if file should be indexed based on config patterns.
@@ -326,40 +299,6 @@ class SimpleEventHandler:
         """
         return self._path_filter.should_index(file_path)
 
-    def _handle_move_event(self, src_path: str, dest_path: str) -> None:
-        """Handle atomic file moves (temp -> final file)."""
-        src_file = lexical_absolute_path(src_path)
-        dest_file = lexical_absolute_path(dest_path)
-        src_should_index = self._should_index(src_file)
-        dest_should_index, checked_target = self._path_filter.should_index_with_target(
-            dest_file
-        )
-        src_should_admit_delete = self._should_admit_event(
-            "deleted",
-            src_file,
-            should_index=src_should_index,
-        )
-
-        # If moving FROM temp file TO supported file -> index destination
-        if not src_should_index and dest_should_index:
-            logger.debug(f"Atomic write detected: {src_path} -> {dest_path}")
-            self._record_source_event("created", dest_file)
-            self._queue_admitted("created", dest_file, checked_target)
-
-        # If moving FROM supported file -> handle as deletion + creation
-        elif src_should_admit_delete and dest_should_index:
-            logger.debug(f"File rename: {src_path} -> {dest_path}")
-            self._record_source_event("deleted", src_file)
-            self._queue_admitted("deleted", src_file)
-            self._record_source_event("created", dest_file)
-            self._queue_admitted("created", dest_file, checked_target)
-
-        # If moving FROM supported file TO temp/unsupported -> deletion
-        elif src_should_admit_delete and not dest_should_index:
-            logger.debug(f"File moved to temp/unsupported: {src_path}")
-            self._record_source_event("deleted", src_file)
-            self._queue_admitted("deleted", src_file)
-
     def _report_events_lost(self) -> None:
         if self._events_lost_callback is None:
             return
@@ -367,57 +306,6 @@ class SimpleEventHandler:
             self._events_lost_callback()
         except Exception as error:
             logger.warning(f"lost filesystem events could not be reported: {error}")
-
-    def _should_admit_event(
-        self,
-        event_type: str,
-        file_path: Path,
-        *,
-        should_index: bool,
-    ) -> bool:
-        if self._admission_callback is None:
-            return should_index
-        return self._admission_callback(event_type, file_path, should_index)
-
-    def _queue_admitted(
-        self, event_type: str, in_tree: Path, checked_target: Path | None = None
-    ) -> None:
-        """Queue an admitted path by its resolved form, unless that leaves the root.
-
-        A path that resolves outside the root (a linked directory whose target
-        is elsewhere) cannot be stored under it, and the default startup scan,
-        which does not follow directory links, never indexes it either.
-
-        Admission judged the path where it sits; when resolving changes it, the
-        work is done on the target, so the target must pass the same policy:
-        a link ``alias.py -> ignored/secret.py`` must not index secret.py. A
-        delete is not rechecked, so a previously indexed path is still cleaned.
-        """
-        file_path = Path(normalize_file_path(in_tree))
-        if not file_path.is_relative_to(self._root):
-            self._record_filtered_event(event_type, in_tree)
-            return
-        if file_path != in_tree and not self._target_admitted(
-            event_type, file_path, checked_target
-        ):
-            self._record_filtered_event(event_type, in_tree)
-            return
-        self._queue_event(event_type, file_path)
-
-    def _target_admitted(
-        self, event_type: str, target: Path, checked_target: Path | None
-    ) -> bool:
-        """Whether the resolved target of an admitted path passes the policy."""
-        if event_type == "deleted":
-            return True
-        if event_type == "dir_created":
-            return not self._path_filter.excludes_directory(target)
-        # A link can change during the callback. Reuse only the exact spelling
-        # already checked, even on platforms where Path folds case.
-        checked = checked_target is not None and str(target) == str(checked_target)
-        return self._should_admit_event(
-            event_type, target, should_index=checked or self._should_index(target)
-        )
 
     def _queue_event(self, event_type: str, file_path: Path) -> None:
         """Queue an event for async processing."""

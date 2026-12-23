@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 from chunkhound.core.config.config import Config
+from chunkhound.core.utils.path_utils import lexical_absolute_path
+
+if TYPE_CHECKING:
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +67,7 @@ class RealtimePathFilter:
         root_path: Path | None = None,
         settings: RealtimePathFilterSettings | None = None,
     ) -> None:
-        self._engine: Any | None = None
+        self._engine: RustIgnoreMatcher | None = None
         self._engine_initialized = False
         self._engine_initialization_failed = False
         self._ignore_engine_degraded = False
@@ -74,14 +77,14 @@ class RealtimePathFilter:
         self._include_degraded = False
         self._include_degraded_warned = False
         self._pattern_cache: dict[str, Any] = {}
-        # Only immutable workspace config decisions. Use strings because
+        # Whether fixed workspace rules exclude a whole directory. Keyed by str:
         # Windows Path equality folds case but patterns match exact spelling.
         self._dir_decisions: dict[str, bool] = {}
         self._settings = settings or RealtimePathFilterSettings.from_config(config)
         self._root = self._resolve_root(config=config, root_path=root_path)
         # The root as given (normalized, links not resolved) and as the ignore
         # engine sees it (resolved); see _engine_path.
-        self._in_tree_root = Path(os.path.abspath(self._root))
+        self._in_tree_root = lexical_absolute_path(self._root)
         self._engine_root = self._root.resolve()
 
     @staticmethod
@@ -100,10 +103,8 @@ class RealtimePathFilter:
     def is_degraded(self) -> bool:
         """Return True when ignore/include evaluation cannot be trusted.
 
-        Realtime admission still fails closed when the filter is degraded,
-        but cleanup paths use this flag to preserve rows we cannot prove are
-        excluded — losing rows when the exclusion oracle is broken would
-        be user-visible data loss.
+        Failed walks cannot establish that a file disappeared. Writes fail
+        closed, but an explicit delete can still be admitted by an indexed row.
         """
         return (
             self._engine_initialization_failed
@@ -112,13 +113,12 @@ class RealtimePathFilter:
         )
 
     def excludes_directory(self, dir_path: Path) -> bool:
-        """Return whether the walk can skip this directory and its contents.
+        """Return whether an ignore rule excludes this directory where it sits.
 
         Pass the directory's path in the tree, before resolving links: a link
         under ``node_modules/`` is excluded by its place there, not by its
-        target. Matchers without a subtree guarantee must check each file.
-        Returns False when the ignore policy cannot be evaluated; each file
-        under the directory is then still checked, and rejected, by
+        target. Returns False when the ignore policy cannot be evaluated; each
+        file under the directory is then still checked, and rejected, by
         ``should_index``. An evaluation error marks the filter degraded and
         warns once, as it does for a file.
         """
@@ -139,30 +139,24 @@ class RealtimePathFilter:
             return False
         try:
             spelled = self._engine_path(path)
-            if not hasattr(engine, "excludes_workspace_subtree"):
-                match = engine.matches(spelled, is_dir=is_dir)
-                return not is_dir and match is not None
-            if self._subtree_excluded(engine, spelled if is_dir else spelled.parent):
+            directory = spelled if is_dir else spelled.parent
+            key = str(directory)
+            if self._dir_decisions.get(key):
                 return True
-            # A current directory match can prune this walk, but repository
-            # boundaries and ignore files can change before the next event.
-            return engine.matches(spelled, is_dir=is_dir) is not None
+            if engine.matches(spelled, is_dir=is_dir) is None:
+                return False
+            # Other rules can change before the next event, so only a workspace
+            # exclusion of the whole directory is reused.
+            if key not in self._dir_decisions:
+                if len(self._dir_decisions) >= self._DIR_DECISIONS_MAX:
+                    self._dir_decisions.clear()
+                self._dir_decisions[key] = engine.excludes_workspace_subtree(directory)
+            return True
         except Exception as error:
             self._ignore_engine_degraded = True
             self._engine = None
             self._warn_ignore_engine_degraded_once(error)
             return None
-
-    def _subtree_excluded(self, engine: Any, directory: Path) -> bool:
-        """The native workspace query already checks every parent."""
-        key = str(directory)
-        excluded = self._dir_decisions.get(key)
-        if excluded is None:
-            excluded = engine.excludes_workspace_subtree(directory)
-            if len(self._dir_decisions) >= self._DIR_DECISIONS_MAX:
-                self._dir_decisions.clear()
-            self._dir_decisions[key] = excluded
-        return excluded
 
     def _engine_path(self, path: Path) -> Path:
         """``path`` spelled under the resolved root the ignore engine was built on.
@@ -174,16 +168,14 @@ class RealtimePathFilter:
         link further down is still matched where it sits, not at its target.
         """
         try:
-            relative = Path(os.path.abspath(path)).relative_to(self._in_tree_root)
+            relative = lexical_absolute_path(path).relative_to(self._in_tree_root)
         except ValueError:
             return path
         return self._engine_root / relative
 
     def _ensure_engine(self) -> bool:
         """Build the ignore engine once; False if it could not be built."""
-        settings = self._settings
-        if settings is None:
-            return False
+        settings = self._settings or RealtimePathFilterSettings()
         if not self._engine_initialized and not self._engine_initialization_failed:
             try:
                 from chunkhound.utils.ignore_engine import (
@@ -224,32 +216,59 @@ class RealtimePathFilter:
         ``check_target=False`` judges the path where it sits only. A delete
         reads nothing, so its target does not matter.
         """
-        allowed, _ = self.should_index_with_target(file_path, check_target=check_target)
-        return allowed
-
-    def should_index_with_target(
-        self, file_path: Path, *, check_target: bool = True
-    ) -> tuple[bool, Path | None]:
-        """Return admission and the distinct target that passed policy, if any."""
-        settings = self._settings
-        if settings is None:
-            return self._language_fallback(file_path), None
-        if not self._admits(file_path, settings):
-            return False, None
-        if not check_target:
-            return True, None
-        target = file_path.resolve()
-        if target == self._engine_path(file_path):
-            return True, None
-        if not self._admits(target, settings):
-            return False, None
-        return True, target
-
-    def _admits(self, file_path: Path, settings: RealtimePathFilterSettings) -> bool:
-        """The policy for ``file_path`` where it sits: ignore rules, then includes."""
-        # A match rejects the file, and so does a policy that cannot be evaluated.
         if self._ignore_rule_matches(file_path, is_dir=False) is not False:
             return False
+        if not self._includes(file_path):
+            return False
+        if not check_target or self._engine is None:
+            return True
+        return (
+            self._engine.realtime_target(
+                self._engine_path(file_path), self._includes, logical_scope=True
+            )
+            is not None
+        )
+
+    def watchdog_path(self, path: Path, event_type: str) -> Path | None:
+        """Return the queue path for a lexically admitted watchdog event."""
+        if not self._ensure_engine() or self._engine is None:
+            if event_type == "deleted":
+                # Resolve the parent only. A replacement link cannot own the delete.
+                parent = path.parent.resolve()
+                if parent.is_relative_to(self._engine_root):
+                    return parent / path.name
+            return None
+        return self._engine.realtime_target(
+            self._engine_path(path),
+            self._includes,
+            is_dir=event_type == "dir_created",
+            deleted=event_type == "deleted",
+        )
+
+    def walk_files(
+        self, top: Path, *, limit: int | None = None
+    ) -> tuple[list[Path], int, bool]:
+        """Return admitted files, candidates checked and whether more remained.
+
+        Raise on filter failure so callers cannot treat a partial walk as complete.
+        """
+        if not self._ensure_engine() or self._engine is None or self.is_degraded:
+            raise RuntimeError(f"Realtime path filter unavailable for {top}")
+        candidates = self._engine.walk_files(top, None if limit is None else limit + 1)
+        truncated = limit is not None and len(candidates) > limit
+        if truncated:
+            candidates.pop()
+        files = [
+            path for path in candidates if self.should_index(path, check_target=False)
+        ]
+        if self.is_degraded:
+            raise RuntimeError(f"Realtime path filtering failed while walking {top}")
+        return files, len(candidates), truncated
+
+    def _includes(self, file_path: Path) -> bool:
+        settings = self._settings
+        if settings is None:
+            return self._language_fallback(file_path)
 
         if self._include_degraded:
             return False
@@ -275,13 +294,14 @@ class RealtimePathFilter:
             if not self._include_patterns:
                 return False
 
-            from chunkhound.utils.file_patterns import should_include_file
+            from chunkhound.utils.file_patterns import matches_include_patterns
 
-            if not should_include_file(
-                file_path,
-                self._root,
-                self._include_patterns,
-                self._pattern_cache,
+            try:
+                relative = self._engine_path(file_path).relative_to(self._engine_root)
+            except ValueError:
+                relative = Path(file_path.name)
+            if not matches_include_patterns(
+                relative, self._include_patterns, self._pattern_cache
             ):
                 return False
 

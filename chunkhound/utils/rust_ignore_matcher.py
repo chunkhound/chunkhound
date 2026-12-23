@@ -8,7 +8,7 @@ protocol used by ``IndexingCoordinator``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from chunkhound.utils.ignore_engine import MatchInfo
@@ -69,3 +69,21 @@ class RustIgnoreMatcher:
 
     def should_index(self, path: Path) -> bool:
         return bool(self._native.should_index(str(path)))
+
+    def realtime_target(
+        self,
+        path: Path,
+        include: Callable[[Path], bool],
+        *,
+        is_dir: bool = False,
+        deleted: bool = False,
+        logical_scope: bool = False,
+    ) -> Path | None:
+        target = self._native.realtime_target(
+            path, is_dir, deleted, logical_scope, lambda name: include(Path(name))
+        )
+        return Path(target) if target is not None else None
+
+    def walk_files(self, top: Path, limit: int | None = None) -> list[Path]:
+        """Return regular files under unpruned directories, before file rules."""
+        return [Path(name) for name in self._native.walk_files(top, limit)]

@@ -67,10 +67,9 @@ def test_files_under_an_excluded_directory_skip_per_file_matching(
 
     burst = _burst(root)
     assert not any(path_filter.should_index(p) for p in burst)
-    # At most one match per directory the burst touches; per file would be 200.
-    directories = {p.parent for p in burst} | {p.parent.parent for p in burst}
-    assert 0 < len(calls) <= len(directories | {root / "node_modules"}), len(calls)
-    assert set(calls).isdisjoint(burst)
+    # One file and one directory check per directory; per file would be 200.
+    directories = {p.parent for p in burst}
+    assert 0 < len(calls) <= 2 * len(directories), len(calls)
 
     assert path_filter.should_index(root / "src" / "app.js")
 

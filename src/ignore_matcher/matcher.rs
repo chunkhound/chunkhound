@@ -14,9 +14,8 @@
 //!   `.gitignore`, `.git/info/exclude` and `core.excludesFile`. Paths outside a
 //!   repo get no gitignore filtering. The git index is not consulted.
 //!
-//! Config excludes are always matched against the workspace-root-relative path
-//! (the Python libgit2 mode does this; the Python repo mode is handled as a
-//! documented divergence, see `tests/ignore/test_ignore_matrix_new_cases.py`).
+//! Workspace config excludes apply across repository boundaries. Python mode
+//! also matches config relative to the governing repository.
 //!
 //! A directory match lets a walk prune the entire subtree. A repo-local rule
 //! cannot do that when a nested repo can admit files under its own rules.
@@ -28,7 +27,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +61,7 @@ pub struct IgnoreMatcher {
     /// Config excludes as given. Compiled per base directory (see `config_for`).
     config_patterns: Vec<String>,
     /// Compiled config matchers by base directory (`None` = no patterns).
-    config: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
+    config: RwLock<HashMap<PathBuf, Option<Arc<ConfigRules>>>>,
     workspace_gitignore: bool,
     /// Fallback global excludes file. Automatic mode lets each repository's
     /// local config override it; explicit mode is used by deterministic tests.
@@ -74,6 +73,43 @@ pub struct IgnoreMatcher {
     cache: RwLock<HashMap<(PathBuf, PathBuf), CacheEntry>>,
 }
 
+/// Config excludes compiled for one base directory.
+struct ConfigRules {
+    rules: Gitignore,
+    /// Leading literal components of each negated pattern. Empty when the
+    /// pattern can match at any depth.
+    negations: Vec<Vec<String>>,
+}
+
+impl ConfigRules {
+    /// A directory on the way to a negated path stays open, because a file
+    /// below it can be admitted even though the directory itself matches.
+    fn excludes(&self, path: &Path, is_dir: bool) -> bool {
+        if !self
+            .rules
+            .matched_path_or_any_parents(path, is_dir)
+            .is_ignore()
+        {
+            return false;
+        }
+        let rel = path.strip_prefix(self.rules.path()).unwrap_or(path);
+        !is_dir
+            || !self.negations.iter().any(|negated| {
+                !negated.is_empty()
+                    && negated
+                        .iter()
+                        .zip(rel.components())
+                        .all(|(name, component)| component.as_os_str() == name.as_str())
+            })
+    }
+
+    /// Whether every file below `directory` is excluded too. A negation that
+    /// matches at any depth, such as `!keep.py`, rules that out.
+    fn excludes_subtree(&self, directory: &Path) -> bool {
+        self.excludes(directory, true) && !self.negations.iter().any(Vec::is_empty)
+    }
+}
+
 struct CacheEntry {
     stamp: Option<FileStamp>,
     rules: Option<Arc<Gitignore>>,
@@ -81,6 +117,10 @@ struct CacheEntry {
 
 /// `(mtime, size)` of a regular file. `None` for absent or non-file paths.
 type FileStamp = (SystemTime, u64);
+
+/// Owned by one walk. Parallel startup workers share only the subtree probes.
+#[derive(Default)]
+pub struct RepoPresence(Mutex<HashMap<PathBuf, bool>>);
 
 impl IgnoreMatcher {
     /// Builds a matcher. `workspace_root_only` is only consulted in python mode:
@@ -152,7 +192,11 @@ impl IgnoreMatcher {
         } else {
             workspace_root_only.unwrap_or_else(|| {
                 nonrepo_env_override(std::env::var(NONREPO_ENV).ok().as_deref()).unwrap_or(false)
-                    || !has_repo_below(&root, build_patterns(&root, &config_patterns).as_ref())
+                    || !has_repo_below(
+                        &root,
+                        build_patterns(&root, &config_patterns).as_ref(),
+                        None,
+                    )
             })
         };
         Self {
@@ -173,6 +217,10 @@ impl IgnoreMatcher {
     /// True when `path` is excluded by the active rules. Paths outside the root
     /// are never excluded (fail open).
     pub fn matches(&self, path: &Path, is_dir: bool) -> bool {
+        self.matches_in_walk(path, is_dir, None)
+    }
+
+    pub fn matches_in_walk(&self, path: &Path, is_dir: bool, repos: Option<&RepoPresence>) -> bool {
         let Some(abs) = self.resolve(path) else {
             return false;
         };
@@ -188,7 +236,8 @@ impl IgnoreMatcher {
 
         // Only look for nested repositories when a scope-local rule would
         // otherwise prune a directory. Files always use their own scope.
-        let can_prune = || !is_dir || !has_repo_below(&abs, self.config_for(&self.root).as_deref());
+        let can_prune =
+            || !is_dir || !has_repo_below(&abs, self.config_for(&self.root).as_deref(), repos);
         if !self.libgit2
             && scope_is_repo
             && scope != self.root
@@ -224,8 +273,13 @@ impl IgnoreMatcher {
     /// Only lexical workspace exclusions survive rule edits, link changes
     /// and new repository boundaries for the lifetime of this matcher.
     pub fn excludes_workspace_subtree(&self, directory: &Path) -> bool {
-        self.in_tree_path(directory)
-            .is_some_and(|abs| self.hit_config_base(&self.root, &abs, true))
+        let Some(abs) = self.in_tree_path(directory) else {
+            return false;
+        };
+        abs != self.root
+            && self
+                .config_for(&self.root)
+                .is_some_and(|cfg| cfg.excludes_subtree(&abs))
     }
 
     /// Admission check for batch/realtime callers: the complement of `matches`
@@ -233,6 +287,72 @@ impl IgnoreMatcher {
     pub fn should_index(&self, path: &Path) -> bool {
         let is_dir = path.is_dir();
         !self.matches(path, is_dir)
+    }
+
+    /// Resolve only after lexical admission. The second result requests an
+    /// include-pattern check on a changed file target, never another DB lookup.
+    pub fn realtime_target(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        deleted: bool,
+        logical_scope: bool,
+    ) -> Option<(PathBuf, bool)> {
+        let physical = |p: &Path| p.canonicalize().ok().or_else(|| resolve_physical(p));
+        // A delete owns the old name. A replacement link at that name must
+        // not redirect cleanup to a different file.
+        let resolved = if deleted {
+            physical(path.parent()?)?.join(path.file_name()?)
+        } else {
+            physical(path)?
+        };
+        let Some(relative) = path_strip_prefix(&resolved, &self.root) else {
+            // Watchman's explicit junction subscriptions own logical children.
+            return logical_scope.then(|| (path.to_owned(), false));
+        };
+        let target = respell(&self.root_given, &relative);
+        if deleted || target == path {
+            return Some((target, false));
+        }
+        if self.matches(&resolved, is_dir) {
+            return None;
+        }
+        Some((target, !is_dir))
+    }
+
+    /// Only regular files count toward the polling budget, before file rules.
+    pub fn walk_files(&self, top: &Path, limit: Option<usize>) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        if limit == Some(0) {
+            return files;
+        }
+        let mut pending = vec![top.to_owned()];
+        let repos = RepoPresence::default();
+        while let Some(dir) = pending.pop() {
+            if dir.is_symlink()
+                || is_junction(&dir)
+                || self.matches_in_walk(&dir, true, Some(&repos))
+            {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                } else if kind.is_file() {
+                    files.push(entry.path());
+                    if Some(files.len()) == limit {
+                        return files;
+                    }
+                }
+            }
+        }
+        files
     }
 
     /// Decision for `x` using only the rules that govern it inside `scope`.
@@ -310,12 +430,12 @@ impl IgnoreMatcher {
             return false;
         };
         match abs.strip_prefix(base) {
-            Ok(rel) if !rel.as_os_str().is_empty() => config_excludes(&cfg, rel, is_dir),
+            Ok(rel) if !rel.as_os_str().is_empty() => cfg.excludes(rel, is_dir),
             _ => false,
         }
     }
 
-    fn config_for(&self, base: &Path) -> Option<Arc<Gitignore>> {
+    fn config_for(&self, base: &Path) -> Option<Arc<ConfigRules>> {
         if self.config_patterns.is_empty() {
             return None;
         }
@@ -398,6 +518,7 @@ impl IgnoreMatcher {
         path_strip_prefix(&physical, &self.root).map(|rel| respell(&self.root, &rel))
     }
 
+    /// `resolve` without following links.
     fn in_tree_path(&self, path: &Path) -> Option<PathBuf> {
         // `lexical_abspath` collapses `..` lexically, as Git does; that differs
         // from `resolve_physical` when the `..` follows a link.
@@ -624,12 +745,31 @@ fn build_file(file: &Path, base: &Path) -> Option<Gitignore> {
     }
 }
 
-fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
+/// The literal components a negated pattern starts with. None for a pattern that
+/// matches at any depth: no `/` except a trailing one, or a leading wildcard.
+fn negated_prefix(pattern: &str) -> Vec<String> {
+    let pattern = pattern.trim_end().trim_end_matches('/');
+    if !pattern.contains('/') {
+        return Vec::new();
+    }
+    pattern
+        .trim_start_matches('/')
+        .split('/')
+        .take_while(|name| !name.contains(['*', '?', '[', '{', '\\']))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn build_patterns(root: &Path, patterns: &[String]) -> Option<ConfigRules> {
     if patterns.is_empty() {
         return None;
     }
     let mut b = GitignoreBuilder::new(root);
-    let has_negations = patterns.iter().any(|p| p.starts_with('!'));
+    let negations: Vec<_> = patterns
+        .iter()
+        .filter_map(|p| p.strip_prefix('!'))
+        .map(negated_prefix)
+        .collect();
     for p in patterns {
         if let Err(err) = b.add_line(None, p) {
             log::debug!("ignore: skipping config exclude {p:?}: {err}");
@@ -637,9 +777,13 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
         }
         // A contents glob such as **/node_modules/** also permits pruning
         // the directory itself unless config can re-include a descendant.
-        if !has_negations && !p.starts_with('#') {
+        if negations.is_empty() && !p.starts_with('#') {
             if let Some(dir) = p.strip_suffix("/**") {
-                let anchored = format!("/{}/", dir.trim_start_matches('/'));
+                let dir = dir.trim_start_matches('/');
+                if dir.is_empty() {
+                    continue;
+                }
+                let anchored = format!("/{dir}/");
                 if let Err(err) = b.add_line(None, &anchored) {
                     log::debug!("ignore: skipping directory glob {anchored:?}: {err}");
                 }
@@ -647,7 +791,7 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
         }
     }
     match b.build() {
-        Ok(g) if !g.is_empty() => Some(g),
+        Ok(rules) if !rules.is_empty() => Some(ConfigRules { rules, negations }),
         Ok(_) => None,
         Err(err) => {
             log::debug!("ignore: could not build config excludes: {err}");
@@ -656,25 +800,56 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
     }
 }
 
-fn config_excludes(cfg: &Gitignore, path: &Path, is_dir: bool) -> bool {
-    // A config negation can admit a child even when its parent matches.
-    (!is_dir || cfg.num_whitelists() == 0)
-        && cfg.matched_path_or_any_parents(path, is_dir).is_ignore()
+#[cfg(windows)]
+pub fn is_junction(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    // junction::exists checks IO_REPARSE_TAG_MOUNT_POINT specifically.
+    path.symlink_metadata().is_ok_and(|meta| {
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && junction::exists(path).unwrap_or(false)
+    })
+}
+
+#[cfg(not(windows))]
+pub fn is_junction(_: &Path) -> bool {
+    false
 }
 
 /// Search real directories at or below `root`, pruning only workspace excludes.
-fn has_repo_below(root: &Path, config: Option<&Gitignore>) -> bool {
-    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+fn has_repo_below(root: &Path, config: Option<&ConfigRules>, repos: Option<&RepoPresence>) -> bool {
+    if let Some(found) = repos.and_then(|r| r.0.lock().ok()?.get(root).copied()) {
+        return found;
+    }
+    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) || is_junction(root) {
         return false;
     }
-    if root.join(".git").exists() {
-        return true;
-    }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), false)];
+    while let Some((dir, finished)) = stack.pop() {
+        if finished {
+            // All children were exhausted without finding a repository.
+            if let Some(mut cache) = repos.and_then(|r| r.0.lock().ok()) {
+                cache.insert(dir, false);
+            }
+            continue;
+        }
+        if dir.join(".git").exists() {
+            if let Some(mut cache) = repos.and_then(|r| r.0.lock().ok()) {
+                cache.insert(dir, true);
+                for (ancestor, open) in stack {
+                    if open {
+                        cache.insert(ancestor, true);
+                    }
+                }
+            }
+            return true;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
+        if repos.is_some() {
+            stack.push((dir, true));
+        }
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else {
                 continue;
@@ -683,13 +858,12 @@ fn has_repo_below(root: &Path, config: Option<&Gitignore>) -> bool {
                 continue;
             }
             let child = entry.path();
-            if config.is_some_and(|cfg| config_excludes(cfg, &child, true)) {
+            if config.is_some_and(|cfg| cfg.excludes(&child, true)) {
                 continue;
             }
-            if child.join(".git").exists() {
-                return true;
+            if !is_junction(&child) {
+                stack.push((child, false));
             }
-            stack.push(child);
         }
     }
     false
@@ -900,6 +1074,111 @@ mod tests {
     }
 
     const BOTH: [Backend; 2] = [Backend::Python, Backend::Libgit2];
+
+    #[test]
+    fn walk_files_prunes_links_and_excludes_but_reaches_nested_repos() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(&r.join("outer"));
+        git_init(&r.join("outer/cache/inner"));
+        write(r, "outer/cache/inner/app.py", "x");
+        write(r, "outer/cache/junk/skip.py", "x");
+        write(r, "main.py", "x");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(r.join("outer/cache/inner"), r.join("alias")).expect("link");
+        #[cfg(windows)]
+        junction::create(r.join("outer/cache/inner"), r.join("alias")).expect("junction");
+        let mx = m(r, Backend::Python, &["/cache/**"], &["gitignore"]);
+        let mut files = mx.walk_files(r, None);
+        files.sort();
+        assert_eq!(
+            files,
+            [r.join("main.py"), r.join("outer/cache/inner/app.py")]
+        );
+        assert_eq!(mx.walk_files(r, Some(1)).len(), 1);
+        assert!(mx.walk_files(r, Some(0)).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn realtime_target_preserves_deletes_and_rejects_disallowed_writes() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path().join("repo");
+        write(&r, "hidden/secret.py", "x");
+        write(t.path(), "outside.py", "x");
+        let alias = r.join("alias.py");
+        symlink(r.join("hidden/secret.py"), &alias).expect("replacement");
+        symlink(t.path().join("outside.py"), r.join("escape.py")).expect("escape");
+        let mx = m(&r, Backend::Python, &["hidden/**"], &[]);
+        assert_eq!(
+            mx.realtime_target(&alias, false, true, false),
+            Some((alias.clone(), false))
+        );
+        assert_eq!(mx.realtime_target(&alias, false, false, false), None);
+        assert_eq!(
+            mx.realtime_target(&r.join("escape.py"), false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn cached_repo_probes_agree_with_fresh_searches() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(&r.join("with/inner"));
+        write(r, "without/pkg/a.py", "x");
+        let cache = RepoPresence::default();
+        assert!(!has_repo_below(&r.join("without"), None, Some(&cache)));
+        assert!(has_repo_below(&r.join("with"), None, Some(&cache)));
+        for path in ["without/pkg", "with/inner"] {
+            let dir = r.join(path);
+            assert_eq!(
+                has_repo_below(&dir, None, Some(&cache)),
+                has_repo_below(&dir, None, None)
+            );
+        }
+    }
+
+    #[test]
+    fn contents_glob_prunes_only_without_negations() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        let excluded = m(r, Backend::Python, &["X/**"], &[]);
+        assert!(excluded.matches(&r.join("X"), true));
+        let exceptions = m(r, Backend::Python, &["X/**", "!X/keep.py"], &[]);
+        assert!(!exceptions.matches(&r.join("X"), true));
+        assert!(!exceptions.matches(&r.join("X/keep.py"), false));
+        assert!(exceptions.matches(&r.join("X/skip.py"), false));
+    }
+
+    #[test]
+    fn negated_path_opens_only_the_directories_leading_to_it() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        let dir = |mx: &IgnoreMatcher, rel: &str| {
+            let path = r.join(rel);
+            (
+                mx.matches(&path, true),
+                mx.excludes_workspace_subtree(&path),
+            )
+        };
+        for backend in [Backend::Python, Backend::Libgit2] {
+            let cfg = ["cache/", "**/node_modules/**", "!cache/a/keep.py"];
+            let mx = m(r, backend, &cfg, &["gitignore"]);
+            assert!(!mx.matches(&r.join("cache/a/keep.py"), false));
+            assert_eq!(dir(&mx, "cache"), (false, false));
+            assert_eq!(dir(&mx, "cache/a"), (false, false));
+            assert_eq!(dir(&mx, "cache/b"), (true, true));
+            assert_eq!(dir(&mx, "node_modules/pkg"), (true, true));
+
+            // Matches at any depth: walks still prune, but a file below can be
+            // admitted, so the directory's answer must not stand for its files.
+            let mx = m(r, backend, &["cache/", "!keep.py"], &["gitignore"]);
+            assert!(!mx.matches(&r.join("cache/keep.py"), false));
+            assert_eq!(dir(&mx, "cache"), (true, false));
+        }
+    }
 
     #[test]
     fn gitignore_file_and_dir_rules() {
