@@ -17,6 +17,9 @@ ROUTES = """<?php
 use Illuminate\\Support\\Facades\\Route;
 
 require_once __DIR__ . '/helpers.php';
+define('APP_ROOT', __DIR__);
+
+register_routes();
 
 Route::get('/users', [UserController::class, 'index'])->name('users.index');
 
@@ -61,6 +64,8 @@ def test_top_level_code_is_chunked_once(code):
 
     for text in (
         "require_once __DIR__ . '/helpers.php'",
+        "define('APP_ROOT', __DIR__)",
+        "register_routes();",
         "Route::get('/users'",
         "Route::middleware('auth')",
         "Route::post('/beta'",
@@ -78,6 +83,9 @@ def test_top_level_code_is_chunked_once(code):
     ("statement", "name"),
     [
         ("add_action('init', 'my_init');", 'add_action("init")'),
+        ("register_routes();", "register_routes"),
+        ("$app->handle(...);", "$app->handle"),
+        ("$f = function () { if (true) { go(); } };", "$f"),
         ('$app->get("/", $home)->name("home");', '$app->get("/")'),
         ("Route::resource($name, Photos::class);", "Route::resource"),
         ("$config = ['debug' => true];", "$config"),
@@ -115,3 +123,17 @@ async def test_includes_resolve_to_project_files(tmp_path, include):
     )
 
     assert resolved == [target]
+
+
+@pytest.mark.asyncio
+async def test_includes_outside_the_project_are_not_resolved(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = tmp_path / "secret.php"
+    outside.write_text("<?php\n")
+    code = f"<?php\nrequire '../secret.php';\nrequire '{outside.as_posix()}';\n"
+
+    resolver = ImportResolverService(get_parser_factory())
+    resolved = await resolver.resolve_imports("index.php", code, project)
+
+    assert resolved == []

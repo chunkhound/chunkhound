@@ -52,18 +52,24 @@ from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapp
 from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
 
 # Statements that run when the file is loaded: route files, hooks, scripts
-_TOP_LEVEL_STATEMENTS = """
+_TOP_LEVEL_STATEMENT_TYPES = (
+    "expression_statement",
+    "echo_statement",
+    "if_statement",
+    "while_statement",
+    "do_statement",
+    "for_statement",
+    "foreach_statement",
+    "switch_statement",
+    "try_statement",
+)
+
+# Only direct children of the file: statements inside a braced ``namespace X {}``
+# stay part of the namespace chunk
+_TOP_LEVEL_STATEMENTS = f"""
 (program
     [
-        (expression_statement)
-        (echo_statement)
-        (if_statement)
-        (while_statement)
-        (do_statement)
-        (for_statement)
-        (foreach_statement)
-        (switch_statement)
-        (try_statement)
+        {" ".join(f"({node_type})" for node_type in _TOP_LEVEL_STATEMENT_TYPES)}
     ] @definition
     ; <?= $title ?> in a template
     (#not-match? @definition "^[$][a-zA-Z0-9_]+[ ;]*$")
@@ -548,21 +554,31 @@ class PHPMapping(BaseMapping):
             # An immediately invoked closure has no name
             return fallback
 
-        first = arguments.named_child(0)
-        literal = first.named_child(0) if first is not None else None
+        first = next(
+            (a for a in arguments.named_children if a.type == "argument"), None
+        )
+        literal = (
+            first.named_child(0)
+            if first is not None and first.named_child_count
+            else None
+        )
         if literal is not None and literal.type in {"string", "encapsed_string"}:
             text = self.get_node_text(literal, source).strip()[1:-1]
             return f'{callee}("{text}")'
         return callee
 
     def _is_in_top_level_statement(self, node: TSNode) -> bool:
-        """Check that no named function or method is between node and the file."""
-        parent = node.parent
-        while parent is not None:
-            if parent.type in ("function_definition", "method_declaration"):
+        """Check that the chunk of a top-level statement already covers node.
+
+        False inside a named function or method, and under any other child of
+        the file such as a braced namespace.
+        """
+        current = node
+        while current.parent is not None and current.parent.type != "program":
+            if current.parent.type in ("function_definition", "method_declaration"):
                 return False
-            parent = parent.parent
-        return True
+            current = current.parent
+        return current.type in _TOP_LEVEL_STATEMENT_TYPES
 
     # PHP-specific helper methods for detailed metadata extraction
 
@@ -867,7 +883,10 @@ class PHPMapping(BaseMapping):
         """Resolve import path for PHP.
 
         Resolves require/include statements with a constant path, optionally
-        prefixed with ``__DIR__``.
+        prefixed with ``__DIR__``. Files outside the project are not returned.
+        Only a require/include that is a statement of the file itself reaches
+        this: ``$x = require 'a.php';`` and one inside a braced namespace or a
+        block are not treated as imports.
 
         Args:
             import_text: The import statement text
@@ -892,9 +911,10 @@ class PHPMapping(BaseMapping):
         else:
             candidates = [source_file.parent / path, base_dir / path]
 
+        root = base_dir.resolve()
         for candidate in candidates:
             resolved = candidate.resolve()
-            if resolved.is_file():
+            if resolved.is_relative_to(root) and resolved.is_file():
                 return [resolved]
 
         return []
