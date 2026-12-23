@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **Merged and split chunks match the source lines they point at.** Merging two chunks joined their texts, which repeated the lines their ranges share and dropped the lines between them, so a search hit could show a comment block twice. `start_byte`/`end_byte` also counted characters instead of bytes, parts of a split chunk had estimated line numbers, and leading blank lines shifted every line number in a file. YAML files have their own parser and are unchanged. Re-index to refresh stored chunks. (#715)
 - **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
 
 ### Security
