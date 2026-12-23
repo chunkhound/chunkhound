@@ -1000,6 +1000,8 @@ class TestStructuredOutputContract:
         anyof_obj = wire_schema["properties"]["queries"]["items"]["anyOf"][1]
         assert anyof_obj["additionalProperties"] is False
         assert anyof_obj["required"] == ["query", "aspect"]
+        assert anyof_obj["properties"]["query"] == {"type": "string"}
+        assert anyof_obj["properties"]["aspect"] == {"type": ["string", "null"]}
 
         gap_item = wire_schema["properties"]["gaps"]["items"]
         assert gap_item["additionalProperties"] is False
@@ -1008,6 +1010,7 @@ class TestStructuredOutputContract:
         meta_def = wire_schema["$defs"]["Meta"]
         assert meta_def["additionalProperties"] is False
         assert meta_def["required"] == ["source"]
+        assert meta_def["properties"]["source"] == {"type": ["string", "null"]}
 
         # Caller schema must not be mutated
         assert ("additionalProperties" in caller_schema) == snapshot["has_root_ap"]
@@ -1142,49 +1145,61 @@ class TestStructuredOutputContract:
         assert wire["additionalProperties"] is False
         assert wire["required"] == list(caller_schema["properties"].keys())
 
+        assert props["dup"]["type"] == ["object", "null"]
         assert props["dup"]["additionalProperties"] is False
         assert props["dup"]["required"] == ["b", "a"]
+        assert props["dup"]["properties"]["a"] == {"type": "string"}
+        assert props["dup"]["properties"]["b"] == {"type": "integer"}
 
         assert props["nullable_obj"]["additionalProperties"] is False
         assert props["nullable_obj"]["required"] == ["name"]
+        assert props["nullable_obj"]["properties"]["name"] == {
+            "type": ["string", "null"]
+        }
 
         assert props["empty_obj"]["additionalProperties"] is False
         assert "required" not in props["empty_obj"]
 
         assert props["one"]["oneOf"][0]["additionalProperties"] is False
         assert props["one"]["oneOf"][0]["required"] == ["x"]
+        assert props["one"]["oneOf"][0]["properties"]["x"] == {
+            "type": ["string", "null"]
+        }
+        assert props["one"]["oneOf"][1] == {"type": "null"}
 
-        assert props["all"]["allOf"][0]["additionalProperties"] is False
-        assert props["all"]["allOf"][0]["required"] == ["y"]
+        assert props["all"]["allOf"] == snapshot["properties"]["all"]["allOf"]
 
         assert props["tuple_prefix"]["prefixItems"][0]["additionalProperties"] is False
         assert props["tuple_prefix"]["prefixItems"][0]["required"] == ["p"]
+        assert props["tuple_prefix"]["prefixItems"][0]["properties"]["p"] == {
+            "type": ["integer", "null"]
+        }
 
         assert props["tuple_items"]["items"][0]["additionalProperties"] is False
         assert props["tuple_items"]["items"][0]["required"] == ["i"]
+        assert props["tuple_items"]["items"][0]["properties"]["i"] == {
+            "type": ["boolean", "null"]
+        }
 
-        assert props["arr_contains"]["contains"]["additionalProperties"] is False
-        assert props["arr_contains"]["contains"]["required"] == ["c"]
-
-        assert props["negated"]["not"]["additionalProperties"] is False
-        assert props["negated"]["not"]["required"] == ["n"]
-
-        for branch, key in (("if", "kind"), ("then", "t"), ("else", "e")):
-            node = props["conditional"][branch]
-            assert node["additionalProperties"] is False
-            assert node["required"] == [key]
-
-        pat_node = props["patterned"]["patternProperties"]["^x_"]
-        assert pat_node["additionalProperties"] is False
-        assert pat_node["required"] == ["v"]
-
-        dep_node = props["dependent"]["dependentSchemas"]["flag"]
-        assert dep_node["additionalProperties"] is False
-        assert dep_node["required"] == ["detail"]
+        assert (
+            props["arr_contains"]["contains"]
+            == snapshot["properties"]["arr_contains"]["contains"]
+        )
+        assert props["negated"] == snapshot["properties"]["negated"]
+        assert props["conditional"] == snapshot["properties"]["conditional"]
+        assert (
+            props["patterned"]["patternProperties"]
+            == snapshot["properties"]["patterned"]["patternProperties"]
+        )
+        assert (
+            props["dependent"]["dependentSchemas"]
+            == snapshot["properties"]["dependent"]["dependentSchemas"]
+        )
 
         legacy_node = wire["definitions"]["Legacy"]
         assert legacy_node["additionalProperties"] is False
         assert legacy_node["required"] == ["d"]
+        assert legacy_node["properties"]["d"] == {"type": ["string", "null"]}
 
         assert caller_schema == snapshot
 

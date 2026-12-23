@@ -474,6 +474,8 @@ class TestOpenAILLMProvider:
         anyof_obj = wire_schema["properties"]["queries"]["items"]["anyOf"][1]
         assert anyof_obj["additionalProperties"] is False
         assert anyof_obj["required"] == ["query", "aspect"]
+        assert anyof_obj["properties"]["query"] == {"type": "string"}
+        assert anyof_obj["properties"]["aspect"] == {"type": ["string", "null"]}
         # Caller schema must remain unmodified
         assert "additionalProperties" not in caller_schema
         assert caller_schema["properties"]["queries"]["items"]["anyOf"][1][

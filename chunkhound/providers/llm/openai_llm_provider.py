@@ -14,7 +14,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
-    _normalize_schema_for_structured_outputs,
+    normalize_schema_for_structured_outputs,
 )
 from chunkhound.providers.llm.openai_compatible_provider import OpenAICompatibleProvider
 from chunkhound.utils.json_extraction import build_schema_system_instruction
@@ -397,7 +397,7 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
                     "type": "json_schema",
                     "name": "structured_response",
                     "strict": True,
-                    "schema": _normalize_schema_for_structured_outputs(
+                    "schema": normalize_schema_for_structured_outputs(
                         json_schema, require_all_properties=True
                     ),
                 }

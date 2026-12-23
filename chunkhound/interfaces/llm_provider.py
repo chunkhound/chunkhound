@@ -14,18 +14,118 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
-_SCHEMA_DICT_KEYS = (
-    "$defs",
-    "definitions",
-    "properties",
-    "patternProperties",
-    "dependentSchemas",
-)
-_SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "allOf", "prefixItems")
-_SCHEMA_SINGLE_KEYS = ("contains", "not", "if", "then", "else")
+_SCHEMA_DICT_KEYS = ("$defs", "definitions", "properties")
+_SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "prefixItems")
+
+# Bounded dedupe cache so repeated requests with non-false additionalProperties
+# do not spam ERROR/WARNING logs on every call.
+_LOGGED_ADDITIONAL_PROPERTIES: set[tuple[str, str]] = set()
+_MAX_ADDITIONAL_PROPERTIES_LOG_CACHE = 64
 
 
-def _normalize_schema_for_structured_outputs(
+def _is_schema_nullable(schema: dict[str, Any]) -> bool:
+    """Return True when a JSON schema node already accepts null."""
+    schema_type = schema.get("type")
+    type_allows_null = schema_type == "null" or (
+        isinstance(schema_type, list) and "null" in schema_type
+    )
+    if type_allows_null:
+        enum_values = schema.get("enum")
+        if isinstance(enum_values, list):
+            return None in enum_values
+        return True
+    if schema_type is not None:
+        return False
+    if "enum" in schema and isinstance(schema["enum"], list):
+        return None in schema["enum"]
+    if "const" in schema:
+        return schema["const"] is None
+    for union_key in ("anyOf", "oneOf"):
+        branches = schema.get(union_key)
+        if isinstance(branches, list):
+            return any(
+                isinstance(branch, dict) and _is_schema_nullable(branch)
+                for branch in branches
+            )
+    return False
+
+
+def _make_schema_nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of ``schema`` that also accepts ``null``."""
+    if _is_schema_nullable(schema):
+        return schema
+
+    updated = copy.deepcopy(schema)
+    has_type = "type" in updated
+    has_enum = isinstance(updated.get("enum"), list)
+
+    if has_enum and None not in updated["enum"]:
+        updated["enum"].append(None)
+
+    if has_type:
+        schema_type = updated["type"]
+        if isinstance(schema_type, str):
+            updated["type"] = [schema_type, "null"]
+        elif isinstance(schema_type, list) and "null" not in schema_type:
+            updated["type"] = [*schema_type, "null"]
+        return updated
+
+    if has_enum:
+        return updated
+
+    for union_key in ("anyOf", "oneOf"):
+        if isinstance(updated.get(union_key), list):
+            updated[union_key].append({"type": "null"})
+            return updated
+
+    if "$ref" in updated:
+        return {"anyOf": [updated, {"type": "null"}]}
+
+    return updated
+
+
+def _log_forced_additional_properties(existing: Any) -> None:
+    """Log once per distinct value (bounded) when forcing additionalProperties false."""
+    if isinstance(existing, dict):
+        kind = "dict"
+        level = logging.ERROR
+        msg = (
+            "additionalProperties=%r defines a free-form map schema, which is "
+            "not supported by structured outputs strict mode; forcing to false "
+            "(object will only accept empty objects)"
+        )
+    else:
+        kind = "value"
+        level = logging.WARNING
+        msg = (
+            "additionalProperties=%r not supported by structured outputs API, "
+            "forcing to false"
+        )
+
+    cache_key = (kind, repr(existing))
+    if cache_key not in _LOGGED_ADDITIONAL_PROPERTIES:
+        if len(_LOGGED_ADDITIONAL_PROPERTIES) < _MAX_ADDITIONAL_PROPERTIES_LOG_CACHE:
+            _LOGGED_ADDITIONAL_PROPERTIES.add(cache_key)
+            logger.log(level, msg, existing)
+            return
+    logger.debug(msg, existing)
+
+
+def _dedupe_required(required: list[Any]) -> list[Any]:
+    """Return ``required`` entries with duplicate strings removed in order."""
+    deduped: list[Any] = []
+    seen: set[str] = set()
+    for prop_name in required:
+        if isinstance(prop_name, str):
+            if prop_name not in seen:
+                deduped.append(prop_name)
+                seen.add(prop_name)
+        else:
+            deduped.append(prop_name)
+    return deduped
+
+
+def normalize_schema_for_structured_outputs(
     schema: dict[str, Any], *, require_all_properties: bool = False
 ) -> dict[str, Any]:
     """Return a normalized copy of a JSON schema for structured outputs.
@@ -34,19 +134,34 @@ def _normalize_schema_for_structured_outputs(
     ``"object"`` in a ``type`` list, or a mapping-valued ``properties`` field).
     This is required by Anthropic's and OpenAI's structured outputs APIs.
 
-    When ``require_all_properties`` is true (OpenAI ``strict: true``), also sets
-    each object's ``required`` array to every key in ``properties``, preserving
-    existing order, dropping keys not in ``properties``, and deduplicating entries.
+    Deduplicates string entries in ``required`` in both default and strict modes
+    while preserving order. When ``require_all_properties`` is true (OpenAI
+    ``strict: true``), also sets each object's ``required`` array to every key
+    in ``properties`` (dropping keys not in ``properties``) and makes each
+    promoted originally-optional property nullable if it is not already nullable.
+    Properties that were already in the caller's ``required`` list are not
+    widened to nullable.
 
-    Recurses through ``$defs``, ``definitions``, ``properties``,
-    ``patternProperties``, ``dependentSchemas``, ``items`` (dict or list),
-    ``prefixItems``, ``anyOf``, ``oneOf``, ``allOf``, ``contains``, ``not``,
-    ``if``, ``then``, and ``else`` without mutating the caller's schema.
+    Recurses only through shape-declaring keywords: ``$defs``, ``definitions``,
+    ``properties``, ``items`` (dict or list), ``prefixItems``, ``anyOf``, and
+    ``oneOf``. Constraint, condition, and composition keywords (``allOf``,
+    ``contains``, ``not``, ``if``, ``then``, ``else``, ``patternProperties``,
+    and ``dependentSchemas``) are deep-copied untouched to preserve schema
+    semantics, including on the shared Anthropic path.
+
+    Note:
+        Free-form map schemas (dict-valued ``additionalProperties``, such as
+        Pydantic ``dict[str, X]``) are unsupported by strict structured outputs
+        and are collapsed to ``false`` (logged once at ``ERROR`` per distinct
+        value up to a bounded cache, then at ``DEBUG``). Other OpenAI
+        strict-mode restrictions (root-level ``anyOf``, ``if``/``then``/``else``,
+        ``patternProperties``, ``dependentSchemas``, and certain numeric bounds)
+        are out of scope for this helper.
 
     Args:
         schema: JSON schema dictionary to normalize
-        require_all_properties: When true, populate and deduplicate ``required``
-            with every key in ``properties`` for each object schema
+        require_all_properties: When true, populate ``required`` with every key
+            in ``properties`` and make promoted optional properties nullable
 
     Returns:
         Normalized copy of the schema
@@ -58,25 +173,21 @@ def _normalize_schema_for_structured_outputs(
     for key, value in schema.items():
         if key in _SCHEMA_DICT_KEYS and isinstance(value, dict):
             result[key] = {
-                entry_name: _normalize_schema_for_structured_outputs(
+                entry_name: normalize_schema_for_structured_outputs(
                     entry_schema, require_all_properties=require_all_properties
                 )
                 if isinstance(entry_schema, dict)
                 else copy.deepcopy(entry_schema)
                 for entry_name, entry_schema in value.items()
             }
-        elif key in _SCHEMA_SINGLE_KEYS and isinstance(value, dict):
-            result[key] = _normalize_schema_for_structured_outputs(
-                value, require_all_properties=require_all_properties
-            )
         elif key == "items":
             if isinstance(value, dict):
-                result[key] = _normalize_schema_for_structured_outputs(
+                result[key] = normalize_schema_for_structured_outputs(
                     value, require_all_properties=require_all_properties
                 )
             elif isinstance(value, list):
                 result[key] = [
-                    _normalize_schema_for_structured_outputs(
+                    normalize_schema_for_structured_outputs(
                         item, require_all_properties=require_all_properties
                     )
                     if isinstance(item, dict)
@@ -87,7 +198,7 @@ def _normalize_schema_for_structured_outputs(
                 result[key] = copy.deepcopy(value)
         elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
             result[key] = [
-                _normalize_schema_for_structured_outputs(
+                normalize_schema_for_structured_outputs(
                     sub_schema, require_all_properties=require_all_properties
                 )
                 if isinstance(sub_schema, dict)
@@ -106,28 +217,43 @@ def _normalize_schema_for_structured_outputs(
     if is_object:
         existing = result.get("additionalProperties")
         if existing is not None and existing is not False:
-            logger.warning(
-                "additionalProperties=%r not supported by structured outputs API, "
-                "forcing to false",
-                existing,
-            )
+            _log_forced_additional_properties(existing)
         result["additionalProperties"] = False
 
+        existing_required = result.get("required")
         properties = result.get("properties")
         if require_all_properties and isinstance(properties, dict):
-            existing_required = result.get("required")
+            originally_required = (
+                {p for p in existing_required if isinstance(p, str)}
+                if isinstance(existing_required, list)
+                else set()
+            )
             ordered_required: list[str] = []
             seen: set[str] = set()
             if isinstance(existing_required, list):
                 for prop_name in existing_required:
-                    if prop_name in properties and prop_name not in seen:
+                    if (
+                        isinstance(prop_name, str)
+                        and prop_name in properties
+                        and prop_name not in seen
+                    ):
                         ordered_required.append(prop_name)
                         seen.add(prop_name)
-            for prop_name in properties:
+            updated_properties = dict(properties)
+            for prop_name, prop_schema in properties.items():
                 if prop_name not in seen:
                     ordered_required.append(prop_name)
                     seen.add(prop_name)
+                    if prop_name not in originally_required and isinstance(
+                        prop_schema, dict
+                    ):
+                        updated_properties[prop_name] = _make_schema_nullable(
+                            prop_schema
+                        )
+            result["properties"] = updated_properties
             result["required"] = ordered_required
+        elif isinstance(existing_required, list):
+            result["required"] = _dedupe_required(existing_required)
 
     return result
 
@@ -378,7 +504,7 @@ class LLMProvider(ABC):
 
         # Normalize schema: recursively add additionalProperties: false to all objects
         # This is required by Anthropic's structured outputs API for strict validation
-        schema = _normalize_schema_for_structured_outputs(schema)
+        schema = normalize_schema_for_structured_outputs(schema)
 
         # Call the dict-based method
         result = await self.complete_structured(

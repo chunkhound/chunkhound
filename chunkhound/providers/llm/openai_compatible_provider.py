@@ -32,7 +32,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
-    _normalize_schema_for_structured_outputs,
+    normalize_schema_for_structured_outputs,
 )
 from chunkhound.providers.llm.capability_cache import (
     ACCEPTED,
@@ -566,7 +566,13 @@ class OpenAICompatibleProvider(LLMProvider):
         """Generate a structured JSON completion conforming to the given schema.
 
         Uses native ``response_format`` with ``type: "json_schema"`` when the
-        provider supports it (``_supports_structured_outputs = True``).
+        provider supports it (``_supports_structured_outputs = True``), passing
+        the schema through ``normalize_schema_for_structured_outputs(...,
+        require_all_properties=True)`` on all OpenAI-compatible endpoints
+        (including non-OpenAI servers). Unsupported OpenAI strict-mode
+        constructs (root ``anyOf``, ``if``/``then``/``else``,
+        ``patternProperties``, ``dependentSchemas``, and certain numeric bounds)
+        are left outside normalization scope.
         Otherwise injects the schema into the system prompt and parses the
         free-form text response — ``extract_json_from_response`` handles
         markdown code blocks and raw JSON alike.
@@ -604,7 +610,7 @@ class OpenAICompatibleProvider(LLMProvider):
                             "json_schema": {
                                 "name": "structured_response",
                                 "strict": True,
-                                "schema": _normalize_schema_for_structured_outputs(
+                                "schema": normalize_schema_for_structured_outputs(
                                     json_schema, require_all_properties=True
                                 ),
                             },
