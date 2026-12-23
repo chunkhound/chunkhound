@@ -123,3 +123,30 @@ async def test_directives_resolve_to_project_files(tmp_path, directive):
         target
     ]
     find_chunk(parse_dart(f"{directive}\n"), ChunkType.IMPORT)
+
+
+def test_multi_line_declaration_starts_on_its_first_line():
+    code = "late final\n    Map<String, int>? ages;"
+
+    chunks = parse_dart(f"import 'app.dart';\n\n{code}\n")
+
+    chunk = assert_chunk_contains(chunks, "late final", ChunkType.VARIABLE, "ages")
+    assert (chunk.start_line, chunk.end_line) == (3, 4)
+
+
+@pytest.mark.asyncio
+async def test_directives_outside_the_project_are_not_resolved(tmp_path):
+    project = tmp_path / "project"
+    (project / "lib").mkdir(parents=True)
+    (project / "pubspec.yaml").write_text("name: shop\n")
+    outside = tmp_path / "secret.dart"
+    outside.write_text("class Secret {}\n")
+    content = (
+        "import '../../secret.dart';\n"
+        "import 'package:shop/../../secret.dart';\n"
+        f"import '{outside.as_posix()}';\n"
+    )
+
+    resolver = ImportResolverService(get_parser_factory())
+
+    assert await resolver.resolve_imports("lib/shop.dart", content, project) == []

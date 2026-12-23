@@ -437,6 +437,8 @@ class DartMapping(BaseMapping):
             end_node = captures.get("definition_end") or node
             if node.type in _VARIABLE_LISTS:
                 node = self._first_node_of_declaration(node)
+                # The chunk's first line must match where its content starts
+                captures["definition_start"] = node
             return content[node.start_byte : end_node.end_byte].decode("utf-8")
         elif captures:
             node = list(captures.values())[0]
@@ -719,7 +721,8 @@ class DartMapping(BaseMapping):
         """Resolve import path for Dart.
 
         Resolves uris relative to the importing file, and `package:` uris of the
-        package that the importing file belongs to.
+        package that the importing file belongs to. Files outside the project
+        are not returned.
 
         Args:
             import_text: The import, export or part directive
@@ -745,7 +748,8 @@ class DartMapping(BaseMapping):
         else:
             resolved = (source_file.parent / path).resolve()
 
-        return [resolved] if resolved.is_file() else []
+        inside = resolved.is_relative_to(base_dir.resolve())
+        return [resolved] if inside and resolved.is_file() else []
 
     def _find_package_dir(
         self, package: str, base_dir: Path, source_file: Path
