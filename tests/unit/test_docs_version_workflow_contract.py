@@ -424,6 +424,7 @@ class TestDocsVersionWorkflowContract:
             (".github/workflows/ci.yml", "site-build"),
             (".github/workflows/ci.yml", "site-build-validation"),
             (".github/workflows/ci.yml", "tests"),
+            (".github/workflows/ci.yml", "tests-macos"),
             (".github/workflows/ci.yml", "site-tests"),
             (PUBLISH_SITE_WORKFLOW, "build"),
         ],
@@ -612,10 +613,13 @@ class TestDocsVersionWorkflowContract:
                 == "CHUNKHOUND_DOCS_VERSION=6.1.0\n"
             )
 
-    def test_tests_job_matrix_uses_pytest_timeout_minutes_consistently(self) -> None:
+    @pytest.mark.parametrize("job_name", ["tests", "tests-macos"])
+    def test_tests_job_matrix_uses_pytest_timeout_minutes_consistently(
+        self, job_name: str
+    ) -> None:
         matrix = cast(
             list[dict[str, Any]],
-            _job(".github/workflows/ci.yml", "tests")["strategy"]["matrix"]["include"],
+            _job(".github/workflows/ci.yml", job_name)["strategy"]["matrix"]["include"],
         )
 
         assert all("pytest_timeout_minutes" in entry for entry in matrix)
@@ -674,9 +678,16 @@ class TestDocsVersionWorkflowContract:
         workflow = _load_workflow(".github/workflows/ci.yml")
         concurrency = cast(dict[str, Any], workflow.get("concurrency", {}))
 
-        # Main builds must not replace each other before allocating an alpha.
-        assert concurrency["group"] == "ci-${{ github.run_id }}"
-        assert concurrency["cancel-in-progress"] is False
+        # PR runs are grouped by ref so a newer push cancels the superseded run;
+        # main builds keep a per-run group so they never replace each other
+        # before allocating an alpha.
+        assert concurrency["group"] == (
+            "ci-${{ github.event_name == 'pull_request' && github.ref"
+            " || github.run_id }}"
+        )
+        assert concurrency["cancel-in-progress"] == (
+            "${{ github.event_name == 'pull_request' }}"
+        )
 
     def test_publish_site_deploy_job_contract(self) -> None:
         job = _job(PUBLISH_SITE_WORKFLOW, "deploy")
