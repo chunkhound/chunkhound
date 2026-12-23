@@ -105,6 +105,15 @@ class RustMapping(BaseMapping):
                 name: (type_identifier) @name
             ) @definition
 
+            (union_item
+                name: (type_identifier) @name
+            ) @definition
+
+            (mod_item
+                name: (identifier) @name
+                body: (declaration_list)
+            ) @definition
+
             (trait_item
                 name: (type_identifier) @name
             ) @definition
@@ -169,6 +178,7 @@ class RustMapping(BaseMapping):
 
             (mod_item
                 name: (identifier) @mod_name
+                !body
             ) @definition
 
             (extern_crate_declaration
@@ -359,14 +369,23 @@ class RustMapping(BaseMapping):
                     else:
                         metadata["impl_kind"] = "inherent"
 
-                # For structs and enums
-                elif def_node.type in ["struct_item", "enum_item"]:
+                # For structs, enums and unions
+                elif def_node.type in ["struct_item", "enum_item", "union_item"]:
                     metadata["kind"] = def_node.type.replace("_item", "")
 
                     # Extract generics
                     generics = self._extract_generics(def_node, source)
                     if generics:
                         metadata["generics"] = generics
+
+                    # Extract visibility
+                    visibility = self._extract_visibility(def_node, source)
+                    if visibility:
+                        metadata["visibility"] = visibility
+
+                # For modules with their code in this file
+                elif def_node.type == "mod_item":
+                    metadata["kind"] = "namespace"
 
                     # Extract visibility
                     visibility = self._extract_visibility(def_node, source)
