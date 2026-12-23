@@ -592,8 +592,12 @@ class OpenAICompatibleProvider(LLMProvider):
         ).max_tokens
         request_timeout = timeout if timeout is not None else self._timeout
 
+        response_schema = json_schema
         try:
             if self._supports_structured_outputs:
+                response_schema = normalize_schema_for_structured_outputs(
+                    json_schema, require_all_properties=True
+                )
                 # Native structured outputs path
                 messages = []
                 if system:
@@ -610,9 +614,7 @@ class OpenAICompatibleProvider(LLMProvider):
                             "json_schema": {
                                 "name": "structured_response",
                                 "strict": True,
-                                "schema": normalize_schema_for_structured_outputs(
-                                    json_schema, require_all_properties=True
-                                ),
+                                "schema": response_schema,
                             },
                         },
                     )
@@ -702,7 +704,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
             # Parse JSON
             try:
-                return self._parse_structured_response(content, json_schema)
+                return self._parse_structured_response(content, response_schema)
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse structured output as JSON: {e}")
                 raise RuntimeError(f"Invalid JSON in structured output: {e}") from e

@@ -1029,8 +1029,26 @@ class TestStructuredOutputContract:
     ):
         """Strict normalization covers all documented containers and edge cases."""
         import copy
+        import json
 
-        mock_openai.return_value = self._make_resp("{}")
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "dup": None,
+                    "nullable_obj": None,
+                    "empty_obj": None,
+                    "one": None,
+                    "all": {"y": "ok"},
+                    "tuple_prefix": None,
+                    "tuple_items": None,
+                    "arr_contains": None,
+                    "negated": "ok",
+                    "conditional": {},
+                    "patterned": None,
+                    "dependent": None,
+                }
+            )
+        )
         caller_schema = {
             "type": "object",
             "properties": {
@@ -1202,6 +1220,53 @@ class TestStructuredOutputContract:
         assert legacy_node["properties"]["d"] == {"type": ["string", "null"]}
 
         assert caller_schema == snapshot
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_accepts_null_for_promoted_optional_property(
+        self, mock_openai
+    ):
+        """Response validation uses the strict wire schema, allowing promoted nulls."""
+        mock_openai.return_value = self._make_resp(
+            '{"queries": [{"query": "q", "aspect": null}]}'
+        )
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "aspect": {"type": "string"},
+                                },
+                                "required": ["query"],
+                                "additionalProperties": False,
+                            },
+                        ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 3,
+                }
+            },
+            "required": ["queries"],
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"queries": [{"query": "q", "aspect": None}]}
+        wire_obj = mock_openai.call_args[1]["response_format"]["json_schema"][
+            "schema"
+        ]["properties"]["queries"]["items"]["anyOf"][1]
+        assert wire_obj["required"] == ["query", "aspect"]
+        assert wire_obj["properties"]["aspect"] == {"type": ["string", "null"]}
+        assert caller_schema["properties"]["queries"]["items"]["anyOf"][1][
+            "required"
+        ] == ["query"]
 
     @pytest.mark.asyncio
     async def test_complete_structured_typed_normalizes_for_strict_mode(

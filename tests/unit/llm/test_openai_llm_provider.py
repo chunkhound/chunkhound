@@ -483,6 +483,66 @@ class TestOpenAILLMProvider:
         ] == ["query"]
 
     @pytest.mark.asyncio
+    async def test_responses_accepts_null_for_promoted_optional_property(
+        self, mock_openai_client
+    ):
+        """Responses API validation uses the strict wire schema (promoted nulls)."""
+        mock_resp = AsyncMock()
+        mock_resp.output = [
+            AsyncMock(
+                type="message",
+                content=[
+                    AsyncMock(
+                        type="output_text",
+                        text='{"queries": [{"query": "q", "aspect": null}]}',
+                    )
+                ],
+            )
+        ]
+        mock_resp.usage = AsyncMock(input_tokens=10, output_tokens=20, total_tokens=30)
+        mock_resp.status = "completed"
+        mock_openai_client.responses.create.return_value = mock_resp
+
+        provider = OpenAILLMProvider(api_key="sk-test", model="gpt-5")
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "aspect": {"type": "string"},
+                                },
+                                "required": ["query"],
+                                "additionalProperties": False,
+                            },
+                        ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 3,
+                }
+            },
+            "required": ["queries"],
+        }
+
+        result = await provider.complete_structured("Generate queries", caller_schema)
+
+        assert result == {"queries": [{"query": "q", "aspect": None}]}
+        wire_obj = mock_openai_client.responses.create.call_args[1]["text"]["format"][
+            "schema"
+        ]["properties"]["queries"]["items"]["anyOf"][1]
+        assert wire_obj["required"] == ["query", "aspect"]
+        assert wire_obj["properties"]["aspect"] == {"type": ["string", "null"]}
+        assert caller_schema["properties"]["queries"]["items"]["anyOf"][1][
+            "required"
+        ] == ["query"]
+
+    @pytest.mark.asyncio
     async def test_structured_opt_out_uses_prompt_fallback_without_native_schema(
         self, mock_openai_client
     ):

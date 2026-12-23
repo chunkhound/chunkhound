@@ -1,6 +1,7 @@
 """Tests for LLM Provider interface utilities."""
 
 import logging
+from collections import OrderedDict
 
 import chunkhound.interfaces.llm_provider as llm_provider_module
 from chunkhound.interfaces.llm_provider import normalize_schema_for_structured_outputs
@@ -26,7 +27,7 @@ class TestNormalizeSchemaForStructuredOutputs:
     ):
         """Invalid additionalProperties logs WARNING once, then DEBUG."""
         monkeypatch.setattr(
-            llm_provider_module, "_LOGGED_ADDITIONAL_PROPERTIES", set()
+            llm_provider_module, "_LOGGED_ADDITIONAL_PROPERTIES", OrderedDict()
         )
         schema = {
             "type": "object",
@@ -57,7 +58,7 @@ class TestNormalizeSchemaForStructuredOutputs:
     ):
         """Free-form map schemas collapse to false and log ERROR once, then DEBUG."""
         monkeypatch.setattr(
-            llm_provider_module, "_LOGGED_ADDITIONAL_PROPERTIES", set()
+            llm_provider_module, "_LOGGED_ADDITIONAL_PROPERTIES", OrderedDict()
         )
         schema = {
             "type": "object",
@@ -94,6 +95,70 @@ class TestNormalizeSchemaForStructuredOutputs:
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert any(
             r.levelno == logging.DEBUG and "free-form map schema" in r.message
+            for r in caplog.records
+        )
+
+    def test_additional_properties_log_cache_evicts_oldest(self, caplog, monkeypatch):
+        """After 64 entries, a 65th unseen value evicts the oldest and still logs."""
+        cache: OrderedDict[tuple[str, str], None] = OrderedDict()
+        monkeypatch.setattr(llm_provider_module, "_LOGGED_ADDITIONAL_PROPERTIES", cache)
+        limit = llm_provider_module._MAX_ADDITIONAL_PROPERTIES_LOG_CACHE
+
+        for idx in range(limit):
+            normalize_schema_for_structured_outputs(
+                {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": f"bad-{idx}",
+                }
+            )
+
+        assert len(cache) == limit
+        oldest_key = ("value", repr("bad-0"))
+        assert oldest_key in cache
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            normalize_schema_for_structured_outputs(
+                {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": f"bad-{limit}",
+                }
+            )
+
+        assert len(cache) == limit
+        assert oldest_key not in cache
+        assert ("value", repr(f"bad-{limit}")) in cache
+        assert any(
+            r.levelno == logging.WARNING and f"bad-{limit}" in r.message
+            for r in caplog.records
+        )
+
+        # Re-seeing the evicted entry logs WARNING; repeating the newest logs DEBUG.
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            normalize_schema_for_structured_outputs(
+                {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": "bad-0",
+                }
+            )
+            normalize_schema_for_structured_outputs(
+                {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": f"bad-{limit}",
+                }
+            )
+
+        assert any(
+            r.levelno == logging.WARNING and "bad-0" in r.message
+            for r in caplog.records
+        )
+        assert any(
+            r.levelno == logging.DEBUG and f"bad-{limit}" in r.message
             for r in caplog.records
         )
 
@@ -508,3 +573,39 @@ class TestNormalizeSchemaForStructuredOutputs:
         assert props["opt_untyped"] == {"description": "anything"}
         assert result["required"] == list(schema["properties"].keys())
         assert schema == snapshot
+
+    def test_require_all_properties_keeps_non_null_defaults_non_nullable(self):
+        """Promoted Pydantic fields with non-null defaults stay non-nullable."""
+        from pydantic import BaseModel
+
+        class M(BaseModel):
+            title: str
+            note: str = "default"
+            count: int = 0
+            flag: bool = False
+            tag: str | None = None
+
+        pre_normalized = normalize_schema_for_structured_outputs(M.model_json_schema())
+        strict = normalize_schema_for_structured_outputs(
+            pre_normalized, require_all_properties=True
+        )
+        props = strict["properties"]
+
+        assert strict["required"] == ["title", "note", "count", "flag", "tag"]
+        assert props["note"]["type"] == "string"
+        assert props["count"]["type"] == "integer"
+        assert props["flag"]["type"] == "boolean"
+        assert {"type": "null"} in props["tag"]["anyOf"]
+
+        validated = M.model_validate(
+            {
+                "title": "ok",
+                "note": "default",
+                "count": 0,
+                "flag": False,
+                "tag": None,
+            }
+        )
+        assert validated == M(
+            title="ok", note="default", count=0, flag=False, tag=None
+        )

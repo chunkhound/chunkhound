@@ -3,6 +3,7 @@
 import copy
 import logging
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, TypeVar
@@ -17,9 +18,9 @@ T = TypeVar("T", bound=BaseModel)
 _SCHEMA_DICT_KEYS = ("$defs", "definitions", "properties")
 _SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "prefixItems")
 
-# Bounded dedupe cache so repeated requests with non-false additionalProperties
-# do not spam ERROR/WARNING logs on every call.
-_LOGGED_ADDITIONAL_PROPERTIES: set[tuple[str, str]] = set()
+# Bounded LRU dedupe cache so repeated requests with non-false
+# additionalProperties do not spam ERROR/WARNING logs on every call.
+_LOGGED_ADDITIONAL_PROPERTIES: OrderedDict[tuple[str, str], None] = OrderedDict()
 _MAX_ADDITIONAL_PROPERTIES_LOG_CACHE = 64
 
 
@@ -104,10 +105,12 @@ def _log_forced_additional_properties(existing: Any) -> None:
 
     cache_key = (kind, repr(existing))
     if cache_key not in _LOGGED_ADDITIONAL_PROPERTIES:
-        if len(_LOGGED_ADDITIONAL_PROPERTIES) < _MAX_ADDITIONAL_PROPERTIES_LOG_CACHE:
-            _LOGGED_ADDITIONAL_PROPERTIES.add(cache_key)
-            logger.log(level, msg, existing)
-            return
+        if len(_LOGGED_ADDITIONAL_PROPERTIES) >= _MAX_ADDITIONAL_PROPERTIES_LOG_CACHE:
+            _LOGGED_ADDITIONAL_PROPERTIES.popitem(last=False)
+        _LOGGED_ADDITIONAL_PROPERTIES[cache_key] = None
+        logger.log(level, msg, existing)
+        return
+    _LOGGED_ADDITIONAL_PROPERTIES.move_to_end(cache_key)
     logger.debug(msg, existing)
 
 
@@ -138,9 +141,9 @@ def normalize_schema_for_structured_outputs(
     while preserving order. When ``require_all_properties`` is true (OpenAI
     ``strict: true``), also sets each object's ``required`` array to every key
     in ``properties`` (dropping keys not in ``properties``) and makes each
-    promoted originally-optional property nullable if it is not already nullable.
-    Properties that were already in the caller's ``required`` list are not
-    widened to nullable.
+    promoted originally-optional property nullable if it is not already nullable
+    and does not declare a non-null ``default``. Properties that were already
+    in the caller's ``required`` list are not widened to nullable.
 
     Recurses only through shape-declaring keywords: ``$defs``, ``definitions``,
     ``properties``, ``items`` (dict or list), ``prefixItems``, ``anyOf``, and
@@ -152,8 +155,8 @@ def normalize_schema_for_structured_outputs(
     Note:
         Free-form map schemas (dict-valued ``additionalProperties``, such as
         Pydantic ``dict[str, X]``) are unsupported by strict structured outputs
-        and are collapsed to ``false`` (logged once at ``ERROR`` per distinct
-        value up to a bounded cache, then at ``DEBUG``). Other OpenAI
+        and are collapsed to ``false`` (logged at ``ERROR`` per distinct value
+        while present in a bounded LRU cache, then at ``DEBUG``). Other OpenAI
         strict-mode restrictions (root-level ``anyOf``, ``if``/``then``/``else``,
         ``patternProperties``, ``dependentSchemas``, and certain numeric bounds)
         are out of scope for this helper.
@@ -161,7 +164,8 @@ def normalize_schema_for_structured_outputs(
     Args:
         schema: JSON schema dictionary to normalize
         require_all_properties: When true, populate ``required`` with every key
-            in ``properties`` and make promoted optional properties nullable
+            in ``properties`` and make promoted optional properties without a
+            non-null ``default`` nullable
 
     Returns:
         Normalized copy of the schema
@@ -223,11 +227,6 @@ def normalize_schema_for_structured_outputs(
         existing_required = result.get("required")
         properties = result.get("properties")
         if require_all_properties and isinstance(properties, dict):
-            originally_required = (
-                {p for p in existing_required if isinstance(p, str)}
-                if isinstance(existing_required, list)
-                else set()
-            )
             ordered_required: list[str] = []
             seen: set[str] = set()
             if isinstance(existing_required, list):
@@ -244,8 +243,8 @@ def normalize_schema_for_structured_outputs(
                 if prop_name not in seen:
                     ordered_required.append(prop_name)
                     seen.add(prop_name)
-                    if prop_name not in originally_required and isinstance(
-                        prop_schema, dict
+                    if isinstance(prop_schema, dict) and not (
+                        "default" in prop_schema and prop_schema["default"] is not None
                     ):
                         updated_properties[prop_name] = _make_schema_nullable(
                             prop_schema
