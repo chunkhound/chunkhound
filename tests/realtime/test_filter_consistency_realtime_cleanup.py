@@ -773,6 +773,23 @@ async def test_polling_keeps_known_files_until_a_complete_walk(
         await asyncio.gather(monitor, return_exceptions=True)
 
 
+@pytest.mark.asyncio
+async def test_directory_removed_before_indexing_leaves_no_error(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "work-temp"
+    directory.mkdir()
+    db = tmp_path / "index.duckdb"
+    config = _build_config(tmp_path, db)
+    service = RealtimeIndexingService(create_services(db, config), config)
+
+    directory.rmdir()
+    await service._index_directory(directory)
+    health = await service.get_health()
+    assert health["last_error"] is None
+    assert health["last_warning"] is None
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX permissions")
 @pytest.mark.asyncio
 async def test_polling_keeps_indexed_rows_in_an_unreadable_subtree(
@@ -802,13 +819,17 @@ async def test_polling_keeps_indexed_rows_in_an_unreadable_subtree(
         sibling.write_text("X = 2\n", encoding="utf-8")
         assert await service.wait_for_file_indexed(sibling)
         assert services.provider.get_file_by_path("private/app.py") is not None
-        assert str(locked) in (await service.get_health())["last_error"]
+        health = await service.get_health()
+        assert health["last_error"] is None
+        assert health["last_warning"] == f"Polling could not read {locked}"
         await service._index_directory(locked)
         health = await service.get_health()
-        assert "Error indexing new directory" in health["last_error"]
+        assert health["last_error"] is None
+        assert health["last_warning"] == f"Could not read {locked}"
         locked.chmod(0o755)
         app.unlink()
         assert await service.wait_for_file_removed(app)
+        assert (await service.get_health())["last_error"] is None
     finally:
         locked.chmod(0o755)
         await service.stop()

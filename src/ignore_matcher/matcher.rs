@@ -25,6 +25,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, RwLock};
@@ -287,18 +288,30 @@ impl IgnoreMatcher {
             {
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                unreadable.push(dir);
-                continue;
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) if is_gone(&e) => continue,
+                Err(_) => {
+                    unreadable.push(dir);
+                    continue;
+                }
             };
             for entry in entries {
-                let Ok(entry) = entry else {
-                    unreadable.push(dir.clone());
-                    continue;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(e) if is_gone(&e) => continue,
+                    Err(_) => {
+                        unreadable.push(dir.clone());
+                        continue;
+                    }
                 };
-                let Ok(kind) = entry.file_type() else {
-                    unreadable.push(entry.path());
-                    continue;
+                let kind = match entry.file_type() {
+                    Ok(kind) => kind,
+                    Err(e) if is_gone(&e) => continue,
+                    Err(_) => {
+                        unreadable.push(entry.path());
+                        continue;
+                    }
                 };
                 if kind.is_dir() {
                     pending.push(entry.path());
@@ -752,6 +765,10 @@ pub fn is_junction(_: &Path) -> bool {
     false
 }
 
+fn is_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
 /// Search real directories at or below `root`, pruning only workspace excludes.
 fn has_repo_below(root: &Path, config: Option<&Gitignore>, repos: Option<&RepoPresence>) -> bool {
     if let Some(found) = repos.and_then(|r| r.0.lock().ok()?.get(root).copied()) {
@@ -780,22 +797,20 @@ fn has_repo_below(root: &Path, config: Option<&Gitignore>, repos: Option<&RepoPr
             }
             return true;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            // A walk must visit and report a failed probe, never prune on it.
-            if repos.is_some() {
-                return true;
-            }
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            // Keep the tree open for the walk to report unreadable paths.
+            Err(e) if repos.is_some() && !is_gone(&e) => return true,
+            Err(_) => continue,
         };
         if repos.is_some() {
             stack.push((dir, true));
         }
         for entry in entries {
-            let Ok((entry, ft)) = entry.and_then(|e| e.file_type().map(|ft| (e, ft))) else {
-                if repos.is_some() {
-                    return true;
-                }
-                continue;
+            let (entry, ft) = match entry.and_then(|e| e.file_type().map(|ft| (e, ft))) {
+                Ok(pair) => pair,
+                Err(e) if repos.is_some() && !is_gone(&e) => return true,
+                Err(_) => continue,
             };
             if !ft.is_dir() || entry.file_name() == ".git" {
                 continue;

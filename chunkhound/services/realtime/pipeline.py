@@ -944,7 +944,7 @@ class RealtimePipelineMixin:
         for file_path in files:
             try:
                 result = file_path.stat()
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError):
                 continue
             except OSError:
                 unreadable.append(file_path)
@@ -966,6 +966,9 @@ class RealtimePipelineMixin:
             try:
                 mode = path.stat(follow_symlinks=False).st_mode
             except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                retained.add(path)
                 continue
             if (
                 stat.S_ISREG(mode)
@@ -1019,7 +1022,7 @@ class RealtimePipelineMixin:
                     current_files, files_checked, truncated, unreadable = snapshot
                     deleted = known_files.keys() - current_files.keys()
                     if unreadable:
-                        self._set_error(f"Polling could not read {unreadable[0]}")
+                        self._set_warning(f"Polling could not read {unreadable[0]}")
                     if (unreadable or truncated) and deleted:
                         retained = await asyncio.to_thread(
                             self._admitted_unseen_files,
@@ -1625,7 +1628,7 @@ class RealtimePipelineMixin:
             for file_path in supported_files:
                 await self.add_file(file_path, priority="change")
             if unreadable:
-                raise OSError(f"Could not read {unreadable[0]}")
+                self._set_warning(f"Could not read {unreadable[0]}")
 
             logger.debug(
                 f"Queued {len(supported_files)} files from new directory: {dir_path}"
