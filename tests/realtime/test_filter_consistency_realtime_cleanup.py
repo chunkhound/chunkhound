@@ -164,8 +164,8 @@ async def test_watchdog_delete_admits_previously_indexed_excluded_file(
             config=config,
             loop=asyncio.get_running_loop(),
             root_path=root,
-            filtered_event_callback=lambda event_type, file_path: filtered_events.append(
-                (event_type, file_path)
+            filtered_event_callback=lambda kind, path: filtered_events.append(
+                (kind, path)
             ),
             admission_callback=service._should_admit_realtime_event,
         )
@@ -349,7 +349,7 @@ async def test_dir_index_expansion_does_not_enqueue_gitignored_worktree_children
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    root, ignored_file, _ = _build_gitignored_worktree_layout(tmp_path)
+    root, ignored_file, included_file = _build_gitignored_worktree_layout(tmp_path)
     db_path = tmp_path / "dir-index.duckdb"
     config = _build_config(root, db_path)
     services = create_services(db_path, config)
@@ -369,6 +369,11 @@ async def test_dir_index_expansion_does_not_enqueue_gitignored_worktree_children
         await service._index_directory(ignored_file.parent)
 
         assert queued_children == []
+        linked = tmp_path / "linked"
+        _link_directory(linked, root)
+        service.watch_path = linked
+        await service._index_directory(linked / "src")
+        assert queued_children == [(linked / included_file.relative_to(root), "change")]
     finally:
         services.provider.disconnect()
 
@@ -686,36 +691,21 @@ def _linked_package_layout(tmp_path: Path) -> tuple[Path, Path, Config]:
     return root, scope / "pkg", config
 
 
+@pytest.mark.parametrize(
+    "path", ["node_modules/@scope/pkg/build.py", "vendor/pkg/lib.py"]
+)
 @pytest.mark.asyncio
-async def test_file_event_behind_linked_package_is_not_queued(tmp_path: Path) -> None:
-    """A file event is judged where the file sits in the tree, not at the link's
-    target outside the root, so node_modules/ still excludes it."""
-    root, linked_pkg, config = _linked_package_layout(tmp_path)
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
-    handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
-    )
-
-    handler.dispatch(FileCreatedEvent(str(linked_pkg / "build.py")))
-    await asyncio.sleep(0)
-
-    assert event_queue.empty()
-
-
-@pytest.mark.asyncio
-async def test_file_event_behind_included_link_leaving_root_is_not_queued(
-    tmp_path: Path,
+async def test_file_event_behind_link_leaving_root_is_not_queued(
+    tmp_path: Path, path: str
 ) -> None:
-    """A file reached through an included link whose target is outside the root
-    cannot be stored under the root, and the startup scan, which does not follow
-    directory links, never indexes it, so realtime does not queue it either."""
+    """Neither an excluded nor an included link can store an external target."""
     root, _linked_pkg, config = _linked_package_layout(tmp_path)
     event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
     handler = SimpleEventHandler(
         event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
     )
 
-    handler.dispatch(FileCreatedEvent(str(root / "vendor" / "pkg" / "lib.py")))
+    handler.dispatch(FileCreatedEvent(str(root / path)))
     await asyncio.sleep(0)
 
     assert event_queue.empty()
@@ -781,6 +771,69 @@ async def test_polling_keeps_known_files_until_a_complete_walk(
     finally:
         monitor.cancel()
         await asyncio.gather(monitor, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_directory_removed_before_indexing_leaves_no_error(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "work-temp"
+    directory.mkdir()
+    db = tmp_path / "index.duckdb"
+    config = _build_config(tmp_path, db)
+    service = RealtimeIndexingService(create_services(db, config), config)
+
+    directory.rmdir()
+    await service._index_directory(directory)
+    health = await service.get_health()
+    assert health["last_error"] is None
+    assert health["last_warning"] is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX permissions")
+@pytest.mark.asyncio
+async def test_polling_keeps_indexed_rows_in_an_unreadable_subtree(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    locked = root / "private"
+    locked.mkdir(parents=True)
+    app = locked / "app.py"
+    app.write_text("X = 1\n", encoding="utf-8")
+    db = tmp_path / "partial.duckdb"
+    config = _build_config(root, db, realtime_backend="polling")
+    services = create_services(db, config)
+    services.provider.connect()
+    service = RealtimeIndexingService(services, config)
+    try:
+        await service.start(root)
+        assert await service.wait_for_file_indexed(app)
+        locked.chmod(0)
+        try:
+            list(locked.iterdir())
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("directory is still readable")
+        sibling = root / "new.py"
+        sibling.write_text("X = 2\n", encoding="utf-8")
+        assert await service.wait_for_file_indexed(sibling)
+        assert services.provider.get_file_by_path("private/app.py") is not None
+        health = await service.get_health()
+        assert health["last_error"] is None
+        assert health["last_warning"] == f"Polling could not read {locked}"
+        await service._index_directory(locked)
+        health = await service.get_health()
+        assert health["last_error"] is None
+        assert health["last_warning"] == f"Could not read {locked}"
+        locked.chmod(0o755)
+        app.unlink()
+        assert await service.wait_for_file_removed(app)
+        assert (await service.get_health())["last_error"] is None
+    finally:
+        locked.chmod(0o755)
+        await service.stop()
+        services.provider.disconnect()
 
 
 @pytest.mark.asyncio
@@ -861,7 +914,8 @@ async def test_watchman_polling_fallback_keeps_linked_root_keys(
     config = _build_config(linked, db)
     config.indexing = config.indexing.model_copy(update={"realtime_backend": None})
     monkeypatch.setattr(
-        "chunkhound.services.realtime.service.default_realtime_backend_for_current_install",
+        "chunkhound.services.realtime.service."
+        "default_realtime_backend_for_current_install",
         lambda: "watchman",
     )
     monkeypatch.setattr(PrivateWatchmanSidecar, "start", unavailable)
@@ -919,7 +973,7 @@ def test_polling_walk_reaches_admitted_file_in_repository_below_excluded_dir(
         path_filter = RealtimePathFilter(config=config, root_path=root)
         assert path_filter.should_index(app) is bool(admitted)
         assert not path_filter.should_index(sibling)
-        files, _, _ = path_filter.walk_files(root)
+        files, _, _, _ = path_filter.walk_files(root)
         assert files == admitted
 
 
@@ -1035,7 +1089,7 @@ async def test_scan_walk_and_admission_agree_with_git_on_reincluded_files(
         assert {p.relative_to(root).as_posix() for p in discovered} == expected
 
         service = RealtimeIndexingService(services, config)
-        current_files, _checked, _truncated = service._polling_snapshot(root)
+        current_files, _, _, _ = service._polling_snapshot(root)
         assert {p.relative_to(root).as_posix() for p in current_files} == expected
 
         event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
@@ -1085,10 +1139,10 @@ def test_polling_walk_does_not_enter_excluded_node_modules(tmp_path: Path) -> No
         indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
     )
     path_filter = RealtimePathFilter(config=config, root_path=root.resolve())
-    files, checked, truncated = path_filter.walk_files(root, limit=2)
+    files, _, truncated, unreadable = path_filter.walk_files(root, limit=2)
 
     assert files == [root / "src" / "app.py"]
-    assert checked == 2  # .gitignore and src/app.py consume the polling budget.
+    assert not unreadable
     assert not truncated
     assert path_filter.walk_files(root, limit=1)[2]
 
@@ -1130,7 +1184,10 @@ async def test_watchdog_keeps_indexed_delete_when_filter_is_unavailable(
         handler.dispatch(FileDeletedEvent(str(old)))
         handler.dispatch(FileDeletedEvent(str(outside)))
         await asyncio.sleep(0)
-        assert service.event_queue.get_nowait() == ("deleted", root.resolve() / old.name)
+        assert service.event_queue.get_nowait() == (
+            "deleted",
+            root.resolve() / old.name,
+        )
         assert service.event_queue.empty()
     finally:
         services.provider.disconnect()
@@ -1178,7 +1235,8 @@ async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> No
     )
     assert {Path(p) for p in scanned} == {real}
 
-    files, _, _ = RealtimePathFilter(config=config, root_path=root).walk_files(root)
+    path_filter = RealtimePathFilter(config=config, root_path=root)
+    files, _, _, _ = path_filter.walk_files(root)
     assert files == [real]
 
 
@@ -1242,7 +1300,10 @@ async def test_cleanup_deleted_directory_enumerates_chunkless_files(
 
         await service._cleanup_deleted_directory(str(root / "sub"))
 
-        absolute_paths = {str(root / "sub" / "empty.bin"), str(root / "sub" / "code.py")}
+        absolute_paths = {
+            str(root / "sub" / "empty.bin"),
+            str(root / "sub" / "code.py"),
+        }
         assert set(queued) == absolute_paths
         assert str(root / "other" / "keep.py") not in queued
     finally:

@@ -84,6 +84,9 @@ class RustIgnoreMatcher:
         )
         return Path(target) if target is not None else None
 
-    def walk_files(self, top: Path, limit: int | None = None) -> list[Path]:
-        """Return regular files under unpruned directories, before file rules."""
-        return [Path(name) for name in self._native.walk_files(top, limit)]
+    def walk_files(
+        self, top: Path, limit: int | None = None
+    ) -> tuple[list[Path], list[Path]]:
+        """Return regular files before file rules and paths the walk could not read."""
+        files, unreadable = self._native.walk_files(top, limit)
+        return list(map(Path, files)), list(map(Path, unreadable))

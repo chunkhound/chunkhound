@@ -247,14 +247,16 @@ class RealtimePathFilter:
 
     def walk_files(
         self, top: Path, *, limit: int | None = None
-    ) -> tuple[list[Path], int, bool]:
-        """Return admitted files, candidates checked and whether more remained.
+    ) -> tuple[list[Path], int, bool, list[Path]]:
+        """Return admitted files, candidate count, truncation and unreadable paths.
 
         Raise on filter failure so callers cannot treat a partial walk as complete.
         """
         if not self._ensure_engine() or self._engine is None or self.is_degraded:
             raise RuntimeError(f"Realtime path filter unavailable for {top}")
-        candidates = self._engine.walk_files(top, None if limit is None else limit + 1)
+        candidates, unreadable = self._engine.walk_files(
+            top, None if limit is None else limit + 1
+        )
         truncated = limit is not None and len(candidates) > limit
         if truncated:
             candidates.pop()
@@ -263,7 +265,7 @@ class RealtimePathFilter:
         ]
         if self.is_degraded:
             raise RuntimeError(f"Realtime path filtering failed while walking {top}")
-        return files, len(candidates), truncated
+        return files, len(candidates), truncated, unreadable
 
     def _includes(self, file_path: Path) -> bool:
         settings = self._settings
