@@ -243,14 +243,17 @@ class SwiftMapping(BaseMapping):
         return generic_params
 
     def extract_parameter_types(self, node: TSNode | None, source: str) -> list[str]:
-        """Extract parameter types from a function or subscript.
+        """Extract the parameter types that name a subscript overload.
+
+        Keeps what follows the colon as written, so `Int`, `inout Int` and
+        `Int...` stay apart.
 
         Args:
-            node: Tree-sitter function/subscript node
+            node: Tree-sitter subscript node
             source: Source code string
 
         Returns:
-            List of parameter type names
+            List of parameter types as written
         """
         if node is None:
             return []
@@ -259,11 +262,13 @@ class SwiftMapping(BaseMapping):
 
         try:
             for param in self.find_children_by_type(node, "parameter"):
-                # The type is the last child, after the label and the name
-                type_node = param.named_child(param.named_child_count - 1)
-                if type_node:
-                    type_text = self.get_node_text(type_node, source)
-                    param_types.append(" ".join(type_text.split()))
+                colon = self.find_child_by_type(param, ":")
+                if colon is None or param.text is None:
+                    continue
+                type_bytes = param.text[colon.end_byte - param.start_byte :]
+                type_text = " ".join(type_bytes.decode("utf-8").split())
+                if type_text:
+                    param_types.append(type_text)
 
         except Exception as e:
             logger.error(f"Failed to extract parameter types: {e}")
@@ -367,8 +372,7 @@ class SwiftMapping(BaseMapping):
         if node is None:
             return False
 
-        # `func f() async` puts an `async` keyword child on the declaration
-        return any(child.type == "async" for child in node.children)
+        return self._has_keyword(node, "async")
 
     def is_throwing_function(self, node: TSNode | None, source: str) -> bool:
         """Check if a function can throw errors.
@@ -383,8 +387,19 @@ class SwiftMapping(BaseMapping):
         if node is None:
             return False
 
-        # A keyword child of the declaration, like `async`
-        return any(child.type in ("throws", "rethrows") for child in node.children)
+        return self._has_keyword(node, "throws", "rethrows")
+
+    def _has_keyword(self, node: TSNode, *keywords: str) -> bool:
+        """Check for a keyword in a function's signature, not in its body."""
+        for child in node.children:
+            if child.type in keywords:
+                return True
+            # The grammar lacks typed `throws(MyError)` and wraps it in an ERROR
+            if child.type == "ERROR" and any(
+                c.type in keywords for c in child.children
+            ):
+                return True
+        return False
 
     def should_include_node(self, node: TSNode | None, source: str) -> bool:
         """Determine if a Swift node should be included as a chunk.
@@ -443,7 +458,10 @@ class SwiftMapping(BaseMapping):
 
             (property_declaration) @definition
 
-            (subscript_declaration) @definition
+            ; Not the ones in a protocol body: those only state a requirement
+            (class_body (subscript_declaration) @definition)
+
+            (enum_class_body (subscript_declaration) @definition)
 
             (typealias_declaration) @definition
             """
@@ -677,6 +695,11 @@ class SwiftMapping(BaseMapping):
                     inherited = self.extract_inherited_types(def_node, source)
                     if inherited:
                         metadata["inherits"] = inherited
+
+                    # Primary associated types, as in `protocol Store<Element>`
+                    generic_params = self.extract_generic_parameters(def_node, source)
+                    if generic_params:
+                        metadata["generic_parameters"] = generic_params
 
                 # For properties
                 elif def_node.type == "property_declaration":
