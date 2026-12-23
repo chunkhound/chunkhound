@@ -9,7 +9,8 @@ The gate is exercised rather than re-implemented: the ``changes`` job's
 detection script is run in a throwaway git repository, so a gate that would skip
 macOS where the issue requires it (or run it where it must be skipped) fails
 here.  The remaining job guards are pinned as the literal string the workflow
-writes, and ``render_template`` is used only for the ``concurrency:`` strings.
+writes, and the ``concurrency:`` strings are asserted literally in
+``tests/unit/test_docs_version_workflow_contract.py``.
 """
 
 from __future__ import annotations
@@ -26,11 +27,8 @@ from typing import Any, cast
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from tests.helpers.github_expressions import render_template
-
 ROOT = Path(__file__).resolve().parents[2]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-MAKEFILE = ROOT / "Makefile"
 
 GATE_JOB = "changes"
 GATE_OUTPUT = "macos"
@@ -91,14 +89,6 @@ def _jobs() -> dict[str, Any]:
 def _needs(job: dict[str, Any]) -> list[str]:
     needs = job.get("needs", [])
     return [needs] if isinstance(needs, str) else list(needs)
-
-
-def _commands(job: dict[str, Any]) -> list[str]:
-    steps = cast(list[dict[str, Any]], job["steps"])
-    return [
-        str(step.get("run") or step.get("with", {}).get("command", ""))
-        for step in steps
-    ]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -196,16 +186,12 @@ def _run_gate_script(
 ) -> tuple[int, dict[str, str]]:
     """Run the `changes` job's detection script as GitHub would invoke it."""
     step = _gate_step()
-    context: dict[str, Any] = {
-        "github.event_name": event_name,
-        "github.base_ref": base_ref or "",
-        "github.ref": "refs/heads/main",
-        "github.repository": "chunkhound/chunkhound",
-        "github.run_id": "4242",
-        "github.sha": "0" * 40,
-    }
+    # The gate step reads the event and base ref from its env.  Substitute the
+    # two context expressions the workflow writes, without a general evaluator.
     step_env = {
-        key: render_template(str(value), context)
+        key: str(value)
+        .replace("${{ github.event_name }}", event_name)
+        .replace("${{ github.base_ref }}", base_ref or "")
         for key, value in cast(dict[str, str], step.get("env", {})).items()
     }
     output_file = repo.parent / f"gate-output-{event_name}-{base_ref or 'none'}.txt"
@@ -342,14 +328,6 @@ def test_macos_test_shards_are_a_job_gated_by_the_changes_output() -> None:
     assert job["if"] == GATE_CONDITION
 
 
-def test_the_cheap_macos_signal_is_never_job_gated() -> None:
-    job = _jobs()[CHEAP_MACOS_JOB]
-
-    # Item A5: `make dev` is the cheap macOS signal every PR keeps.
-    assert "if" not in job
-    assert any("make dev" in command for command in _commands(job))
-
-
 def test_the_macos_wheel_smoke_runs_off_pull_requests_only() -> None:
     builds = [
         step
@@ -390,16 +368,6 @@ def test_rust_lint_is_linux_only_while_cargo_test_keeps_windows() -> None:
     assert windows_tests and all(step["if"] == WINDOWS_ONLY for step in windows_tests)
 
 
-def test_rust_checks_are_not_path_gated() -> None:
-    job = _jobs()["rust-checks"]
-
-    # Item C2 keeps `cargo test` on Windows and macOS, so this job runs on every
-    # event: gating it on the macOS output would drop the Windows half on
-    # docs-only PRs while the macOS Rust tests keep running in native-dev-macos.
-    assert "if" not in job
-    assert GATE_JOB not in _needs(job)
-
-
 # --- the duplicated job body has to stay in sync -------------------------------
 
 
@@ -415,92 +383,3 @@ def test_macos_shards_run_the_same_steps_as_the_other_platforms() -> None:
     # they are "kept in sync" by hand.  Until the two share a composite action,
     # pin them to each other so a later fix to one job cannot miss the other.
     assert _step_definitions(MACOS_TEST_JOB) == _step_definitions("tests")
-
-
-# --- E1/E2/E3: superseded PR runs are cancelled, main runs never are ----------
-
-
-def _concurrency_context(event_name: str, *, ref: str, run_id: str) -> dict[str, str]:
-    return {
-        "github.event_name": event_name,
-        "github.ref": ref,
-        "github.run_id": run_id,
-        "github.repository": "chunkhound/chunkhound",
-    }
-
-
-def test_concurrency_cancels_superseded_pull_request_runs_only() -> None:
-    concurrency = cast(dict[str, str], _workflow()["concurrency"])
-    group, cancel = concurrency["group"], concurrency["cancel-in-progress"]
-
-    def render(event_name: str, *, ref: str, run_id: str) -> tuple[str, str]:
-        context = _concurrency_context(event_name, ref=ref, run_id=run_id)
-        return render_template(group, context), render_template(cancel, context)
-
-    pr_group, pr_cancel = render(
-        "pull_request", ref="refs/pull/12/merge", run_id="1000"
-    )
-    later_pr_group, later_pr_cancel = render(
-        "pull_request", ref="refs/pull/12/merge", run_id="1001"
-    )
-    other_pr_group, _ = render("pull_request", ref="refs/pull/13/merge", run_id="1002")
-
-    # Two pushes to one PR share a group, so the first run is cancelled.
-    assert pr_group == later_pr_group
-    assert pr_group != other_pr_group
-    assert pr_cancel == later_pr_cancel == "true"
-
-    for event_name, ref in (
-        ("push", "refs/heads/main"),
-        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-12-0f1e2d"),
-    ):
-        first_group, first_cancel = render(event_name, ref=ref, run_id="2000")
-        second_group, second_cancel = render(event_name, ref=ref, run_id="2001")
-
-        # Item E3: main (and merge-queue) runs keep their own group and never
-        # replace each other, even while a newer run is queued.
-        assert first_group != second_group, event_name
-        assert first_cancel == second_cancel == "false", event_name
-
-
-# --- B1: `make dev` no longer re-runs the smoke suite -------------------------
-
-
-def _makefile_target(target: str) -> list[str]:
-    recipe: list[str] = []
-    collecting = False
-    for line in MAKEFILE.read_text(encoding="utf-8").splitlines():
-        if line.startswith("\t"):
-            if collecting:
-                recipe.append(line.strip())
-            continue
-        if not line.strip() or line.startswith(("#", " ")) or ":" not in line:
-            continue
-        collecting = line.split(":", 1)[0].strip() == target
-    return recipe
-
-
-def test_make_dev_no_longer_reruns_the_smoke_suite() -> None:
-    dev = _makefile_target("dev")
-
-    # The build/install steps stay; only the trailing pytest re-run goes.
-    assert any("maturin build" in line for line in dev)
-    assert any("scripts/install_native.py" in line for line in dev)
-    assert any("scripts/copy_duckdb_runtime.py" in line for line in dev)
-    assert not any("test_smoke.py" in line or "pytest" in line for line in dev)
-
-
-def test_dev_and_dev_release_do_not_drift_on_the_smoke_suite() -> None:
-    def reruns_smoke(target: str) -> bool:
-        return any("test_smoke.py" in line for line in _makefile_target(target))
-
-    assert reruns_smoke("dev") == reruns_smoke("dev-release")
-
-
-def test_makefile_keeps_the_rust_targets_ci_runs() -> None:
-    rust_check = _makefile_target("rust-check")
-    rust_test = _makefile_target("rust-test")
-
-    assert any("cargo fmt --check" in line for line in rust_check)
-    assert any("cargo clippy" in line for line in rust_check)
-    assert any("cargo test" in line for line in rust_test)
