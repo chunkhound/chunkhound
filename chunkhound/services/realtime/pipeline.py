@@ -4,10 +4,8 @@ import asyncio
 import gc
 import os
 import random
-import stat
-import sys
 import time
-from collections.abc import Awaitable, Generator
+from collections.abc import Awaitable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -29,45 +27,7 @@ from .events import (
 )
 
 
-def _is_junction(path: Path) -> bool:
-    """Return whether ``path`` is a Windows directory junction.
-
-    Only the junction reparse tag is matched: OneDrive and deduplication
-    placeholders are reparse points too, and they are ordinary directories.
-    """
-    if sys.platform != "win32":
-        return False
-    try:
-        st = os.lstat(path)
-    except OSError:
-        # Gone or unreadable: os.walk skips it on its own.
-        return False
-    return st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
-
-
-def _walk_files(
-    top: Path, path_filter: RealtimePathFilter
-) -> Generator[Path, None, None]:
-    """Yield the paths of entries under ``top``, pruning excluded and linked dirs.
-
-    This keeps parity with the default startup scan (the Rust scanner), which
-    follows neither directory symlinks nor junctions and prunes excluded
-    directories. A directory is judged where it sits in the tree, so a link
-    under ``node_modules/`` is pruned by that rule rather than walked to its
-    target. ``os.walk`` does not descend symlinks by default but does descend
-    junctions, so junctions are pruned explicitly. Unreadable directories are
-    skipped, as ``os.walk`` does by default.
-    """
-    for dirpath, dirnames, filenames in os.walk(top):
-        parent = Path(dirpath)
-        dirnames[:] = [
-            name
-            for name in dirnames
-            if not _is_junction(parent / name)
-            and not path_filter.excludes_directory(parent / name)
-        ]
-        for name in filenames:
-            yield parent / name
+_POLLING_FILE_LIMIT = 5_000
 
 
 class RealtimePipelineMixin:
@@ -967,63 +927,52 @@ class RealtimePipelineMixin:
                 details = self._last_resync_details
         finally:
             self._resync_dispatch_task = None
+
+    def _polling_filter(self, root: Path) -> RealtimePathFilter:
+        return RealtimePathFilter(config=self.config, root_path=root)
+
     def _polling_snapshot(
         self, watch_path: Path
     ) -> tuple[dict[Path, tuple[int, int]], int, bool]:
         """Collect a filesystem snapshot off the event loop for polling mode."""
         current_files: dict[Path, tuple[int, int]] = {}
-        files_checked = 0
-        truncated = False
-        path_filter = RealtimePathFilter(
-            config=self.config, root_path=watch_path.resolve()
+        root = watch_path.resolve()
+        path_filter = self._polling_filter(root)
+        files, files_checked, truncated = path_filter.walk_files(
+            root, limit=_POLLING_FILE_LIMIT
         )
-
-        walk = _walk_files(watch_path, path_filter)
-        try:
-            for file_path in walk:
-                try:
-                    if not file_path.is_file():
-                        continue
-
-                    files_checked += 1
-                    if path_filter.should_index(file_path):
-                        try:
-                            stat_result = file_path.stat()
-                        except OSError:
-                            continue
-
-                        current_files[file_path] = (
-                            stat_result.st_mtime_ns,
-                            stat_result.st_size,
-                        )
-
-                    if files_checked >= 5000:
-                        truncated = True
-                        break
-                except (OSError, PermissionError):
-                    continue
-        finally:
-            # Close the walk on an early break so its open directory handles are
-            # released now, not at garbage collection.
-            walk.close()
-
+        for file_path in files:
+            try:
+                result = file_path.stat()
+            except OSError:
+                continue
+            current_files[file_path] = (result.st_mtime_ns, result.st_size)
         return current_files, files_checked, truncated
+
+    def _admitted_unseen_files(self, watch_path: Path, paths: set[Path]) -> set[Path]:
+        """Keep only ordinary files still in scope beyond the polling limit."""
+        path_filter = self._polling_filter(watch_path.resolve())
+        admitted = {
+            path
+            for path in paths
+            if path.is_file(follow_symlinks=False)
+            and path.parent.resolve() == path.parent
+            and path_filter.should_index(path, check_target=False)
+        }
+        if path_filter.is_degraded:
+            raise RuntimeError(
+                f"Realtime path filtering failed while walking {watch_path}"
+            )
+        return admitted
+
     def _collect_supported_files(self, dir_path: Path) -> list[Path]:
         """Collect supported files in a directory off the event loop."""
         path_filter = RealtimePathFilter(
-            config=self.config,
-            root_path=self._path_filter_root(dir_path).resolve(),
+            config=self.config, root_path=self._path_filter_root(dir_path)
         )
-        supported_files: list[Path] = []
+        files, _, _ = path_filter.walk_files(dir_path)
+        return files
 
-        for file_path in _walk_files(dir_path, path_filter):
-            try:
-                if file_path.is_file() and path_filter.should_index(file_path):
-                    supported_files.append(file_path)
-            except (OSError, PermissionError):
-                continue
-
-        return supported_files
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
         """Return the logical workspace root for realtime scope decisions."""
         if self.watch_path is not None:
@@ -1055,13 +1004,21 @@ class RealtimePipelineMixin:
                     current_files, files_checked, truncated = await asyncio.to_thread(
                         self._polling_snapshot, watch_path
                     )
+                    deleted = known_files.keys() - current_files.keys()
+                    if truncated and deleted:
+                        retained = await asyncio.to_thread(
+                            self._admitted_unseen_files, watch_path, deleted
+                        )
+                        deleted -= retained
+                        current_files.update((p, known_files[p]) for p in retained)
+
                     self._last_poll_snapshot_at = self._utc_now()
                     self._last_poll_files_checked = files_checked
                     self._last_poll_snapshot_truncated = truncated
                     if truncated:
                         self._set_warning(
-                            "Polling snapshot truncated after 5000 files to avoid "
-                            "event-loop starvation"
+                            f"Polling snapshot truncated after {_POLLING_FILE_LIMIT} "
+                            "files to avoid event-loop starvation"
                         )
 
                     for file_path, current_fingerprint in current_files.items():
@@ -1105,7 +1062,6 @@ class RealtimePipelineMixin:
                                 )
 
                     # Check for deleted files.
-                    deleted = set(known_files.keys()) - set(current_files.keys())
                     for file_path in deleted:
                         logger.debug(f"Polling detected deleted file: {file_path}")
                         self._record_source_event("deleted", file_path)
