@@ -298,4 +298,16 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://docs.hopscotchlabs.ai",
         auth_url="https://hopscotchlabs.ai",
     ),
+    # TrueFoundry speaks the OpenAI Chat Completions protocol, but its gateway
+    # URL is deployment-specific, so no default is baked in. An empty
+    # default_base_url makes a missing llm.base_url a clear error at provider
+    # build time instead of a silent fall-through to api.openai.com. It is the
+    # built-in consumer of the OAuth auth framework (see chunkhound/auth).
+    "truefoundry": OpenAICompatibleSpec(
+        name="truefoundry",
+        default_base_url="",
+        synthesis_concurrency=5,
+        docs_url="",
+        auth_url="",
+    ),
 }

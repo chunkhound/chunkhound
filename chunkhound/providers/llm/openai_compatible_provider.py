@@ -12,7 +12,7 @@ import asyncio
 import copy
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import httpx
@@ -80,7 +80,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
     def __init__(
         self,
-        api_key: str | None = None,
+        api_key: str | Callable[[], Awaitable[str]] | None = None,
         model: str = "gpt-4",
         base_url: str | None = None,
         ssl_verify: bool = True,
@@ -100,7 +100,10 @@ class OpenAICompatibleProvider(LLMProvider):
         """Initialize OpenAI-compatible provider.
 
         Args:
-            api_key: API key (defaults to environment variable)
+            api_key: API key (defaults to environment variable). May also be an
+                async callable returning the current bearer token, which the
+                OpenAI SDK calls per request -- used by the OAuth auth path so a
+                rotated token needs no client rebuild.
             model: Model name
             base_url: Base URL (defaults to subclass implementation)
             ssl_verify: Verify TLS certificates for HTTP requests. When False, disables

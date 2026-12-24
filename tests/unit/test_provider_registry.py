@@ -112,8 +112,13 @@ def test_spec_has_non_empty_name(name, spec):
     ids=OPENAI_COMPATIBLE_PROVIDERS.keys(),
 )
 def test_spec_default_base_url_is_https(name, spec):
-    assert spec.default_base_url.startswith("https://"), (
-        f"{name}: expected https:// default_base_url, got {spec.default_base_url!r}"
+    """A spec's default endpoint is https, or empty when the provider has no
+    baked-in URL (its ``base_url`` is then required from config)."""
+    assert spec.default_base_url == "" or spec.default_base_url.startswith(
+        "https://"
+    ), (
+        f"{name}: expected an https:// or empty default_base_url, "
+        f"got {spec.default_base_url!r}"
     )
 
 
@@ -169,6 +174,19 @@ def test_spec_auth_url_valid(name, spec):
 # ── Provider construction via factory ───────────────────────────────────────
 
 
+def _factory_config(spec: OpenAICompatibleSpec, **extra: Any) -> dict[str, Any]:
+    """A config dict for ``_create_openai_compatible_provider``.
+
+    A spec with no default endpoint (``default_base_url == ""``) requires an
+    explicit ``base_url``, so one is supplied for it here.
+    """
+    config: dict[str, Any] = {"model": "test-model", "api_key": "sk-test"}
+    if not spec.default_base_url:
+        config["base_url"] = "https://configured.example/v1"
+    config.update(extra)
+    return config
+
+
 @pytest.mark.parametrize(
     "name,spec",
     OPENAI_COMPATIBLE_PROVIDERS.items(),
@@ -182,7 +200,7 @@ def test_spec_constructs_provider_via_factory(name, spec):
     manager = object.__new__(LLMManager)
     provider = manager._create_openai_compatible_provider(
         name,
-        {"model": "test-model", "api_key": "sk-test"},
+        _factory_config(spec),
     )
 
     assert provider.name == name, (
@@ -318,11 +336,7 @@ def test_structured_outputs_config_overrides_spec(name, spec):
     inverted = not spec.supports_structured_outputs
     provider = manager._create_openai_compatible_provider(
         name,
-        {
-            "model": "test-model",
-            "api_key": "sk-test",
-            "supports_structured_outputs": inverted,
-        },
+        _factory_config(spec, supports_structured_outputs=inverted),
     )
     assert provider._supports_structured_outputs is inverted, (
         f"{name}: config override to {inverted} failed, "
@@ -342,7 +356,7 @@ def test_spec_default_supports_structured_outputs(name, spec):
     manager = object.__new__(LLMManager)
     provider = manager._create_openai_compatible_provider(
         name,
-        {"model": "test-model", "api_key": "sk-test"},
+        _factory_config(spec),
     )
     assert provider._supports_structured_outputs is spec.supports_structured_outputs, (
         f"{name}: expected spec.supports_structured_outputs="
@@ -363,11 +377,7 @@ def test_reasoning_effort_only_when_spec_says_so(name, spec):
     manager = object.__new__(LLMManager)
     provider = manager._create_openai_compatible_provider(
         name,
-        {
-            "model": "test-model",
-            "api_key": "sk-test",
-            "reasoning_effort": "high",
-        },
+        _factory_config(spec, reasoning_effort="high"),
     )
     if spec.supports_reasoning_effort:
         assert provider._reasoning_effort == "high"
