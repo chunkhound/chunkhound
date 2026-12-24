@@ -4,17 +4,20 @@ import asyncio
 import gc
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from anyio import CancelScope, move_on_after
 from loguru import logger
 
 from chunkhound.core.config.config import Config
-from chunkhound.core.utils.path_utils import normalize_realtime_path
+from chunkhound.core.utils.path_utils import (
+    normalize_path_for_lookup,
+    normalize_realtime_path,
+)
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConflictError
 from chunkhound.providers.database.serial_executor import (
@@ -1660,19 +1663,22 @@ class RealtimePipelineMixin:
         """The indexed files that a queued, running or retrying delete covers."""
         mutations = self._pending_mutations.keys() | self._deletes_in_progress
         files, directories = (
-            {path for op, path in mutations if op == operation}
+            self._indexed_paths(path for op, path in mutations if op == operation)
             for operation in ("delete", "dir_delete")
         )
         if not files and not directories:
             return set()
-        covered = set()
-        for file_path in file_paths:
-            path = self._normalize_mutation_path(file_path)
-            if str(path) in files or not directories.isdisjoint(
-                map(str, path.parents)
-            ):
-                covered.add(file_path)
-        return covered
+        return {
+            path
+            for path in file_paths
+            if path in files
+            or not directories.isdisjoint(map(str, PurePosixPath(path).parents))
+        }
+
+    def _indexed_paths(self, paths: Iterable[Path | str]) -> set[str]:
+        """These paths as the index stores them, relative to the database's base."""
+        base = self.services.provider.get_base_directory()
+        return {normalize_path_for_lookup(path, base) for path in paths}
 
     def _chunks_to_send(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The chunks of a whole-index pass whose text may be sent now."""
@@ -1680,11 +1686,7 @@ class RealtimePipelineMixin:
         blocked = self._paths_pending_deletion(paths)
         if not self._index_reconciled:
             # Any other row may belong to a file removed while nothing watched.
-            blocked |= {
-                path
-                for path in paths
-                if self._normalize_mutation_path(path) not in self._watcher_indexed
-            }
+            blocked |= paths - self._indexed_paths(self._watcher_indexed)
         held = self._chunks_in_flight | self._chunks_to_retry | self._rejected_chunks
         return [c for c in chunks if c["path"] not in blocked and c["id"] not in held]
 

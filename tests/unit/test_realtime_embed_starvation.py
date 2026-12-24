@@ -117,6 +117,8 @@ async def test_realtime_repair_sends_no_excluded_text_and_waits_for_a_scan(
     realtime_setup, monkeypatch
 ):
     service, root, base, services = realtime_setup
+    # Index paths are relative to the database's base, not to the watched folder.
+    service.watch_path = root
     await _seed_unembedded(services, root / "stored.py", "stored_text")
     # The watcher and the scan apply this pattern to a top-level folder as well.
     await _seed_unembedded(services, base / "private" / "cached.py", "excluded_text")
@@ -151,6 +153,7 @@ async def test_scan_and_resync_repair_skip_files_with_an_unapplied_delete(
 ):
     service, root, _, services = realtime_setup
     server = _daemon_server(service, services, root)
+    service.watch_path = root
     deleted = root / "deleted.py"
     await _seed_unembedded(services, root / "kept.py", "kept_text")
     await _seed_unembedded(services, deleted, "deleted_text")
