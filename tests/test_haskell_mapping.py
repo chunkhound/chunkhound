@@ -1,6 +1,5 @@
-import pytest
 
-from chunkhound.core.types.common import FileId, Language, ChunkType
+from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
 from tests.helpers.mapping_helpers import assert_chunk_contains, find_chunk
 
@@ -130,3 +129,24 @@ def test_haskell_function_types_are_not_functions():
     # The header is the module's chunk; an import isn't
     module = find_chunk(chunks, ChunkType.NAMESPACE)
     assert module.symbol == "Demo.Main"
+
+
+def test_haskell_signature_and_equations_are_one_chunk():
+    """A name is found once, with its signature and every equation."""
+    content = (
+        "fact :: Int -> Int\n"
+        "fact 0 = 1\n"
+        "-- the recursive case\n"
+        "fact n = n * fact (n - 1)\n"
+        "\n"
+        "limit :: Int\n"
+        "limit = 10\n"
+    )
+
+    chunks = [c for c in parse_haskell(content) if c.symbol in {"fact", "limit"}]
+
+    assert [(c.symbol, c.chunk_type, c.start_line, c.end_line) for c in chunks] == [
+        ("fact", ChunkType.FUNCTION, 1, 4),
+        ("limit", ChunkType.VARIABLE, 6, 7),
+    ]
+    assert chunks[1].metadata["constants"] == [{"name": "limit", "value": "10"}]

@@ -25,6 +25,10 @@ _FUNCTION_LIKE_NODES = {
     "foreign_import",
 }
 
+# A top-level name is spread over these sibling nodes: its signature and equations
+_EQUATION_NODES = {"function", "bind"}
+_COMMENT_NODES = {"comment", "haddock"}
+
 _DEFINITION_KINDS = {
     "bind": "variable",
     "function": "function",
@@ -161,6 +165,7 @@ class HaskellMapping(BaseMapping):
         if node is None:
             return self.get_fallback_name(node, "function")
 
+        # Reached by the _FUNCTION_LIKE_NODES, which all have a named child.
         # An infix definition such as `a |+| b = ...` has the operator as its name
         head = node.named_child(0)
         while head is not None and head.type in {"parens", "function_head_parens"}:
@@ -377,7 +382,23 @@ class HaskellMapping(BaseMapping):
         """Extract raw content for the captured node."""
         source = content.decode("utf-8", errors="replace")
         node = captures.get("definition") or next(iter(captures.values()), None)
-        return self.get_node_text(node, source) if node is not None else ""
+        if node is None:
+            return ""
+        if concept == UniversalConcept.DEFINITION:
+            group = self._declaration_group(node, source)
+            if group:
+                if node != group[0]:
+                    # Part of the chunk that starts at the first of the group
+                    return ""
+                captures["definition_end"] = group[-1]
+                for member in group:
+                    if member.type in _EQUATION_NODES:
+                        captures["equation"] = member
+                        break
+                return content[node.start_byte : group[-1].end_byte].decode(
+                    "utf-8", errors="replace"
+                )
+        return self.get_node_text(node, source)
 
     def extract_metadata(
         self, concept: UniversalConcept, captures: dict[str, TSNode], content: bytes
@@ -392,6 +413,10 @@ class HaskellMapping(BaseMapping):
             meta["node_type"] = getattr(node, "type", "")
         if concept == UniversalConcept.DEFINITION and node is not None:
             kind = self._definition_kind(node)
+            equation = captures.get("equation")
+            # A signature through a type synonym does not show that it is a function
+            if equation is not None and equation.type == "function":
+                kind = "function"
             if kind:
                 meta["kind"] = kind
             if kind == "instance":
@@ -414,6 +439,38 @@ class HaskellMapping(BaseMapping):
             is_function = type_node is not None and type_node.type == "function"
             return "function" if is_function else "variable"
         return _DEFINITION_KINDS.get(node.type)
+
+    def _declaration_group(self, node: TSNode, source: str) -> list[TSNode]:
+        """Return the signature and equations of the name that node declares.
+
+        Empty when node is not a top-level signature or equation of one name.
+        Comments between the parts are skipped.
+        """
+        name = self._declared_name(node, source)
+        if name is None:
+            return []
+
+        group = [node]
+        for step in ("prev_named_sibling", "next_named_sibling"):
+            sibling = getattr(node, step)
+            while sibling is not None:
+                if sibling.type not in _COMMENT_NODES:
+                    if self._declared_name(sibling, source) != name:
+                        break
+                    group.append(sibling)
+                sibling = getattr(sibling, step)
+        return sorted(group, key=lambda member: member.start_byte)
+
+    def _declared_name(self, node: TSNode, source: str) -> str | None:
+        """Name of a top-level signature or equation, else None."""
+        if node.parent is None or node.parent.type != "declarations":
+            return None
+        is_signature = (
+            node.type == "signature" and node.child_by_field_name("name") is not None
+        )
+        if not is_signature and node.type not in _EQUATION_NODES:
+            return None
+        return self.extract_function_name(node, source)
 
     def _extract_import_module_name(self, text: str) -> str:
         """Heuristic extraction of module name from an import line."""
@@ -467,8 +524,8 @@ class HaskellMapping(BaseMapping):
         if concept != UniversalConcept.DEFINITION:
             return None
 
-        # Get the definition node
-        def_node = captures.get("definition")
+        # The equation when the chunk starts at its signature
+        def_node = captures.get("equation") or captures.get("definition")
         if not def_node or def_node.type not in ["function", "bind"]:
             return None
 
