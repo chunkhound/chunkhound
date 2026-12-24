@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
 
 ### Security
-- **Embedding provider debug logs no longer include model names.** Creating an OpenAI, Azure OpenAI or VoyageAI provider logged the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. The logs now only say whether the optional ones are set. (#749)
+- **Creating an embedding provider no longer logs model names.** The debug message for a new OpenAI, Azure OpenAI or VoyageAI provider printed the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. It now only says whether the optional ones are set. (#749)
 
 ## [7.0.0] - 2026-12-22
 
