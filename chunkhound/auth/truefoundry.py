@@ -41,6 +41,7 @@ from pydantic import SecretStr
 
 from chunkhound.auth.base import AuthRequiredError
 from chunkhound.auth.oauth import (
+    _REJECTION_STATUS_CODES,
     EXPIRY_BUFFER_SECONDS,
     DeviceFlowOAuthProvider,
     RefreshTokenRejectedError,
@@ -53,6 +54,7 @@ __all__ = [
     "DEFAULT_POLL_INTERVAL_SECONDS",
     "DEFAULT_TIMEOUT_SECONDS",
     "TOKEN_PATH",
+    "ControlPlaneUnreachableError",
     "DeviceAuthorizationPendingError",
     "TrueFoundryAuth",
     "UnsafeVerificationUrlError",
@@ -78,9 +80,6 @@ MIN_POLL_INTERVAL_SECONDS: float = 1.0
 #: HTTP status the token endpoint returns while the user has not yet approved.
 PENDING_STATUS = 202
 
-#: Statuses that mean the refresh token is no longer usable.
-_REJECTION_STATUS_CODES = frozenset({400, 401, 403})
-
 #: TrueFoundry camelCase keys mapped to the token store's schema.
 _TOKEN_KEY_MAP = {
     "accessToken": "access_token",
@@ -101,6 +100,15 @@ _DEVICE_KEY_MAP = {
 
 class DeviceAuthorizationPendingError(Exception):
     """The device flow is not approved yet: the server answered HTTP 202."""
+
+
+class ControlPlaneUnreachableError(RuntimeError):
+    """The TrueFoundry control plane could not be reached (TLS, DNS, timeout).
+
+    Wraps the underlying :class:`httpx.TransportError` (kept as ``__cause__``)
+    with the provider name and endpoint, so a TLS failure during login aborts
+    with a clear message instead of a bare transport traceback.
+    """
 
 
 class UnsafeVerificationUrlError(ValueError):
@@ -220,7 +228,7 @@ class TrueFoundryAuth(DeviceFlowOAuthProvider):
         *,
         control_plane_url: str | None = None,
         tenant: str | None = None,
-        verification_hosts: Sequence[str] | None = None,
+        verification_hosts: str | Sequence[str] | None = None,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         ssl_verify: bool = True,
         client: httpx.AsyncClient | None = None,
@@ -246,14 +254,35 @@ class TrueFoundryAuth(DeviceFlowOAuthProvider):
         )
 
     def _resolve_verification_hosts(
-        self, verification_hosts: Sequence[str] | None
+        self, verification_hosts: str | Sequence[str] | None
     ) -> tuple[str, ...]:
-        if verification_hosts:
-            hosts = verification_hosts
-        else:
+        """Normalise the allow-list, tolerating the string the CLI/env produce.
+
+        ``oauth_options`` is a free-form mapping, so ``--llm-oauth-option
+        verification_hosts=sso.acme.io`` and
+        ``CHUNKHOUND_LLM_OAUTH_OPTIONS__VERIFICATION_HOSTS`` both arrive as a
+        single string. Iterating that string would silently turn the allow-list
+        into its characters, so a string is split on commas first. An empty
+        result is an error rather than a silent fall-back, because the allow-list
+        is the only control on the URL handed to the browser.
+        """
+        if not verification_hosts:
             control_plane_host = urlparse(self._control_plane_url).hostname
-            hosts = [control_plane_host] if control_plane_host else []
-        return tuple(host.strip().lower() for host in hosts if host and host.strip())
+            raw: Sequence[str] = [control_plane_host] if control_plane_host else []
+        elif isinstance(verification_hosts, str):
+            raw = verification_hosts.split(",")
+        else:
+            raw = list(verification_hosts)
+        hosts = tuple(
+            host.strip().lower()
+            for host in raw
+            if isinstance(host, str) and host.strip()
+        )
+        if not hosts:
+            raise ValueError(
+                "oauth_options.verification_hosts must name at least one host."
+            )
+        return hosts
 
     # --- verification-URL safety (FR: https only, allow-listed host only) ---
 
@@ -268,6 +297,14 @@ class TrueFoundryAuth(DeviceFlowOAuthProvider):
             raise UnsafeVerificationUrlError(
                 "Refusing a verification URL that is not https: "
                 f"{parsed.scheme or '(no scheme)'}://{parsed.netloc or '?'}."
+            )
+        # A URL with embedded whitespace or control characters is refused before
+        # it reaches the browser: it could smuggle a second argument or a shell
+        # fragment into some launchers.
+        if any(ord(char) < 0x21 for char in url):
+            raise UnsafeVerificationUrlError(
+                "Refusing a verification URL containing whitespace or control "
+                "characters."
             )
         host = (parsed.hostname or "").lower()
         if not host or host not in self._verification_hosts:
@@ -386,14 +423,22 @@ class TrueFoundryAuth(DeviceFlowOAuthProvider):
 
         Uses an injected client when one was supplied (tests pass an
         ``httpx.AsyncClient`` over ``httpx.MockTransport``); otherwise it opens
-        a short-lived client per call. TLS failures abort the request
-        immediately; a corporate CA is honored through the default trust store
-        or ``llm.ssl_verify``.
+        a short-lived client per call. A transport failure (TLS, DNS, timeout)
+        aborts immediately with a clear message naming the provider and the
+        endpoint; the original :class:`httpx.TransportError` is kept as the
+        cause. A corporate CA is honored through the default trust store or
+        ``llm.ssl_verify``.
         """
         url = f"{self._control_plane_url}{path}"
-        if self._client is not None:
-            return await self._client.post(url, json=dict(payload))
-        async with httpx.AsyncClient(
-            timeout=self._timeout, verify=self._ssl_verify
-        ) as client:
-            return await client.post(url, json=dict(payload))
+        try:
+            if self._client is not None:
+                return await self._client.post(url, json=dict(payload))
+            async with httpx.AsyncClient(
+                timeout=self._timeout, verify=self._ssl_verify
+            ) as client:
+                return await client.post(url, json=dict(payload))
+        except httpx.TransportError as exc:  # TLS, DNS, connect, timeout
+            raise ControlPlaneUnreachableError(
+                f"Could not reach the {self.name} control plane at "
+                f"{self._control_plane_url}: {exc}"
+            ) from exc

@@ -184,6 +184,9 @@ def test_cross_layer_conflict_env_key_with_file_oauth(monkeypatch) -> None:
 
 def test_oauth_method_is_read_from_the_environment(monkeypatch) -> None:
     """CHUNKHOUND_LLM_AUTH_METHOD follows the existing env pattern."""
+    monkeypatch.setenv("CHUNKHOUND_LLM_PROVIDER", "truefoundry")
+    monkeypatch.setenv("CHUNKHOUND_LLM_BASE_URL", "https://gw.example/api/llm")
+    monkeypatch.setenv("CHUNKHOUND_LLM_MODEL", "acct/model")
     monkeypatch.setenv("CHUNKHOUND_LLM_AUTH_METHOD", "oauth")
     monkeypatch.setenv("CHUNKHOUND_LLM_OAUTH_PROVIDER", "truefoundry")
 
@@ -309,11 +312,24 @@ def test_test_registered_provider_resolves_from_config(
     _restore_registry, tmp_path, monkeypatch
 ) -> None:
     """A provider registered by a test is selectable via oauth_provider."""
+    from dataclasses import replace
+
     from chunkhound.auth import register_auth_provider
+    from chunkhound.core.config import provider_registry
 
     register_auth_provider(_DummyOAuth.name, _DummyOAuth)
     monkeypatch.setattr(
         "chunkhound.auth.resolve.token_store_path", lambda name: tmp_path / "t.json"
+    )
+    # Bind the gateway to the test identity provider, so the R2.4 check exercises
+    # only registry resolution and not the gateway binding.
+    monkeypatch.setitem(
+        provider_registry.OPENAI_COMPATIBLE_PROVIDERS,
+        "truefoundry",
+        replace(
+            provider_registry.OPENAI_COMPATIBLE_PROVIDERS["truefoundry"],
+            oauth_provider=_DummyOAuth.name,
+        ),
     )
     config = LLMConfig(
         provider="truefoundry",
@@ -326,6 +342,89 @@ def test_test_registered_provider_resolves_from_config(
     auth = resolve_auth(config)
 
     assert isinstance(auth, _DummyOAuth)
+
+
+# --- B2: the gateway is bound to its identity provider -----------------------
+
+
+def test_oauth_token_cannot_target_an_unrelated_gateway() -> None:
+    """provider=openai + oauth_provider=truefoundry must not resolve.
+
+    Otherwise a TrueFoundry bearer token would be attached to requests going to
+    api.openai.com.
+    """
+    with pytest.raises(AuthConfigurationError) as excinfo:
+        validate_auth_settings(
+            section="llm",
+            auth_method="oauth",
+            oauth_provider="truefoundry",
+            provider="openai",
+        )
+
+    assert "openai" in str(excinfo.value)
+
+
+def test_oauth_provider_must_match_the_gateway_binding(_restore_registry) -> None:
+    """A registered identity provider that is not the gateway's own is refused."""
+    from chunkhound.auth import register_auth_provider
+
+    register_auth_provider(_DummyOAuth.name, _DummyOAuth)
+
+    with pytest.raises(AuthConfigurationError) as excinfo:
+        validate_auth_settings(
+            section="llm",
+            auth_method="oauth",
+            oauth_provider=_DummyOAuth.name,
+            provider="truefoundry",
+        )
+
+    message = str(excinfo.value)
+    assert "wrong host" in message and "truefoundry" in message
+
+
+def test_matching_gateway_binding_is_accepted() -> None:
+    """The gateway's own identity provider passes."""
+    validate_auth_settings(
+        section="llm",
+        auth_method="oauth",
+        oauth_provider="truefoundry",
+        provider="truefoundry",
+    )
+
+
+# --- N2: the provider name is used as a file name ---------------------------
+
+
+def test_token_store_path_rejects_an_unsafe_provider_name() -> None:
+    """A plugin name cannot escape the auth directory."""
+    with pytest.raises(ValueError):
+        token_store_path("../../etc/passwd")
+    with pytest.raises(ValueError):
+        token_store_path("Bad Name")
+
+
+# --- M3: a bad option value is a config error, not a traceback --------------
+
+
+def test_resolve_auth_wraps_a_bad_option_value(tmp_path, monkeypatch) -> None:
+    """A right-named but invalid option becomes AuthConfigurationError."""
+    monkeypatch.setattr(
+        "chunkhound.auth.resolve.token_store_path", lambda name: tmp_path / "t.json"
+    )
+    config = LLMConfig(
+        provider="truefoundry",
+        base_url="https://gw.example/api/llm",
+        model="acct/model",
+        auth_method="oauth",
+        oauth_provider="truefoundry",
+        oauth_options={"tenant": "acme"},  # control_plane_url missing
+    )
+
+    with pytest.raises(AuthConfigurationError) as excinfo:
+        resolve_auth(config)
+
+    message = str(excinfo.value)
+    assert "oauth_options" in message and "control_plane_url" in message
 
 
 # --- R1.8: the section's TLS setting reaches the provider --------------------

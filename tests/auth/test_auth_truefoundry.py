@@ -20,6 +20,7 @@ import pytest
 
 from chunkhound.auth import (
     AuthRequiredError,
+    ControlPlaneUnreachableError,
     DeviceAuthorizationPendingError,
     TokenStore,
     TrueFoundryAuth,
@@ -242,6 +243,48 @@ def test_verification_hosts_override_the_default(tmp_path) -> None:
         provider.validate_verification_url("https://ctrl.example.com/device")
 
 
+def test_verification_hosts_accepts_the_string_the_cli_produces(tmp_path) -> None:
+    """A string allow-list (CLI/env) is one host, not its characters.
+
+    ``--llm-oauth-option verification_hosts=sso.acme.io`` and the nested env var
+    can only produce a string; it must not be iterated character by character.
+    """
+    provider = _provider(tmp_path, FakeTrueFoundry(), verification_hosts="sso.acme.io")
+
+    assert provider._verification_hosts == ("sso.acme.io",)
+    assert provider.validate_verification_url("https://sso.acme.io/device")
+    with pytest.raises(UnsafeVerificationUrlError):
+        provider.validate_verification_url("https://ctrl.example.com/device")
+    # A single-character host must not slip through the broken allow-list.
+    with pytest.raises(UnsafeVerificationUrlError):
+        provider.validate_verification_url("https://c/device")
+
+
+def test_verification_hosts_comma_separated_string_is_split(tmp_path) -> None:
+    """A comma-separated string lists several hosts."""
+    provider = _provider(
+        tmp_path, FakeTrueFoundry(), verification_hosts="sso.acme.io, idp.acme.io"
+    )
+
+    assert provider._verification_hosts == ("sso.acme.io", "idp.acme.io")
+
+
+def test_empty_verification_hosts_is_rejected(tmp_path) -> None:
+    """An allow-list that normalises to nothing is an error, not a fall-back."""
+    with pytest.raises(ValueError, match="verification_hosts"):
+        _provider(tmp_path, FakeTrueFoundry(), verification_hosts="  ,  ")
+
+
+def test_verification_url_refuses_embedded_whitespace(tmp_path) -> None:
+    """A URL carrying whitespace or control characters is never opened."""
+    provider = _provider(tmp_path, FakeTrueFoundry())
+
+    with pytest.raises(UnsafeVerificationUrlError):
+        provider.validate_verification_url(
+            "https://ctrl.example.com/device\ninjected"
+        )
+
+
 def test_open_verification_url_is_shell_free_and_validated(
     tmp_path, monkeypatch
 ) -> None:
@@ -264,8 +307,8 @@ def test_open_verification_url_is_shell_free_and_validated(
 # --- timeout ----------------------------------------------------------------
 
 
-async def test_request_timeout_propagates(tmp_path) -> None:
-    """A control-plane timeout surfaces as an httpx timeout, not a hang."""
+async def test_request_timeout_aborts_with_a_clear_message(tmp_path) -> None:
+    """A control-plane timeout surfaces with the provider and endpoint named."""
 
     def _raise(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectTimeout("too slow", request=request)
@@ -277,8 +320,11 @@ async def test_request_timeout_propagates(tmp_path) -> None:
         client=httpx.AsyncClient(transport=httpx.MockTransport(_raise)),
     )
 
-    with pytest.raises(httpx.TimeoutException):
+    with pytest.raises(ControlPlaneUnreachableError) as excinfo:
         await provider.request_device_code()
+
+    assert "ctrl.example.com" in str(excinfo.value)
+    assert isinstance(excinfo.value.__cause__, httpx.TimeoutException)
 
 
 # --- constructor guards -----------------------------------------------------
@@ -391,7 +437,7 @@ def test_ssl_verify_is_threaded_into_the_http_client(tmp_path) -> None:
 
 
 async def test_tls_failure_aborts_the_request(tmp_path) -> None:
-    """A certificate failure propagates immediately instead of hanging."""
+    """A certificate failure aborts immediately with a clear, named message."""
 
     def _raise(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("certificate verify failed", request=request)
@@ -403,5 +449,56 @@ async def test_tls_failure_aborts_the_request(tmp_path) -> None:
         client=httpx.AsyncClient(transport=httpx.MockTransport(_raise)),
     )
 
-    with pytest.raises(httpx.ConnectError):
+    with pytest.raises(ControlPlaneUnreachableError) as excinfo:
         await provider.request_device_code()
+
+    message = str(excinfo.value)
+    assert "truefoundry" in message and "ctrl.example.com" in message
+    assert isinstance(excinfo.value.__cause__, httpx.ConnectError)
+
+
+async def test_production_client_honours_ssl_verify_and_timeout(
+    tmp_path, monkeypatch
+) -> None:
+    """Without an injected client, the built one gets verify and timeout.
+
+    Every other test injects a ``MockTransport`` client, so the production
+    branch of ``_request`` (the one that would drop ``verify=`` in a refactor)
+    is otherwise never executed.
+    """
+    captured: dict[str, object] = {}
+    real_client = httpx.AsyncClient
+
+    def _factory(**kwargs: object) -> httpx.AsyncClient:
+        captured.update(kwargs)
+        return real_client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    json={
+                        "deviceCode": "device-1",
+                        "userCode": "USER-1",
+                        "verificationURIComplete": (
+                            "https://ctrl.example.com/device?user_code=USER-1"
+                        ),
+                        "interval": 1,
+                        "expiresIn": 600,
+                    },
+                    request=request,
+                )
+            )
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _factory)
+    provider = TrueFoundryAuth(
+        TokenStore(tmp_path / "truefoundry.json"),
+        control_plane_url="https://ctrl.example.com",
+        tenant="acme",
+        ssl_verify=False,
+        timeout=12.5,
+    )
+
+    device = await provider.request_device_code()
+
+    assert captured == {"timeout": 12.5, "verify": False}
+    assert device["device_code"] == "device-1"

@@ -18,6 +18,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +54,10 @@ API_KEY_METHOD = "api_key"
 OAUTH_METHOD = "oauth"
 AUTH_METHODS = (API_KEY_METHOD, OAUTH_METHOD)
 
+#: A registry provider name must be a conservative identifier: it becomes a
+#: file name under ``~/.chunkhound/auth``.
+_PROVIDER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
 #: Entry-point discovery runs once per process, lazily, the first time a
 #: provider name is looked up. Re-running it on every lookup would re-import
 #: every installed plugin for no benefit.
@@ -69,7 +74,17 @@ def api_key_env_var(section: str) -> str:
 
 
 def token_store_path(provider: str) -> Path:
-    """Default on-disk credential file for ``provider``."""
+    """Default on-disk credential file for ``provider``.
+
+    The name comes from the registry (and therefore from a plugin), so it is
+    restricted to a conservative character set: a name like ``../x`` must never
+    escape the auth directory.
+    """
+    if not _PROVIDER_NAME_RE.fullmatch(provider):
+        raise ValueError(
+            f"Invalid OAuth provider name {provider!r}: expected a short "
+            "lower-case identifier (letters, digits, '.', '_', '-')."
+        )
     return Path.home() / ".chunkhound" / "auth" / f"{provider}.json"
 
 
@@ -123,11 +138,14 @@ def validate_auth_settings(
     oauth_provider: str | None = None,
     oauth_options: Any = None,
     api_key_source: str | None = None,
+    provider: str | None = None,
 ) -> None:
     """Raise :class:`AuthConfigurationError` on contradictory auth settings.
 
     The message names the fields, the source when known, and the fix; it never
-    prints a key value.
+    prints a key value. When ``provider`` is given, the gateway's declared
+    identity provider (if any) must match ``oauth_provider``: an OAuth token is
+    only ever sent to the gateway that issued it.
     """
     method = (auth_method or API_KEY_METHOD).strip().lower()
     if method not in AUTH_METHODS:
@@ -164,6 +182,9 @@ def validate_auth_settings(
                 f"Registered providers: "
                 f"{', '.join(registered_auth_providers()) or '(none)'}."
             ) from None
+        _validate_oauth_gateway(
+            section=section, provider=provider, oauth_provider=str(oauth_provider)
+        )
         return
 
     # api_key mode (the default): OAuth settings here are contradictory.
@@ -173,6 +194,39 @@ def validate_auth_settings(
             f'Conflicting authentication settings for {section}: auth_method is '
             f'"api_key" but {offender} is set. Use one: set auth_method to '
             f'"oauth", or remove the OAuth settings.'
+        )
+
+
+def _validate_oauth_gateway(
+    *, section: str, provider: str | None, oauth_provider: str
+) -> None:
+    """Refuse an OAuth token that would be sent to a gateway that did not issue it.
+
+    A gateway must declare (via its :class:`OpenAICompatibleSpec`) which OAuth
+    identity provider it accepts; the configured ``oauth_provider`` must match
+    that name. Otherwise ``provider: "openai"`` + ``oauth_provider:
+    "truefoundry"`` would attach a TrueFoundry bearer token to requests going to
+    ``api.openai.com``. A gateway that declares no binding (including the native
+    SDK providers) does not support OAuth at all.
+    """
+    if provider is None:
+        return
+    from chunkhound.core.config.provider_registry import oauth_identity_provider
+
+    declared = oauth_identity_provider(provider)
+    if declared is None:
+        raise AuthConfigurationError(
+            f"auth_method 'oauth' is not supported for provider {provider!r} in "
+            "this phase: it does not declare an OAuth identity provider. Use "
+            "auth_method 'api_key', or an OAuth-capable gateway such as "
+            "'truefoundry'."
+        )
+    if declared != oauth_provider:
+        raise AuthConfigurationError(
+            f"Conflicting authentication settings for {section}: provider "
+            f"{provider!r} takes its OAuth tokens from {declared!r}, not "
+            f"{oauth_provider!r}; the token would be sent to the wrong host. Set "
+            f"oauth_provider to {declared!r}."
         )
 
 
@@ -187,6 +241,7 @@ def resolve_auth(config: "LLMConfig", *, section: str = "llm") -> AuthProvider:
     api_key = getattr(config, "api_key", None)
     oauth_provider = getattr(config, "oauth_provider", None)
     oauth_options = getattr(config, "oauth_options", None) or {}
+    provider = getattr(config, "provider", None)
 
     validate_auth_settings(
         section=section,
@@ -197,6 +252,7 @@ def resolve_auth(config: "LLMConfig", *, section: str = "llm") -> AuthProvider:
         api_key_source=(
             api_key_env_var(section) if os.getenv(api_key_env_var(section)) else None
         ),
+        provider=provider,
     )
 
     if (auth_method or API_KEY_METHOD).strip().lower() != OAUTH_METHOD:
@@ -223,13 +279,14 @@ def resolve_auth(config: "LLMConfig", *, section: str = "llm") -> AuthProvider:
     ):
         options["ssl_verify"] = ssl_verify
     try:
-        provider = provider_cls(store, **options)
-    except TypeError as exc:
+        provider_obj = provider_cls(store, **options)
+    except (TypeError, ValueError) as exc:
         raise AuthConfigurationError(
-            f"Could not configure OAuth provider {name!r} for {section}: {exc}"
+            f"Could not configure OAuth provider {name!r} for {section} from "
+            f"oauth_options {sorted(options)!r}: {exc}"
         ) from exc
-    if not isinstance(provider, AuthProvider):
+    if not isinstance(provider_obj, AuthProvider):
         raise AuthConfigurationError(
             f"OAuth provider {name!r} did not build an AuthProvider instance."
         )
-    return provider
+    return provider_obj

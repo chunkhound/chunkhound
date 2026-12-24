@@ -32,6 +32,7 @@ from chunkhound.auth.resolve import (
 from chunkhound.auth.static import ApiKeyAuth
 from chunkhound.auth.token_store import TokenRecord, TokenStore, TokenStoreTimeoutError
 from chunkhound.auth.truefoundry import (
+    ControlPlaneUnreachableError,
     DeviceAuthorizationPendingError,
     TrueFoundryAuth,
     UnsafeVerificationUrlError,
@@ -50,6 +51,7 @@ __all__ = [
     "AuthConfigurationError",
     "AuthProvider",
     "AuthRequiredError",
+    "ControlPlaneUnreachableError",
     "DeviceAuthorizationPendingError",
     "DeviceFlowOAuthProvider",
     "RefreshTokenRejectedError",

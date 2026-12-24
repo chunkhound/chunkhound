@@ -112,14 +112,36 @@ def test_spec_has_non_empty_name(name, spec):
     ids=OPENAI_COMPATIBLE_PROVIDERS.keys(),
 )
 def test_spec_default_base_url_is_https(name, spec):
-    """A spec's default endpoint is https, or empty when the provider has no
-    baked-in URL (its ``base_url`` is then required from config)."""
-    assert spec.default_base_url == "" or spec.default_base_url.startswith(
-        "https://"
-    ), (
-        f"{name}: expected an https:// or empty default_base_url, "
-        f"got {spec.default_base_url!r}"
-    )
+    """A spec's default endpoint is https, unless it declares none.
+
+    ``requires_base_url`` makes "no default endpoint" an explicit fact, so an
+    accidental empty ``default_base_url`` cannot hide behind the allowance.
+    """
+    if spec.requires_base_url:
+        assert spec.default_base_url == "", (
+            f"{name}: requires_base_url=True but default_base_url is "
+            f"{spec.default_base_url!r}; it must be empty"
+        )
+    else:
+        assert spec.default_base_url.startswith("https://"), (
+            f"{name}: expected an https:// default_base_url or "
+            f"requires_base_url=True, got {spec.default_base_url!r}"
+        )
+
+
+@pytest.mark.parametrize(
+    "name,spec",
+    OPENAI_COMPATIBLE_PROVIDERS.items(),
+    ids=OPENAI_COMPATIBLE_PROVIDERS.keys(),
+)
+def test_spec_oauth_provider_names_are_self_consistent(name, spec):
+    """An OAuth gateway declares its own name as the identity provider."""
+    if spec.oauth_provider is not None:
+        assert spec.oauth_provider == name, (
+            f"{name}: oauth_provider {spec.oauth_provider!r} does not match the "
+            "gateway name; a gateway accepts only its own identity provider's "
+            "tokens"
+        )
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,11 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from chunkhound.auth import (
+    TrueFoundryAuth,
+    UnsafeVerificationUrlError,
+    resolve_auth,
+)
 from chunkhound.core.config.config import Config
 
 SECRET = "sk-never-print-this"
@@ -87,6 +92,64 @@ def test_env_populates_auth_fields_and_nested_options(
     assert config.llm.oauth_options["control_plane_url"] == "https://ctrl.example"
 
 
+def test_env_verification_hosts_is_a_single_host_allow_list(
+    proj: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nested env var sets a string; it must become one host, not chars.
+
+    B1: iterating the string would leave the allow-list as its characters,
+    refusing the real host and accepting ``https://c/...``.
+    """
+    monkeypatch.setenv("CHUNKHOUND_LLM_PROVIDER", "truefoundry")
+    monkeypatch.setenv("CHUNKHOUND_LLM_BASE_URL", "https://gw.example/api/llm")
+    monkeypatch.setenv("CHUNKHOUND_LLM_MODEL", "acct/model")
+    monkeypatch.setenv("CHUNKHOUND_LLM_AUTH_METHOD", "oauth")
+    monkeypatch.setenv("CHUNKHOUND_LLM_OAUTH_PROVIDER", "truefoundry")
+    monkeypatch.setenv(
+        "CHUNKHOUND_LLM_OAUTH_OPTIONS__CONTROL_PLANE_URL", "https://ctrl.example"
+    )
+    monkeypatch.setenv("CHUNKHOUND_LLM_OAUTH_OPTIONS__TENANT", "acme")
+    monkeypatch.setenv(
+        "CHUNKHOUND_LLM_OAUTH_OPTIONS__VERIFICATION_HOSTS", "sso.acme.io"
+    )
+
+    config = Config(target_dir=proj)
+    assert config.llm is not None
+    auth = resolve_auth(config.llm)
+
+    assert isinstance(auth, TrueFoundryAuth)
+    assert auth._verification_hosts == ("sso.acme.io",)
+    assert auth.validate_verification_url("https://sso.acme.io/device")
+    with pytest.raises(UnsafeVerificationUrlError):
+        auth.validate_verification_url("https://ctrl.example/device")
+    with pytest.raises(UnsafeVerificationUrlError):
+        auth.validate_verification_url("https://c/device")
+
+
+def test_cli_verification_hosts_is_a_single_host_allow_list(proj: Path) -> None:
+    """The CLI flag produces a string too; the same normalisation applies."""
+    args = SimpleNamespace(
+        command="index",
+        llm_provider="truefoundry",
+        llm_base_url="https://gw.example/api/llm",
+        llm_synthesis_model="acct/model",
+        llm_auth_method="oauth",
+        llm_oauth_provider="truefoundry",
+        llm_oauth_option=[
+            "control_plane_url=https://ctrl.example",
+            "tenant=acme",
+            "verification_hosts=sso.acme.io",
+        ],
+    )
+
+    config = Config(args=args, target_dir=proj)
+    assert config.llm is not None
+    auth = resolve_auth(config.llm)
+
+    assert isinstance(auth, TrueFoundryAuth)
+    assert auth._verification_hosts == ("sso.acme.io",)
+
+
 # --- CLI flags --------------------------------------------------------------
 
 
@@ -119,6 +182,9 @@ def test_oauth_option_flag_keeps_values_containing_equals(proj: Path) -> None:
     """A URL with a query string survives the KEY=VALUE split."""
     args = SimpleNamespace(
         command="index",
+        llm_provider="truefoundry",
+        llm_base_url="https://gw.example/api/llm",
+        llm_synthesis_model="acct/model",
         llm_auth_method="oauth",
         llm_oauth_provider="truefoundry",
         llm_oauth_option=["control_plane_url=https://ctrl.example?a=1&b=2"],
@@ -155,6 +221,12 @@ def test_malformed_oauth_option_flag_is_rejected(proj: Path) -> None:
         },
         {"provider": "openai", "oauth_provider": "truefoundry"},
         {"provider": "openai", "oauth_options": {"tenant": "acme"}},
+        # B2: the token would go to a gateway that did not issue it.
+        {
+            "provider": "openai",
+            "auth_method": "oauth",
+            "oauth_provider": "truefoundry",
+        },
     ],
 )
 def test_contradictory_llm_auth_configs_raise(proj: Path, llm: dict) -> None:

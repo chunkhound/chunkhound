@@ -765,6 +765,7 @@ class LLMConfig(BaseSettings):
             api_key_source=(
                 api_key_env_var("llm") if os.getenv(api_key_env_var("llm")) else None
             ),
+            provider=self.provider,
         )
         if self.auth_method == "oauth":
             self._validate_oauth_roles()
@@ -776,14 +777,11 @@ class LLMConfig(BaseSettings):
         A section cannot mix an OAuth provider with an API-key provider: the two
         need different credentials, and one shared ``base_url``/``api_key``
         cannot serve both. Such a mix is rejected with a clear message rather
-        than guessed at (the Phase-1 section limit).
+        than guessed at (the Phase-1 section limit). Whether the provider itself
+        can carry an OAuth token is checked by the shared
+        :func:`chunkhound.auth.resolve.validate_auth_settings`, which also binds
+        the gateway to its identity provider.
         """
-        if self.provider not in OPENAI_COMPATIBLE_LLM_PROVIDERS:
-            raise ValueError(
-                f"auth_method 'oauth' is not supported for provider "
-                f"{self.provider!r} in this phase. Set auth_method to 'api_key', "
-                "or use an OAuth-capable provider (for example 'truefoundry')."
-            )
         for role, override in (
             ("utility", self.utility_provider),
             ("synthesis", self.synthesis_provider),
