@@ -96,6 +96,9 @@ dependencies = [
     "pandas>=2.3.0",
     "voyageai>=0.2.0",
     "httpx>=0.28.1",
+    # Cross-process lock for the auth token store (chunkhound/auth/token_store.py);
+    # previously only a transitive dependency.
+    "filelock>=3.12.0",
     "pymupdf>=1.27.0",
     "rich>=13.0.0",
     "readchar>=4.2.1",

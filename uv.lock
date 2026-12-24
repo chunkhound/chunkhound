@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.14.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -269,6 +269,7 @@ dependencies = [
     { name = "chunkhound-native" },
     { name = "curl-cffi" },
     { name = "duckdb" },
+    { name = "filelock" },
     { name = "google-genai" },
     { name = "httpx" },
     { name = "jsonschema" },
@@ -375,6 +376,7 @@ requires-dist = [
     { name = "chunkhound-native", specifier = ">=6.1.0" },
     { name = "curl-cffi", specifier = ">=0.9.0" },
     { name = "duckdb", specifier = "==1.5.4" },
+    { name = "filelock", specifier = ">=3.12.0" },
     { name = "google-genai", specifier = ">=1.51.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "jsonschema", specifier = ">=4.0.0" },
