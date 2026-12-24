@@ -13,10 +13,11 @@ def test_git_wrapper_sets_sanitized_env(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
     captured = {}
 
-    def fake_run(args, cwd=None, stdout=None, stderr=None, check=None, env=None, timeout=None, text=None):
+    def fake_run(args, cwd=None, stdout=None, stderr=None, check=None, env=None, timeout=None, text=None, encoding=None, errors=None):
         captured["args"] = args
         captured["cwd"] = cwd
         captured["env"] = env
+        captured["encoding"] = encoding
         class P:
             returncode = 0
             stdout = ""
@@ -34,6 +35,8 @@ def test_git_wrapper_sets_sanitized_env(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert env.get("GIT_CONFIG_NOSYSTEM") == "1"
     assert env.get("GIT_CONFIG_GLOBAL") is not None
     assert env.get("GIT_CONFIG_SYSTEM") is not None
+    # Git prints paths as UTF-8 whatever the locale's code page is
+    assert captured["encoding"] == "utf-8"
 
 
 def test_git_wrapper_handles_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
