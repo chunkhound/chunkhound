@@ -1,4 +1,3 @@
-
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
 from tests.helpers.mapping_helpers import assert_chunk_contains, find_chunk
@@ -31,10 +30,7 @@ def test_haskell_captures_pattern_synonyms_signature_and_equation():
 
 
 def test_haskell_captures_top_level_bind_and_function():
-    content = (
-        "const = 42\n"
-        "add x y = x + y\n"
-    )
+    content = "const = 42\nadd x y = x + y\n"
 
     chunks = parse_haskell(content)
     function_names = {c.symbol for c in chunks if c.chunk_type == ChunkType.FUNCTION}
@@ -50,12 +46,7 @@ def test_haskell_captures_top_level_bind_and_function():
 
 def test_haskell_captures_class_and_instance_methods():
     content = (
-        "class C a where\n"
-        "  m :: a -> a\n"
-        "  m x = x\n"
-        "\n"
-        "instance C Int where\n"
-        "  m x = x\n"
+        "class C a where\n  m :: a -> a\n  m x = x\n\ninstance C Int where\n  m x = x\n"
     )
 
     chunks = parse_haskell(content)
@@ -83,7 +74,7 @@ def test_haskell_captures_type_level_declarations():
             "Container",
             ChunkType.CLASS,
         ),
-        "instance Show a => Show (Parser a) where\n  show _ = \"<parser>\"": (
+        'instance Show a => Show (Parser a) where\n  show _ = "<parser>"': (
             "Show (Parser a)",
             ChunkType.CLASS,
         ),
@@ -114,7 +105,7 @@ def test_haskell_function_types_are_not_functions():
         "\n"
         "x `plus` y = x + y\n"
         "\n"
-        "foreign import ccall \"math.h sin\" c_sin :: Double -> Double\n"
+        'foreign import ccall "math.h sin" c_sin :: Double -> Double\n'
     )
 
     chunks = parse_haskell(content)

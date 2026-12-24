@@ -31,7 +31,13 @@ class LanguageMapping(Protocol):
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
     ) -> str:
-        """Extract content from captures for this concept."""
+        """Extract content from captures for this concept.
+
+        Called after extract_name and before extract_metadata and
+        extract_constants, all with the same captures dict. A mapping may add
+        nodes to it here: ``definition_start`` and ``definition_end`` widen the
+        chunk's line span, and the two later calls can read what was added.
+        """
         ...
 
     def extract_metadata(
