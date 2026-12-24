@@ -12,6 +12,7 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  FLUENCE_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -343,5 +344,11 @@ export const requirements = {
     label: "Hopscotch API key",
     provider: "hopscotch",
     svg: HOPSCOTCH_SVG,
+  }),
+  fluenceApiKey: apiKeyRequirement({
+    id: "fluence-api-key",
+    label: "Fluence API key",
+    provider: "fluence",
+    svg: FLUENCE_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

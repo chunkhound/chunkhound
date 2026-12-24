@@ -73,6 +73,12 @@
       "authUrl": "https://platform.deepseek.com/api_keys"
     },
     {
+      "id": "fluence",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://inference.fluence.cloud/app/keys"
+    },
+    {
       "id": "gemini",
       "requiresModel": true,
       "customEndpointRequiresModel": false,

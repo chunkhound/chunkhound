@@ -161,6 +161,7 @@ LLMProviderLiteral = Literal[
     "worldrouter",
     "atlara",
     "hopscotch",
+    "fluence",
     "opencode-cli",
     "antigravity-cli",
 ]
@@ -221,6 +222,7 @@ CLI_PROVIDER_CHOICES = (
     "worldrouter",
     "atlara",
     "hopscotch",
+    "fluence",
     "opencode-cli",
     "antigravity-cli",
 )
