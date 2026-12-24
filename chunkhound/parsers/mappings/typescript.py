@@ -15,7 +15,10 @@ from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.parsers.mappings._shared.js_family_extraction import (
     JSFamilyExtraction,
 )
-from chunkhound.parsers.mappings._shared.js_imports import resolve_js_import
+from chunkhound.parsers.mappings._shared.js_imports import (
+    TS_EXTENSIONS,
+    resolve_js_import,
+)
 from chunkhound.parsers.mappings._shared.js_query_patterns import (
     COMMONJS_EXPORTS_SHORTHAND,
     COMMONJS_MODULE_EXPORTS,
@@ -135,8 +138,8 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
                     name: (identifier) @name
                 ) @definition
 
-                ; Top-level export (default or named)
-                (export_statement) @definition
+                ; Top-level export (default or named), not a re-export
+                (export_statement !source) @definition
                 """,
                     LEXICAL_DECLARATION_CONFIG,
                     # Top-level function/arrow declarators
@@ -766,4 +769,4 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
             Resolved file path (empty list if resolution fails)
         """
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        return resolve_js_import(import_text, source_dir, (".ts", ".tsx", ".d.ts", ".js", ".jsx"))
+        return resolve_js_import(import_text, source_dir, TS_EXTENSIONS)

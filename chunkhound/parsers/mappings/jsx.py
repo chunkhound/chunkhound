@@ -10,7 +10,10 @@ from pathlib import Path
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
-from chunkhound.parsers.mappings._shared.js_imports import resolve_js_import
+from chunkhound.parsers.mappings._shared.js_imports import (
+    JS_EXTENSIONS,
+    resolve_js_import,
+)
 from chunkhound.parsers.mappings._shared.js_query_patterns import (
     COMMONJS_EXPORTS_SHORTHAND,
     COMMONJS_MODULE_EXPORTS,
@@ -188,8 +191,8 @@ class JSXMapping(JavaScriptMapping):
                     name: (type_identifier) @name
                 ) @definition
 
-                ; Exports
-                (export_statement) @definition
+                ; Exports, not re-exports
+                (export_statement !source) @definition
                 """,
                     LEXICAL_DECLARATION_CONFIG,
                     VAR_DECLARATION_CONFIG,
@@ -441,4 +444,4 @@ class JSXMapping(JavaScriptMapping):
             Resolved absolute path (empty list if not resolvable)
         """
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        return resolve_js_import(import_text, source_dir, (".js", ".jsx", ".ts", ".tsx"))
+        return resolve_js_import(import_text, source_dir, JS_EXTENSIONS)

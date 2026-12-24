@@ -13,7 +13,10 @@ from loguru import logger
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import ChunkType, Language
-from chunkhound.parsers.mappings._shared.js_imports import resolve_js_import
+from chunkhound.parsers.mappings._shared.js_imports import (
+    TS_EXTENSIONS,
+    resolve_js_import,
+)
 from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.mappings.typescript import TypeScriptMapping
 
@@ -575,4 +578,4 @@ class TSXMapping(TypeScriptMapping):
             Resolved absolute path (empty list if not resolvable)
         """
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        return resolve_js_import(import_text, source_dir, (".ts", ".tsx", ".d.ts", ".js", ".jsx"))
+        return resolve_js_import(import_text, source_dir, TS_EXTENSIONS)

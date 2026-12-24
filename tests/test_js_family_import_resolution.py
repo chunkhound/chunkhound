@@ -15,6 +15,9 @@ async def _resolve(base_dir, files, content, source="src/main.ts"):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("")
 
+    (base_dir / source).parent.mkdir(parents=True, exist_ok=True)
+    (base_dir / source).write_text(content)
+
     resolver = ImportResolverService(get_parser_factory())
     paths = await resolver.resolve_imports(source, content, base_dir)
     return [path.relative_to(base_dir).as_posix() for path in paths]
@@ -53,6 +56,9 @@ async def test_statement_forms(tmp_path, extension, statement):
         ("./user.service", ["src/user.ts"], None),
         # TypeScript files are imported as the JavaScript they compile to
         ("./api.js", ["src/api.ts"], "api.ts"),
+        ("./api.js", ["src/api.jsx"], "api.jsx"),
+        ("./styles.css", ["src/styles.css"], "styles.css"),
+        ("./data.json", ["src/data.json"], "data.json"),
         ("./view.jsx", ["src/view.tsx"], "view.tsx"),
         ("./tool.mjs", ["src/tool.mts"], "tool.mts"),
         ("./api.js", ["src/api.js", "src/api.ts"], "api.js"),
@@ -78,3 +84,34 @@ def test_requires_are_searchable(language):
     assert [(c.symbol, c.code) for c in imports] == [
         ("import_node:fs", 'const fs = require("node:fs");')
     ]
+
+
+@pytest.mark.asyncio
+async def test_every_require_of_one_statement_resolves(tmp_path):
+    content = 'const a = require("./a"), b = require("./b");\n'
+
+    resolved = await _resolve(tmp_path, ["src/a.js", "src/b.js"], content)
+
+    assert resolved == ["src/a.js", "src/b.js"]
+
+
+@pytest.mark.parametrize(
+    "language", [Language.JAVASCRIPT, Language.TYPESCRIPT, Language.JSX, Language.TSX]
+)
+def test_re_exports_are_searchable_as_imports(language):
+    parser = get_parser_factory().create_parser(language)
+
+    chunks = parser.parse_content('export * from "./api";\n', "main", FileId(1))
+
+    assert [(c.chunk_type, c.symbol) for c in chunks] == [
+        (ChunkType.IMPORT, "import_./api")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_adjacent_imports_all_resolve(tmp_path):
+    content = 'import a from "./a";\nrequire("./side");\n'
+
+    resolved = await _resolve(tmp_path, ["src/a.js", "src/side.js"], content)
+
+    assert resolved == ["src/a.js", "src/side.js"]
