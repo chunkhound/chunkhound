@@ -145,6 +145,56 @@ async def test_realtime_repair_sends_no_excluded_text_and_waits_for_a_scan(
     assert "excluded_text" not in "".join(sent)
 
 
+async def test_failed_edit_withholds_the_previous_text(realtime_setup, monkeypatch):
+    service, root, _, services = realtime_setup
+    edited = root / "edited.py"
+    edited.write_text("def old_text():\n    return 1\n", encoding="utf-8")
+    sent = _record_provider_calls(services, monkeypatch, [ValueError("rejected")])
+    await service.add_file(edited, priority="scan")
+    service.process_task = asyncio.create_task(service._process_loop())
+    await _wait_for_coverage(service, "measured", 1)
+    assert "old_text" in sent[0]
+
+    read_text = Path.read_text
+
+    def deny_read(path, *args, **kwargs):
+        if path == edited:
+            raise PermissionError(path)
+        return read_text(path, *args, **kwargs)
+
+    edited.write_text("def replacement():\n    return 2\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "read_text", deny_read)
+    service.reset_file_tracking(edited)
+    await service.add_file(edited, priority="change")
+    indexed = await service.wait_for_file_indexed(edited, timeout=5)
+
+    # A real write releases the rejection and forces a pass over both files.
+    other = root / "other.py"
+    other.write_text("def other_text():\n    return 3\n", encoding="utf-8")
+    await service.add_file(other, priority="scan")
+    await _wait_for_calls(sent, 2)
+    assert "other_text" in sent[1]
+    assert "old_text" not in sent[1]
+    assert not indexed
+
+
+async def test_watcher_retry_before_first_successful_scan(realtime_setup, monkeypatch):
+    service, root, _, services = realtime_setup
+    await _seed_unembedded(services, root / "stored.py", "stored_text")
+    edited = root / "edited.py"
+    edited.write_text("def edited_text():\n    return 1\n", encoding="utf-8")
+    sent = _record_provider_calls(services, monkeypatch, [ConnectionError("outage")])
+    monkeypatch.setattr(service, "_EMBED_RETRY_BASE_SECONDS", 0.1)
+    await service.add_file(edited, priority="change")
+    service.process_task = asyncio.create_task(service._process_loop())
+    await _wait_for_coverage(service, "measured", 2)
+    service.request_embedding_coverage_refresh(reconciled=False)
+    await _wait_for_coverage(service, "measured", 1)
+    assert len(sent) == 2
+    assert all("edited_text" in text and "stored_text" not in text for text in sent)
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 1
+
+
 @pytest.mark.parametrize(
     "trigger, delete_state", [("scan", "queued"), ("resync", "running")]
 )
@@ -485,6 +535,23 @@ async def _fresh_instance_resync(service):
     )
     await asyncio.wait_for(asyncio.shield(service._resync_dispatch_task), timeout=10)
     return await service.get_health()
+
+
+async def test_unchanged_resync_preserves_rejections(realtime_setup, monkeypatch):
+    service, root, _, services = realtime_setup
+    _daemon_server(service, services, root)
+    await _seed_unembedded(services, root / "bad.py", "bad_input")
+    sent = _record_provider_calls(services, monkeypatch, [ValueError("rejected")])
+    monkeypatch.setattr(service, "_RESYNC_DEBOUNCE_SECONDS", 0.01)
+    for count in (1, 2):
+        resync = (await _fresh_instance_resync(service))["resync"]
+        assert (resync["performed_count"], resync["last_error"]) == (count, None)
+    assert len(sent) == 1
+    assert "bad_input" in sent[0]
+
+    (root / "new.py").write_text("def added():\n    return 1\n", encoding="utf-8")
+    await _fresh_instance_resync(service)
+    assert any("bad_input" in text for text in sent[1:])
 
 
 async def test_runtime_resync_refreshes_coverage_without_file_events(

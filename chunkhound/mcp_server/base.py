@@ -1211,6 +1211,11 @@ class MCPServerBase(ABC):
                         if self.realtime_indexing is not None
                         else None
                     ),
+                    on_index_change=(
+                        self.realtime_indexing.record_index_change
+                        if self.realtime_indexing is not None
+                        else None
+                    ),
                 )
 
                 # Perform scan with lower priority

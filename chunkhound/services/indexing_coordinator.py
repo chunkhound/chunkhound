@@ -1528,6 +1528,7 @@ class IndexingCoordinator(BaseService):
                 "status": "success",
                 "files_processed": total_files,
                 "total_chunks": total_chunks,
+                "cleanup": {"deleted_files": cleaned_files},
                 "embeddings_generated": stats.get("embeddings_generated", 0),
                 "errors": len(agg_errors),
                 "skipped": skipped_total + skipped_unchanged,

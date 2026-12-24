@@ -71,6 +71,7 @@ class DirectoryIndexingService:
         progress: Any = None,
         metrics_collector: BatchMetricsCollector | None = None,
         repair_embeddings: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+        on_index_change: Callable[[], None] | None = None,
     ):
         """Initialize directory indexing service.
 
@@ -82,6 +83,7 @@ class DirectoryIndexingService:
             metrics_collector: Optional metrics collector for batch diagnostics
             repair_embeddings: Optional replacement for the coordinator's
                 missing-embeddings pass. A daemon passes the realtime service's.
+            on_index_change: Notify the daemon of writes before either repair path.
         """
         self.indexing_coordinator = indexing_coordinator
         self.config = config
@@ -89,6 +91,7 @@ class DirectoryIndexingService:
         self.progress = progress
         self._metrics_collector = metrics_collector
         self._repair_embeddings = repair_embeddings
+        self._on_index_change = on_index_change
 
         # Pass progress to coordinator if it supports it
         if hasattr(self.indexing_coordinator, "progress"):
@@ -124,6 +127,10 @@ class DirectoryIndexingService:
 
             # Update stats from processing result
             self._update_stats_from_process_result(stats, process_result)
+            if self._on_index_change and (
+                stats.chunks_created or stats.cleanup_deleted_files
+            ):
+                self._on_index_change()
 
             # Only compact when actual work was done — avoids a costly
             # no-op compaction on the MCP initial scan path where all

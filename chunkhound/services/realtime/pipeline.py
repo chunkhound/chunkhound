@@ -48,6 +48,7 @@ class RealtimePipelineMixin:
     _embed_retry_at: float | None
     _embed_retry_delay: float
     _watcher_indexed: set[Path]
+    _unindexed_changes: set[Path]
     _deletes_in_progress: set[tuple[str, str]]
 
     def _emit_status_update(self) -> None:
@@ -1330,7 +1331,10 @@ class RealtimePipelineMixin:
     async def remove_file(self, file_path: Path) -> None:
         """Remove file from database."""
         logger.debug(f"Removing file from database: {file_path}")
-        await self.services.provider.delete_file_completely_async(str(file_path))
+        if await self.services.provider.delete_file_completely_async(str(file_path)):
+            self.record_index_change()
+        self._watcher_indexed.discard(file_path)
+        self._unindexed_changes.discard(file_path)
         self._debug(f"removed file from database: {file_path}")
         normalized = normalize_file_path(file_path)
         async with self._file_condition:
@@ -1521,10 +1525,14 @@ class RealtimePipelineMixin:
             str(mutation.path) for mutation in executable_mutations[:3]
         )
         try:
-            await self.services.provider.delete_files_batch_async(
+            removed = await self.services.provider.delete_files_batch_async(
                 [str(mutation.path) for mutation in executable_mutations]
             )
+            if removed:
+                self.record_index_change()
             for mutation in executable_mutations:
+                self._watcher_indexed.discard(mutation.path)
+                self._unindexed_changes.discard(mutation.path)
                 self._record_processing_finished(mutation.path, completed=True)
                 finished_mutation_ids.add(mutation.mutation_id)
         except DuckDBTransactionConflictError as error:
@@ -1684,6 +1692,10 @@ class RealtimePipelineMixin:
         """The chunks of a whole-index pass whose text may be sent now."""
         paths = {chunk["path"] for chunk in chunks}
         blocked = self._paths_pending_deletion(paths)
+        blocked |= self._indexed_paths(self._unindexed_changes)
+        blocked |= self._indexed_paths(
+            path for op, path in self._pending_mutations if op in {"change", "scan"}
+        )
         if not self._index_reconciled:
             # Any other row may belong to a file removed while nothing watched.
             blocked |= paths - self._indexed_paths(self._watcher_indexed)
@@ -1805,8 +1817,8 @@ class RealtimePipelineMixin:
         self._last_promoted_embed_attempt = time.monotonic()
         await self._run_embed_pass(overdue[0], promoted=True)
 
-    def _advance_index_generation(self) -> None:
-        """Note an index change: rejected chunks may be sent once more."""
+    def record_index_change(self) -> None:
+        """Release rejected chunks only after a confirmed write or removal."""
         self._index_generation += 1
         self._rejected_chunks.clear()
 
@@ -1818,17 +1830,13 @@ class RealtimePipelineMixin:
     def request_embedding_coverage_refresh(self, *, reconciled: bool) -> None:
         """Measure coverage again at the next idle point.
 
-        For chunks written outside the realtime queue, such as by the initial
-        scan. Those writes change the index, so one idle repair may run again
-        if the count shows a gap, even after an earlier pass on the old index.
-
-        Args:
-            reconciled: A scan compared the index with the files on disk. Until
-                the first one succeeds, idle repair waits and other passes send
-                only files the watcher indexed itself.
+        A scan may have written chunks during a pass. Allow another check
+        without treating the refresh itself as evidence of a write.
         """
         self._index_reconciled = self._index_reconciled or reconciled
-        self._advance_index_generation()
+        if self._index_reconciled:
+            self._last_embed_generation = None
+            self._watcher_indexed.clear()
         self._request_coverage_check()
 
     async def _refresh_embedding_coverage(self) -> None:
@@ -1860,7 +1868,7 @@ class RealtimePipelineMixin:
         }
         if (
             missing
-            and self._index_reconciled
+            and (self._index_reconciled or self._watcher_indexed)
             and self._last_embed_generation != self._index_generation
             and not any(op == "embed" for op, _ in self._pending_mutations)
         ):
@@ -1878,6 +1886,10 @@ class RealtimePipelineMixin:
             return
 
         path = str(mutation.path)
+        # Revoke the previous contents before promotion, even if the edit fails.
+        self._watcher_indexed.discard(mutation.path)
+        self._unindexed_changes.add(mutation.path)
+        self._indexed_files.discard(normalize_file_path(mutation.path))
         self._active_change_generations[path] = mutation.source_generation
         processing_error = None
         try:
@@ -1903,38 +1915,42 @@ class RealtimePipelineMixin:
         self._record_processing_started(file_path)
         completed = False
         try:
-            await self._index_and_record_change(mutation)
-            completed = True
+            completed = await self._index_and_record_change(mutation)
         finally:
             self._record_processing_finished(file_path, completed=completed)
             # An event inside the dedup window may be the next chance to index.
             self._recent_file_events.pop(str(file_path), None)
 
-    async def _index_and_record_change(self, mutation: RealtimeMutation) -> None:
+    async def _index_and_record_change(self, mutation: RealtimeMutation) -> bool:
         file_path = mutation.path
         result = await self.services.indexing_coordinator.process_file(
             file_path, skip_embeddings=True
         )
+        normalized = normalize_file_path(file_path)
+        if result.get("status") in {"error", "skipped"}:
+            async with self._file_condition:
+                self.failed_files.add(normalized)
+                self._file_condition.notify_all()
+            return False
         if hasattr(self.services.provider, "flush"):
             await self.services.provider.flush()
-        self._watcher_indexed.add(file_path)
+        if result.get("chunks"):
+            self.record_index_change()
+        self._unindexed_changes.discard(file_path)
+        if not self._index_reconciled:
+            self._watcher_indexed.add(file_path)
         async with self._file_condition:
-            self._indexed_files.add(normalize_file_path(file_path))
+            self.failed_files.discard(normalized)
+            self._indexed_files.add(normalized)
             self._file_condition.notify_all()
         await self.add_file(file_path, priority="embed")
 
-        # Record processing summary into MCP debug log
-        try:
-            chunks = result.get("chunks", None) if isinstance(result, dict) else None
-            embeds = (
-                result.get("embeddings", None) if isinstance(result, dict) else None
-            )
-            self._debug(
-                f"processed {file_path} operation={mutation.operation} "
-                f"skip_embeddings=True chunks={chunks} embeddings={embeds}"
-            )
-        except Exception:
-            pass
+        self._debug(
+            f"processed {file_path} operation={mutation.operation} "
+            f"skip_embeddings=True chunks={result.get('chunks')} "
+            f"embeddings={result.get('embeddings_generated')}"
+        )
+        return True
 
     async def _process_loop(self) -> None:
         """Main processing loop - simple and robust."""
@@ -1966,9 +1982,6 @@ class RealtimePipelineMixin:
                 else:
                     mutation, owned_when_dequeued = buffered_mutation
                     buffered_mutation = None
-
-                if mutation.operation != "embed":
-                    self._advance_index_generation()
 
                 if mutation.operation in {"change", "scan", "dir_index"}:
                     async with self._active_index_mutation(mutation):

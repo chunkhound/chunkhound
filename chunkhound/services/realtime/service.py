@@ -382,7 +382,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._embedding_coverage = self._default_embedding_coverage()
         # True until coverage is measured once, and again after any work.
         self._coverage_dirty = True
-        # Idle repair waits for a scan to drop removed and excluded files.
+        # Only watcher-indexed files may be retried before reconciliation.
         self._index_reconciled = False
         # Limit idle repair to one attempt per index generation.
         self._last_embed_generation: int | None = None
@@ -396,6 +396,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._embed_retry_delay = 0.0
         # Before the first successful scan only these files' text may be sent.
         self._watcher_indexed: set[Path] = set()
+        self._unindexed_changes: set[Path] = set()
         # Deletes taken from the queue whose rows may still be there.
         self._deletes_in_progress: set[tuple[str, str]] = set()
 
