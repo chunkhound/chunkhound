@@ -1,10 +1,19 @@
 """On-disk token storage shared by interactive OAuth providers.
 
 The store persists the token payload as a JSON file that is readable only by
-its owner (mode ``0600``). Writes are atomic (temp file + rename) so a crash
-never truncates a previously valid file, and a cross-process file lock
+its owner (mode ``0600`` on POSIX). Writes are atomic (temp file + rename) so a
+crash never truncates a previously valid file, and a cross-process file lock
 serializes writers so two processes cannot corrupt or double-refresh the same
 credentials.
+
+On Windows ``chmod 0600`` is a no-op -- NTFS does not use POSIX permission bits
+-- so the file there relies on the account's own directory ACLs. The directory
+fsync that durably commits a rename is likewise POSIX-only.
+
+This is deliberate rather than reusing
+:func:`chunkhound.utils.atomic_write.write_json_atomically`: that helper does
+not fsync the file or its directory, and the token file additionally has to be
+written while the caller already holds the lock (:meth:`save_unlocked`).
 
 Async callers must use :meth:`TokenStore.async_lock` rather than :meth:`lock`:
 acquiring a blocking ``filelock.FileLock`` on the event-loop thread would stall
@@ -31,7 +40,8 @@ __all__ = ["TokenRecord", "TokenStore", "TokenStoreTimeoutError"]
 
 logger = logging.getLogger(__name__)
 
-#: Owner-only permissions for the token file.
+#: Owner-only permissions for the token file. POSIX only; ``os.chmod`` is a
+#: no-op for these bits on Windows, where the parent directory's ACL applies.
 _FILE_MODE = 0o600
 
 #: How long a caller waits for the cross-process lock before giving up.
@@ -43,6 +53,28 @@ _SENSITIVE_KEYS = frozenset(
 )
 
 _REDACTED = "***"
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort fsync of ``directory`` so a committed rename survives a crash.
+
+    Renaming a temp file over the target updates a directory entry; fsyncing the
+    file alone does not persist that entry. This is a no-op where directory fsync
+    is unavailable (no ``O_DIRECTORY``, e.g. Windows) or fails, since durability
+    of an access token is not worth failing a successful write over.
+    """
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    try:
+        dir_fd = os.open(directory, os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
 
 
 class TokenStoreTimeoutError(TimeoutError):
@@ -63,7 +95,7 @@ class TokenRecord(dict[str, Any]):
     Token payloads are plain mappings, so the provider stack and the JSON file
     both see an ordinary ``dict``. The subclass exists purely so that an
     accidental ``repr()``, ``str()`` or log formatting of a loaded record
-    (FR-22) cannot print a bearer or refresh token.
+    cannot print a bearer or refresh token.
     """
 
     def __repr__(self) -> str:
@@ -82,6 +114,13 @@ class TokenStore:
     The class is intentionally agnostic about the payload schema: providers
     choose the keys they persist. The one key the store understands is
     ``access_token``, which :meth:`has_credential` inspects.
+
+    Use one instance per token file. ``filelock`` locks are reentrant per
+    instance, so a second in-process caller sharing one store would not be
+    excluded by :meth:`lock`/:meth:`async_lock` -- it would simply acquire the
+    lock the first holder already holds. Two providers that must serialise
+    against each other should therefore share a single :class:`TokenStore`
+    instance for the same file, not construct one each.
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -145,8 +184,18 @@ class TokenStore:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
+            logger.warning(
+                "Token file %s is not valid JSON; ignoring it and treating the "
+                "provider as unauthenticated.",
+                self.path,
+            )
             return None
         if not isinstance(data, Mapping):
+            logger.warning(
+                "Token file %s does not hold a JSON object (got %s); ignoring it.",
+                self.path,
+                type(data).__name__,
+            )
             return None
         return TokenRecord(data)
 
@@ -171,9 +220,11 @@ class TokenStore:
     def _atomic_write(self, tokens: Mapping[str, Any]) -> None:
         """Write to a temp file, then rename over the target.
 
-        The payload is flushed to disk, chmod-ed to 0600 and renamed over the
-        target. If anything fails before the rename, the previous file (and its
-        permissions) is left untouched and the temp file is removed.
+        The payload is flushed to disk, chmod-ed to 0600 (POSIX only; a no-op on
+        Windows) and renamed over the target, then the parent directory is
+        fsynced so the rename itself is durable. If anything fails before the
+        rename, the previous file (and its permissions) is left untouched and the
+        temp file is removed.
         """
         payload = json.dumps(dict(tokens), indent=2, sort_keys=True)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -187,6 +238,8 @@ class TokenStore:
                 os.fsync(handle.fileno())
             os.chmod(tmp_name, _FILE_MODE)
             os.replace(tmp_name, self.path)
+            # Commit the rename itself, not just the file contents.
+            _fsync_directory(self.path.parent)
         except BaseException:
             try:
                 os.unlink(tmp_name)

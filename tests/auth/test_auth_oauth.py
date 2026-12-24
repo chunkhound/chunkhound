@@ -437,6 +437,33 @@ async def test_authlib_oauth2_token_payload_is_normalised(tmp_path) -> None:
     assert stored["expires_at"] > time.time() + 3000
 
 
+async def test_refresh_merges_into_the_stored_record(tmp_path) -> None:
+    """A refresh keeps login-time fields instead of replacing the whole record.
+
+    The refresh response normally carries only an access token, so an overwrite
+    would drop ``id_token`` and other fields saved at login. The refreshed
+    fields replace their old values; everything else is preserved.
+    """
+    store = _store_with(
+        tmp_path,
+        _expired_payload(id_token="id-1", scope="openid profile", client_id="c-1"),
+    )
+    provider = _RecordingOAuth(
+        store, refresh_response={"access_token": NEW_ACCESS, "expires_in": 3600}
+    )
+
+    assert await provider.get_token() == NEW_ACCESS
+
+    stored = store.load()
+    assert stored is not None
+    assert stored["access_token"] == NEW_ACCESS
+    assert stored["id_token"] == "id-1"
+    assert stored["scope"] == "openid profile"
+    assert stored["client_id"] == "c-1"
+    assert stored["refresh_token"] == OLD_REFRESH
+    assert stored["expires_at"] > time.time() + 3000
+
+
 # --- FR-22 / AC-12: tokens never appear in repr or logs ---------------------
 
 

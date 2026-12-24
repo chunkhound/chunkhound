@@ -7,6 +7,7 @@ point so no package needs to be installed.
 
 from __future__ import annotations
 
+import inspect
 import re
 from pathlib import Path
 from typing import Any
@@ -190,12 +191,19 @@ def test_entry_point_discovery_fails_fast_and_keeps_earlier_registrations(
 
 
 def test_device_flow_subclass_without_a_name_is_rejected() -> None:
-    """FR-14: a provider with no ``name`` fails at class definition, not at use."""
+    """FR-14: a concrete provider with no ``name`` fails at class definition."""
 
     with pytest.raises(TypeError) as excinfo:
 
         class _Nameless(DeviceFlowOAuthProvider):
-            pass
+            async def request_device_code(self) -> Any:
+                return {}
+
+            async def poll_token(self, device: Any) -> Any:
+                return {}
+
+            async def refresh(self, refresh_token: Any) -> Any:
+                return {}
 
     assert "name" in str(excinfo.value)
 
@@ -207,3 +215,33 @@ def test_device_flow_subclass_with_a_blank_name_is_rejected() -> None:
 
         class _BlankName(DeviceFlowOAuthProvider):
             name = ""
+
+            async def request_device_code(self) -> Any:
+                return {}
+
+            async def poll_token(self, device: Any) -> Any:
+                return {}
+
+            async def refresh(self, refresh_token: Any) -> Any:
+                return {}
+
+
+def test_intermediate_abstract_base_may_omit_a_name() -> None:
+    """An abstract base that only shares hooks needs no ``name`` of its own."""
+
+    class _Intermediate(DeviceFlowOAuthProvider):
+        async def request_device_code(self) -> Any:
+            return {}
+
+    class _Concrete(_Intermediate):
+        name = "concrete"
+
+        async def poll_token(self, device: Any) -> Any:
+            return {}
+
+        async def refresh(self, refresh_token: Any) -> Any:
+            return {}
+
+    assert _Concrete.name == "concrete"
+    assert inspect.isabstract(_Intermediate)
+    assert not inspect.isabstract(_Concrete)

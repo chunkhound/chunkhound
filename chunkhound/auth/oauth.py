@@ -20,10 +20,12 @@ A subclass looks like::
         async def refresh(self, refresh_token: SecretStr) -> dict:
             ...  # renew tokens, bearing a rotating refresh token
 
-Token payloads are normalised through Authlib's ``OAuth2Token`` when the
-subclass returns one, and through plain mappings otherwise; both become the
-canonical record persisted by the store. This keeps the base class usable
-whichever token-handling choice a provider settles on.
+Token payloads are normalised through Authlib's ``OAuth2Token`` regardless of
+what a subclass returns: an ``OAuth2Token``, a plain mapping, or any object with
+attributes all become the canonical record persisted by the store, and it is
+Authlib that resolves the absolute expiry (turning ``expires_in`` into
+``expires_at``). That keeps the expiry rule in one place instead of once per
+provider.
 
 Two class attributes describe a provider's token contract:
 
@@ -40,6 +42,7 @@ Two class attributes describe a provider's token contract:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from abc import abstractmethod
@@ -85,36 +88,33 @@ class RefreshTokenRejectedError(Exception):
 def _coerce_token_payload(payload: Any) -> TokenRecord:
     """Normalise a hook's return value into the store's canonical record.
 
-    Accepts Authlib's ``OAuth2Token`` (which is a ``dict`` subclass carrying the
-    absolute ``expires_at`` it derived from ``expires_in``) as well as any other
-    mapping or plain object exposing ``__dict__``. Expiry is expressed as an
-    absolute ``expires_at`` epoch when possible, derived from ``expires_in``
-    otherwise.
+    Accepts Authlib's ``OAuth2Token`` (a ``dict`` subclass that carries the
+    absolute ``expires_at`` it derived from ``expires_in``), any other mapping,
+    or a plain object exposing attributes. Every payload is then run through
+    ``OAuth2Token`` so Authlib -- not this module -- resolves the absolute
+    expiry, keeping one definition of that rule for all providers.
     """
-    if isinstance(payload, OAuth2Token):
-        # Authlib resolves an absolute ``expires_at`` from ``expires_in`` when
-        # the token is built; its dict payload is already the canonical shape.
-        raw: dict[str, Any] = dict(payload)
-    elif isinstance(payload, Mapping):
-        raw = dict(payload)
+    if isinstance(payload, Mapping):
+        params = dict(payload)
     elif hasattr(payload, "__dict__"):
-        raw = {k: v for k, v in vars(payload).items() if not k.startswith("_")}
+        params = {k: v for k, v in vars(payload).items() if not k.startswith("_")}
     else:
         raise TypeError(
             f"Token payload must be a mapping or token object, got {type(payload)!r}"
         )
 
+    # ``OAuth2Token`` derives ``expires_at`` from ``expires_in`` (and coerces an
+    # already-supplied ``expires_at``), so building one normalises the payload's
+    # expiry for us instead of duplicating that arithmetic here.
+    normalised = OAuth2Token(params)
+
     record = TokenRecord()
     for key in _PASSTHROUGH_KEYS:
-        value = raw.get(key)
+        value = normalised.get(key)
         if value is not None:
             record[key] = str(value)
 
-    expires_at = raw.get("expires_at")
-    if expires_at is None:
-        expires_in = raw.get("expires_in")
-        if expires_in is not None:
-            expires_at = time.time() + float(expires_in)
+    expires_at = normalised.get("expires_at")
     if expires_at is not None:
         record["expires_at"] = float(expires_at)
 
@@ -124,21 +124,29 @@ def _coerce_token_payload(payload: Any) -> TokenRecord:
 class DeviceFlowOAuthProvider(AuthProvider):
     """Shared device-flow token handling; subclasses supply the three hooks.
 
-    ``name`` is the registry key used to select this provider in configuration,
-    and every subclass must set it.
+    ``name`` is the registry key used to select this provider in configuration;
+    every concrete subclass must set it. An intermediate abstract base may leave
+    it for its concrete subclasses.
     """
 
     name: ClassVar[str]
 
-    #: Whether the server rotates the refresh token on every refresh (FR-19).
+    #: Whether the server rotates the refresh token on every refresh. When true a
+    #: refresh response without a replacement token is treated as a broken flow
+    #: rather than as permission to reuse the now-spent token.
     rotates_refresh_token: ClassVar[bool] = True
 
-    #: Whether the server issues access tokens that never expire (FR-17). Off by
-    #: default, so a record without ``expires_at`` is treated as stale.
+    #: Whether the server issues access tokens that never expire. Off by default,
+    #: so a record without ``expires_at`` is treated as stale.
     allows_non_expiring_tokens: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+        if inspect.isabstract(cls):
+            # An intermediate abstract base (for example one that only adds a
+            # hook) may leave ``name`` for its concrete subclasses to declare,
+            # so only a concrete provider is required to set it.
+            return
         name = getattr(cls, "name", None)
         if not isinstance(name, str) or not name:
             raise TypeError(
@@ -186,15 +194,17 @@ class DeviceFlowOAuthProvider(AuthProvider):
         The cross-process lock is acquired asynchronously, so waiting for
         another process never stalls the event loop.
         """
-        token = self._fresh_access_token(self.store.load())
+        token = self._fresh_access_token(await asyncio.to_thread(self.store.load))
         if token is not None:
             return token
 
         async with self._lock():
             # Re-read under the lock: a concurrent process may have rotated the
-            # token between the first read and acquiring the lock.
+            # token between the first read and acquiring the lock. The file read
+            # runs off the event loop, like the write below, so a slow filesystem
+            # never stalls other coroutines.
             async with self.store.async_lock():
-                tokens = self.store.load()
+                tokens = await asyncio.to_thread(self.store.load)
                 token = self._fresh_access_token(tokens)
                 if token is not None:
                     return token
@@ -241,12 +251,23 @@ class DeviceFlowOAuthProvider(AuthProvider):
                     provider=self.name,
                 )
             record["refresh_token"] = str(refresh_token)
+
+        # Merge the refreshed fields over the record loaded from the store rather
+        # than replacing it: a refresh response normally carries only the access
+        # token, so a whole-file overwrite would silently drop fields saved at
+        # login (id_token, client metadata, ...). ``expires_at`` is removed from
+        # the base first so it always reflects *this* refresh, never the previous
+        # token; if the response carries no expiry the record ends up without one
+        # (treated as stale unless the provider allows non-expiring tokens).
+        merged = dict(tokens)
+        merged.pop("expires_at", None)
+        merged.update(record)
         # Write without re-locking: the caller already holds the store lock.
-        self.store.save_unlocked(record)
+        await asyncio.to_thread(self.store.save_unlocked, merged)
         logger.debug(
             "Refreshed the access token for provider %s (expires_at=%s)",
             self.name,
-            record.get("expires_at"),
+            merged.get("expires_at"),
         )
         return str(access)
 
