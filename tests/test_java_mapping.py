@@ -1490,19 +1490,13 @@ class TestJavaCommentMetadata:
         """Test line comment type is captured in metadata."""
         content = "// This is a meaningful line comment for testing"
         chunks = parse_java_concepts(content, UniversalConcept.COMMENT)
-        if chunks:  # Comments may be filtered
-            comment_chunks = [c for c in chunks if c.metadata.get("comment_type") == "line"]
-            if comment_chunks:
-                assert comment_chunks[0].metadata.get("comment_type") == "line"
+        assert [c.metadata.get("comment_type") for c in chunks] == ["line"]
 
     def test_block_comment_type(self, parse_java_concepts):
         """Test block comment type is captured in metadata."""
         content = "/* This is a meaningful block comment for testing purposes */"
         chunks = parse_java_concepts(content, UniversalConcept.COMMENT)
-        if chunks:  # Comments may be filtered
-            block_chunks = [c for c in chunks if c.metadata.get("comment_type") == "block"]
-            if block_chunks:
-                assert block_chunks[0].metadata.get("comment_type") == "block"
+        assert [c.metadata.get("comment_type") for c in chunks] == ["block"]
 
     def test_javadoc_comment_type(self, parse_java_concepts):
         """Test Javadoc comment type and is_javadoc flag are captured in metadata."""
