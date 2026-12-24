@@ -175,6 +175,22 @@ class CSharpMapping(BaseMapping):
                 name: (identifier) @name
             ) @definition
 
+            (destructor_declaration
+                name: (identifier) @name
+            ) @definition
+
+            (event_declaration
+                name: (identifier) @name
+            ) @definition
+
+            (operator_declaration) @definition
+
+            (conversion_operator_declaration) @definition
+
+            (indexer_declaration) @definition
+
+            (event_field_declaration) @definition
+
             (field_declaration) @definition
 
             (local_declaration_statement) @definition
@@ -210,22 +226,50 @@ class CSharpMapping(BaseMapping):
         source = content.decode("utf-8")
 
         if concept == UniversalConcept.DEFINITION:
+            def_node = captures.get("definition")
+
             # Use @name capture if available
             if "name" in captures:
-                return self.get_node_text(captures["name"], source).strip()
+                name = self.get_node_text(captures["name"], source).strip()
+                if def_node and def_node.type == "destructor_declaration":
+                    return f"~{name}"
+                return name
 
-            # For field_declaration and local_declaration_statement,
-            # extract variable name
-            def_node = captures.get("definition")
+            if def_node and def_node.type == "operator_declaration":
+                operator = def_node.child_by_field_name("operator")
+                if operator:
+                    return f"operator {self.get_node_text(operator, source)}"
+
+            if def_node and def_node.type == "conversion_operator_declaration":
+                target = def_node.child_by_field_name("type")
+                if target:
+                    conversion = (
+                        "implicit"
+                        if self.find_child_by_type(def_node, "implicit")
+                        else "explicit"
+                    )
+                    target_type = self.get_node_text(target, source)
+                    return f"{conversion} operator {target_type}"
+
+            if def_node and def_node.type == "indexer_declaration":
+                return "this[]"
+
+            # These hold a variable_declaration with one declarator per name
             if def_node and def_node.type in (
                 "field_declaration",
+                "event_field_declaration",
                 "local_declaration_statement",
             ):
-                declarator = self.find_child_by_type(def_node, "variable_declarator")
-                if declarator:
-                    var_name_node = self.find_child_by_type(declarator, "identifier")
-                    if var_name_node:
-                        return self.get_node_text(var_name_node, source).strip()
+                declaration = self.find_child_by_type(def_node, "variable_declaration")
+                names = [
+                    self.get_node_text(name_node, source).strip()
+                    for declarator in self.find_children_by_type(
+                        declaration, "variable_declarator"
+                    )
+                    if (name_node := declarator.child_by_field_name("name"))
+                ]
+                if names:
+                    return ", ".join(names)
                 line = def_node.start_point[0] + 1
                 node_prefix = (
                     "local"
@@ -295,9 +339,27 @@ class CSharpMapping(BaseMapping):
                     "delegate_declaration": "delegate",
                     "property_declaration": "property",
                     "field_declaration": "field",
+                    "event_field_declaration": "event",
+                    "event_declaration": "event",
+                    "destructor_declaration": "destructor",
+                    "operator_declaration": "operator",
+                    "conversion_operator_declaration": "operator",
+                    "indexer_declaration": "indexer",
                     "local_declaration_statement": "local_constant",
                 }
                 metadata["kind"] = kind_map.get(def_node.type, "unknown")
+
+                # Kinds that would otherwise get the default chunk type, function
+                chunk_type_hints = {
+                    "record_declaration": "class",
+                    "destructor_declaration": "method",
+                    "operator_declaration": "method",
+                    "conversion_operator_declaration": "method",
+                    "indexer_declaration": "property",
+                    "event_declaration": "property",
+                }
+                if hint := chunk_type_hints.get(def_node.type):
+                    metadata["chunk_type_hint"] = hint
 
                 # Extract modifiers
                 modifiers = self.extract_access_modifiers(def_node, source)
