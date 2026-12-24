@@ -6,6 +6,7 @@ Tests that all parsers can parse minimal valid code samples.
 
 import pytest
 from chunkhound.core.types.common import ChunkType, FileId, Language
+from chunkhound.parsers.mappings.sql import _DEFINITIONS
 from chunkhound.parsers.parser_factory import get_parser_factory
 from chunkhound.parsers.universal_engine import SetupError
 
@@ -387,3 +388,51 @@ class TestSqlMetadata:
             (symbol, kind, chunk_type)
         ]
         assert chunks[0].code == sql.rstrip(";")
+
+    def test_every_sql_definition_row_matches_a_real_statement(self):
+        """Each row of the table names a node that the installed grammar produces."""
+        statements = {
+            "create_table": "CREATE TABLE x (id INT);",
+            "create_view": "CREATE VIEW x AS SELECT 1;",
+            "create_materialized_view": "CREATE MATERIALIZED VIEW x AS SELECT 1;",
+            "create_function": (
+                "CREATE FUNCTION x() RETURNS INT AS $$ SELECT 1 $$ LANGUAGE sql;"
+            ),
+            "create_index": "CREATE INDEX x ON t (id);",
+            "create_trigger": (
+                "CREATE TRIGGER x BEFORE INSERT ON t "
+                "FOR EACH ROW EXECUTE FUNCTION f();"
+            ),
+            "create_type": "CREATE TYPE x AS ENUM ('a');",
+            "create_sequence": "CREATE SEQUENCE x START 1;",
+            "create_schema": "CREATE SCHEMA x;",
+            "create_extension": "CREATE EXTENSION x;",
+            "create_role": "CREATE ROLE x;",
+            "create_database": "CREATE DATABASE x;",
+            "alter_table": "ALTER TABLE x ADD COLUMN c INT;",
+            "alter_view": "ALTER VIEW x RENAME TO y;",
+            "alter_index": "ALTER INDEX x RENAME TO y;",
+            "alter_type": "ALTER TYPE x ADD VALUE 'b';",
+            "alter_sequence": "ALTER SEQUENCE x RESTART WITH 5;",
+            "alter_schema": "ALTER SCHEMA x RENAME TO y;",
+            "alter_role": "ALTER ROLE x RENAME TO y;",
+            "alter_database": "ALTER DATABASE x RENAME TO y;",
+            "drop_table": "DROP TABLE x;",
+            "drop_view": "DROP VIEW x;",
+            "drop_function": "DROP FUNCTION x;",
+            "drop_index": "DROP INDEX x;",
+            "drop_type": "DROP TYPE x;",
+            "drop_sequence": "DROP SEQUENCE x;",
+            "drop_schema": "DROP SCHEMA x;",
+            "drop_extension": "DROP EXTENSION x;",
+            "drop_role": "DROP ROLE x;",
+            "drop_database": "DROP DATABASE x;",
+        }
+        assert statements.keys() == _DEFINITIONS.keys()
+        parser = get_parser_factory().create_parser(Language.SQL)
+
+        for node_type, sql in statements.items():
+            chunks = parser.parse_content(sql, "migration.sql", FileId(1))
+            assert [(c.metadata["node_type"], c.symbol) for c in chunks] == [
+                (node_type, f"{_DEFINITIONS[node_type][0]}_x")
+            ]

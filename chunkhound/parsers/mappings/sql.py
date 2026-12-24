@@ -8,7 +8,9 @@ Supported constructs: every CREATE, ALTER and DROP statement the grammar has a
 node for (see _DEFINITIONS), comments, and BEGIN...END blocks.
 
 Note: CREATE PROCEDURE and DROP TRIGGER are not supported because
-tree-sitter-sql lacks grammar rules for them (produces ERROR nodes).
+tree-sitter-sql 0.3.11 lacks grammar rules for them (produces ERROR nodes).
+0.3.12 adds create_procedure, but the query cannot name it while older versions
+are allowed: one unknown node type makes the whole query fail to compile.
 Tracked upstream: https://github.com/DerekStride/tree-sitter-sql/issues/354
 
 DML statements (SELECT, INSERT, UPDATE, DELETE) are intentionally excluded —
@@ -37,6 +39,7 @@ _DEFINITIONS: dict[str, tuple[str, str, str | None]] = {
     "create_function": ("function", "object_ref", None),
     "create_index": ("index", "identifier", None),
     "create_trigger": ("trigger", "object_ref", None),
+    # No hint: the shared mapping turns kind "type" into ChunkType.TYPE.
     "create_type": ("type", "object_ref", None),
     "create_sequence": ("sequence", "object_ref", "block"),
     "create_schema": ("schema", "identifier", "block"),
