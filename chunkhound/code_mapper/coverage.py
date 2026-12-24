@@ -21,13 +21,7 @@ def compute_db_scope_stats(
             return 0, 0, scoped_files
         prefix = compute_scope_prefix(scope_label)
 
-        # Preferred: use provider-level aggregation to avoid loading full chunk code.
-        get_scope_stats = getattr(provider, "get_scope_stats", None)
-        if callable(get_scope_stats):
-            total_files, total_chunks = get_scope_stats(prefix)
-            return int(total_files), int(total_chunks), set()
-
-        # Fallback: scan all chunk metadata (legacy providers/stubs).
+        # Scan all chunk metadata.
         chunks_meta = provider.get_all_chunks_with_metadata()
         for chunk in chunks_meta:
             path = (chunk.get("file_path") or "").replace("\\", "/")

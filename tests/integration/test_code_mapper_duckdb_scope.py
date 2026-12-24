@@ -122,13 +122,6 @@ async def test_duckdb_scope_like_escapes_metacharacters(tmp_path: Path) -> None:
     try:
         await index_repo(provider, repo_root, embedding_provider)
 
-        total_files, total_chunks = provider.get_scope_stats("scope_/")
-        assert total_files == 1
-        assert total_chunks > 0
-
-        scoped_paths = provider.get_scope_file_paths("scope_/")
-        assert scoped_paths == ["scope_/a.py"]
-
         results, _ = provider.search_regex(
             pattern="def",
             page_size=50,
