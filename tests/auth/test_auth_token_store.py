@@ -17,10 +17,12 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import chunkhound.auth.token_store as token_store_module
+import chunkhound.utils.atomic_write as atomic_write_module
 from chunkhound.auth import TokenRecord, TokenStore, TokenStoreTimeoutError
 
 # A worker that increments a counter file while holding the store's lock. Run in
@@ -59,13 +61,63 @@ def test_save_is_atomic_on_failure(
     def _boom(src: str, dst: str) -> None:
         raise OSError("simulated failure before rename")
 
-    monkeypatch.setattr(token_store_module.os, "replace", _boom)
+    monkeypatch.setattr(atomic_write_module.os, "replace", _boom)
     with pytest.raises(OSError):
         store.save({"access_token": "***"})
 
     assert (tmp_path / "tokens.json").read_text() == before
     assert store.load() == {"access_token": "***"}
     assert [p for p in tmp_path.iterdir() if p.suffix == ".tmp"] == []
+
+
+def test_save_goes_through_the_shared_atomic_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: the store reuses write_json_atomically with fsync+private, not a
+    second, weaker atomic writer."""
+    calls: list[dict[str, Any]] = []
+    real = atomic_write_module.write_json_atomically
+
+    def _spy(path: Path, data: dict[str, Any], **kwargs: Any) -> None:
+        calls.append(kwargs)
+        real(path, data, **kwargs)
+
+    monkeypatch.setattr(token_store_module, "write_json_atomically", _spy)
+    store = TokenStore(tmp_path / "tokens.json")
+    store.save({"access_token": "***"})
+
+    assert len(calls) == 1
+    assert calls[0]["fsync"] is True
+    assert calls[0]["private"] is True
+
+
+def test_save_retries_replace_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B2: a transient PermissionError on Windows is retried, not surfaced.
+
+    The bespoke writer this replaced used a bare ``os.replace`` with no
+    retry, so a token refresh could fail intermittently on Windows when an
+    antivirus scanner briefly held the target open.
+    """
+    monkeypatch.setattr(atomic_write_module, "_is_windows_platform", lambda: True)
+    monkeypatch.setattr(atomic_write_module, "_WINDOWS_REPLACE_RETRY_DELAY", 0.0)
+
+    real_replace = os.replace
+    attempts = {"n": 0}
+
+    def _flaky(src: str, dst: str) -> None:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise PermissionError("simulated antivirus hold")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(atomic_write_module.os, "replace", _flaky)
+    store = TokenStore(tmp_path / "tokens.json")
+    store.save({"access_token": "***"})
+
+    assert attempts["n"] == 3
+    assert store.load() == {"access_token": "***"}
 
 
 def test_saved_file_is_owner_only(tmp_path: Path) -> None:

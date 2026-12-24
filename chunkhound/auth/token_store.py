@@ -10,10 +10,13 @@ On Windows ``chmod 0600`` is a no-op -- NTFS does not use POSIX permission bits
 -- so the file there relies on the account's own directory ACLs. The directory
 fsync that durably commits a rename is likewise POSIX-only.
 
-This is deliberate rather than reusing
-:func:`chunkhound.utils.atomic_write.write_json_atomically`: that helper does
-not fsync the file or its directory, and the token file additionally has to be
-written while the caller already holds the lock (:meth:`save_unlocked`).
+Writes go through :func:`chunkhound.utils.atomic_write.write_json_atomically`
+with ``private=True, fsync=True``: the shared helper carries the Windows
+``os.replace`` retry/backoff (absorbing transient ``PermissionError`` from
+antivirus scanners or open handles) and fsyncs both the file and its parent
+directory. The token file additionally has to be written while the caller
+already holds the lock (:meth:`TokenStore.save_unlocked`), which the helper
+supports since it never takes a lock itself.
 
 Async callers must use :meth:`TokenStore.async_lock` rather than :meth:`lock`:
 acquiring a blocking ``filelock.FileLock`` on the event-loop thread would stall
@@ -26,8 +29,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -36,13 +37,11 @@ from typing import Any
 from filelock import AsyncFileLock, FileLock
 from filelock import Timeout as FileLockTimeout
 
+from chunkhound.utils.atomic_write import write_json_atomically
+
 __all__ = ["TokenRecord", "TokenStore", "TokenStoreTimeoutError"]
 
 logger = logging.getLogger(__name__)
-
-#: Owner-only permissions for the token file. POSIX only; ``os.chmod`` is a
-#: no-op for these bits on Windows, where the parent directory's ACL applies.
-_FILE_MODE = 0o600
 
 #: How long a caller waits for the cross-process lock before giving up.
 _LOCK_TIMEOUT_SECONDS = 30.0
@@ -53,28 +52,6 @@ _SENSITIVE_KEYS = frozenset(
 )
 
 _REDACTED = "***"
-
-
-def _fsync_directory(directory: Path) -> None:
-    """Best-effort fsync of ``directory`` so a committed rename survives a crash.
-
-    Renaming a temp file over the target updates a directory entry; fsyncing the
-    file alone does not persist that entry. This is a no-op where directory fsync
-    is unavailable (no ``O_DIRECTORY``, e.g. Windows) or fails, since durability
-    of an access token is not worth failing a successful write over.
-    """
-    if not hasattr(os, "O_DIRECTORY"):
-        return
-    try:
-        dir_fd = os.open(directory, os.O_DIRECTORY)
-    except OSError:
-        return
-    try:
-        os.fsync(dir_fd)
-    except OSError:
-        pass
-    finally:
-        os.close(dir_fd)
 
 
 class TokenStoreTimeoutError(TimeoutError):
@@ -207,45 +184,27 @@ class TokenStore:
         write does not try to take the lock a second time.
         """
         with self.lock():
-            self._atomic_write(tokens)
+            self.save_unlocked(tokens)
 
     def save_unlocked(self, tokens: Mapping[str, Any]) -> None:
         """Atomically write ``tokens`` assuming the caller holds the lock.
 
         Pair this with :meth:`lock` or :meth:`async_lock`; it performs the
-        atomic write only and never acquires the lock itself.
+        atomic write only and never acquires the lock itself. The write goes
+        through :func:`write_json_atomically` (``private=True, fsync=True``):
+        temp file + rename, 0600 on POSIX, fsync of the file and its parent
+        directory, and the helper's Windows ``os.replace`` retry/backoff. If
+        anything fails before the rename the previous file (and its
+        permissions) is left untouched and the temp file is removed.
         """
-        self._atomic_write(tokens)
-
-    def _atomic_write(self, tokens: Mapping[str, Any]) -> None:
-        """Write to a temp file, then rename over the target.
-
-        The payload is flushed to disk, chmod-ed to 0600 (POSIX only; a no-op on
-        Windows) and renamed over the target, then the parent directory is
-        fsynced so the rename itself is durable. If anything fails before the
-        rename, the previous file (and its permissions) is left untouched and the
-        temp file is removed.
-        """
-        payload = json.dumps(dict(tokens), indent=2, sort_keys=True)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp"
+        write_json_atomically(
+            self.path,
+            dict(tokens),
+            private=True,
+            indent=2,
+            sort_keys=True,
+            fsync=True,
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(tmp_name, _FILE_MODE)
-            os.replace(tmp_name, self.path)
-            # Commit the rename itself, not just the file contents.
-            _fsync_directory(self.path.parent)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except FileNotFoundError:
-                pass
-            raise
         logger.debug("Saved %d token field(s) to %s", len(tokens), self.path)
 
     def has_credential(self) -> bool:
