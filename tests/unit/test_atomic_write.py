@@ -34,12 +34,19 @@ def test_private_sets_owner_only_mode(tmp_path: Path) -> None:
 
 def test_fsync_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     synced: list[int] = []
+    dirs: list[Path] = []
+
+    def _record_dir(directory: Path) -> None:
+        dirs.append(directory)
+
     monkeypatch.setattr(atomic_write_module.os, "fsync", lambda fd: synced.append(fd))
+    monkeypatch.setattr(atomic_write_module, "_fsync_directory", _record_dir)
     write_json_atomically(tmp_path / "cheap.json", {"k": "v"})
     assert synced == []
+    assert dirs == []
 
 
-def test_fsync_option_flushes_file_and_directory(
+def test_fsync_option_flushes_the_temp_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     synced: list[int] = []
@@ -51,8 +58,44 @@ def test_fsync_option_flushes_file_and_directory(
 
     monkeypatch.setattr(atomic_write_module.os, "fsync", _spy)
     write_json_atomically(tmp_path / "durable.json", {"k": "v"}, fsync=True)
-    # One fsync for the temp file, one for the parent directory entry.
-    assert len(synced) >= 2
+    # The temp file is fsynced before the rename, so the contents are on disk.
+    # This half is platform-independent: os.fsync works on a file everywhere.
+    assert len(synced) >= 1
+
+
+def test_fsync_option_commits_the_parent_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rename itself is committed, not only the file contents.
+
+    Asserted on the call rather than on the number of ``os.fsync`` calls:
+    ``_fsync_directory`` is a documented no-op where directory fsync is
+    unavailable (no ``os.O_DIRECTORY``, i.e. Windows), so counting fsyncs
+    here would fail on Windows for a correct implementation.
+    """
+    dirs: list[Path] = []
+
+    def _record_dir(directory: Path) -> None:
+        dirs.append(directory)
+
+    monkeypatch.setattr(atomic_write_module, "_fsync_directory", _record_dir)
+    write_json_atomically(tmp_path / "durable.json", {"k": "v"}, fsync=True)
+    assert dirs == [tmp_path]
+
+
+def test_fsync_directory_is_a_noop_without_directory_fsync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no ``os.O_DIRECTORY``; the helper must return quietly.
+
+    Durability of the rename is not worth failing a successful write over, so
+    this path has to be a no-op rather than an ``AttributeError``.
+    """
+    monkeypatch.delattr(atomic_write_module.os, "O_DIRECTORY", raising=False)
+    synced: list[int] = []
+    monkeypatch.setattr(atomic_write_module.os, "fsync", lambda fd: synced.append(fd))
+    atomic_write_module._fsync_directory(tmp_path)
+    assert synced == []
 
 
 def test_replace_retries_permission_error_on_windows(
