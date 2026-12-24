@@ -99,6 +99,10 @@ dependencies = [
     # Cross-process lock for the auth token store (chunkhound/auth/token_store.py);
     # previously only a transitive dependency.
     "filelock>=3.12.0",
+    # Authlib token handling for the device-flow OAuth providers
+    # (chunkhound/auth/oauth.py): OAuth2Token normalises token payloads and
+    # carries their expiry.
+    "authlib>=1.3.0",
     "pymupdf>=1.27.0",
     "rich>=13.0.0",
     "readchar>=4.2.1",

@@ -5,27 +5,75 @@ its owner (mode ``0600``). Writes are atomic (temp file + rename) so a crash
 never truncates a previously valid file, and a cross-process file lock
 serializes writers so two processes cannot corrupt or double-refresh the same
 credentials.
+
+Async callers must use :meth:`TokenStore.async_lock` rather than :meth:`lock`:
+acquiring a blocking ``filelock.FileLock`` on the event-loop thread would stall
+every other coroutine on that loop -- including the MCP server's -- for as long
+as another process holds the lock. :meth:`save_unlocked` is the writer to use
+inside either lock.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock
+from filelock import AsyncFileLock, FileLock
+from filelock import Timeout as FileLockTimeout
 
-__all__ = ["TokenStore"]
+__all__ = ["TokenRecord", "TokenStore", "TokenStoreTimeoutError"]
+
+logger = logging.getLogger(__name__)
 
 #: Owner-only permissions for the token file.
 _FILE_MODE = 0o600
 
 #: How long a caller waits for the cross-process lock before giving up.
 _LOCK_TIMEOUT_SECONDS = 30.0
+
+#: Keys whose values are redacted from :class:`TokenRecord` representations.
+_SENSITIVE_KEYS = frozenset(
+    {"access_token", "refresh_token", "id_token", "client_secret", "device_code"}
+)
+
+_REDACTED = "***"
+
+
+class TokenStoreTimeoutError(TimeoutError):
+    """The cross-process token lock could not be acquired in time."""
+
+    def __init__(self, path: str | Path, timeout: float) -> None:
+        self.path = Path(path)
+        self.timeout = timeout
+        super().__init__(
+            f"Timed out after {timeout:g}s waiting for the token lock at "
+            f"{self.path}.lock. Another ChunkHound process is holding it."
+        )
+
+
+class TokenRecord(dict[str, Any]):
+    """A token payload whose ``repr()`` never reveals token values.
+
+    Token payloads are plain mappings, so the provider stack and the JSON file
+    both see an ordinary ``dict``. The subclass exists purely so that an
+    accidental ``repr()``, ``str()`` or log formatting of a loaded record
+    (FR-22) cannot print a bearer or refresh token.
+    """
+
+    def __repr__(self) -> str:
+        redacted = {
+            key: (_REDACTED if key in _SENSITIVE_KEYS and value else value)
+            for key, value in self.items()
+        }
+        return f"{type(self).__name__}({redacted!r})"
+
+    __str__ = __repr__
 
 
 class TokenStore:
@@ -38,19 +86,50 @@ class TokenStore:
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
-        self._lock = FileLock(f"{self.path}.lock", timeout=_LOCK_TIMEOUT_SECONDS)
+        lock_path = f"{self.path}.lock"
+        self._lock = FileLock(lock_path, timeout=_LOCK_TIMEOUT_SECONDS)
+        # A separate handle on the same lock file for async callers. Sync and
+        # async callers must not hold both at once: flock() on two descriptors
+        # of the same file in one process would deadlock, which is why the
+        # async path writes through :meth:`save_unlocked` instead of
+        # :meth:`save`.
+        self._async_lock = AsyncFileLock(lock_path, timeout=_LOCK_TIMEOUT_SECONDS)
 
     @contextmanager
     def lock(self) -> Iterator[None]:
-        """Hold the cross-process lock for the duration of the block.
+        """Hold the cross-process lock for the duration of the (sync) block.
 
         Callers should :meth:`load` again inside the block: another process may
-        have rotated the token between their first read and the lock.
+        have rotated the token between their first read and the lock. Raises
+        :class:`TokenStoreTimeoutError` when the lock stays held too long.
         """
-        with self._lock:
+        try:
+            self._lock.acquire()
+        except FileLockTimeout as exc:
+            raise TokenStoreTimeoutError(self.path, _LOCK_TIMEOUT_SECONDS) from exc
+        try:
             yield
+        finally:
+            self._lock.release()
 
-    def load(self) -> dict[str, Any] | None:
+    @asynccontextmanager
+    async def async_lock(self) -> AsyncIterator[None]:
+        """Async-safe :meth:`lock` for callers on an event loop.
+
+        The lock is held across ``await`` points without stalling the loop, so
+        a provider can serialize a refresh (including its network round-trip)
+        across processes. Raises :class:`TokenStoreTimeoutError` on timeout.
+        """
+        try:
+            await self._async_lock.acquire()
+        except FileLockTimeout as exc:
+            raise TokenStoreTimeoutError(self.path, _LOCK_TIMEOUT_SECONDS) from exc
+        try:
+            yield
+        finally:
+            await self._async_lock.release()
+
+    def load(self) -> TokenRecord | None:
         """Return the stored payload, or ``None`` when nothing is stored.
 
         A file that exists but is empty or unreadable is treated as absent
@@ -67,37 +146,54 @@ class TokenStore:
             data = json.loads(raw)
         except json.JSONDecodeError:
             return None
-        if not isinstance(data, dict):
+        if not isinstance(data, Mapping):
             return None
-        return data
+        return TokenRecord(data)
 
-    def save(self, tokens: dict[str, Any]) -> None:
+    def save(self, tokens: Mapping[str, Any]) -> None:
         """Atomically write ``tokens`` as JSON, mode 0600, under the lock.
 
-        The payload is written to a temp file in the same directory, flushed to
-        disk, chmod-ed to 0600 and renamed over the target. If anything fails
-        before the rename, the previous file (and its permissions) is left
-        untouched and the temp file is removed.
+        Sync entry point. Async callers that already hold
+        :meth:`async_lock` must call :meth:`save_unlocked` instead, so the
+        write does not try to take the lock a second time.
         """
-        payload = json.dumps(tokens, indent=2, sort_keys=True)
         with self.lock():
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp"
-            )
+            self._atomic_write(tokens)
+
+    def save_unlocked(self, tokens: Mapping[str, Any]) -> None:
+        """Atomically write ``tokens`` assuming the caller holds the lock.
+
+        Pair this with :meth:`lock` or :meth:`async_lock`; it performs the
+        atomic write only and never acquires the lock itself.
+        """
+        self._atomic_write(tokens)
+
+    def _atomic_write(self, tokens: Mapping[str, Any]) -> None:
+        """Write to a temp file, then rename over the target.
+
+        The payload is flushed to disk, chmod-ed to 0600 and renamed over the
+        target. If anything fails before the rename, the previous file (and its
+        permissions) is left untouched and the temp file is removed.
+        """
+        payload = json.dumps(dict(tokens), indent=2, sort_keys=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.path.parent, prefix=f".{self.path.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_name, _FILE_MODE)
+            os.replace(tmp_name, self.path)
+        except BaseException:
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(payload)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.chmod(tmp_name, _FILE_MODE)
-                os.replace(tmp_name, self.path)
-            except BaseException:
-                try:
-                    os.unlink(tmp_name)
-                except FileNotFoundError:
-                    pass
-                raise
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+            raise
+        logger.debug("Saved %d token field(s) to %s", len(tokens), self.path)
 
     def has_credential(self) -> bool:
         """Whether a stored credential exists, without any network I/O.

@@ -79,9 +79,15 @@ def discover_entry_point_providers() -> tuple[str, ...]:
 
     Each entry point in the :data:`ENTRY_POINT_GROUP` group must load an
     :class:`AuthProvider` subclass; it is registered under the entry point's
-    name. Returns the names that were discovered. Third-party packages declare
-    the entry point in their own ``pyproject.toml``; ChunkHound ships none of
-    its own here.
+    name. Returns the names that were discovered, so a caller can log them.
+
+    Failure is fail-fast: a broken entry point (one that cannot be loaded, or
+    that loads something other than an ``AuthProvider`` subclass) propagates its
+    error and stops discovery. Entry points processed before it stay
+    registered, so a recovery attempt after fixing the offending package simply
+    re-registers them. Nothing else in ChunkHound ships a provider here; the
+    group exists for third-party packages, which declare it in their own
+    ``pyproject.toml``.
     """
     discovered: list[str] = []
     for point in _iter_entry_points():

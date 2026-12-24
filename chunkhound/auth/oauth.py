@@ -20,23 +20,38 @@ A subclass looks like::
         async def refresh(self, refresh_token: SecretStr) -> dict:
             ...  # renew tokens, bearing a rotating refresh token
 
-Token payloads may be plain mappings or Authlib ``OAuth2Token`` objects; both
-are normalised to the canonical record persisted by the store. This keeps the
-base class usable whichever token-handling choice a provider settles on.
+Token payloads are normalised through Authlib's ``OAuth2Token`` when the
+subclass returns one, and through plain mappings otherwise; both become the
+canonical record persisted by the store. This keeps the base class usable
+whichever token-handling choice a provider settles on.
+
+Two class attributes describe a provider's token contract:
+
+- ``rotates_refresh_token`` (default ``True``) -- the server issues a new
+  refresh token on every refresh, and the old one is spent. A refresh response
+  without a replacement token then means the flow is broken, so the provider
+  raises :class:`AuthRequiredError` instead of silently reusing a spent token.
+- ``allows_non_expiring_tokens`` (default ``False``) -- the server issues
+  access tokens with no expiry at all. Without this declaration a stored token
+  that carries no ``expires_at`` is treated as stale (refresh, or ask the user
+  to log in), never as valid forever.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from abc import abstractmethod
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
+import httpx
+from authlib.oauth2.rfc6749 import OAuth2Token
 from pydantic import SecretStr
 
 from chunkhound.auth.base import AuthProvider, AuthRequiredError
-from chunkhound.auth.token_store import TokenStore
+from chunkhound.auth.token_store import TokenRecord, TokenStore
 
 __all__ = [
     "DeviceFlowOAuthProvider",
@@ -44,11 +59,18 @@ __all__ = [
     "EXPIRY_BUFFER_SECONDS",
 ]
 
+logger = logging.getLogger(__name__)
+
 #: Refresh this many seconds before the access token actually expires.
 EXPIRY_BUFFER_SECONDS: float = 300.0
 
 #: Keys copied verbatim from a hook payload into the stored record.
 _PASSTHROUGH_KEYS = ("access_token", "refresh_token", "token_type", "scope")
+
+#: Refresh-token rejections the base class maps onto ``AuthRequiredError`` when
+#: a subclass lets the HTTP error escape instead of raising
+#: :class:`RefreshTokenRejectedError`.
+_REJECTION_STATUS_CODES = frozenset({400, 401, 403})
 
 
 class RefreshTokenRejectedError(Exception):
@@ -60,16 +82,21 @@ class RefreshTokenRejectedError(Exception):
     """
 
 
-def _coerce_token_payload(payload: Any) -> dict[str, Any]:
+def _coerce_token_payload(payload: Any) -> TokenRecord:
     """Normalise a hook's return value into the store's canonical record.
 
-    Accepts any mapping -- including Authlib's ``OAuth2Token``, which is a
-    ``dict`` subclass -- as well as plain objects exposing ``__dict__``. Expiry
-    is expressed as an absolute ``expires_at`` epoch when possible, derived from
-    ``expires_in`` otherwise.
+    Accepts Authlib's ``OAuth2Token`` (which is a ``dict`` subclass carrying the
+    absolute ``expires_at`` it derived from ``expires_in``) as well as any other
+    mapping or plain object exposing ``__dict__``. Expiry is expressed as an
+    absolute ``expires_at`` epoch when possible, derived from ``expires_in``
+    otherwise.
     """
-    if isinstance(payload, Mapping):
+    if isinstance(payload, OAuth2Token):
+        # Authlib resolves an absolute ``expires_at`` from ``expires_in`` when
+        # the token is built; its dict payload is already the canonical shape.
         raw: dict[str, Any] = dict(payload)
+    elif isinstance(payload, Mapping):
+        raw = dict(payload)
     elif hasattr(payload, "__dict__"):
         raw = {k: v for k, v in vars(payload).items() if not k.startswith("_")}
     else:
@@ -77,7 +104,7 @@ def _coerce_token_payload(payload: Any) -> dict[str, Any]:
             f"Token payload must be a mapping or token object, got {type(payload)!r}"
         )
 
-    record: dict[str, Any] = {}
+    record = TokenRecord()
     for key in _PASSTHROUGH_KEYS:
         value = raw.get(key)
         if value is not None:
@@ -97,10 +124,27 @@ def _coerce_token_payload(payload: Any) -> dict[str, Any]:
 class DeviceFlowOAuthProvider(AuthProvider):
     """Shared device-flow token handling; subclasses supply the three hooks.
 
-    ``name`` is the registry key used to select this provider in configuration.
+    ``name`` is the registry key used to select this provider in configuration,
+    and every subclass must set it.
     """
 
     name: ClassVar[str]
+
+    #: Whether the server rotates the refresh token on every refresh (FR-19).
+    rotates_refresh_token: ClassVar[bool] = True
+
+    #: Whether the server issues access tokens that never expire (FR-17). Off by
+    #: default, so a record without ``expires_at`` is treated as stale.
+    allows_non_expiring_tokens: ClassVar[bool] = False
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        name = getattr(cls, "name", None)
+        if not isinstance(name, str) or not name:
+            raise TypeError(
+                f"{cls.__name__} must declare a non-empty string `name` class "
+                "attribute; it is the registry key used to select the provider."
+            )
 
     def __init__(
         self,
@@ -124,7 +168,9 @@ class DeviceFlowOAuthProvider(AuthProvider):
     async def refresh(self, refresh_token: SecretStr) -> Any:
         """Renew tokens using a (one-time-use) refresh token.
 
-        Raise :class:`RefreshTokenRejectedError` when the server rejects the token.
+        Raise :class:`RefreshTokenRejectedError` when the server rejects the
+        token. An ``httpx.HTTPStatusError`` with a 400/401/403 status is also
+        understood as a rejection, so a provider may let it escape.
         """
 
     async def get_token(self) -> str:
@@ -136,6 +182,9 @@ class DeviceFlowOAuthProvider(AuthProvider):
         if a refresh is still needed -- performs exactly one refresh and saves
         the result. A rejected refresh raises :class:`AuthRequiredError`; the
         method never prompts.
+
+        The cross-process lock is acquired asynchronously, so waiting for
+        another process never stalls the event loop.
         """
         token = self._fresh_access_token(self.store.load())
         if token is not None:
@@ -144,7 +193,7 @@ class DeviceFlowOAuthProvider(AuthProvider):
         async with self._lock():
             # Re-read under the lock: a concurrent process may have rotated the
             # token between the first read and acquiring the lock.
-            with self.store.lock():
+            async with self.store.async_lock():
                 tokens = self.store.load()
                 token = self._fresh_access_token(tokens)
                 if token is not None:
@@ -169,6 +218,12 @@ class DeviceFlowOAuthProvider(AuthProvider):
             raise AuthRequiredError(
                 "The refresh token was rejected.", provider=self.name
             ) from None
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in _REJECTION_STATUS_CODES:
+                raise
+            raise AuthRequiredError(
+                "The refresh token was rejected.", provider=self.name
+            ) from None
 
         record = _coerce_token_payload(payload)
         access = record.get("access_token")
@@ -176,18 +231,32 @@ class DeviceFlowOAuthProvider(AuthProvider):
             raise AuthRequiredError(
                 "The refresh response contained no access token.", provider=self.name
             )
-        # A rotating refresh token replaces the spent one; keep the old value
-        # only if the server did not issue a new one.
         if not record.get("refresh_token"):
+            if self.rotates_refresh_token:
+                # The spent token is gone server-side, so reusing it would fail
+                # on the next refresh with an opaque error. Ask for a login now.
+                raise AuthRequiredError(
+                    "The refresh response did not include a new refresh token "
+                    "for a rotating provider.",
+                    provider=self.name,
+                )
             record["refresh_token"] = str(refresh_token)
-        self.store.save(record)
+        # Write without re-locking: the caller already holds the store lock.
+        self.store.save_unlocked(record)
+        logger.debug(
+            "Refreshed the access token for provider %s (expires_at=%s)",
+            self.name,
+            record.get("expires_at"),
+        )
         return str(access)
 
     def _fresh_access_token(self, tokens: dict[str, Any] | None) -> str | None:
         """Return the stored access token when it is usable, else ``None``.
 
-        A record without expiry information is treated as non-expiring, since
-        nothing indicates it has gone stale.
+        A record with no expiry information is only usable when the provider
+        declares :attr:`allows_non_expiring_tokens`; otherwise it is treated as
+        stale so the token is refreshed (or the user is asked to log in) rather
+        than sent forever.
         """
         if not tokens:
             return None
@@ -196,7 +265,7 @@ class DeviceFlowOAuthProvider(AuthProvider):
             return None
         expires_at = tokens.get("expires_at")
         if expires_at is None:
-            return str(access)
+            return str(access) if self.allows_non_expiring_tokens else None
         if time.time() < float(expires_at) - self._expiry_buffer:
             return str(access)
         return None

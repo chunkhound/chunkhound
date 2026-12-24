@@ -8,6 +8,7 @@ and a cross-process lock.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -20,7 +21,7 @@ from pathlib import Path
 import pytest
 
 import chunkhound.auth.token_store as token_store_module
-from chunkhound.auth import TokenStore
+from chunkhound.auth import TokenRecord, TokenStore, TokenStoreTimeoutError
 
 # A worker that increments a counter file while holding the store's lock. Run in
 # parallel, unlocked workers would interleave read-modify-write and lose updates.
@@ -120,3 +121,116 @@ def test_has_credential_reflects_stored_access_token(tmp_path: Path) -> None:
 
     store.save({"access_token": "***", "expires_at": time.time() - 10})
     assert store.has_credential() is True
+
+
+# A worker that grabs the cross-process lock and holds it for a while, so the
+# parent can exercise the contention paths against a real second process.
+_HOLD_LOCK_WORKER = """
+import sys, time
+from pathlib import Path
+from chunkhound.auth.token_store import TokenStore
+
+store = TokenStore(sys.argv[1])
+ctx = store.lock()
+ctx.__enter__()
+try:
+    Path(sys.argv[2]).write_text("locked")
+    time.sleep(1.0)
+finally:
+    ctx.__exit__(None, None, None)
+"""
+
+
+def _hold_lock(path: Path, ready: Path) -> subprocess.Popen:
+    repo_root = Path(__file__).resolve().parents[2]
+    return subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK_WORKER, str(path), str(ready)],
+        cwd=repo_root,
+    )
+
+
+def _await_ready(ready: Path) -> None:
+    deadline = time.time() + 20
+    while not ready.exists():
+        assert time.time() < deadline, "holder never took the lock"
+        time.sleep(0.01)
+
+
+def test_lock_timeout_raises_a_clear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-10: an over-held lock surfaces as TokenStoreTimeoutError."""
+    monkeypatch.setattr(token_store_module, "_LOCK_TIMEOUT_SECONDS", 0.2)
+    store = TokenStore(tmp_path / "tokens.json")
+    ready = tmp_path / "locked"
+    holder = _hold_lock(store.path, ready)
+    try:
+        _await_ready(ready)
+        with pytest.raises(TokenStoreTimeoutError) as excinfo:
+            store.save({"access_token": "***"})
+        assert str(store.path) in str(excinfo.value)
+        assert excinfo.value.timeout == 0.2
+    finally:
+        holder.wait(timeout=30)
+
+
+def test_async_lock_serializes_with_a_sync_holder(tmp_path: Path) -> None:
+    """FR-10: async callers wait for the cross-process lock without stalling."""
+    store = TokenStore(tmp_path / "tokens.json")
+    ready = tmp_path / "locked"
+    holder = _hold_lock(store.path, ready)
+
+    async def _write_under_async_lock() -> None:
+        ticks = 0
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.02)
+                ticks += 1
+
+        beat = asyncio.create_task(ticker())
+        try:
+            async with store.async_lock():
+                store.save_unlocked({"access_token": "***"})
+        finally:
+            beat.cancel()
+        assert ticks >= 5, f"event loop stalled waiting for the lock ({ticks})"
+
+    try:
+        _await_ready(ready)
+        asyncio.run(_write_under_async_lock())
+    finally:
+        holder.wait(timeout=30)
+
+    assert store.load() == {"access_token": "***"}
+
+
+def test_save_unlocked_does_not_lock(tmp_path: Path) -> None:
+    """The provider writes under its own lock, so save_unlocked must not re-take it."""
+    store = TokenStore(tmp_path / "tokens.json")
+    with store.lock():
+        store.save_unlocked({"access_token": "***"})
+    assert store.load() == {"access_token": "***"}
+
+
+def test_loaded_record_hides_token_values(tmp_path: Path) -> None:
+    """FR-22: repr/str of a loaded record never prints a token value."""
+    store = TokenStore(tmp_path / "tokens.json")
+    store.save(
+        {
+            "access_token": "at-secret-value",
+            "refresh_token": "rt-secret-value",
+            "expires_at": 123.0,
+        }
+    )
+    loaded = store.load()
+    assert loaded is not None
+    assert isinstance(loaded, TokenRecord)
+    for rendered in (repr(loaded), str(loaded)):
+        assert "at-secret-value" not in rendered
+        assert "rt-secret-value" not in rendered
+        assert "access_token" in rendered
+    # It still behaves like a plain mapping for callers and for JSON output.
+    assert loaded["access_token"] == "at-secret-value"
+    assert dict(loaded) == store.load()

@@ -19,6 +19,7 @@ from chunkhound.auth import (
     ApiKeyAuth,
     AuthProvider,
     AuthRequiredError,
+    DeviceFlowOAuthProvider,
     UnknownAuthProviderError,
     discover_entry_point_providers,
     get_auth_provider,
@@ -134,3 +135,75 @@ def test_entry_point_discovery_registers_provider(clean_registry, monkeypatch) -
     assert discovered == ("acme",)
     assert get_auth_provider("acme") is _DummyAuth
     assert "acme" in registered_auth_providers()
+
+
+# --- Registration edge cases (FR-24, FR-27) ---------------------------------
+
+
+def test_registering_a_name_twice_replaces_the_previous_class(
+    clean_registry,
+) -> None:
+    """Re-registration is last-write-wins, so a test double or plugin can override."""
+
+    class _Replacement(_DummyAuth):
+        pass
+
+    register_auth_provider("dummy", _DummyAuth)
+    register_auth_provider("dummy", _Replacement)
+
+    assert get_auth_provider("dummy") is _Replacement
+    assert registered_auth_providers() == ("dummy",)
+
+
+def test_entry_point_discovery_fails_fast_and_keeps_earlier_registrations(
+    clean_registry, monkeypatch
+) -> None:
+    """FR-27: a broken entry point raises; earlier registrations survive."""
+
+    class _GoodEntryPoint:
+        name = "good"
+
+        def load(self) -> Any:
+            return _DummyAuth
+
+    class _BrokenEntryPoint:
+        name = "broken"
+
+        def load(self) -> Any:
+            raise ImportError("missing optional dependency")
+
+    monkeypatch.setattr(
+        registry_module,
+        "_iter_entry_points",
+        lambda: (_GoodEntryPoint(), _BrokenEntryPoint()),
+    )
+
+    with pytest.raises(ImportError):
+        discover_entry_point_providers()
+
+    assert get_auth_provider("good") is _DummyAuth
+    with pytest.raises(UnknownAuthProviderError):
+        get_auth_provider("broken")
+
+
+# --- Device-flow subclasses must declare a registry name (FR-14) ------------
+
+
+def test_device_flow_subclass_without_a_name_is_rejected() -> None:
+    """FR-14: a provider with no ``name`` fails at class definition, not at use."""
+
+    with pytest.raises(TypeError) as excinfo:
+
+        class _Nameless(DeviceFlowOAuthProvider):
+            pass
+
+    assert "name" in str(excinfo.value)
+
+
+def test_device_flow_subclass_with_a_blank_name_is_rejected() -> None:
+    """FR-14: the registry key must be a non-empty string."""
+
+    with pytest.raises(TypeError):
+
+        class _BlankName(DeviceFlowOAuthProvider):
+            name = ""

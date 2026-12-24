@@ -21,7 +21,7 @@ from chunkhound.auth.registry import (
     registered_auth_providers,
 )
 from chunkhound.auth.static import ApiKeyAuth
-from chunkhound.auth.token_store import TokenStore
+from chunkhound.auth.token_store import TokenRecord, TokenStore, TokenStoreTimeoutError
 
 __all__ = [
     "ApiKeyAuth",
@@ -29,7 +29,9 @@ __all__ = [
     "AuthRequiredError",
     "DeviceFlowOAuthProvider",
     "RefreshTokenRejectedError",
+    "TokenRecord",
     "TokenStore",
+    "TokenStoreTimeoutError",
     "UnknownAuthProviderError",
     "discover_entry_point_providers",
     "get_auth_provider",
