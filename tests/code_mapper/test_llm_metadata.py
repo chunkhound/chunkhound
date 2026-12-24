@@ -368,9 +368,6 @@ def test_map_hyde_config_precedence_and_provider_switch_drop(
             self.llm_codex_reasoning_effort = None
             self.llm_codex_reasoning_effort_utility = None
             self.llm_codex_reasoning_effort_synthesis = None
-            self.llm_autodoc_cleanup_provider = None
-            self.llm_autodoc_cleanup_model = None
-            self.llm_autodoc_cleanup_reasoning_effort = None
             self.verbose = False
             self.debug = False
 

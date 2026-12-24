@@ -333,7 +333,7 @@ The delta-only gate above relies on structured error codes returned by `Config.v
 |---|---|
 | `missing_required_config` | Required top-level configuration is absent for the command. |
 | `llm_not_configured` | No LLM provider configured for a command that needs one. |
-| `llm_missing_role_config` | An LLM role (utility, synthesis, map_hyde, autodoc_cleanup) is missing its provider/model. |
+| `llm_missing_role_config` | An LLM role (utility, synthesis, map_hyde) is missing its provider/model. |
 | `embedding_not_configured` | No embedding provider, or the provider is missing required fields for the command. |
 | `mcp_non_loopback_no_auth` | `mcp.host` binds to a non-loopback interface without `mcp.auth_token`. |
 | `mcp_cors_no_auth` | `mcp.cors` is enabled without `mcp.auth_token`. |

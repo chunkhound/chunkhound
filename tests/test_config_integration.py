@@ -316,7 +316,7 @@ def test_openrouter_json_config_without_model_reports_missing(
     assert config.llm is not None
     assert config.llm.get_missing_config() == [
         "explicit model selection required for registry provider roles: "
-        "utility, synthesis, map_hyde, autodoc_cleanup"
+        "utility, synthesis, map_hyde"
     ]
 
 

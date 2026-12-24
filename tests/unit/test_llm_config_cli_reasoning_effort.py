@@ -98,8 +98,6 @@ def test_cli_accepts_deepseek_provider_overrides() -> None:
             "deepseek",
             "--llm-map-hyde-provider",
             "deepseek",
-            "--llm-autodoc-cleanup-provider",
-            "deepseek",
         ]
     )
 
@@ -107,7 +105,6 @@ def test_cli_accepts_deepseek_provider_overrides() -> None:
     assert args.llm_utility_provider == "deepseek"
     assert args.llm_synthesis_provider == "deepseek"
     assert args.llm_map_hyde_provider == "deepseek"
-    assert args.llm_autodoc_cleanup_provider == "deepseek"
 
 
 def test_cli_accepts_openrouter_provider_overrides() -> None:
