@@ -4,8 +4,8 @@ This module provides SQL-specific tree-sitter queries and extraction logic
 for the universal concept system. It maps SQL's AST nodes to universal
 semantic concepts used by the unified parser.
 
-Supported constructs: CREATE TABLE/VIEW/FUNCTION/INDEX/TRIGGER,
-DROP TABLE/VIEW/FUNCTION/INDEX, ALTER TABLE, comments, and BEGIN...END blocks.
+Supported constructs: every CREATE, ALTER and DROP statement the grammar has a
+node for (see _DEFINITIONS), comments, and BEGIN...END blocks.
 
 Note: CREATE PROCEDURE and DROP TRIGGER are not supported because
 tree-sitter-sql lacks grammar rules for them (produces ERROR nodes).
@@ -24,20 +24,43 @@ from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
-# Maps SQL node_type → (name_prefix, name_strategy).
+# One row per DDL statement: node_type -> (kind, name_strategy, chunk_type_hint).
+# The query, the symbol prefix and metadata["kind"] all come from this table.
 # strategy "object_ref": look for object_reference child (falls back to identifier).
 # strategy "identifier": look for identifier child directly on the node.
-_DEFINITION_NAME_MAP: dict[str, tuple[str, str]] = {
-    "create_table": ("table", "object_ref"),
-    "create_view": ("view", "object_ref"),
-    "create_function": ("function", "object_ref"),
-    "create_index": ("index", "identifier"),
-    "create_trigger": ("trigger", "object_ref"),
-    "alter_table": ("alter_table", "object_ref"),
-    "drop_table": ("drop_table", "object_ref"),
-    "drop_view": ("drop_view", "object_ref"),
-    "drop_function": ("drop_function", "object_ref"),
-    "drop_index": ("drop_index", "identifier"),
+# hint: the chunk type for kinds the shared mapping does not know; it would call
+# them functions. None where it already knows the kind.
+_DEFINITIONS: dict[str, tuple[str, str, str | None]] = {
+    "create_table": ("table", "object_ref", None),
+    "create_view": ("view", "object_ref", None),
+    "create_materialized_view": ("materialized_view", "object_ref", "table"),
+    "create_function": ("function", "object_ref", None),
+    "create_index": ("index", "identifier", None),
+    "create_trigger": ("trigger", "object_ref", None),
+    "create_type": ("type", "object_ref", None),
+    "create_sequence": ("sequence", "object_ref", "block"),
+    "create_schema": ("schema", "identifier", "block"),
+    "create_extension": ("extension", "identifier", "block"),
+    "create_role": ("role", "identifier", "block"),
+    "create_database": ("database", "identifier", "block"),
+    "alter_table": ("alter_table", "object_ref", None),
+    "alter_view": ("alter_view", "object_ref", "table"),
+    "alter_index": ("alter_index", "identifier", "block"),
+    "alter_type": ("alter_type", "identifier", "block"),
+    "alter_sequence": ("alter_sequence", "object_ref", "block"),
+    "alter_schema": ("alter_schema", "identifier", "block"),
+    "alter_role": ("alter_role", "identifier", "block"),
+    "alter_database": ("alter_database", "identifier", "block"),
+    "drop_table": ("drop_table", "object_ref", None),
+    "drop_view": ("drop_view", "object_ref", None),
+    "drop_function": ("drop_function", "object_ref", None),
+    "drop_index": ("drop_index", "identifier", None),
+    "drop_type": ("drop_type", "object_ref", "block"),
+    "drop_sequence": ("drop_sequence", "object_ref", "block"),
+    "drop_schema": ("drop_schema", "identifier", "block"),
+    "drop_extension": ("drop_extension", "identifier", "block"),
+    "drop_role": ("drop_role", "identifier", "block"),
+    "drop_database": ("drop_database", "identifier", "block"),
 }
 
 
@@ -102,27 +125,7 @@ class SqlMapping(BaseMapping):
         """Get tree-sitter query for universal concept in SQL."""
 
         if concept == UniversalConcept.DEFINITION:
-            return """
-            (create_table) @definition
-
-            (create_view) @definition
-
-            (create_function) @definition
-
-            (create_index) @definition
-
-            (create_trigger) @definition
-
-            (alter_table) @definition
-
-            (drop_table) @definition
-
-            (drop_view) @definition
-
-            (drop_function) @definition
-
-            (drop_index) @definition
-            """
+            return "\n".join(f"({node}) @definition" for node in _DEFINITIONS)
 
         elif concept == UniversalConcept.BLOCK:
             return """
@@ -157,9 +160,9 @@ class SqlMapping(BaseMapping):
             if node is None:
                 return "unnamed_definition"
 
-            entry = _DEFINITION_NAME_MAP.get(node.type)
+            entry = _DEFINITIONS.get(node.type)
             if entry:
-                prefix, strategy = entry
+                prefix, strategy, _ = entry
                 if strategy == "identifier":
                     ident = self.find_child_by_type(node, "identifier")
                     if ident:
@@ -227,46 +230,26 @@ class SqlMapping(BaseMapping):
             if def_node:
                 metadata["node_type"] = def_node.type
 
+                entry = _DEFINITIONS.get(def_node.type)
+                if entry:
+                    metadata["kind"] = entry[0]
+                    if entry[2]:
+                        metadata["chunk_type_hint"] = entry[2]
+
                 if def_node.type == "create_table":
-                    metadata["kind"] = "table"
                     # Count columns
                     col_defs = self.find_child_by_type(def_node, "column_definitions")
                     if col_defs:
                         cols = self.find_children_by_type(col_defs, "column_definition")
                         metadata["column_count"] = len(cols)
 
-                elif def_node.type == "create_view":
-                    metadata["kind"] = "view"
-
-                elif def_node.type == "create_function":
-                    metadata["kind"] = "function"
-
                 elif def_node.type == "create_index":
-                    metadata["kind"] = "index"
                     # Extract target table from object_reference
                     obj_ref = self.find_child_by_type(def_node, "object_reference")
                     if obj_ref:
                         metadata["target_table"] = self.get_node_text(
                             obj_ref, source
                         ).strip()
-
-                elif def_node.type == "create_trigger":
-                    metadata["kind"] = "trigger"
-
-                elif def_node.type == "alter_table":
-                    metadata["kind"] = "alter_table"
-
-                elif def_node.type == "drop_table":
-                    metadata["kind"] = "drop_table"
-
-                elif def_node.type == "drop_view":
-                    metadata["kind"] = "drop_view"
-
-                elif def_node.type == "drop_function":
-                    metadata["kind"] = "drop_function"
-
-                elif def_node.type == "drop_index":
-                    metadata["kind"] = "drop_index"
 
         elif concept == UniversalConcept.BLOCK:
             if "block" in captures:

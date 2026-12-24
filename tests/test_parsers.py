@@ -5,7 +5,7 @@ Tests that all parsers can parse minimal valid code samples.
 """
 
 import pytest
-from chunkhound.core.types.common import FileId, Language
+from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
 from chunkhound.parsers.universal_engine import SetupError
 
@@ -337,3 +337,53 @@ class TestSqlMetadata:
         chunk = index_chunks[0]
         assert chunk.metadata.get("kind") == "index"
         assert chunk.metadata.get("target_table") == "users"
+
+    @pytest.mark.parametrize(
+        ("sql", "symbol", "kind", "chunk_type"),
+        [
+            (
+                "CREATE MATERIALIZED VIEW app.totals AS SELECT id FROM orders;",
+                "materialized_view_app.totals",
+                "materialized_view",
+                ChunkType.TABLE,
+            ),
+            (
+                "CREATE TYPE mood AS ENUM ('sad', 'ok');",
+                "type_mood",
+                "type",
+                ChunkType.TYPE,
+            ),
+            ("CREATE SCHEMA app;", "schema_app", "schema", ChunkType.BLOCK),
+            (
+                "CREATE SEQUENCE order_seq START 1;",
+                "sequence_order_seq",
+                "sequence",
+                ChunkType.BLOCK,
+            ),
+            (
+                "CREATE EXTENSION IF NOT EXISTS pgcrypto;",
+                "extension_pgcrypto",
+                "extension",
+                ChunkType.BLOCK,
+            ),
+            (
+                "ALTER TYPE mood ADD VALUE 'great';",
+                "alter_type_mood",
+                "alter_type",
+                ChunkType.BLOCK,
+            ),
+            ("DROP TYPE mood;", "drop_type_mood", "drop_type", ChunkType.BLOCK),
+        ],
+    )
+    def test_sql_file_with_one_ddl_statement_is_indexed(
+        self, sql, symbol, kind, chunk_type
+    ):
+        """A migration that only holds this statement can be found by its text."""
+        parser = get_parser_factory().create_parser(Language.SQL)
+
+        chunks = parser.parse_content(sql, "migration.sql", FileId(1))
+
+        assert [(c.symbol, c.metadata.get("kind"), c.chunk_type) for c in chunks] == [
+            (symbol, kind, chunk_type)
+        ]
+        assert chunks[0].code == sql.rstrip(";")
