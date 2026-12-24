@@ -835,10 +835,14 @@ class MCPServerBase(ABC):
                     if task is not monitoring_task:
                         task.cancel()
 
+            scanned = False
             try:
                 await self._run_initial_scan_with_retry(target_path)
+                scanned = True
             finally:
-                realtime_indexing.request_embedding_coverage_refresh()
+                realtime_indexing.request_embedding_coverage_refresh(
+                    reconciled=scanned
+                )
             if ready_task in done:
                 initial_scan_completed_monotonic = time.monotonic()
                 initial_scan_total_duration = self._duration_seconds(
@@ -973,6 +977,7 @@ class MCPServerBase(ABC):
             daemon_visible=daemon_visible,
         )
         resync_outcome = "scan_only"
+        scanned = False
         try:
             rescan_started_monotonic = time.monotonic()
             self._timing_log(
@@ -986,6 +991,7 @@ class MCPServerBase(ABC):
                 reason=reason,
                 no_embeddings=True,
             )
+            scanned = True
             rescan_duration = self._duration_seconds(
                 rescan_started_monotonic,
                 time.monotonic(),
@@ -1053,7 +1059,9 @@ class MCPServerBase(ABC):
         finally:
             # Even a failed resync can write chunks outside the realtime queue.
             if self.realtime_indexing is not None:
-                self.realtime_indexing.request_embedding_coverage_refresh()
+                self.realtime_indexing.request_embedding_coverage_refresh(
+                    reconciled=scanned
+                )
             resync_completed_monotonic = time.monotonic()
             total_duration = self._duration_seconds(
                 resync_started_monotonic,

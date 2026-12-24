@@ -3,7 +3,10 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
+import voyageai.error
 
 from chunkhound.services.realtime import pipeline
 from tests.contracts.mock_embed import MockEmbeddingProvider
@@ -14,10 +17,27 @@ pytestmark = [
 ]
 
 
-async def _seed_unembedded(services, path: Path):
-    path.write_text("def initial():\n    return 1\n", encoding="utf-8")
+async def _seed_unembedded(services, path: Path, name: str = "initial"):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"def {name}():\n    return 1\n", encoding="utf-8")
     await services.indexing_coordinator.process_file(path, skip_embeddings=True)
     assert await services.embedding_service.count_chunks_missing_embeddings() > 0
+
+
+def _record_provider_calls(services, monkeypatch, failures=()):
+    """The text of each provider call. Each failure is raised once, in order."""
+    provider = services.indexing_coordinator._embedding_provider
+    embed = provider.embed
+    sent, pending = [], list(failures)
+
+    async def recording_embed(texts):
+        sent.append("\n".join(texts))
+        if pending:
+            raise pending.pop(0)
+        return await embed(texts)
+
+    monkeypatch.setattr(provider, "embed", recording_embed)
+    return sent
 
 
 async def _wait_for_coverage(service, status, missing=None):
@@ -33,13 +53,18 @@ async def _wait_for_coverage(service, status, missing=None):
 
 
 @pytest.mark.parametrize("delete_operation", ["delete", "dir_delete"])
-async def test_overdue_embed_precedes_deletes_and_changes(
+async def test_overdue_embed_runs_after_deletes_and_before_changes(
     realtime_setup, monkeypatch, delete_operation
 ):
     service, root, _, services = realtime_setup
-    embedded, changed = root / "embedded.py", root / "changed.py"
-    await _seed_unembedded(services, embedded)
-    changed.write_text("def changed():\n    return 2\n", encoding="utf-8")
+    embedded, deleted = root / "embedded.py", root / "gone" / "deleted.py"
+    await _seed_unembedded(services, embedded, "kept_text")
+    await _seed_unembedded(services, deleted, "deleted_text")
+    deleted.unlink()
+    # Indexing an empty directory queues no embed that could hide a second pass.
+    newer = root / "newer"
+    newer.mkdir()
+    sent = _record_provider_calls(services, monkeypatch)
     # The wall clock steps back while the embed waits its full interval.
     now = time.monotonic()
     clock = SimpleNamespace(monotonic=lambda: now, time=time.time)
@@ -47,24 +72,22 @@ async def test_overdue_embed_precedes_deletes_and_changes(
     await service.add_file(embedded, priority="embed")
     now += service._EMBED_MAX_WAIT_SECONDS
     clock.time = lambda: 0.0
-    await service.add_file(changed, priority="scan")
-    deleted = root / "deleted.py"
-    await service.add_file(deleted, priority=delete_operation)
+    await service.add_file(newer, priority="dir_index")
+    removed = deleted if delete_operation == "delete" else deleted.parent
+    await service.add_file(removed, priority=delete_operation)
 
     completed_paths = []
-    changed_done = asyncio.Event()
 
     def observe(health):
         path = health["pipeline"]["last_processing_completed_path"]
         if path and (not completed_paths or completed_paths[-1] != path):
             completed_paths.append(path)
-        if path == str(changed):
-            changed_done.set()
 
     service._status_callback = observe
     task = service.process_task = asyncio.create_task(service._process_loop())
     try:
-        await asyncio.wait_for(changed_done.wait(), timeout=5)
+        # Coverage is measured only once every queued entry is handled.
+        await _wait_for_coverage(service, "measured", 0)
     finally:
         await asyncio.wait_for(service.stop(), timeout=5)
     assert task.cancelled()
@@ -72,12 +95,88 @@ async def test_overdue_embed_precedes_deletes_and_changes(
     health = await service.get_health()
     assert health["service_state"] == "stopped"
     assert health["pending_mutations"]["total"] == 0
-    assert completed_paths[:3] == [str(embedded), str(deleted), str(changed)]
-    rows = services.provider.execute_query(
-        "SELECT COUNT(*) AS n FROM embeddings_8 WHERE provider = ? AND model = ?",
-        [MockEmbeddingProvider.name, MockEmbeddingProvider.model],
-    )
-    assert rows[0]["n"] > 0
+    order = [completed_paths.index(str(path)) for path in (removed, embedded, newer)]
+    assert order == sorted(order)
+    # The promoted pass also covers its own queue entry.
+    assert completed_paths.count(str(embedded)) == 1
+    assert len(sent) == 1
+    assert "kept_text" in sent[0]
+    assert "deleted_text" not in sent[0]
+
+
+async def test_realtime_repair_sends_no_excluded_text_and_waits_for_a_scan(
+    realtime_setup, monkeypatch
+):
+    service, root, _, services = realtime_setup
+    kept = root / "kept.py"
+    await _seed_unembedded(services, kept, "kept_text")
+    await _seed_unembedded(services, root / "secret.py", "excluded_text")
+    service.config.indexing.exclude.append("**/secret.py")
+    sent = _record_provider_calls(services, monkeypatch)
+
+    # Until a scan drops stale rows, idle repair only reports the gap.
+    service.process_task = asyncio.create_task(service._process_loop())
+    await _wait_for_coverage(service, "measured", 1)
+    await asyncio.sleep(0.1)
+    assert sent == []
+
+    await service.add_file(kept, priority="embed")
+    await _wait_for_coverage(service, "measured", 0)
+    assert len(sent) == 1
+    assert "kept_text" in sent[0]
+    assert "excluded_text" not in sent[0]
+
+
+async def test_temporary_provider_failures_are_retried_without_a_file_event(
+    realtime_setup, monkeypatch
+):
+    service, root, _, services = realtime_setup
+    await _seed_unembedded(services, root / "late.py")
+    offline = openai.APIConnectionError(request=httpx.Request("POST", "http://test"))
+    # The Voyage provider wraps the SDK error.
+    overloaded = RuntimeError("Voyage AI request failed")
+    overloaded.__cause__ = voyageai.error.ServerError("overloaded")
+    sent = _record_provider_calls(services, monkeypatch, [offline, overloaded])
+    monkeypatch.setattr(service, "_EMBED_RETRY_BASE_SECONDS", 0.05)
+
+    service.request_embedding_coverage_refresh(reconciled=True)
+    started = time.monotonic()
+    service.process_task = asyncio.create_task(service._process_loop())
+    await _wait_for_coverage(service, "measured", 0)
+    assert len(sent) == 3
+    assert time.monotonic() - started >= 0.1
+
+
+async def test_busy_database_is_measured_again_without_queued_work(
+    realtime_setup, monkeypatch
+):
+    service, root, _, services = realtime_setup
+    await _seed_unembedded(services, root / "unembedded.py")
+    monkeypatch.setattr(service, "_COVERAGE_RETRY_SECONDS", 0.01)
+    executor = services.provider._executor
+    service.request_embedding_coverage_refresh(reconciled=True)
+    executor.set_compaction_in_progress(True)
+    try:
+        service.process_task = asyncio.create_task(service._process_loop())
+        await _wait_for_coverage(service, "unavailable")
+    finally:
+        executor.set_compaction_in_progress(False)
+    await _wait_for_coverage(service, "measured", 0)
+    assert await services.embedding_service.count_chunks_missing_embeddings() == 0
+
+
+async def test_restart_measures_coverage_again(realtime_setup):
+    service, root, temp_dir, services = realtime_setup
+    await service.start(root)
+    await _wait_for_coverage(service, "measured", 0)
+    await service.stop()
+
+    # Outside the watched directory, so no file event can report it.
+    await _seed_unembedded(services, temp_dir / "while_stopped.py")
+    await service.start(root)
+    await _wait_for_coverage(service, "measured", 1)
+    service.request_embedding_coverage_refresh(reconciled=True)
+    await _wait_for_coverage(service, "measured", 0)
 
 
 async def test_idle_server_repairs_chunks_missing_vectors_and_reports_coverage(
@@ -87,6 +186,7 @@ async def test_idle_server_repairs_chunks_missing_vectors_and_reports_coverage(
     await _seed_unembedded(services, root / "unembedded.py")
     health = await service.get_health()
     assert health["embedding_coverage"]["status"] == "not_measured"
+    service.request_embedding_coverage_refresh(reconciled=True)
     service.process_task = asyncio.create_task(service._process_loop())
     health = await _wait_for_coverage(service, "measured", 0)
     assert health["embedding_coverage"]["checked_at"] is not None
@@ -108,11 +208,12 @@ async def test_refresh_during_embed_repairs_chunks_written_after_selection(
         return await embed(texts)
 
     monkeypatch.setattr(provider, "embed", held_embed)
+    service.request_embedding_coverage_refresh(reconciled=True)
     service.process_task = asyncio.create_task(service._process_loop())
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
         await _seed_unembedded(services, root / "second.py")
-        service.request_embedding_coverage_refresh()
+        service.request_embedding_coverage_refresh(reconciled=True)
     finally:
         release.set()
 
@@ -129,7 +230,7 @@ async def test_chunks_an_embed_pass_cannot_fix_are_reported_not_retried_in_a_loo
     missing = await services.embedding_service.count_chunks_missing_embeddings()
     attempts = 0
 
-    async def failed_pass():
+    async def failed_pass(**_):
         nonlocal attempts
         attempts += 1
         return {
@@ -141,6 +242,7 @@ async def test_chunks_an_embed_pass_cannot_fix_are_reported_not_retried_in_a_loo
     monkeypatch.setattr(
         services.indexing_coordinator, "generate_missing_embeddings", failed_pass
     )
+    service.request_embedding_coverage_refresh(reconciled=True)
     service.process_task = asyncio.create_task(service._process_loop())
     await _wait_for_coverage(service, "measured", missing)
     await asyncio.sleep(0.1)
@@ -205,7 +307,7 @@ async def test_partial_promoted_pass_reports_the_gap_without_processing_errors(
         calls += 1
         if fail_next:
             fail_next = False
-            raise RuntimeError("provider overloaded")
+            raise RuntimeError("input rejected")
         return await embed(texts)
 
     monkeypatch.setattr(provider, "embed", fail_once)
@@ -217,13 +319,18 @@ async def test_partial_promoted_pass_reports_the_gap_without_processing_errors(
     assert (result["generated"], result["failed"]) == (total - 1, 1)
     assert await services.embedding_service.count_chunks_missing_embeddings() == 1
 
-    # A partial promotion completes. Only coverage reports the rejected chunk.
+    # A partial promotion completes. Only coverage reports the rejected chunk,
+    # and idle repair does not send it again.
     fail_next, calls = True, 0
     monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
+    monkeypatch.setattr(service, "_EMBED_RETRY_BASE_SECONDS", 0)
+    service.request_embedding_coverage_refresh(reconciled=True)
     await service.add_file(first, priority="embed")
     await service.add_file(root / "removed.py", priority="scan")
     service.process_task = asyncio.create_task(service._process_loop())
-    health = await _wait_for_coverage(service, "measured", 1)
+    await _wait_for_coverage(service, "measured", 1)
+    await asyncio.sleep(0.1)
+    health = await service.get_health()
     assert calls == 1
     assert health["pipeline"]["processing_error_count"] == 0
     assert health["last_warning"] is None
@@ -294,8 +401,9 @@ async def test_startup_scan_or_skip_refreshes_coverage_without_a_file_event(
     service, root, _, services = realtime_setup
     server = _daemon_server(service, services, root)
 
-    # Idle repair has already closed an earlier gap before the scan runs.
+    # An embed pass has already closed an earlier gap before the scan runs.
     await _seed_unembedded(services, root / "old.py")
+    await service.add_file(root / "old.py", priority="embed")
     service.process_task = asyncio.create_task(service._process_loop())
     await _wait_for_coverage(service, "measured", 0)
 

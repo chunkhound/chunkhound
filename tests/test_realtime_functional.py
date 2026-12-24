@@ -892,7 +892,7 @@ class TestRealtimeFunctional:
         release_promoted_pass = asyncio.Event()
         missing_at_next_check = False
 
-        async def held_embed_pass() -> dict:
+        async def held_embed_pass(**_: object) -> dict:
             promoted_pass_started.set()
             await release_promoted_pass.wait()
             return {"status": "complete", "generated": 0}
@@ -1383,7 +1383,7 @@ class TestRealtimeFunctional:
                 change_processed.set()
             return result
 
-        async def no_op_embed() -> dict[str, object]:
+        async def no_op_embed(**_: object) -> dict[str, object]:
             return {"status": "up_to_date", "generated": 0}
 
         monkeypatch.setattr(
@@ -1485,7 +1485,7 @@ class TestRealtimeFunctional:
                 recreate_processed.set()
             return result
 
-        async def no_op_embed() -> dict[str, object]:
+        async def no_op_embed(**_: object) -> dict[str, object]:
             return {"status": "up_to_date", "generated": 0}
 
         monkeypatch.setattr(

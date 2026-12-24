@@ -127,6 +127,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     # Idle retry for a coverage check the database could not answer yet (the Rust
     # pipeline or compaction owns it during start-up).
     _COVERAGE_RETRY_SECONDS = 30.0
+    # Backoff before idle repair tries again after a temporary provider
+    # failure. It doubles up to the maximum until a pass has none.
+    _EMBED_RETRY_BASE_SECONDS = 5.0
+    _EMBED_RETRY_MAX_SECONDS = 300.0
 
     def __init__(
         self,
@@ -178,15 +182,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         self.pending_files: set[Path] = set()
         self._pending_mutations: dict[tuple[str, str], RealtimeMutation] = {}
-        self._last_promoted_embed_attempt: float | None = None
-        self._embedding_coverage = self._default_embedding_coverage()
-        # True until coverage is measured once, and again after any work.
-        self._coverage_dirty = True
         # The idle wait for queued work; cancelling it re-measures coverage.
         self._idle_wait_scope: CancelScope | None = None
-        # Limit idle repair to one attempt per index generation.
         self._index_generation = 0
-        self._last_embed_generation: int | None = None
+        self._reset_embedding_repair_state()
         self._pending_path_counts: dict[str, int] = {}
         self.failed_files: set[str] = set()
         self._last_warning: str | None = None
@@ -376,6 +375,20 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "window_seconds": cls._EVENT_PRESSURE_WINDOW_SECONDS,
             "last_observed_at": None,
         }
+
+    def _reset_embedding_repair_state(self) -> None:
+        """Forget what an earlier run measured, embedded or planned to retry."""
+        self._last_promoted_embed_attempt: float | None = None
+        self._embedding_coverage = self._default_embedding_coverage()
+        # True until coverage is measured once, and again after any work.
+        self._coverage_dirty = True
+        # Idle repair waits for a scan to drop removed and excluded files.
+        self._index_reconciled = False
+        # Limit idle repair to one attempt per index generation.
+        self._last_embed_generation: int | None = None
+        # When idle repair may try again after a temporary provider failure.
+        self._embed_retry_at: float | None = None
+        self._embed_retry_delay = 0.0
 
     @staticmethod
     def _default_embedding_coverage() -> dict[str, Any]:

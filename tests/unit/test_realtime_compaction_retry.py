@@ -359,12 +359,12 @@ async def test_idle_repair_rearms_after_embed_exhausts_retries_on_busy_database(
         provider_calls += 1
         return await embed(texts)
 
-    async def generate_under_brief_hold():
+    async def generate_under_brief_hold(**kwargs):
         if not contended:
-            return await generate()
+            return await generate(**kwargs)
         executor.set_compaction_in_progress(True)
         try:
-            return await generate()
+            return await generate(**kwargs)
         finally:
             executor.set_compaction_in_progress(False)
 
@@ -386,6 +386,7 @@ async def test_idle_repair_rearms_after_embed_exhausts_retries_on_busy_database(
             contended = False
 
     service._set_error = release_on_exhaustion
+    service.request_embedding_coverage_refresh(reconciled=True)
     await service.add_file(path, priority="embed")
     service.process_task = asyncio.create_task(service._process_loop())
 
@@ -415,7 +416,7 @@ async def test_embed_compaction_retry_budget_exhaustion_marks_failure(
 
     exhausted = _watch_retry_budget_exhaustion(service)
 
-    async def always_busy_generate() -> None:
+    async def always_busy_generate(**_: object) -> None:
         raise DatabaseCompactionInProgressError("busy")
 
     service._MAX_RETRY_BUDGET = 1

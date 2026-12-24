@@ -16,6 +16,7 @@
 import asyncio
 import multiprocessing
 import os
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from fnmatch import fnmatch
@@ -1770,11 +1771,14 @@ class IndexingCoordinator(BaseService):
         self,
         exclude_patterns: list[str] | None = None,
         metrics_collector: BatchMetricsCollector | None = None,
+        skip_paths: Callable[[set[str]], set[str]] | None = None,
     ) -> dict[str, Any]:
         """Generate embeddings for chunks that don't have them.
 
         Args:
             exclude_patterns: Optional file patterns to exclude from embedding generation
+            skip_paths: Optional filter for indexed files whose text must not be
+                sent; see EmbeddingService.generate_missing_embeddings()
 
         Returns:
             Dictionary with generation results
@@ -1814,7 +1818,7 @@ class IndexingCoordinator(BaseService):
             )
 
             result = await embedding_service.generate_missing_embeddings(
-                exclude_patterns=exclude_patterns
+                exclude_patterns=exclude_patterns, skip_paths=skip_paths
             )
             return result
 
