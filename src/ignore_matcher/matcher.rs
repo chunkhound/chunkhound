@@ -184,6 +184,8 @@ impl IgnoreMatcher {
         self.matches_in_walk(path, is_dir, None)
     }
 
+    /// Share nested-repository probes for one walk. Standalone calls can
+    /// rescan a locally ignored tree, but workspace excludes bypass the probe.
     pub fn matches_in_walk(&self, path: &Path, is_dir: bool, repos: Option<&RepoPresence>) -> bool {
         let Some(abs) = self.resolve(path) else {
             return false;
@@ -267,7 +269,7 @@ impl IgnoreMatcher {
             physical(path)?
         };
         let Some(relative) = path_strip_prefix(&resolved, &self.root) else {
-            // Watchman's explicit junction subscriptions own logical children.
+            // Watchman validates the subscription, regardless of platform.
             return logical_scope.then(|| (path.to_owned(), false));
         };
         let target = respell(&self.root_given, &relative);
@@ -281,6 +283,7 @@ impl IgnoreMatcher {
     }
 
     /// Return regular files (counted before file rules) and unreadable paths.
+    /// Skip links, including a linked top. Polling resolves its root first.
     pub fn walk_files(&self, top: &Path, limit: Option<usize>) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut files = Vec::new();
         let mut unreadable = Vec::new();
@@ -290,10 +293,7 @@ impl IgnoreMatcher {
         let mut pending = vec![top.to_owned()];
         let repos = RepoPresence::default();
         while let Some(dir) = pending.pop() {
-            if dir.is_symlink()
-                || is_junction(&dir)
-                || self.matches_in_walk(&dir, true, Some(&repos))
-            {
+            if dir.is_symlink() || self.matches_in_walk(&dir, true, Some(&repos)) {
                 continue;
             }
             let entries = match std::fs::read_dir(&dir) {
@@ -762,24 +762,13 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
     }
 }
 
-#[cfg(windows)]
-pub fn is_junction(path: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    // junction::exists checks IO_REPARSE_TAG_MOUNT_POINT specifically.
-    path.symlink_metadata().is_ok_and(|meta| {
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            && junction::exists(path).unwrap_or(false)
-    })
-}
-
-#[cfg(not(windows))]
-pub fn is_junction(_: &Path) -> bool {
-    false
-}
-
 fn is_gone(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+    // ErrorKind::NotADirectory is unstable on Rust 1.82.
+    #[cfg(windows)]
+    const NOT_A_DIRECTORY: i32 = 267; // ERROR_DIRECTORY
+    #[cfg(not(windows))]
+    const NOT_A_DIRECTORY: i32 = 20; // ENOTDIR on Linux and macOS
+    error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(NOT_A_DIRECTORY)
 }
 
 /// Search real directories at or below `root`, pruning only workspace excludes.
@@ -787,7 +776,7 @@ fn has_repo_below(root: &Path, config: Option<&Gitignore>, repos: Option<&RepoPr
     if let Some(found) = repos.and_then(|r| r.0.lock().ok()?.get(root).copied()) {
         return found;
     }
-    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) || is_junction(root) {
+    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
     let mut stack = vec![(root.to_path_buf(), false)];
@@ -832,9 +821,7 @@ fn has_repo_below(root: &Path, config: Option<&Gitignore>, repos: Option<&RepoPr
             if config.is_some_and(|cfg| cfg.matched_path_or_any_parents(&child, true).is_ignore()) {
                 continue;
             }
-            if !is_junction(&child) {
-                stack.push((child, false));
-            }
+            stack.push((child, false));
         }
     }
     false
@@ -1058,7 +1045,12 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(r, r.join("alias")).expect("loop");
         #[cfg(windows)]
-        junction::create(r.join("outer/cache/inner"), r.join("alias")).expect("junction");
+        assert!(Command::new("cmd")
+            .current_dir(r)
+            .args(["/d", "/c", "mklink", "/J", "alias", r"outer\cache\inner"])
+            .status()
+            .expect("create junction")
+            .success());
         let mx = m(r, Backend::Python, &["/cache/**"], &["gitignore"]);
         let (mut files, unreadable) = mx.walk_files(r, None);
         assert!(unreadable.is_empty());
@@ -1067,8 +1059,57 @@ mod tests {
             files,
             [r.join("main.py"), r.join("outer/cache/inner/app.py")]
         );
+        assert!(mx.walk_files(&r.join("alias"), None).0.is_empty());
+    }
+
+    #[test]
+    fn walk_files_stops_at_the_exact_candidate_limit() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        let mx = m(r, Backend::Python, &[], &[]);
+        write(r, "one.py", "x");
+        write(r, "two.py", "x");
+        assert_eq!(mx.walk_files(r, Some(2)).0.len(), 2);
         assert_eq!(mx.walk_files(r, Some(1)).0.len(), 1);
         assert!(mx.walk_files(r, Some(0)).0.is_empty());
+        assert!(mx.walk_files(&r.join("one.py"), None).1.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_files_reports_unreadable_paths_under_a_local_ignore_rule() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(r);
+        write(r, ".gitignore", "locked/\n");
+        write(r, "locked/app.py", "x");
+        let locked = r.join("locked");
+        let mx = m(r, Backend::Libgit2, &[], &["gitignore"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock");
+        let readable = fs::read_dir(&locked).is_ok();
+        let (_, unreadable) = mx.walk_files(r, None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
+        if !readable {
+            assert_eq!(unreadable, [locked]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logical_scope_keeps_external_children_under_the_requested_name() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path().join("repo");
+        git_init(&r);
+        write(t.path(), "outside/app.py", "x");
+        std::os::unix::fs::symlink(t.path().join("outside"), r.join("linked")).expect("link");
+        let mx = m(&r, Backend::Python, &[], &[]);
+        let file = r.join("linked/app.py");
+        assert_eq!(mx.realtime_target(&file, false, false, false), None);
+        assert_eq!(
+            mx.realtime_target(&file, false, false, true),
+            Some((file, false))
+        );
     }
 
     #[cfg(unix)]

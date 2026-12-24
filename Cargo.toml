@@ -54,9 +54,6 @@ rusty-s3   = "0.5"
 # over hand-rolled calendar math for correctness; no tokio requirement.
 time       = { version = "0.3", features = ["formatting", "macros"] }
 
-[target.'cfg(windows)'.dependencies]
-junction = { version = "=2.0.0", default-features = false }
-
 [profile.dev]
 opt-level = 0
 

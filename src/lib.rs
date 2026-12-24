@@ -15,7 +15,7 @@ mod ignore_matcher;
 mod pipeline;
 
 use crate::error::ScanError;
-use crate::ignore_matcher::matcher::{is_junction, Backend, IgnoreMatcher, RepoPresence};
+use crate::ignore_matcher::matcher::{Backend, IgnoreMatcher, RepoPresence};
 use ignore::gitignore::GitignoreBuilder;
 use ignore::{WalkBuilder, WalkState};
 use pyo3::prelude::*;
@@ -256,7 +256,7 @@ fn scan_files_impl_counted(
                     // row for the files it did not see.
                     if entry.depth() > 0 {
                         let name = entry.file_name().to_string_lossy();
-                        if skip_set.contains(name.as_ref()) || is_junction(entry.path()) {
+                        if skip_set.contains(name.as_ref()) {
                             return WalkState::Skip;
                         }
                     }

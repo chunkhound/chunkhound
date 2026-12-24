@@ -1,7 +1,7 @@
 """Content normalization utilities for consistent processing across ChunkHound."""
 
 
-def normalize_content(content: str) -> str:
+def normalize_content(content: str, *, strip_leading: bool = True) -> str:
     """Normalize content for consistent processing and comparison.
 
     This function ensures consistent normalization across all components that
@@ -14,6 +14,8 @@ def normalize_content(content: str) -> str:
 
     Args:
         content: Raw content string to normalize
+        strip_leading: Whether to strip leading whitespace. Pass False where the
+            line numbers of the content matter.
 
     Returns:
         Normalized content string
@@ -22,6 +24,6 @@ def normalize_content(content: str) -> str:
     normalized = content.replace("\r\n", "\n").replace("\r", "\n")
 
     # Strip leading and trailing whitespace for consistent comparison
-    normalized = normalized.strip()
+    normalized = normalized.strip() if strip_leading else normalized.rstrip()
 
     return normalized

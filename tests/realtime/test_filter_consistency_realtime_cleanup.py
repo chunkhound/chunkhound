@@ -345,37 +345,26 @@ async def test_watchman_new_directory_inside_excluded_path_is_not_queued(
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 @pytest.mark.asyncio
-async def test_dir_index_expansion_does_not_enqueue_gitignored_worktree_children(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_dir_expansion_under_a_linked_root_queues_only_included_children(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root, ignored_file, included_file = _build_gitignored_worktree_layout(tmp_path)
-    db_path = tmp_path / "dir-index.duckdb"
-    config = _build_config(root, db_path)
-    services = create_services(db_path, config)
-    services.provider.connect()
+    root, ignored, included = _build_gitignored_worktree_layout(tmp_path)
+    linked = tmp_path / "linked"
+    _link_directory(linked, root)
+    db = tmp_path / "dir-index.duckdb"
+    config = _build_config(linked, db)
+    service = RealtimeIndexingService(create_services(db, config), config)
+    service.watch_path = linked
+    queued: list[Path] = []
 
-    try:
-        service = RealtimeIndexingService(services, config)
-        service.watch_path = root
-        queued_children: list[tuple[Path, str]] = []
+    async def add_file(file_path: Path, priority: str = "change") -> bool:
+        queued.append(file_path)
+        return True
 
-        async def fake_add_file(file_path: Path, priority: str = "change") -> bool:
-            queued_children.append((file_path, priority))
-            return True
-
-        monkeypatch.setattr(service, "add_file", fake_add_file)
-
-        await service._index_directory(ignored_file.parent)
-
-        assert queued_children == []
-        linked = tmp_path / "linked"
-        _link_directory(linked, root)
-        service.watch_path = linked
-        await service._index_directory(linked / "src")
-        assert queued_children == [(linked / included_file.relative_to(root), "change")]
-    finally:
-        services.provider.disconnect()
+    monkeypatch.setattr(service, "add_file", add_file)
+    await service._index_directory(linked / ignored.parent.relative_to(root))
+    await service._index_directory(linked / "src")
+    assert queued == [linked / included.relative_to(root)]
 
 
 def _link_directory(link: Path, target: Path) -> None:
@@ -711,66 +700,61 @@ async def test_file_event_behind_link_leaving_root_is_not_queued(
     assert event_queue.empty()
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "ignore_engine.build_repo_aware_ignore_engine",
+        "file_patterns.matches_include_patterns",
+    ],
+)
 @pytest.mark.asyncio
-async def test_polling_keeps_known_files_until_a_complete_walk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_polling_keeps_indexed_rows_until_filter_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    """Skip linked packages and never infer deletes from a failed walk."""
-    from chunkhound.utils import file_patterns, ignore_engine
-
-    root, _linked_pkg, config = _linked_package_layout(tmp_path)
+    root, _, config = _linked_package_layout(tmp_path)
+    config.indexing.realtime_backend = "polling"
     services = create_services(tmp_path / "linked.duckdb", config)
-    service = RealtimeIndexingService(services, config)
-    service._debounce_delay = 0
+    services.provider.connect()
+    failed = asyncio.Event()
+
+    def status(health: dict) -> None:
+        if "Polling monitor error" in (health["last_error"] or ""):
+            failed.set()
+
+    service = RealtimeIndexingService(services, config, status_callback=status)
     app = root / "src" / "app.py"
-    monitor = asyncio.create_task(service._polling_monitor(root))
-    sleep = asyncio.sleep
-    snapshot_done = asyncio.Event()
-    resume = asyncio.Event()
-
-    async def wait_for_poll(delay: float) -> None:
-        if asyncio.current_task() is not monitor:
-            await sleep(delay)
-            return
-        snapshot_done.set()
-        await resume.wait()
-        resume.clear()
-
-    async def poll() -> None:
-        snapshot_done.clear()
-        resume.set()
-        await asyncio.wait_for(snapshot_done.wait(), timeout=5)
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("filter unavailable")
-
-    monkeypatch.setattr(asyncio, "sleep", wait_for_poll)
     try:
-        await asyncio.wait_for(snapshot_done.wait(), timeout=5)
-        _, _, initial = await asyncio.wait_for(service.file_queue.get(), timeout=5)
-        assert (initial.operation, initial.path) == ("change", app.resolve())
+        await service.start(root)
+        assert await service.wait_for_file_indexed(app)
         assert (await service.get_health())["polling"]["last_files_checked"] == 1
         with monkeypatch.context() as patch:
-            patch.setattr(ignore_engine, "build_repo_aware_ignore_engine", fail)
-            await poll()
-            assert service.file_queue.empty()
-            assert "Polling monitor error" in (await service.get_health())["last_error"]
-            await service._index_directory(app.parent)
-            health = await service.get_health()
-            assert "Error indexing new directory" in health["last_error"]
-        with monkeypatch.context() as patch:
-            patch.setattr(file_patterns, "matches_include_patterns", fail)
-            await poll()
-            assert service.file_queue.empty()
-            assert "Polling monitor error" in (await service.get_health())["last_error"]
+            patch.setattr(f"chunkhound.utils.{failure}", _filter_unavailable)
+            await asyncio.wait_for(failed.wait(), timeout=10)
+            assert services.provider.get_file_by_path("src/app.py") is not None
         app.unlink()
-        await poll()
-        _, _, deletion = service.file_queue.get_nowait()
-        assert (deletion.operation, deletion.path) == ("delete", app.resolve())
-        assert service.file_queue.empty()
+        assert await service.wait_for_file_removed(app, timeout=15)
     finally:
-        monitor.cancel()
-        await asyncio.gather(monitor, return_exceptions=True)
+        await service.stop()
+        services.provider.disconnect()
+
+
+def _filter_unavailable(*args, **kwargs):
+    raise RuntimeError("filter unavailable")
+
+
+@pytest.mark.asyncio
+async def test_new_directory_reports_filter_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _, config = _linked_package_layout(tmp_path)
+    services = create_services(tmp_path / "linked.duckdb", config)
+    service = RealtimeIndexingService(services, config)
+    monkeypatch.setattr(
+        "chunkhound.utils.ignore_engine.build_repo_aware_ignore_engine",
+        _filter_unavailable,
+    )
+    await service._index_directory(root / "src")
+    assert "Error indexing new directory" in (await service.get_health())["last_error"]
 
 
 @pytest.mark.asyncio
@@ -837,63 +821,37 @@ async def test_polling_keeps_indexed_rows_in_an_unreadable_subtree(
 
 
 @pytest.mark.asyncio
-async def test_truncated_polling_walk_deletes_missing_and_excluded_files(
+async def test_truncated_poll_keeps_unseen_files_unless_missing_or_excluded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A walk cut off at the file limit does not show that an unseen file is gone."""
     from chunkhound.services.realtime import pipeline
+    from tests.helpers.watchman_realtime import wait_for_removed
 
     root = tmp_path / "repo"
+    root.mkdir()
     kept, gone, excluded = root / "kept.py", root / "gone.py", root / "ignored.py"
     for path in (kept, gone, excluded):
-        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("X = 1\n", encoding="utf-8")
-    config = _build_config(root, tmp_path / "cut.duckdb", realtime_backend="polling")
-    services = create_services(tmp_path / "cut.duckdb", config)
+    db = tmp_path / "cut.duckdb"
+    config = _build_config(root, db, realtime_backend="polling")
+    services = create_services(db, config)
+    services.provider.connect()
     service = RealtimeIndexingService(services, config)
-    service.watch_path = root.resolve()
-    service._debounce_delay = 0
-    monitor = asyncio.create_task(service._polling_monitor(root))
-
-    async def next_mutations(count: int) -> set[tuple[str, Path]]:
-        queued = [
-            await asyncio.wait_for(service.file_queue.get(), timeout=5)
-            for _ in range(count)
-        ]
-        return {(mutation.operation, mutation.path) for _, _, mutation in queued}
-
-    async def poll_truncated() -> None:
-        polled_at = service._last_poll_snapshot_at
-        async with asyncio.timeout(5):
-            while (
-                service._last_poll_snapshot_at == polled_at
-                or not service._last_poll_snapshot_truncated
-            ):
-                await asyncio.sleep(0.05)
-
     try:
-        assert await next_mutations(3) == {
-            ("change", path) for path in (kept, gone, excluded)
-        }
+        await service.start(root)
+        for path in (kept, gone, excluded):
+            assert await service.wait_for_file_indexed(path)
 
         monkeypatch.setattr(pipeline, "_POLLING_FILE_LIMIT", 0)
-        await poll_truncated()
-        await poll_truncated()
-        assert service.file_queue.empty()
-
         gone.unlink()
         (root / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
-        await poll_truncated()
-        await poll_truncated()
-        assert await next_mutations(service.file_queue.qsize()) == {
-            ("delete", gone),
-            ("delete", excluded),
-        }
-        await poll_truncated()
-        assert service.file_queue.empty()
+        assert await wait_for_removed(services.provider, gone)
+        assert await wait_for_removed(services.provider, excluded)
+        assert (await service.get_health())["polling"]["last_snapshot_truncated"]
+        assert services.provider.get_file_by_path("kept.py") is not None
     finally:
-        monitor.cancel()
-        await asyncio.gather(monitor, return_exceptions=True)
+        await service.stop()
+        services.provider.disconnect()
 
 
 @pytest.mark.asyncio
@@ -1122,10 +1080,7 @@ async def test_scan_walk_and_admission_agree_with_git_on_reincluded_files(
         services.provider.disconnect()
 
 
-def test_polling_walk_does_not_enter_excluded_node_modules(tmp_path: Path) -> None:
-    """The default node_modules exclude prunes the walk, even when a .gitignore
-    re-includes files by name elsewhere: a large dependency tree is never
-    walked."""
+def test_excluded_node_modules_does_not_consume_the_poll_budget(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
     (root / "src" / "app.py").write_text("A = 1\n", encoding="utf-8")
@@ -1154,15 +1109,11 @@ def _file_symlink(link: Path, target: Path) -> None:
         pytest.skip(f"symlink creation unavailable: {error}")
 
 
+@pytest.mark.parametrize("degraded", [False, True])
 @pytest.mark.asyncio
-async def test_watchdog_keeps_indexed_delete_when_filter_is_unavailable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_watchdog_deletes_indexed_names_behind_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, degraded: bool
 ) -> None:
-    from chunkhound.utils import ignore_engine
-
-    def fail(*args, **kwargs):
-        raise RuntimeError("filter unavailable")
-
     root, _, config = _linked_package_layout(tmp_path)
     services = create_services(tmp_path / "linked.duckdb", config)
     services.provider.connect()
@@ -1170,10 +1121,15 @@ async def test_watchdog_keeps_indexed_delete_when_filter_is_unavailable(
         old = root / "old.py"
         _seed_indexed_file(services.provider, root, old)
         _file_symlink(old, root / "src" / "app.py")
-        outside = root / "vendor" / "pkg" / "gone.py"
+        outside = root / "vendor" / "pkg" / "lib.py"
         _seed_indexed_file(services.provider, root, outside)
+        outside.unlink()
         service = RealtimeIndexingService(services, config)
-        monkeypatch.setattr(ignore_engine, "build_repo_aware_ignore_engine", fail)
+        if degraded:
+            monkeypatch.setattr(
+                "chunkhound.utils.ignore_engine.build_repo_aware_ignore_engine",
+                _filter_unavailable,
+            )
         handler = SimpleEventHandler(
             service.event_queue,
             config=config,
@@ -1183,11 +1139,15 @@ async def test_watchdog_keeps_indexed_delete_when_filter_is_unavailable(
         )
         handler.dispatch(FileDeletedEvent(str(old)))
         handler.dispatch(FileDeletedEvent(str(outside)))
+        handler.dispatch(FileDeletedEvent(str(outside.with_name("unknown.py"))))
         await asyncio.sleep(0)
-        assert service.event_queue.get_nowait() == (
-            "deleted",
-            root.resolve() / old.name,
-        )
+        for entry in (old, outside):
+            key = entry.relative_to(root).as_posix()
+            assert services.provider.get_file_by_path(key) is not None
+            kind, queued = service.event_queue.get_nowait()
+            assert (kind, queued) == ("deleted", entry)
+            await service.remove_file(queued)
+            assert services.provider.get_file_by_path(key) is None
         assert service.event_queue.empty()
     finally:
         services.provider.disconnect()

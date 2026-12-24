@@ -198,5 +198,5 @@ def normalize_realtime_path(
 
 
 def lexical_absolute_path(path: str | Path) -> Path:
-    """Absolute path as spelled, links unresolved; ``..`` collapses lexically."""
+    """Collapse ``..`` in an absolute event path without resolving links."""
     return Path(os.path.abspath(path))

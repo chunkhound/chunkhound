@@ -321,6 +321,25 @@ class CMapping(BaseMapping):
                 )
             ) @definition
 
+            ; Functions returning a pointer (T *f, T **f)
+            (function_definition
+                declarator: (pointer_declarator
+                    declarator: (function_declarator
+                        declarator: (identifier) @name
+                    )
+                )
+            ) @definition
+
+            (function_definition
+                declarator: (pointer_declarator
+                    declarator: (pointer_declarator
+                        declarator: (function_declarator
+                            declarator: (identifier) @name
+                        )
+                    )
+                )
+            ) @definition
+
             (struct_specifier
                 name: (type_identifier) @name
             ) @definition
@@ -559,7 +578,13 @@ class CMapping(BaseMapping):
                 "struct_specifier",
                 "union_specifier",
             ):
-                return self.get_node_text(child, source).strip()
+                return_type = self.get_node_text(child, source).strip()
+                # The "*" of a pointer return belongs to the declarator node
+                declarator = func_node.child_by_field_name("declarator")
+                while declarator and declarator.type == "pointer_declarator":
+                    return_type += "*"
+                    declarator = declarator.child_by_field_name("declarator")
+                return return_type
 
         return None
 

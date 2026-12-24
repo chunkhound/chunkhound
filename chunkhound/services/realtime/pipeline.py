@@ -929,6 +929,7 @@ class RealtimePipelineMixin:
             self._resync_dispatch_task = None
 
     def _walk_filter(self, root: Path) -> RealtimePathFilter:
+        """Start each walk with current rules and a fresh filter after any failure."""
         return RealtimePathFilter(config=self.config, root_path=root)
 
     def _polling_snapshot(
@@ -952,12 +953,17 @@ class RealtimePipelineMixin:
             current_files[file_path] = (result.st_mtime_ns, result.st_size)
         return current_files, files_checked, truncated, unreadable
 
-    def _admitted_unseen_files(
-        self, watch_path: Path, paths: set[Path], truncated: bool, unreadable: set[Path]
+    def _retained_unseen_files(
+        self,
+        watch_path: Path,
+        paths: set[Path],
+        truncated: bool,
+        unreadable: list[Path],
     ) -> set[Path]:
         """Keep unreadable paths and admitted files beyond the polling limit."""
+        failed = set(unreadable)
         retained = {
-            p for p in paths if p in unreadable or not unreadable.isdisjoint(p.parents)
+            p for p in paths if p in failed or not failed.isdisjoint(p.parents)
         }
         if not truncated:
             return retained
@@ -1025,11 +1031,11 @@ class RealtimePipelineMixin:
                         self._set_warning(f"Polling could not read {unreadable[0]}")
                     if (unreadable or truncated) and deleted:
                         retained = await asyncio.to_thread(
-                            self._admitted_unseen_files,
+                            self._retained_unseen_files,
                             watch_path,
                             deleted,
                             truncated,
-                            set(unreadable),
+                            unreadable,
                         )
                         deleted -= retained
                         current_files.update((p, known_files[p]) for p in retained)

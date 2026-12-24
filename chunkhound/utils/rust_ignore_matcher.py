@@ -79,6 +79,9 @@ class RustIgnoreMatcher:
         deleted: bool = False,
         logical_scope: bool = False,
     ) -> Path | None:
+        """Check a target after name admission. Only logical scopes retain
+        external names. Deletes resolve the parent and preserve the leaf.
+        """
         target = self._native.realtime_target(
             path, is_dir, deleted, logical_scope, lambda name: include(Path(name))
         )

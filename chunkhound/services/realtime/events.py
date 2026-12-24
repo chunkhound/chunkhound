@@ -273,31 +273,30 @@ class SimpleEventHandler:
         self._handle_path(event_type, lexical_absolute_path(event.src_path))
 
     def _handle_path(self, event_type: str, in_tree: Path) -> None:
-        """Check the event's position before asking Rust for its queue path."""
+        """Filter the event name before resolving its queue path."""
         self._record_source_event(event_type, in_tree)
         if event_type == "dir_created":
             admitted = not self._path_filter.excludes_directory(in_tree)
         else:
-            admitted = self._path_filter.should_index(in_tree, check_target=False)
-            if self._admission_callback is not None:
-                admitted = self._admission_callback(event_type, in_tree, admitted)
+            admitted = self._should_index(in_tree, check_target=False)
 
-        if admitted:
-            path = self._path_filter.watchdog_path(in_tree, event_type)
-            if path is not None:
-                self._queue_event(event_type, path)
-                return
-        self._record_filtered_event(event_type, in_tree)
+        path = (
+            self._path_filter.watchdog_path(in_tree, event_type) if admitted else None
+        )
+        # Only an indexed delete can override rejection, including a parent
+        # outside the root. The database owns the logical name in that case.
+        if event_type != "dir_created" and self._admission_callback is not None:
+            if not self._admission_callback(event_type, in_tree, path is not None):
+                path = None
+            elif event_type == "deleted" and path is None:
+                path = in_tree
+        if path is None:
+            self._record_filtered_event(event_type, in_tree)
+        else:
+            self._queue_event(event_type, path)
 
-    def _should_index(self, file_path: Path) -> bool:
-        """Check if file should be indexed based on config patterns.
-
-        Uses config-based filtering if available, otherwise falls back to
-        Language enum which derives all patterns from parser_factory.
-        This ensures realtime indexing supports all languages without
-        requiring manual updates.
-        """
-        return self._path_filter.should_index(file_path)
+    def _should_index(self, file_path: Path, *, check_target: bool = True) -> bool:
+        return self._path_filter.should_index(file_path, check_target=check_target)
 
     def _report_events_lost(self) -> None:
         if self._events_lost_callback is None:

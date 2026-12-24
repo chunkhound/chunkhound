@@ -17,8 +17,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from chunkhound.core.utils.path_utils import lexical_absolute_path
-
 
 @dataclass(frozen=True)
 class WatchmanSubscriptionScope:
@@ -313,7 +311,7 @@ def _lexical_absolute_path(path: Path) -> Path:
     expanded_path = Path(path).expanduser()
     if expanded_path.is_absolute():
         return expanded_path
-    return lexical_absolute_path(expanded_path)
+    return Path(os.path.abspath(str(expanded_path)))
 
 
 def _path_sort_key(path: Path) -> str:
