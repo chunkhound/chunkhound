@@ -156,9 +156,9 @@ class RealtimePathFilter:
         return self._engine_root / relative
 
     def _ensure_engine(self) -> bool:
-        """Build the ignore engine once; False if it could not be built."""
-        settings = self._settings or RealtimePathFilterSettings()
+        """Build once, using language filtering alone for unconfigured paths."""
         if not self._engine_initialized and not self._engine_initialization_failed:
+            settings = self._settings or RealtimePathFilterSettings()
             try:
                 from chunkhound.utils.ignore_engine import (
                     build_repo_aware_ignore_engine,
@@ -189,14 +189,13 @@ class RealtimePathFilter:
     def should_index(self, file_path: Path, *, check_target: bool = True) -> bool:
         """Return whether a path should enter the realtime indexing pipeline.
 
-        A path is judged where it sits in the tree. When a link is on its way
-        (the file itself, or a directory between it and the root), the indexer
-        reads the link's target, so the target has to pass as well: a link
-        ``src/a.py -> vendor/x.py`` with ``vendor/`` ignored is not indexed.
-        The startup scan never indexes a symlinked file at all.
+        Check the logical name first. By default, also check in-root targets.
+        Watchman supplies names from discovered scopes and drops link entries.
+        On any platform a target outside the root keeps its admitted logical
+        name here. This method does not validate the subscription.
 
-        ``check_target=False`` judges the path where it sits only. A delete
-        reads nothing, so its target does not matter.
+        Deletes and walks use only the name (``check_target=False``). Watchdog
+        checks writes separately with ``watchdog_path``.
         """
         if self._ignore_rule_matches(file_path, is_dir=False) is not False:
             return False
@@ -212,13 +211,12 @@ class RealtimePathFilter:
         )
 
     def watchdog_path(self, path: Path, event_type: str) -> Path | None:
-        """Return the queue path for a lexically admitted watchdog event."""
+        """Resolve watchdog writes inside the root and only the parent of deletes.
+
+        Unlike Watchman, reject external targets. The handler can still remove
+        an indexed logical name on an explicit delete.
+        """
         if not self._ensure_engine() or self._engine is None:
-            if event_type == "deleted":
-                # Resolve the parent only. A replacement link cannot own the delete.
-                parent = path.parent.resolve()
-                if parent.is_relative_to(self._engine_root):
-                    return parent / path.name
             return None
         return self._engine.realtime_target(
             self._engine_path(path),

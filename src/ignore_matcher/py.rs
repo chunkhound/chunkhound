@@ -50,6 +50,7 @@ impl PyIgnoreMatcher {
         py.allow_threads(move || inner.should_index(Path::new(&path)))
     }
 
+    /// Check an admitted event target, keeping external names only in logical scopes.
     fn realtime_target(
         &self,
         py: Python<'_>,
@@ -71,6 +72,7 @@ impl PyIgnoreMatcher {
         Ok(Some(target))
     }
 
+    /// Return regular file candidates and unreadable paths without following links.
     #[pyo3(signature = (top, limit=None))]
     fn walk_files(
         &self,

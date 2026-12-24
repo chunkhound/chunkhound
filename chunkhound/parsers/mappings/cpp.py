@@ -495,6 +495,34 @@ class CppMapping(BaseMapping):
                 )
             ) @definition
 
+            ; Functions returning a pointer (T *f, T **f)
+            (function_definition
+                declarator: (pointer_declarator
+                    declarator: (function_declarator
+                        declarator: (identifier) @name
+                    )
+                )
+            ) @definition
+
+            (function_definition
+                declarator: (pointer_declarator
+                    declarator: (pointer_declarator
+                        declarator: (function_declarator
+                            declarator: (identifier) @name
+                        )
+                    )
+                )
+            ) @definition
+
+            ; Functions returning a reference (T &f, T &&f)
+            (function_definition
+                declarator: (reference_declarator
+                    (function_declarator
+                        declarator: (identifier) @name
+                    )
+                )
+            ) @definition
+
             (class_specifier
                 name: (type_identifier) @name
             ) @definition
@@ -817,7 +845,15 @@ class CppMapping(BaseMapping):
                 "qualified_identifier",
                 "template_type",
             ):
-                return self.get_node_text(child, source).strip()
+                return_type = self.get_node_text(child, source).strip()
+                # The "*", "&" or "&&" belongs to the declarator node
+                declarator = func_node.child_by_field_name("declarator")
+                while declarator and declarator.type == "pointer_declarator":
+                    return_type += "*"
+                    declarator = declarator.child_by_field_name("declarator")
+                if declarator and declarator.type == "reference_declarator":
+                    return_type += self.get_node_text(declarator.children[0], source)
+                return return_type
 
         return None
 
