@@ -275,7 +275,7 @@ class TestMissingEmbeddingsTargetedQuery:
     async def test_exclude_patterns_filter_via_sql(
         self, tmp_path: Path, exclude_pattern: str
     ):
-        """Glob filtering preserves fnmatch semantics without loading chunk contents."""
+        """Exclusions match as in a scan, without loading chunk contents."""
         pytest.importorskip("duckdb")
         from chunkhound.providers.database.duckdb_provider import DuckDBProvider
         from chunkhound.services.embedding_service import EmbeddingService

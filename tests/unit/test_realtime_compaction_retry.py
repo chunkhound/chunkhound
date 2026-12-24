@@ -316,6 +316,7 @@ async def test_embed_processing_retries_when_compaction_is_active(realtime_setup
             repaired.set()
 
     service._status_callback = observe
+    service.request_embedding_coverage_refresh(reconciled=True)
     await service.add_file(path, priority="embed")
     services.provider._executor.set_compaction_in_progress(True)
     try:

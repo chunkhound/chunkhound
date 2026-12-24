@@ -835,14 +835,12 @@ class MCPServerBase(ABC):
                     if task is not monitoring_task:
                         task.cancel()
 
-            scanned = False
             try:
                 await self._run_initial_scan_with_retry(target_path)
-                scanned = True
-            finally:
-                realtime_indexing.request_embedding_coverage_refresh(
-                    reconciled=scanned
-                )
+            except Exception:
+                # Even a failed scan can write chunks outside the realtime queue.
+                realtime_indexing.request_embedding_coverage_refresh(reconciled=False)
+                raise
             if ready_task in done:
                 initial_scan_completed_monotonic = time.monotonic()
                 initial_scan_total_duration = self._duration_seconds(
@@ -977,7 +975,6 @@ class MCPServerBase(ABC):
             daemon_visible=daemon_visible,
         )
         resync_outcome = "scan_only"
-        scanned = False
         try:
             rescan_started_monotonic = time.monotonic()
             self._timing_log(
@@ -991,7 +988,6 @@ class MCPServerBase(ABC):
                 reason=reason,
                 no_embeddings=True,
             )
-            scanned = True
             rescan_duration = self._duration_seconds(
                 rescan_started_monotonic,
                 time.monotonic(),
@@ -1001,7 +997,7 @@ class MCPServerBase(ABC):
                 f"reason={reason} duration={self._format_duration(rescan_duration)}",
                 daemon_visible=daemon_visible,
             )
-            if self.services is None:
+            if self.realtime_indexing is None:
                 return None
             embeddings_disabled = getattr(self.config, "embeddings_disabled", False)
             if not isinstance(embeddings_disabled, bool):
@@ -1023,7 +1019,6 @@ class MCPServerBase(ABC):
                     "message": "Embeddings explicitly disabled",
                 }
 
-            exclude_patterns = list(getattr(self.config.indexing, "exclude", []) or [])
             embed_started_monotonic = time.monotonic()
             self._timing_log(
                 "realtime resync embedding follow-up starting "
@@ -1031,9 +1026,7 @@ class MCPServerBase(ABC):
                 daemon_visible=daemon_visible,
             )
             embed_result = await best_effort_embedding_result(
-                self.services.indexing_coordinator.generate_missing_embeddings(
-                    exclude_patterns=exclude_patterns
-                )
+                self.realtime_indexing.repair_after_scan()
             )
             generated = embed_result.get("generated", 0)
             resync_outcome = str(embed_result.get("status") or "unknown")
@@ -1055,13 +1048,13 @@ class MCPServerBase(ABC):
             return embed_result
         except Exception:
             resync_outcome = "error"
-            raise
-        finally:
             # Even a failed resync can write chunks outside the realtime queue.
             if self.realtime_indexing is not None:
                 self.realtime_indexing.request_embedding_coverage_refresh(
-                    reconciled=scanned
+                    reconciled=False
                 )
+            raise
+        finally:
             resync_completed_monotonic = time.monotonic()
             total_duration = self._duration_seconds(
                 resync_started_monotonic,
@@ -1213,6 +1206,11 @@ class MCPServerBase(ABC):
                     indexing_coordinator=services.indexing_coordinator,
                     config=self.config,
                     progress_callback=progress_callback,
+                    repair_embeddings=(
+                        self.realtime_indexing.repair_after_scan
+                        if self.realtime_indexing is not None
+                        else None
+                    ),
                 )
 
                 # Perform scan with lower priority

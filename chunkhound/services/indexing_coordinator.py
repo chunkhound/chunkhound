@@ -1771,14 +1771,14 @@ class IndexingCoordinator(BaseService):
         self,
         exclude_patterns: list[str] | None = None,
         metrics_collector: BatchMetricsCollector | None = None,
-        skip_paths: Callable[[set[str]], set[str]] | None = None,
+        admit: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Generate embeddings for chunks that don't have them.
 
         Args:
             exclude_patterns: Optional file patterns to exclude from embedding generation
-            skip_paths: Optional filter for indexed files whose text must not be
-                sent; see EmbeddingService.generate_missing_embeddings()
+            admit: Optional filter over the chunks about to be sent; see
+                EmbeddingService.generate_missing_embeddings()
 
         Returns:
             Dictionary with generation results
@@ -1818,7 +1818,7 @@ class IndexingCoordinator(BaseService):
             )
 
             result = await embedding_service.generate_missing_embeddings(
-                exclude_patterns=exclude_patterns, skip_paths=skip_paths
+                exclude_patterns=exclude_patterns, admit=admit
             )
             return result
 

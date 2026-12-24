@@ -39,8 +39,13 @@ class RealtimePipelineMixin:
     _index_generation: int
     _index_reconciled: bool
     _last_embed_generation: int | None
+    _chunks_in_flight: set[int]
+    _chunks_to_retry: set[int]
+    _rejected_chunks: set[int]
     _embed_retry_at: float | None
     _embed_retry_delay: float
+    _watcher_indexed: set[Path]
+    _deletes_in_progress: set[tuple[str, str]]
 
     def _emit_status_update(self) -> None:
         try:
@@ -623,6 +628,8 @@ class RealtimePipelineMixin:
         mutation = self._mutation_for_processing(mutation)
         owned_when_dequeued = self._owns_pending_mutation(mutation)
         self._release_pending_mutation(mutation)
+        if mutation.operation in {"delete", "dir_delete"}:
+            self._deletes_in_progress.add(self._pending_mutation_key(mutation))
         return mutation, owned_when_dequeued
     def _collect_delete_batch(
         self,
@@ -1650,9 +1657,10 @@ class RealtimePipelineMixin:
         return pending
 
     def _paths_pending_deletion(self, file_paths: set[str]) -> set[str]:
-        """The indexed files that a queued or retrying delete covers."""
+        """The indexed files that a queued, running or retrying delete covers."""
+        mutations = self._pending_mutations.keys() | self._deletes_in_progress
         files, directories = (
-            {path for op, path in self._pending_mutations if op == operation}
+            {path for op, path in mutations if op == operation}
             for operation in ("delete", "dir_delete")
         )
         if not files and not directories:
@@ -1666,21 +1674,35 @@ class RealtimePipelineMixin:
                 covered.add(file_path)
         return covered
 
-    def _plan_embed_retry(self, retryable: bool) -> None:
-        """Schedule the next idle repair after a pass, or drop an earlier plan.
+    def _chunks_to_send(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The chunks of a whole-index pass whose text may be sent now."""
+        paths = {chunk["path"] for chunk in chunks}
+        blocked = self._paths_pending_deletion(paths)
+        if not self._index_reconciled:
+            # Any other row may belong to a file removed while nothing watched.
+            blocked |= {
+                path
+                for path in paths
+                if self._normalize_mutation_path(path) not in self._watcher_indexed
+            }
+        held = self._chunks_in_flight | self._chunks_to_retry | self._rejected_chunks
+        return [c for c in chunks if c["path"] not in blocked and c["id"] not in held]
+
+    def _plan_embed_retry(self) -> None:
+        """Set one retry time for all chunks whose failure looked temporary.
 
         A time rather than a queued mutation: a mutation parked through a long
         outage would make the status report a stalled queue.
         """
-        if not retryable:
+        if not self._chunks_to_retry:
             self._embed_retry_at = None
             self._embed_retry_delay = 0.0
-            return
-        self._embed_retry_delay = min(
-            max(self._embed_retry_delay * 2, self._EMBED_RETRY_BASE_SECONDS),
-            self._EMBED_RETRY_MAX_SECONDS,
-        )
-        self._embed_retry_at = time.monotonic() + self._embed_retry_delay
+        elif self._embed_retry_at is None:
+            self._embed_retry_delay = min(
+                max(self._embed_retry_delay * 2, self._EMBED_RETRY_BASE_SECONDS),
+                self._EMBED_RETRY_MAX_SECONDS,
+            )
+            self._embed_retry_at = time.monotonic() + self._embed_retry_delay
 
     def _idle_wait_seconds(self) -> float | None:
         """Time until idle work is due, or None to wait for queued work only."""
@@ -1691,37 +1713,74 @@ class RealtimePipelineMixin:
         return None
 
     def _rearm_due_embed_retry(self) -> None:
-        """Let idle repair cover the current index again once its backoff ends."""
+        """Let the next pass send the waiting chunks again once their time comes."""
         if (
             self._embed_retry_at is not None
             and time.monotonic() >= self._embed_retry_at
         ):
             self._embed_retry_at = None
+            self._chunks_to_retry.clear()
             self._last_embed_generation = None
             self._coverage_dirty = True
 
-    async def _run_embed_pass(
-        self, mutation: RealtimeMutation, *, promoted: bool = False
-    ) -> bool:
-        """Record one whole-index pass and report whether it completed.
+    async def _repair_missing_embeddings(self) -> dict[str, Any]:
+        """Run one whole-index pass. Every pass of a daemon goes through here.
 
-        Only a pass that returned a result or failed for a reason other than a
-        busy database counts as an attempt. A busy pass leaves idle coverage
-        free to queue repair once the database answers and no retry owns it.
-        A pass with a temporary provider failure completes and is repeated by
-        idle repair after a backoff.
+        Queued embeds, promotion, idle repair, scans and resyncs therefore share
+        what may be sent and when a failed chunk is sent again. A completed pass
+        covers the embeds queued before it. A pass the busy database blocked is
+        no attempt, so idle repair may queue another.
         """
-        self._record_processing_started(mutation.path)
-        completed = False
-        generation = self._index_generation
+        self._rearm_due_embed_retry()
+        covered = [m for (op, _), m in self._pending_mutations.items() if op == "embed"]
+        sent: set[int] = set()
+
+        def admit(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            admitted = self._chunks_to_send(chunks)
+            sent.update(chunk["id"] for chunk in admitted)
+            self._chunks_in_flight |= sent
+            return admitted
+
+        self._last_embed_generation = self._index_generation
         try:
             coordinator = self.services.indexing_coordinator
-            result = await coordinator.generate_missing_embeddings(
-                exclude_patterns=self.config.indexing.exclude,
-                skip_paths=self._paths_pending_deletion,
+            result: dict[str, Any] = await coordinator.generate_missing_embeddings(
+                exclude_patterns=self.config.indexing.get_effective_config_excludes(),
+                admit=admit,
             )
-            self._last_embed_generation = generation
-            self._plan_embed_retry(result.get("retryable", False))
+        except DatabaseTemporarilyUnavailableError:
+            self._last_embed_generation = None
+            raise
+        finally:
+            self._chunks_in_flight -= sent
+            self._request_coverage_check()
+        self._rejected_chunks.update(result.get("rejected", ()))
+        self._chunks_to_retry.update(result.get("retryable", ()))
+        self._plan_embed_retry()
+        if result["status"] != "error":
+            # Superseded heap entries will be skipped when dequeued.
+            for mutation in covered:
+                self._release_pending_mutation(mutation)
+            self._emit_status_update()
+        return result
+
+    async def repair_after_scan(self) -> dict[str, Any]:
+        """The embedding phase of a scan or resync, once its files are indexed.
+
+        The outcome counts for the index that scan wrote, so idle repair does
+        not follow it with a second attempt.
+        """
+        self.request_embedding_coverage_refresh(reconciled=True)
+        return await self._repair_missing_embeddings()
+
+    async def _run_embed_pass(
+        self, mutation: RealtimeMutation, *, promoted: bool = False
+    ) -> None:
+        """Run and record the whole-index pass a queued embed asks for."""
+        self._record_processing_started(mutation.path)
+        completed = False
+        try:
+            result = await self._repair_missing_embeddings()
             if result["status"] == "error":
                 raise RuntimeError(result["error"])
             completed = True
@@ -1730,25 +1789,29 @@ class RealtimePipelineMixin:
             if not promoted:
                 self._handle_compaction_busy(mutation, "embed")
         except Exception as error:
-            self._last_embed_generation = generation
             message = f"Embedding generation failed in realtime embed pass: {error}"
             logger.warning(message)
             self._record_processing_error()
             self._set_warning(message)
         finally:
             self._record_processing_finished(mutation.path, completed=completed)
-        return completed
 
     async def _promote_overdue_embeds(self) -> None:
         overdue = self._overdue_embed_mutations()
         if not overdue:
             return
         self._last_promoted_embed_attempt = time.monotonic()
-        if await self._run_embed_pass(overdue[0], promoted=True):
-            # Superseded heap entries will be skipped when dequeued.
-            for mutation in overdue:
-                self._release_pending_mutation(mutation)
-            self._emit_status_update()
+        await self._run_embed_pass(overdue[0], promoted=True)
+
+    def _advance_index_generation(self) -> None:
+        """Note an index change: rejected chunks may be sent once more."""
+        self._index_generation += 1
+        self._rejected_chunks.clear()
+
+    def _request_coverage_check(self) -> None:
+        self._coverage_dirty = True
+        if self._idle_wait_scope is not None:
+            self._idle_wait_scope.cancel()
 
     def request_embedding_coverage_refresh(self, *, reconciled: bool) -> None:
         """Measure coverage again at the next idle point.
@@ -1758,15 +1821,13 @@ class RealtimePipelineMixin:
         if the count shows a gap, even after an earlier pass on the old index.
 
         Args:
-            reconciled: A scan has removed deleted and excluded files from the
-                index. Idle repair starts only after the first such scan, so it
-                never sends their stored text to the embedding provider.
+            reconciled: A scan compared the index with the files on disk. Until
+                the first one succeeds, idle repair waits and other passes send
+                only files the watcher indexed itself.
         """
         self._index_reconciled = self._index_reconciled or reconciled
-        self._index_generation += 1
-        self._coverage_dirty = True
-        if self._idle_wait_scope is not None:
-            self._idle_wait_scope.cancel()
+        self._advance_index_generation()
+        self._request_coverage_check()
 
     async def _refresh_embedding_coverage(self) -> None:
         """Publish coverage when idle and retry after temporary database contention."""
@@ -1774,7 +1835,7 @@ class RealtimePipelineMixin:
         try:
             embeddings = self.services.embedding_service
             missing = await embeddings.count_chunks_missing_embeddings(
-                self.config.indexing.exclude
+                self.config.indexing.get_effective_config_excludes()
             )
         except DatabaseTemporarilyUnavailableError:
             self._coverage_dirty = True
@@ -1854,6 +1915,7 @@ class RealtimePipelineMixin:
         )
         if hasattr(self.services.provider, "flush"):
             await self.services.provider.flush()
+        self._watcher_indexed.add(file_path)
         async with self._file_condition:
             self._indexed_files.add(normalize_file_path(file_path))
             self._file_condition.notify_all()
@@ -1881,6 +1943,7 @@ class RealtimePipelineMixin:
         while True:
             try:
                 if buffered_mutation is None:
+                    self._deletes_in_progress.clear()
                     if self._coverage_dirty and self.file_queue.empty():
                         await self._refresh_embedding_coverage()
                     # Keep queue.get in this task. On 3.10/3.11 wait_for can
@@ -1903,7 +1966,7 @@ class RealtimePipelineMixin:
                     buffered_mutation = None
 
                 if mutation.operation != "embed":
-                    self._index_generation += 1
+                    self._advance_index_generation()
 
                 if mutation.operation in {"change", "scan", "dir_index"}:
                     async with self._active_index_mutation(mutation):

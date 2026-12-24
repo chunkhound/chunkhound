@@ -386,9 +386,18 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._index_reconciled = False
         # Limit idle repair to one attempt per index generation.
         self._last_embed_generation: int | None = None
-        # When idle repair may try again after a temporary provider failure.
+        # Chunks no pass sends for now, whichever caller runs it: already being
+        # sent, waiting for _embed_retry_at after a temporary provider failure,
+        # or rejected in this index generation.
+        self._chunks_in_flight: set[int] = set()
+        self._chunks_to_retry: set[int] = set()
+        self._rejected_chunks: set[int] = set()
         self._embed_retry_at: float | None = None
         self._embed_retry_delay = 0.0
+        # Before the first successful scan only these files' text may be sent.
+        self._watcher_indexed: set[Path] = set()
+        # Deletes taken from the queue whose rows may still be there.
+        self._deletes_in_progress: set[tuple[str, str]] = set()
 
     @staticmethod
     def _default_embedding_coverage() -> dict[str, Any]:

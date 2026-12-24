@@ -1,7 +1,7 @@
 """Directory indexing service - extracted from CLI indexer for shared use."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,6 +70,7 @@ class DirectoryIndexingService:
         progress_callback: Callable[[str], None] | None = None,
         progress: Any = None,
         metrics_collector: BatchMetricsCollector | None = None,
+        repair_embeddings: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     ):
         """Initialize directory indexing service.
 
@@ -79,12 +80,15 @@ class DirectoryIndexingService:
             progress_callback: Optional callback for progress messages
             progress: Optional Rich Progress instance for hierarchical progress display
             metrics_collector: Optional metrics collector for batch diagnostics
+            repair_embeddings: Optional replacement for the coordinator's
+                missing-embeddings pass. A daemon passes the realtime service's.
         """
         self.indexing_coordinator = indexing_coordinator
         self.config = config
         self.progress_callback = progress_callback or (lambda msg: None)
         self.progress = progress
         self._metrics_collector = metrics_collector
+        self._repair_embeddings = repair_embeddings
 
         # Pass progress to coordinator if it supports it
         if hasattr(self.indexing_coordinator, "progress"):
@@ -199,7 +203,9 @@ class DirectoryIndexingService:
     ) -> dict[str, Any]:
         """Extracted from run.py:287-312 - embedding generation workflow."""
         embed_result = await best_effort_embedding_result(
-            self.indexing_coordinator.generate_missing_embeddings(
+            self._repair_embeddings()
+            if self._repair_embeddings is not None
+            else self.indexing_coordinator.generate_missing_embeddings(
                 exclude_patterns=exclude_patterns,
                 metrics_collector=self._metrics_collector,
             )
