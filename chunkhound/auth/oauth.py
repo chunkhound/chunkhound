@@ -20,12 +20,10 @@ A subclass looks like::
         async def refresh(self, refresh_token: SecretStr) -> dict:
             ...  # renew tokens, bearing a rotating refresh token
 
-Token payloads are normalised through Authlib's ``OAuth2Token`` regardless of
-what a subclass returns: an ``OAuth2Token``, a plain mapping, or any object with
-attributes all become the canonical record persisted by the store, and it is
-Authlib that resolves the absolute expiry (turning ``expires_in`` into
-``expires_at``). That keeps the expiry rule in one place instead of once per
-provider.
+Token payloads are normalised here regardless of what a subclass returns: a
+plain mapping or any object with public attributes becomes the canonical record
+persisted by the store. Relative and absolute expiry values are converted to a
+float without truncating fractional seconds or treating epoch zero as absent.
 
 Two class attributes describe a provider's token contract:
 
@@ -50,7 +48,6 @@ from collections.abc import Mapping
 from typing import Any, ClassVar
 
 import httpx
-from authlib.oauth2.rfc6749 import OAuth2Token
 from pydantic import SecretStr
 
 from chunkhound.auth.base import AuthProvider, AuthRequiredError
@@ -88,11 +85,9 @@ class RefreshTokenRejectedError(Exception):
 def _coerce_token_payload(payload: Any) -> TokenRecord:
     """Normalise a hook's return value into the store's canonical record.
 
-    Accepts Authlib's ``OAuth2Token`` (a ``dict`` subclass that carries the
-    absolute ``expires_at`` it derived from ``expires_in``), any other mapping,
-    or a plain object exposing attributes. Every payload is then run through
-    ``OAuth2Token`` so Authlib -- not this module -- resolves the absolute
-    expiry, keeping one definition of that rule for all providers.
+    Accepts any mapping or a plain object exposing public attributes. Relative
+    expiry is resolved once here, preserving fractional seconds; an explicit
+    ``expires_at`` takes precedence and epoch zero remains a valid value.
     """
     if isinstance(payload, Mapping):
         params = dict(payload)
@@ -103,18 +98,17 @@ def _coerce_token_payload(payload: Any) -> TokenRecord:
             f"Token payload must be a mapping or token object, got {type(payload)!r}"
         )
 
-    # ``OAuth2Token`` derives ``expires_at`` from ``expires_in`` (and coerces an
-    # already-supplied ``expires_at``), so building one normalises the payload's
-    # expiry for us instead of duplicating that arithmetic here.
-    normalised = OAuth2Token(params)
-
     record = TokenRecord()
     for key in _PASSTHROUGH_KEYS:
-        value = normalised.get(key)
+        value = params.get(key)
         if value is not None:
             record[key] = str(value)
 
-    expires_at = normalised.get("expires_at")
+    expires_at = params.get("expires_at")
+    if expires_at is None:
+        expires_in = params.get("expires_in")
+        if expires_in is not None:
+            expires_at = time.time() + float(expires_in)
     if expires_at is not None:
         record["expires_at"] = float(expires_at)
 

@@ -23,7 +23,6 @@ from typing import Any
 
 import httpx
 import pytest
-from authlib.oauth2.rfc6749 import OAuth2Token
 from pydantic import SecretStr
 
 from chunkhound.auth import (
@@ -34,6 +33,7 @@ from chunkhound.auth import (
     RefreshTokenRejectedError,
     TokenStore,
 )
+from chunkhound.auth.oauth import _coerce_token_payload
 
 OLD_ACCESS = "old-access"
 OLD_REFRESH = "old-refresh"
@@ -411,21 +411,21 @@ async def test_store_is_reread_after_taking_the_lock() -> None:
     assert provider.refresh_calls == 0
 
 
-# --- FR-21: Authlib token payloads are understood ---------------------------
+# --- Token payload expiry normalisation ------------------------------------
 
 
-async def test_authlib_oauth2_token_payload_is_normalised(tmp_path) -> None:
-    """FR-21: an Authlib ``OAuth2Token`` becomes the canonical stored record."""
+async def test_mapping_token_payload_is_normalised(tmp_path) -> None:
+    """A plain mapping with expires_in becomes a canonical stored record."""
     store = _store_with(tmp_path, _expired_payload())
-    payload = OAuth2Token(
-        {
+    provider = _RecordingOAuth(
+        store,
+        refresh_response={
             "access_token": NEW_ACCESS,
             "refresh_token": "r2",
             "token_type": "Bearer",
             "expires_in": 3600,
-        }
+        },
     )
-    provider = _RecordingOAuth(store, refresh_response=payload)
 
     assert await provider.get_token() == NEW_ACCESS
 
@@ -435,6 +435,19 @@ async def test_authlib_oauth2_token_payload_is_normalised(tmp_path) -> None:
     assert stored["refresh_token"] == "r2"
     assert stored["token_type"] == "Bearer"
     assert stored["expires_at"] > time.time() + 3000
+
+
+def test_expiry_normalisation_preserves_fractional_seconds_and_epoch_zero(
+    monkeypatch,
+) -> None:
+    """Expiry conversion must retain precision and distinguish explicit zero."""
+    monkeypatch.setattr("chunkhound.auth.oauth.time.time", lambda: 1000.25)
+
+    relative = _coerce_token_payload({"access_token": NEW_ACCESS, "expires_in": 1.75})
+    absolute = _coerce_token_payload({"access_token": NEW_ACCESS, "expires_at": 0})
+
+    assert relative["expires_at"] == 1002.0
+    assert absolute["expires_at"] == 0.0
 
 
 async def test_refresh_merges_into_the_stored_record(tmp_path) -> None:
