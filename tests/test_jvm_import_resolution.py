@@ -1,5 +1,6 @@
 """Java, Kotlin and Groovy imports resolve to the project file of the class."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -89,3 +90,36 @@ async def test_a_package_is_not_a_class(tmp_path):
 
     source = "src/main/kotlin/com/acme/app/App.kt"
     assert await _resolve(tmp_path, source, "com.acme.helper") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module", ["libs/common", "modules/core"])
+@pytest.mark.parametrize(
+    ("source", "language"),
+    [
+        ("apps/shop/src/main/java/com/acme/app/App.java", "java"),
+        ("apps/shop/src/main/groovy/com/acme/app/App.groovy", "java"),
+        ("apps/shop/src/main/kotlin/com/acme/app/App.kt", "kotlin"),
+    ],
+)
+async def test_nested_sibling_modules(tmp_path, module, source, language):
+    suffix = {"java": "java", "kotlin": "kt"}[language]
+    clock = f"{module}/src/main/{language}/com/acme/common/Clock.{suffix}"
+    _touch(tmp_path, clock)
+
+    assert await _resolve(tmp_path, source, "com.acme.common.Clock") == [clock]
+
+
+@pytest.mark.asyncio
+async def test_a_local_class_needs_no_search_of_the_project(tmp_path, monkeypatch):
+    """Walking a large repository for every import would be slow."""
+    order = "src/main/java/com/acme/model/Order.java"
+    _touch(tmp_path, order)
+
+    def no_walk(*args, **kwargs):
+        raise AssertionError("searched the whole project")
+
+    monkeypatch.setattr(os, "walk", no_walk)
+
+    source = "src/main/java/com/acme/app/App.java"
+    assert await _resolve(tmp_path, source, "com.acme.model.Order") == [order]

@@ -582,8 +582,8 @@ class KotlinMapping(BaseMapping):
         Returns:
             Path to the imported file (empty list if not found)
         """
-        # A static import, an alias or a wildcard can follow the class
-        match = re.search(r"import\s+(?:static\s+)?([\w.]+)", import_text)
+        # An alias or a wildcard can follow the class
+        match = re.search(r"import\s+([\w.]+)", import_text)
         if not match:
             return []
 
