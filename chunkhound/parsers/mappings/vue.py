@@ -134,7 +134,7 @@ class VueMapping(TypeScriptMapping):
         matches = composable_pattern.findall(script_content)
         return list(set(matches))  # Remove duplicates
 
-    def _extract_attributes(self, start_tag_node: TSNode | None, source: str) -> str:
+    def _extract_attributes(self, start_tag_node: TSNode | None, source: bytes) -> str:
         """Extract attributes from a start_tag node.
 
         Args:
@@ -151,7 +151,7 @@ class VueMapping(TypeScriptMapping):
         for child in start_tag_node.children:
             if child.type == "attribute":
                 # Get the attribute text (e.g., "lang=\"ts\"" or "setup")
-                attr_text = source[child.start_byte : child.end_byte]
+                attr_text = source[child.start_byte : child.end_byte].decode()
                 attrs.append(attr_text)
 
         return " ".join(attrs)
@@ -176,7 +176,8 @@ class VueMapping(TypeScriptMapping):
 
         try:
             parser = get_parser("vue")
-            tree = parser.parse(content.encode())
+            source = content.encode()
+            tree = parser.parse(source)
         except Exception:
             # Fall back to regex on any parsing error
             return self.extract_sections(content)
@@ -196,9 +197,7 @@ class VueMapping(TypeScriptMapping):
                         start_tag = c
                         break
 
-                attrs = (
-                    self._extract_attributes(start_tag, content) if start_tag else ""
-                )
+                attrs = self._extract_attributes(start_tag, source) if start_tag else ""
 
                 # Find raw_text node
                 raw_text_node = None
@@ -208,9 +207,9 @@ class VueMapping(TypeScriptMapping):
                         break
 
                 if raw_text_node:
-                    script_content = content[
+                    script_content = source[
                         raw_text_node.start_byte : raw_text_node.end_byte
-                    ]
+                    ].decode()
                     start_line = raw_text_node.start_point[0] + 1
                     sections["script"].append((attrs, script_content, start_line))
 
@@ -224,16 +223,14 @@ class VueMapping(TypeScriptMapping):
                     elif c.type == "end_tag":
                         end_tag = c
 
-                attrs = (
-                    self._extract_attributes(start_tag, content) if start_tag else ""
-                )
+                attrs = self._extract_attributes(start_tag, source) if start_tag else ""
 
                 # Template content is between start_tag and end_tag
                 if start_tag and end_tag:
                     # Content starts after start_tag ends and goes until end_tag starts
                     content_start = start_tag.end_byte
                     content_end = end_tag.start_byte
-                    template_content = content[content_start:content_end]
+                    template_content = source[content_start:content_end].decode()
                     start_line = start_tag.end_point[0] + 1
                     sections["template"].append((attrs, template_content, start_line))
 
@@ -245,9 +242,7 @@ class VueMapping(TypeScriptMapping):
                         start_tag = c
                         break
 
-                attrs = (
-                    self._extract_attributes(start_tag, content) if start_tag else ""
-                )
+                attrs = self._extract_attributes(start_tag, source) if start_tag else ""
 
                 # Find raw_text node
                 raw_text_node = None
@@ -257,9 +252,9 @@ class VueMapping(TypeScriptMapping):
                         break
 
                 if raw_text_node:
-                    style_content = content[
+                    style_content = source[
                         raw_text_node.start_byte : raw_text_node.end_byte
-                    ]
+                    ].decode()
                     start_line = raw_text_node.start_point[0] + 1
                     sections["style"].append((attrs, style_content, start_line))
 
