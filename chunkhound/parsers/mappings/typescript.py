@@ -15,6 +15,10 @@ from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.parsers.mappings._shared.js_family_extraction import (
     JSFamilyExtraction,
 )
+from chunkhound.parsers.mappings._shared.js_imports import (
+    TS_EXTENSIONS,
+    resolve_js_import,
+)
 from chunkhound.parsers.mappings._shared.js_query_patterns import (
     COMMONJS_EXPORTS_SHORTHAND,
     COMMONJS_MODULE_EXPORTS,
@@ -134,8 +138,8 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
                     name: (identifier) @name
                 ) @definition
 
-                ; Top-level export (default or named)
-                (export_statement) @definition
+                ; Top-level export (default or named), not a re-export
+                (export_statement !source) @definition
                 """,
                     LEXICAL_DECLARATION_CONFIG,
                     # Top-level function/arrow declarators
@@ -764,38 +768,5 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
         Returns:
             Resolved file path (empty list if resolution fails)
         """
-        import re
-
-        # Extract import path
-        match = re.search(r"""from\s+['"](.+?)['"]""", import_text)
-        if not match:
-            return []
-
-        import_path = match.group(1)
-        if not import_path:
-            return []
-
-        # Skip non-relative imports
-        if not import_path.startswith("."):
-            return []
-
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        resolved = (source_dir / import_path).resolve()
-
-        # Try direct path
-        if resolved.exists() and resolved.is_file():
-            return [resolved]
-
-        # Try with TypeScript extensions first, then JS
-        for ext in [".ts", ".tsx", ".d.ts", ".js", ".jsx"]:
-            with_ext = resolved.with_suffix(ext)
-            if with_ext.exists():
-                return [with_ext]
-
-        # Try index file
-        for index in ["index.ts", "index.tsx", "index.js"]:
-            index_path = resolved / index
-            if index_path.exists():
-                return [index_path]
-
-        return []
+        return resolve_js_import(import_text, source_dir, TS_EXTENSIONS)

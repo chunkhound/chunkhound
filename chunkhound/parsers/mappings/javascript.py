@@ -5,7 +5,6 @@ for semantic code analysis. It handles JavaScript-specific language features lik
 arrow functions, ES6 classes, JSDoc comments, and modern module syntax.
 """
 
-import re
 from pathlib import Path
 
 from tree_sitter import Node as TSNode
@@ -13,6 +12,10 @@ from tree_sitter import Node as TSNode
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings._shared.js_family_extraction import (
     JSFamilyExtraction,
+)
+from chunkhound.parsers.mappings._shared.js_imports import (
+    JS_EXTENSIONS,
+    resolve_js_import,
 )
 from chunkhound.parsers.mappings._shared.js_query_patterns import (
     COMMONJS_EXPORTS_SHORTHAND,
@@ -167,8 +170,8 @@ class JavaScriptMapping(BaseMapping, JSFamilyExtraction):
                             name: (identifier) @name
                         ) @definition
 
-                        ; Top-level export (default or named)
-                        (export_statement) @definition
+                        ; Top-level export (default or named), not a re-export
+                        (export_statement !source) @definition
                         """,
                     LEXICAL_DECLARATION_CONFIG,
                     VAR_DECLARATION_CONFIG,
@@ -243,35 +246,6 @@ class JavaScriptMapping(BaseMapping, JSFamilyExtraction):
         return """
         (comment) @jsdoc
         (#match? @jsdoc "^/\\*\\*")
-        """
-
-    def get_import_query(self) -> str:
-        """Get tree-sitter query for JavaScript import/export statements.
-
-        Handles:
-        - ES6 imports: import { foo } from 'module'
-        - Default imports: import foo from 'module'
-        - Namespace imports: import * as foo from 'module'
-        - Dynamic imports: import('module')
-        - CommonJS requires: const foo = require('module')
-        - Exports: export { foo }, export default foo
-
-        Returns:
-            Tree-sitter query string for finding import/export statements
-        """
-        return """
-        (import_statement) @import
-
-        (export_statement) @export
-
-        (variable_declarator
-            name: [(identifier) (destructuring_pattern)] @require.name
-            value: (call_expression
-                function: (identifier) @require_fn
-                (#eq? @require_fn "require")
-                arguments: (arguments (string) @module)
-            )
-        ) @require
         """
 
     def extract_function_name(self, node: TSNode | None, source: str) -> str:
@@ -594,40 +568,5 @@ class JavaScriptMapping(BaseMapping, JSFamilyExtraction):
             >>> resolve_import_paths("import React from 'react'", base, source)
             []
         """
-        # Extract import path from: import X from 'path' OR require('path')
-        match = re.search(
-            r"""(?:from\s+['"](.+?)['"]|require\s*\(\s*['"](.+?)['"]\s*\))""",
-            import_text,
-        )
-        if not match:
-            return []
-
-        import_path = match.group(1) or match.group(2)
-        if not import_path:
-            return []
-
-        # Skip non-relative imports (external packages)
-        if not import_path.startswith("."):
-            return []
-
-        # Resolve relative to source file's directory
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        resolved = (source_dir / import_path).resolve()
-
-        # Try direct path
-        if resolved.exists() and resolved.is_file():
-            return [resolved]
-
-        # Try with extensions
-        for ext in [".js", ".jsx", ".mjs", ".ts", ".tsx"]:
-            with_ext = resolved.with_suffix(ext)
-            if with_ext.exists():
-                return [with_ext]
-
-        # Try index file
-        for index in ["index.js", "index.jsx", "index.ts", "index.tsx"]:
-            index_path = resolved / index
-            if index_path.exists():
-                return [index_path]
-
-        return []
+        return resolve_js_import(import_text, source_dir, JS_EXTENSIONS)

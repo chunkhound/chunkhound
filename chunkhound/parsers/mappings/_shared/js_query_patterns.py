@@ -22,11 +22,51 @@ VAR_DECLARATION_CONFIG = """
 ) @definition
 """
 
-# Top-level ES imports (UniversalConcept.IMPORT)
+# Top-level imports (UniversalConcept.IMPORT): ES imports, re-exports from
+# another module and CommonJS require
 TOP_LEVEL_IMPORTS = """
 ; Top-level import statements
 (program
     (import_statement) @definition
+)
+
+; export ... from "module"
+(program
+    (export_statement
+        source: (string)
+    ) @definition
+)
+
+; const x = require("module"), const { x } = require("module").member
+(program
+    (_
+        (variable_declarator
+            value: [
+                (call_expression
+                    function: (identifier) @require
+                    arguments: (arguments . (string) @module .)
+                )
+                (member_expression
+                    object: (call_expression
+                        function: (identifier) @require
+                        arguments: (arguments . (string) @module .)
+                    )
+                )
+            ]
+        )
+    ) @definition
+    (#eq? @require "require")
+)
+
+; require("module") for its side effects
+(program
+    (expression_statement
+        (call_expression
+            function: (identifier) @require
+            arguments: (arguments . (string) @module .)
+        )
+    ) @definition
+    (#eq? @require "require")
 )
 """
 
