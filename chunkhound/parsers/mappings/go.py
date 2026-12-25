@@ -96,24 +96,10 @@ class GoMapping(BaseMapping):
             ) @definition
 
             (type_declaration
-                (type_spec
-                    name: (type_identifier) @name
-                    type: (struct_type)
-                )
-            ) @definition
-
-            (type_declaration
-                (type_spec
-                    name: (type_identifier) @name
-                    type: (interface_type)
-                )
-            ) @definition
-
-            (type_declaration
-                (type_spec
-                    name: (type_identifier) @name
-                    type: (_)
-                )
+                [
+                    (type_spec name: (type_identifier) @name)
+                    (type_alias name: (type_identifier) @name)
+                ] @type_spec
             ) @definition
 
             (const_declaration) @definition
@@ -146,9 +132,17 @@ class GoMapping(BaseMapping):
             return """
             (import_declaration
                 (import_spec
-                    path: (interpreted_string_literal) @import_path
-                ) @import_spec
+                    path: (_) @import_path
+                )
             ) @definition
+
+            (import_declaration
+                (import_spec_list
+                    (import_spec
+                        path: (_) @import_path
+                    ) @definition
+                )
+            )
 
             (package_clause
                 (package_identifier) @package_name
@@ -229,7 +223,7 @@ class GoMapping(BaseMapping):
                 path_node = captures["import_path"]
                 path = self.get_node_text(path_node, source).strip()
                 # Remove quotes from string literal
-                path = path.strip('"')
+                path = path.strip('"`')
                 # Extract package name from path
                 parts = path.split("/")
                 if parts:
@@ -305,11 +299,16 @@ class GoMapping(BaseMapping):
                 # For type definitions, extract type kind
                 elif def_node.type == "type_declaration":
                     metadata["kind"] = "type"
-                    # Find the actual type (struct, interface, etc.)
-                    for child in self.walk_tree(def_node):
-                        if child and child.type in ["struct_type", "interface_type"]:
-                            metadata["type_kind"] = child.type
-                            break
+                    # Record whether the named type is a struct or an interface
+                    type_spec = captures.get("type_spec")
+                    type_node = (
+                        type_spec.child_by_field_name("type") if type_spec else None
+                    )
+                    if type_node and type_node.type in (
+                        "struct_type",
+                        "interface_type",
+                    ):
+                        metadata["type_kind"] = type_node.type
 
                 # For const declarations
                 elif def_node.type == "const_declaration":
@@ -318,7 +317,7 @@ class GoMapping(BaseMapping):
         elif concept == UniversalConcept.IMPORT:
             if "import_path" in captures:
                 path_node = captures["import_path"]
-                import_path = self.get_node_text(path_node, source).strip().strip('"')
+                import_path = self.get_node_text(path_node, source).strip().strip('"`')
                 metadata["import_path"] = import_path
 
                 # Extract package name from import path
@@ -359,56 +358,37 @@ class GoMapping(BaseMapping):
         return metadata
 
     def _extract_function_parameters(self, func_node: Node, source: bytes) -> list[str]:
-        """Extract parameter types from a Go function node."""
-        parameters = []
+        """Extract parameter types from a Go function or method node."""
+        parameters: list[str] = []
 
-        # Find parameter_list node
-        param_list = None
-        for child in self.walk_tree(func_node):
-            if child and child.type == "parameter_list":
-                param_list = child
-                break
+        # A method has its receiver in a parameter_list too, so go by field name
+        param_list = func_node.child_by_field_name("parameters")
+        if param_list is None:
+            return parameters
 
-        if param_list:
-            # Find parameter_declaration nodes
-            param_declarations = self.find_children_by_type(
-                param_list, "parameter_declaration"
-            )
-            for param_decl in param_declarations:
-                # Find the type node
-                type_node = None
-                for i in range(param_decl.child_count):
-                    potential_child = param_decl.child(i)
-                    if potential_child is not None and potential_child.type not in [
-                        "identifier",
-                        ",",
-                    ]:
-                        type_node = potential_child
-                        break
+        for param_decl in param_list.named_children:
+            type_node = param_decl.child_by_field_name("type")
+            if type_node is None:
+                continue
 
-                if type_node:
-                    param_type = self.get_node_text(type_node, source).strip()
-                    parameters.append(param_type)
+            param_type = self.get_node_text(type_node, source).strip()
+            if param_decl.type == "variadic_parameter_declaration":
+                param_type = f"...{param_type}"
+
+            # `a, b int` is one declaration with two names
+            names = param_decl.children_by_field_name("name")
+            parameters.extend([param_type] * max(len(names), 1))
 
         return parameters
 
     def _extract_function_return_type(
         self, func_node: Node, source: bytes
     ) -> str | None:
-        """Extract return type from a Go function node."""
-
-        # Look for the result part (return type) after parameters
-        for i in range(func_node.child_count):
-            child = func_node.child(i)
-            if child and child.type == "parameter_list":
-                # Check if there's a result node after this parameter list
-                if i + 1 < func_node.child_count:
-                    next_child = func_node.child(i + 1)
-                    if next_child and next_child.type != "block":
-                        # This might be the return type
-                        return self.get_node_text(next_child, source).strip()
-
-        return None
+        """Extract return type from a Go function or method node."""
+        result = func_node.child_by_field_name("result")
+        if result is None:
+            return None
+        return self.get_node_text(result, source).strip()
 
     def extract_constants(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
@@ -518,10 +498,10 @@ class GoMapping(BaseMapping):
             Path to the imported file (empty list if not found)
         """
         # Extract package path from: import "path/to/pkg" or "pkg"
-        match = re.search(r"""import\s+(?:\w+\s+)?["'](.+?)["']""", import_text)
+        match = re.search(r"""import\s+(?:[\w.]+\s+)?["'`](.+?)["'`]""", import_text)
         if not match:
-            # Try block import format
-            match = re.search(r"""["'](.+?)["']""", import_text)
+            # A spec from an import block has no `import` keyword
+            match = re.search(r"""["'`](.+?)["'`]""", import_text)
 
         if not match:
             return []
