@@ -223,7 +223,7 @@ SPECS = [
             "provider": "uberllm",
             "model": "deepseek/deepseek-v4.1-flash",
             "expected_name": "uberllm",
-            "expected_base_url": "https://api.uberllm.dev/v1",
+            "expected_base_url": "https://api.martllm.com/v1",
             "expected_sso": False,
             "expected_class": OpenAICompatibleProvider,
             "expected_missing_model_error": (
@@ -418,6 +418,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "sidehop",
+            "model": "glm-5.3",
+            "expected_name": "sidehop",
+            "expected_base_url": "https://api.sidehop.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'sidehop'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="sidehop",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -590,6 +605,7 @@ class TestFactoryPipeline:
             "atlara": 5,
             "hopscotch": 5,
             "truefoundry": 5,
+            "sidehop": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected
