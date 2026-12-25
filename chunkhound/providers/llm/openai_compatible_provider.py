@@ -32,6 +32,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
+    normalize_schema_for_structured_outputs,
 )
 from chunkhound.providers.llm.capability_cache import (
     ACCEPTED,
@@ -565,7 +566,13 @@ class OpenAICompatibleProvider(LLMProvider):
         """Generate a structured JSON completion conforming to the given schema.
 
         Uses native ``response_format`` with ``type: "json_schema"`` when the
-        provider supports it (``_supports_structured_outputs = True``).
+        provider supports it (``_supports_structured_outputs = True``), passing
+        the schema through ``normalize_schema_for_structured_outputs(...,
+        require_all_properties=True)`` on all OpenAI-compatible endpoints
+        (including non-OpenAI servers). Unsupported OpenAI strict-mode
+        constructs (root ``anyOf``, ``if``/``then``/``else``,
+        ``patternProperties``, ``dependentSchemas``, and certain numeric bounds)
+        are left outside normalization scope.
         Otherwise injects the schema into the system prompt and parses the
         free-form text response — ``extract_json_from_response`` handles
         markdown code blocks and raw JSON alike.
@@ -585,8 +592,12 @@ class OpenAICompatibleProvider(LLMProvider):
         ).max_tokens
         request_timeout = timeout if timeout is not None else self._timeout
 
+        response_schema = json_schema
         try:
             if self._supports_structured_outputs:
+                response_schema = normalize_schema_for_structured_outputs(
+                    json_schema, require_all_properties=True
+                )
                 # Native structured outputs path
                 messages = []
                 if system:
@@ -603,7 +614,7 @@ class OpenAICompatibleProvider(LLMProvider):
                             "json_schema": {
                                 "name": "structured_response",
                                 "strict": True,
-                                "schema": json_schema,
+                                "schema": response_schema,
                             },
                         },
                     )
@@ -693,7 +704,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
             # Parse JSON
             try:
-                return self._parse_structured_response(content, json_schema)
+                return self._parse_structured_response(content, response_schema)
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse structured output as JSON: {e}")
                 raise RuntimeError(f"Invalid JSON in structured output: {e}") from e
