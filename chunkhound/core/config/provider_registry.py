@@ -171,8 +171,8 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         supports_structured_outputs=False,
         max_tokens_param_name="max_tokens",
         synthesis_concurrency=10,
-        docs_url="https://www.atlascloud.ai/docs",
-        auth_url="https://console.atlascloud.ai/api-keys",
+        docs_url="https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=chunkhound",
+        auth_url="https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=chunkhound",
     ),
     "runcrate": OpenAICompatibleSpec(
         name="runcrate",
