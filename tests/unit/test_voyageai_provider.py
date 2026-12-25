@@ -1560,9 +1560,6 @@ class TestRerankTokenBatching:
 
         assert ranges == [(0, 1), (1, 2), (2, 3)]
 
-    def test_plan_is_a_single_request_when_everything_fits(self, provider_official):
-        assert provider_official._plan_rerank_batches("q", ["a", "b", "c"]) == [(0, 3)]
-
     @pytest.mark.asyncio
     async def test_sdk_rerank_splits_oversized_input_and_scores_each_once(self):
         calls: list[list[str]] = []

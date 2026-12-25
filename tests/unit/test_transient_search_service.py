@@ -6,9 +6,7 @@ from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from loguru import logger
 
-from chunkhound.core.exceptions.embedding import EmbeddingConfigurationError
 from chunkhound.embeddings import LocalEmbeddingResult
 from chunkhound.interfaces.embedding_provider import RerankResult
 from chunkhound.providers.embeddings.openai_provider import OpenAIEmbeddingProvider
@@ -733,51 +731,13 @@ async def test_both_mode_rejects_invalid_combined_rerank(
 
 
 @pytest.mark.asyncio
-async def test_both_mode_falls_back_to_cosine_when_the_reranker_fails() -> None:
-    manager, provider = reranking_manager(RuntimeError("reranker unavailable"))
-    service = TransientSearchService(
-        make_original(),
-        stream_chunks([make_chunk("diff", code="target")]),
-        "both",
-        manager,
-        VectorCache(max_entries=0),
-    )
-    messages: list[str] = []
-    sink = logger.add(lambda message: messages.append(str(message)), level="WARNING")
-    try:
-        results, _ = await service.search_semantic("query")
-    finally:
-        logger.remove(sink)
-
-    provider.rerank.assert_awaited_once()
-    assert results
-    assert results[0]["score"] == pytest.approx(1.0)  # cosine, not a reranker score
-    assert any("reranker unavailable" in message for message in messages)
-
-
-@pytest.mark.asyncio
-async def test_both_mode_does_not_mask_a_rerank_configuration_error() -> None:
-    manager, _ = reranking_manager(EmbeddingConfigurationError("bad api key"))
-    service = TransientSearchService(
-        make_original(),
-        stream_chunks([make_chunk("diff", code="target")]),
-        "both",
-        manager,
-        VectorCache(max_entries=0),
-    )
-
-    with pytest.raises(EmbeddingConfigurationError):
-        await service.search_semantic("query")
-
-
-@pytest.mark.asyncio
-async def test_both_mode_rejects_an_invalid_combined_rerank_response() -> None:
-    manager, _ = reranking_manager([RerankResult(index=99, score=0.5)])
+async def test_both_mode_propagates_combined_rerank_failure() -> None:
+    manager, _ = reranking_manager(RuntimeError("reranker unavailable"))
     service = TransientSearchService(
         make_original(), stream_chunks([make_chunk("diff")]), "both", manager
     )
 
-    with pytest.raises(RuntimeError, match="invalid candidate index"):
+    with pytest.raises(RuntimeError, match="reranker unavailable"):
         await service.search_semantic("query")
 
 
@@ -808,7 +768,7 @@ async def test_bulk_both_mode_final_rerank_preserves_per_query_failures() -> Non
 
     async def rerank(query: str, documents: list[str], top_k: int):
         if query == "broken":
-            return [RerankResult(index=99, score=1.0)]
+            raise RuntimeError("query rerank failed")
         return [
             RerankResult(index=index, score=float(len(documents) - index))
             for index in range(len(documents))
@@ -828,7 +788,7 @@ async def test_bulk_both_mode_final_rerank_preserves_per_query_failures() -> Non
 
     assert not isinstance(results[0], BaseException)
     assert isinstance(results[1], RuntimeError)
-    assert "invalid candidate index" in str(results[1])
+    assert "query rerank failed" in str(results[1])
 
 
 @pytest.mark.asyncio

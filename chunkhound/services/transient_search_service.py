@@ -13,7 +13,6 @@ import numpy as np
 import regex
 from loguru import logger
 
-from chunkhound.core.exceptions.embedding import EmbeddingConfigurationError
 from chunkhound.services.search_service_protocol import SearchServiceProtocol
 from chunkhound.services.vector_cache import VectorCache
 from chunkhound.utils.path_filter import normalize_path_filter, path_matches_filter
@@ -889,26 +888,20 @@ class TransientSearchService:
             provider, force_strategy
         )
         if not use_rerank:
-            return self._cosine_fallback(candidates, threshold, snapshot_size)
+            if threshold is not None:
+                candidates = [
+                    result
+                    for result in candidates
+                    if float(result.get("score", 0.0)) >= threshold
+                ]
+            return candidates[:snapshot_size]
         if not candidates:
             return []
 
         documents = [str(result.get("content", "")) for result in candidates]
-        try:
-            rerank_results = await embedding_provider.rerank(
-                query=query, documents=documents, top_k=len(documents)
-            )
-        except EmbeddingConfigurationError:
-            # Auth/config problems are the user's to fix; do not mask them.
-            raise
-        except Exception as error:
-            # A provider that rejects the request must not fail the whole search.
-            # Cosine order is a single, consistent scale, unlike a partial rerank.
-            logger.warning(
-                "Combined final rerank failed; returning cosine-ordered results: {}",
-                error,
-            )
-            return self._cosine_fallback(candidates, threshold, snapshot_size)
+        rerank_results = await embedding_provider.rerank(
+            query=query, documents=documents, top_k=len(documents)
+        )
         scores: dict[int, float] = {}
         for rerank_result in rerank_results:
             index = rerank_result.index
@@ -945,21 +938,6 @@ class TransientSearchService:
                 result for result in ranked if float(result["score"]) >= threshold
             ]
         return ranked
-
-    @staticmethod
-    def _cosine_fallback(
-        candidates: list[dict[str, Any]],
-        threshold: float | None,
-        snapshot_size: int,
-    ) -> list[dict[str, Any]]:
-        """Keep merged candidates on their original (cosine) scores."""
-        if threshold is not None:
-            candidates = [
-                result
-                for result in candidates
-                if float(result.get("score", 0.0)) >= threshold
-            ]
-        return candidates[:snapshot_size]
 
     @staticmethod
     def _merge(
