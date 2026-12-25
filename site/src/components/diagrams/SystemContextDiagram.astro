@@ -1,5 +1,6 @@
 ---
 import DiagramFigure from "./DiagramFigure.astro";
+import BrandMark from "../BrandMark.astro";
 import DiagramNode from "./DiagramNode.astro";
 import { SYSTEM_LAYERS } from "../../lib/architecture";
 
@@ -54,12 +55,7 @@ if (LINKS.length !== SYSTEM_LAYERS.length - 1) {
           <section class="layer d-band" data-layer={layer.id}>
             <header class="layer-head d-band-head">
               <span class="layer-label d-band-label">
-                {layer.id === "engine" && (
-                  <span class="layer-mark" aria-hidden="true">
-                    <img src="/logo.svg" alt="" class="layer-mark-light" />
-                    <img src="/logo-light.svg" alt="" class="layer-mark-dark" />
-                  </span>
-                )}
+                {layer.id === "engine" && <BrandMark class="layer-mark" />}
                 {layer.label}
               </span>
               <span class="layer-caption d-band-caption">{layer.caption}</span>
@@ -103,30 +99,11 @@ if (LINKS.length !== SYSTEM_LAYERS.length - 1) {
 
   /* Only the product's own band carries a mark; every other band is text.
      Height is em-based on the label so it scales with the type. */
-  .layer-mark {
-    display: inline-grid;
-    place-items: center;
+  :global(.layer-mark) {
     flex-shrink: 0;
     height: 1.6em;
     width: calc(1.6em * 302 / 234);
-  }
-
-  .layer-mark img {
-    grid-area: 1 / 1;
-    width: 100%;
-    height: 100%;
-  }
-
-  .layer-mark-dark {
-    display: none;
-  }
-
-  :global([data-theme="dark"]) .layer-mark-light {
-    display: none;
-  }
-
-  :global([data-theme="dark"]) .layer-mark-dark {
-    display: block;
+    color: var(--logo-ink);
   }
 
   /* Each band distributes its OWN nodes across the full width, so a band with

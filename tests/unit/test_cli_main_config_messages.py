@@ -141,9 +141,6 @@ def test_create_validated_config_reports_custom_llm_endpoint_missing_model(
         llm_map_hyde_provider=None,
         llm_map_hyde_model=None,
         llm_map_hyde_reasoning_effort=None,
-        llm_autodoc_cleanup_provider=None,
-        llm_autodoc_cleanup_model=None,
-        llm_autodoc_cleanup_reasoning_effort=None,
     )
 
     config, errors = asyncio.run(create_validated_config(args, "research"))
@@ -154,21 +151,6 @@ def test_create_validated_config_reports_custom_llm_endpoint_missing_model(
         in error
         for error in errors
     )
-
-
-def test_create_validated_config_allows_autodoc_assets_only_without_llm() -> None:
-    args = SimpleNamespace(
-        command="autodoc",
-        config=None,
-        path=None,
-        assets_only=True,
-        debug=False,
-        verbose=False,
-    )
-
-    _config, errors = asyncio.run(create_validated_config(args, "autodoc"))
-
-    assert "No LLM provider configured" not in errors
 
 
 def test_create_validated_config_allows_map_overview_only_without_llm() -> None:
@@ -229,7 +211,7 @@ def test_create_validated_config_preserves_fallback_state_on_invalid_json(tmp_pa
     assert any("Invalid JSON in config file" in error for error in errors)
 
 
-def test_create_validated_config_research_ignores_cleanup_only_override_requirements() -> None:
+def test_create_validated_config_research_codex_cli_needs_no_explicit_models() -> None:
     args = SimpleNamespace(
         command="research",
         config=None,
@@ -249,11 +231,29 @@ def test_create_validated_config_research_ignores_cleanup_only_override_requirem
         llm_map_hyde_provider=None,
         llm_map_hyde_model=None,
         llm_map_hyde_reasoning_effort=None,
-        llm_autodoc_cleanup_provider="anthropic",
-        llm_autodoc_cleanup_model="claude-haiku",
-        llm_autodoc_cleanup_reasoning_effort=None,
     )
 
     _config, errors = asyncio.run(create_validated_config(args, "research"))
 
     assert errors == []
+
+
+def test_create_validated_config_reports_leftover_lancedb_index(tmp_path) -> None:
+    """A leftover legacy LanceDB index surfaces as a clean config error."""
+    db_dir = tmp_path / ".chunkhound" / "db"
+    db_dir.mkdir(parents=True)
+    (db_dir / "lancedb.lancedb").mkdir()
+
+    args = SimpleNamespace(
+        command="index",
+        config=None,
+        path=str(tmp_path),
+        no_embeddings=True,
+        debug=False,
+        verbose=False,
+    )
+
+    _config, errors = asyncio.run(create_validated_config(args, "index"))
+
+    assert any("lancedb.lancedb" in error for error in errors)
+    assert any("Unsupported database provider 'lancedb'" in error for error in errors)

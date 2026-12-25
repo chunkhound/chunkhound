@@ -39,10 +39,10 @@ def test_zig_function_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing function code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    function_chunks = [c for c in chunks if "add" in c.code or "multiply" in c.code]
-    assert len(function_chunks) > 0, f"Should find chunks with function code"
+    function_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
+    assert "add" in {c.symbol for c in function_chunks}
+    assert any("pub fn add(a: i32, b: i32) i32" in c.code for c in function_chunks)
+    assert any("fn multiply(x: i32, y: i32) i32" in c.code for c in function_chunks)
 
 
 def test_zig_struct_parsing(parser_factory):
@@ -67,10 +67,9 @@ def test_zig_struct_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing struct code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    struct_chunks = [c for c in chunks if "Point" in c.code or "Rectangle" in c.code]
-    assert len(struct_chunks) > 0, f"Should find chunks with struct code"
+    struct_symbols = {c.symbol for c in chunks if c.chunk_type == ChunkType.CLASS}
+    assert {"Point", "Rectangle"} <= struct_symbols
+    assert "init" in {c.symbol for c in chunks if c.chunk_type == ChunkType.FUNCTION}
 
 
 def test_zig_enum_parsing(parser_factory):
@@ -94,10 +93,10 @@ def test_zig_enum_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing enum code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    enum_chunks = [c for c in chunks if "Color" in c.code or "Direction" in c.code]
-    assert len(enum_chunks) > 0, f"Should find chunks with enum code"
+    enum_chunks = [c for c in chunks if c.chunk_type == ChunkType.ENUM]
+    assert "Color" in {c.symbol for c in enum_chunks}
+    for member in ["Red", "Green", "Blue", "North", "South", "East", "West"]:
+        assert any(member in c.code for c in enum_chunks), f"Missing enum member {member}"
 
 
 def test_zig_import_parsing(parser_factory):
@@ -112,10 +111,9 @@ def test_zig_import_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing import code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    import_chunks = [c for c in chunks if "@import" in c.code]
-    assert len(import_chunks) > 0, f"Should find chunks with import statements"
+    assert "std" in {c.symbol for c in chunks if c.chunk_type == ChunkType.VARIABLE}
+    for statement in ['@import("std")', '@import("builtin")', '@import("my_module.zig")']:
+        assert any(statement in c.code for c in chunks), f"Missing {statement}"
 
 
 def test_zig_comment_parsing(parser_factory):
@@ -134,9 +132,14 @@ def test_zig_comment_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should find comments
-    comment_chunks = [c for c in chunks if "comment" in c.symbol.lower()]
-    assert len(comment_chunks) >= 1, f"Expected at least 1 comment, found {len(comment_chunks)}"
+    comment_text = "\n".join(c.code for c in chunks if c.chunk_type == ChunkType.COMMENT)
+    for expected in [
+        "This is a line comment",
+        "This is a doc comment",
+        "This is a module doc comment",
+        "Function implementation",
+    ]:
+        assert expected in comment_text, f"Missing comment: {expected}"
 
 
 def test_zig_variable_parsing(parser_factory):
@@ -151,10 +154,9 @@ def test_zig_variable_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing variable code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    var_chunks = [c for c in chunks if any(name in c.code for name in ["PI", "counter", "VERSION"])]
-    assert len(var_chunks) > 0, f"Should find chunks with variable declarations"
+    assert "PI" in {c.symbol for c in chunks if c.chunk_type == ChunkType.VARIABLE}
+    for declaration in ["const PI = 3.14159;", "var counter: i32 = 0;", 'pub const VERSION = "1.0.0";']:
+        assert any(declaration in c.code for c in chunks), f"Missing {declaration}"
 
 
 def test_zig_complex_code(parser_factory):
@@ -778,11 +780,9 @@ def test_zig_import_symbol_names(parser_factory):
     """
 
     chunks = parser.parse_content(code, "test.zig", FileId(1))
-    symbols = {c.symbol for c in chunks}
+    import_symbols = {c.symbol for c in chunks if "@import" in c.code}
 
-    # Import symbols might be named differently, so check they exist
-    import_chunks = [c for c in chunks if "@import" in c.code]
-    assert len(import_chunks) >= 3, f"Expected at least 3 import chunks, got {len(import_chunks)}"
+    assert import_symbols == {"std", "builtin", "my_module"}
 
 
 def test_zig_realistic_module(parser_factory):

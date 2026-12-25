@@ -6,10 +6,11 @@ multiple database providers and storage backends.
 
 import argparse
 import os
+import warnings
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _EXPLICIT_DB_SUFFIXES = {".db", ".duckdb"}
 _CHUNKS_DB_FILENAME = "chunks.db"
@@ -26,24 +27,14 @@ class DatabaseConfig(BaseModel):
     - Default values
     """
 
+    model_config = ConfigDict(validate_assignment=True)
+
     # Database location
     path: Path | None = Field(default=None, description="Path to database directory")
 
     # Provider selection
-    provider: Literal["duckdb", "lancedb"] = Field(
-        default="duckdb", description="Database provider to use"
-    )
-
-    # LanceDB-specific settings
-    lancedb_index_type: Literal["auto", "ivf_hnsw_sq", "ivf_rq"] | None = Field(
-        default=None,
-        description="LanceDB vector index type: auto (default), ivf_hnsw_sq, or ivf_rq (requires 0.25.3+)",
-    )
-
-    lancedb_optimize_fragment_threshold: int = Field(
-        default=100,
-        ge=0,
-        description="Minimum fragment count to trigger optimization (0 = always optimize, 50 = aggressive, 100 = balanced, 500 = conservative)",
+    provider: str = Field(
+        default="duckdb", description="Database provider to use (DuckDB only)"
     )
 
     # Disk usage limits
@@ -129,12 +120,122 @@ class DatabaseConfig(BaseModel):
     @field_validator("provider")
     def validate_provider(cls, v: str) -> str:
         """Validate database provider selection."""
-        valid_providers = ["duckdb", "lancedb"]
-        if v not in valid_providers:
-            raise ValueError(f"Invalid provider: {v}. Must be one of {valid_providers}")
+        if v != "duckdb":
+            from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+            raise UnsupportedDatabaseError(v)
         return v
 
-    def get_db_path(self) -> Path:
+    @model_validator(mode="before")
+    @classmethod
+    def _warn_legacy_lancedb_keys(cls, data: Any) -> Any:
+        """Warn about legacy LanceDB settings instead of silently ignoring them.
+
+        These keys were removed along with the LanceDB provider. UserWarning
+        (not DeprecationWarning) is used so the message is shown in normal CLI
+        runs; Python's default filter drops DeprecationWarning outside
+        ``__main__``, and this fires from a pydantic validator.
+        """
+        if isinstance(data, dict):
+            legacy_keys = [
+                "lancedb_index_type",
+                "lancedb_optimize_fragment_threshold",
+            ]
+            found = [key for key in legacy_keys if key in data]
+            if found:
+                warnings.warn(
+                    f"Legacy LanceDB settings are ignored and will become errors: "
+                    f"{', '.join(sorted(found))}. "
+                    "Remove them from your config; ChunkHound supports DuckDB only.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        return data
+
+    def get_db_path(self, create_dirs: bool = True) -> Path:
+        """Return the database location, rejecting a pre-7.0.0 LanceDB index.
+
+        See ``_reject_leftover_lancedb_index``: a project indexed with LanceDB
+        before 7.0.0 has no ``chunks.db``, so resolving to one would create a
+        silent, empty index.
+        """
+        # Reject an explicit .lancedb path before resolving: resolution
+        # creates directories, and must not create a foo.lancedb/chunks.db.
+        configured = self.path
+        if (
+            configured is not None
+            and str(configured) != ":memory:"
+            and configured.suffix.lower() == ".lancedb"
+        ):
+            from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+            raise UnsupportedDatabaseError("lancedb", index_path=configured)
+        resolved = self._resolve_db_path(create_dirs=create_dirs)
+        self._reject_leftover_lancedb_index(resolved)
+        return resolved
+
+    def validate_db_path(self) -> Path:
+        """Validate the database path without creating directories.
+
+        Used during config validation so leftover-LanceDB detection runs
+        once and surfaces as a structured config error instead of escaping
+        from a later ``get_db_path()`` call.
+        """
+        return self.get_db_path(create_dirs=False)
+
+    def _reject_leftover_lancedb_index(self, resolved: Path) -> None:
+        """Reject a leftover LanceDB index, unless a live DuckDB one exists.
+
+        The guard exists because resolving to ``chunks.db`` in a former LanceDB
+        project would silently create an empty index. When a usable DuckDB file
+        is already present, the legacy directory is stale rather than
+        load-bearing, so it is reported as a warning instead of blocking all
+        commands.
+        """
+        from loguru import logger
+
+        from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+        candidate = self._find_lancedb_leftover(resolved)
+        if candidate is None:
+            return
+        if resolved.exists():
+            logger.warning(
+                "Ignoring stale LanceDB directory '{}' — using the existing "
+                "DuckDB index '{}'. Delete the stale directory when convenient.",
+                candidate,
+                resolved,
+            )
+            return
+        raise UnsupportedDatabaseError("lancedb", index_path=candidate)
+
+    @staticmethod
+    def _find_lancedb_leftover(resolved: Path) -> Path | None:
+        """Return the leftover LanceDB path for ``resolved``, or None.
+
+        Matches the exact legacy sibling ``<parent>/lancedb.lancedb``, the
+        default nested layout ``<parent>/db/lancedb.lancedb``, and any layout
+        whose ancestor directory is named ``*.lancedb`` (for example
+        ``--db ./lancedb.lancedb/chunks.db``).
+        """
+        if str(resolved) == ":memory:":
+            return None
+        parent = resolved.parent if resolved.suffix else resolved
+        sibling = parent / "lancedb.lancedb"
+        if sibling.is_dir():
+            return sibling
+        # A directory-style ``--db <root>`` resolves to ``<root>/chunks.db``,
+        # but a former LanceDB index lived at ``<root>/db/lancedb.lancedb``.
+        if resolved.name == _CHUNKS_DB_FILENAME:
+            nested = resolved.parent / _LEGACY_DB_FILENAME / "lancedb.lancedb"
+            if nested.is_dir():
+                return nested
+        for ancestor in resolved.parents:
+            if ancestor.name.lower().endswith(".lancedb"):
+                return ancestor
+        return None
+
+    def _resolve_db_path(self, create_dirs: bool = True) -> Path:
         """Get the actual database location for the configured provider.
 
         Returns the final path used by the provider, including all
@@ -144,7 +245,6 @@ class DatabaseConfig(BaseModel):
           A directory without chunks.db that is the parent of an existing
           index (`--db .chunkhound`) resolves to that index: the legacy
           flat file path/db, or the default layout's path/db/chunks.db
-        - LanceDB: path/lancedb.lancedb/ (directory with .lancedb suffix)
 
         This is the authoritative source for database location checks.
         """
@@ -179,21 +279,16 @@ class DatabaseConfig(BaseModel):
             # Path ends with a known DB extension (.db / .duckdb) — treat as an explicit
             # database file rather than a directory layout. Create the parent and return as-is.
             if self.path.suffix.lower() in _EXPLICIT_DB_SUFFIXES:
-                if not self.read_only:
+                if create_dirs and not self.read_only:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
                 return self.path
 
-        if not is_memory and not self.read_only:
+        if create_dirs and not is_memory and not self.read_only:
             # For directory-style layouts, ensure the base path exists.
             self.path.mkdir(parents=True, exist_ok=True)
 
         if self.provider == "duckdb":
             return self.path if is_memory else self.path / _CHUNKS_DB_FILENAME
-        elif self.provider == "lancedb":
-            # LanceDB adds .lancedb suffix to prevent naming collisions
-            # and clarify storage structure (see lancedb_provider.py:111-113)
-            lancedb_base = self.path / "lancedb"
-            return lancedb_base.parent / f"{lancedb_base.stem}.lancedb"
         else:
             raise ValueError(f"Unknown database provider: {self.provider}")
 
@@ -217,10 +312,12 @@ class DatabaseConfig(BaseModel):
             required=required_path,
         )
 
+        # Intentionally no `choices`: a stale `lancedb` value must reach the
+        # validator so the user gets the migration message, not argparse's
+        # "invalid choice". `duckdb` is the only accepted value.
         parser.add_argument(
             "--database-provider",
-            choices=["duckdb", "lancedb"],
-            help="Database provider to use",
+            help="Database provider to use. Only 'duckdb' is supported.",
         )
 
         parser.add_argument(
@@ -258,12 +355,6 @@ class DatabaseConfig(BaseModel):
             config["path"] = Path(db_path)
         if provider := os.getenv("CHUNKHOUND_DATABASE__PROVIDER"):
             config["provider"] = provider
-        if index_type := os.getenv("CHUNKHOUND_DATABASE__LANCEDB_INDEX_TYPE"):
-            config["lancedb_index_type"] = index_type
-        if threshold := os.getenv(
-            "CHUNKHOUND_DATABASE__LANCEDB_OPTIMIZE_FRAGMENT_THRESHOLD"
-        ):
-            config["lancedb_optimize_fragment_threshold"] = int(threshold)
         # Disk usage limit from environment
         if max_disk_gb := os.getenv("CHUNKHOUND_DATABASE__MAX_DISK_USAGE_GB"):
             try:
@@ -289,6 +380,23 @@ class DatabaseConfig(BaseModel):
                 config["execute_timeout_seconds"] = float(execute_timeout)
             except ValueError:
                 pass
+
+        legacy_lancedb_env = [
+            name
+            for name in (
+                "CHUNKHOUND_DATABASE__LANCEDB_INDEX_TYPE",
+                "CHUNKHOUND_DATABASE__LANCEDB_OPTIMIZE_FRAGMENT_THRESHOLD",
+            )
+            if os.getenv(name) is not None
+        ]
+        if legacy_lancedb_env:
+            warnings.warn(
+                "Legacy LanceDB environment settings are ignored and will "
+                f"become errors: {', '.join(sorted(legacy_lancedb_env))}. "
+                "Remove them; ChunkHound supports DuckDB only.",
+                UserWarning,
+                stacklevel=2,
+            )
         return config
 
     @classmethod

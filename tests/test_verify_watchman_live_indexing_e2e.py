@@ -100,7 +100,8 @@ def test_ci_wires_repaired_native_wheel_into_watchman_verification() -> None:
     """Watchman verification must run against the full repaired
     chunkhound_native wheel (never a source-tree extension patch): each
     consuming job must build it into a dedicated out-dir and pass it via
-    --native-wheel, and macOS PR coverage must smoke the repaired wheel."""
+    --native-wheel, and the macOS job must smoke the repaired wheel on main
+    pushes and dispatches (PRs run the cheaper make dev + make rust-test)."""
     try:
         import yaml  # type: ignore[import-not-found]
     except ImportError:

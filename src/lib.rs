@@ -24,9 +24,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Inputs for `scan_files` beyond the walk's own include/skip lists: what the
-/// native `IgnoreMatcher` needs, plus the walk's depth limit. Grouped so
-/// `scan_files_impl` stays within clippy's argument limit without an `allow`.
+/// Inputs for `scan_files_with_errors` beyond the walk's own include/skip
+/// lists: what the native `IgnoreMatcher` needs, plus the walk's depth limit.
+/// Grouped so `scan_files_impl_counted` stays within clippy's argument limit
+/// without an `allow`.
 struct ScanInputs {
     sources: Option<Vec<String>>,
     gitignore_backend: Option<String>,
@@ -40,12 +41,22 @@ struct ScanInputs {
     max_depth: Option<usize>,
 }
 
+/// Parallel file discovery: returns the matching paths plus the native
+/// walk's error count.
+///
+/// The batch-index discovery uses this so a run that tolerated an
+/// unreadable subtree (the documented scanner behaviour) can still refuse to
+/// treat its DB rows as orphans: an errored walk is `(files, errors>0)`, and
+/// the coordinator then disables orphan removal for that run. Errors with
+/// zero files still raise `ScanError::Incomplete` from the counted impl, so
+/// that case fails closed as before.
+// PyO3 maps one Python parameter to one Rust argument, so this boundary
+// function cannot group them into a struct without changing the Python
+// signature.
 #[pyfunction]
-// PyO3 maps one Python parameter to one Rust argument, so this boundary function
-// cannot group them into a struct without changing the Python signature.
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (root, extensions, skip_dirs=None, exclude_patterns=None, exact_names=None, include_all=false, sources=None, gitignore_backend=None, workspace_root_only_gitignore=None, max_depth=None))]
-fn scan_files(
+fn scan_files_with_errors(
     py: Python<'_>,
     root: String,
     extensions: Vec<String>,
@@ -57,7 +68,7 @@ fn scan_files(
     gitignore_backend: Option<String>,
     workspace_root_only_gitignore: Option<bool>,
     max_depth: Option<usize>,
-) -> PyResult<Vec<String>> {
+) -> PyResult<(Vec<String>, u64)> {
     let inputs = ScanInputs {
         sources,
         gitignore_backend,
@@ -66,7 +77,7 @@ fn scan_files(
     };
 
     py.allow_threads(|| {
-        scan_files_impl(
+        scan_files_impl_counted(
             root,
             extensions,
             skip_dirs,
@@ -79,9 +90,9 @@ fn scan_files(
     .map_err(Into::into)
 }
 
-/// Core file-discovery logic, decoupled from the PyO3/GIL boundary so it can be
-/// unit-tested directly -- this crate's `extension-module` PyO3 feature means a
-/// standalone `cargo test` binary can't construct a real `Python<'_>` token.
+/// Test-only wrapper over `scan_files_impl_counted` that discards the
+/// walk-error count, matching the old `scan_files` unit-test contract.
+#[cfg(test)]
 fn scan_files_impl(
     root: String,
     extensions: Vec<String>,
@@ -91,6 +102,32 @@ fn scan_files_impl(
     include_all: bool,
     inputs: ScanInputs,
 ) -> Result<Vec<String>, ScanError> {
+    scan_files_impl_counted(
+        root,
+        extensions,
+        skip_dirs,
+        exclude_patterns,
+        exact_names,
+        include_all,
+        inputs,
+    )
+    .map(|(files, _walk_errors)| files)
+}
+
+/// Core file-discovery logic, decoupled from the PyO3/GIL boundary so it can be
+/// unit-tested directly -- this crate's `extension-module` PyO3 feature means a
+/// standalone `cargo test` binary can't construct a real `Python<'_>` token.
+///
+/// Returns `(files, walk_error_count)`.
+fn scan_files_impl_counted(
+    root: String,
+    extensions: Vec<String>,
+    skip_dirs: Option<Vec<String>>,
+    exclude_patterns: Option<Vec<String>>,
+    exact_names: Option<Vec<String>>,
+    include_all: bool,
+    inputs: ScanInputs,
+) -> Result<(Vec<String>, u64), ScanError> {
     match std::fs::metadata(&root) {
         Ok(m) if m.is_dir() => {}
         Ok(_) => {
@@ -298,7 +335,7 @@ fn scan_files_impl(
         });
     }
 
-    Ok(results)
+    Ok((results, n_errors as u64))
 }
 
 #[cfg(test)]
@@ -339,7 +376,7 @@ mod tests {
         }
     }
 
-    /// A native matcher backend, so `scan_files` filters through `IgnoreMatcher`.
+    /// A native matcher backend, so the scanner filters through `IgnoreMatcher`.
     fn inputs(backend: Option<&str>) -> ScanInputs {
         ScanInputs {
             sources: Some(vec!["gitignore".to_string()]),
@@ -644,6 +681,48 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn counted_scan_reports_walk_errors_alongside_partial_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        create_file(&tmp, "visible.py");
+        let locked_dir = tmp.path().join("locked");
+        fs::create_dir(&locked_dir).unwrap();
+        fs::write(locked_dir.join("secret.py"), b"contents").unwrap();
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+        if fs::read_dir(&locked_dir).is_ok() {
+            fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let (files, walk_errors) = scan_files_impl_counted(
+            tmp.path().to_string_lossy().into_owned(),
+            vec!["py".to_string()],
+            None,
+            None,
+            None,
+            false,
+            no_inputs(),
+        )
+        .expect("a partial scan that still finds files must succeed");
+
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            file_names(&files),
+            ["visible.py".to_string()]
+                .into_iter()
+                .collect::<HashSet<String>>()
+        );
+        assert!(
+            walk_errors > 0,
+            "the tolerated permission error must be reported in the count, got {walk_errors}"
+        );
+    }
+
     #[test]
     fn nonexistent_root_fails_closed_with_root_unreadable() {
         let result = scan_files_impl(
@@ -798,7 +877,7 @@ fn chunkhound_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Initialize pyo3-log (Rust logs → Python logging)
     pyo3_log::init();
 
-    m.add_function(wrap_pyfunction!(scan_files, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_files_with_errors, m)?)?;
     m.add_class::<ignore_matcher::PyIgnoreMatcher>()?;
 
     m.add_class::<cancellation::PipelineCancellationToken>()?;

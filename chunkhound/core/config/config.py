@@ -54,7 +54,6 @@ class ConfigErrorCode(str, Enum):
     MCP_NON_LOOPBACK_NO_AUTH = "mcp_non_loopback_no_auth"
     MCP_CORS_NO_AUTH = "mcp_cors_no_auth"
     DB_READONLY_WRONG_COMMAND = "db_readonly_wrong_command"
-    DB_READONLY_NON_DUCKDB = "db_readonly_non_duckdb"
 
 
 # Commands whose `validate_for_command_structured` gate must be re-checked by
@@ -781,10 +780,8 @@ class Config(BaseModel):
             )
 
         # Validate websearch dependencies before fetching remote pages.
-        requires_llm = (
-            command in ("research", "websearch", "fetchurl")
-            or (command == "map" and not getattr(args, "overview_only", False))
-            or (command == "autodoc" and not getattr(args, "assets_only", False))
+        requires_llm = command in ("research", "websearch", "fetchurl") or (
+            command == "map" and not getattr(args, "overview_only", False)
         )
         if requires_llm:
             if self.llm is None:
@@ -799,8 +796,6 @@ class Config(BaseModel):
                     or self.llm.map_hyde_reasoning_effort
                 ):
                     llm_roles.append("map_hyde")
-                if command == "autodoc":
-                    llm_roles.append("autodoc_cleanup")
 
                 llm_missing = self.llm.get_missing_config_for_roles(tuple(llm_roles))
                 if llm_missing:
@@ -883,15 +878,6 @@ class Config(BaseModel):
                         ConfigErrorCode.DB_READONLY_WRONG_COMMAND,
                         "database.read_only=True is only valid for the 'mcp' "
                         "subcommand",
-                    )
-                )
-            elif command == "mcp" and self.database.provider != "duckdb":
-                errors.append(
-                    (
-                        ConfigErrorCode.DB_READONLY_NON_DUCKDB,
-                        "database.read_only=True is only supported with the DuckDB "
-                        f"provider (got '{self.database.provider}'). "
-                        "Use the DuckDB provider, or omit --read-only.",
                     )
                 )
 

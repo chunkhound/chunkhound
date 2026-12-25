@@ -123,10 +123,19 @@ export const pageProbe = (pagePath, widths, probe, fonts = false) =>
 
 export function paintedColors(element) {
   const style = getComputedStyle(element);
+  // Computed colours arrive in several spaces (rgb, oklab from color-mix). Fill
+  // a 1x1 canvas and read the pixel: the raster is the resolved sRGB value, so
+  // every space normalises through one path and translucency is visible.
   const hex = color => {
-    const channels = color.match(/^rgba?\(([^)]+)\)$/)?.[1].split(',').map(Number);
-    if (!channels || (channels.length === 4 && channels[3] !== 1)) throw new Error(`Expected opaque sRGB: ${color}`);
-    return '#' + channels.slice(0, 3).map(value => value.toString(16).padStart(2, '0')).join('');
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.fillStyle = '#000';
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+    if (alpha !== 255) throw new Error(`Expected opaque sRGB: ${color}`);
+    return '#' + [red, green, blue].map(v => v.toString(16).padStart(2, '0')).join('');
   };
   let surface = element;
   while (surface && getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)') surface = surface.parentElement;
@@ -139,13 +148,141 @@ export function paintedColors(element) {
 }
 
 export function visitedDeclarations(element) {
-  // Privacy hides visited computed colors; inspect only matching stylesheet rules.
+  // Privacy hides visited computed colors; inspect active stylesheet rules and
+  // keep only the winning declaration by importance, specificity, and order.
+  const compareSpecificity = (a, b) => {
+    for (let index = 0; index < a.length; index += 1) {
+      if (a[index] !== b[index]) return a[index] - b[index];
+    }
+    return 0;
+  };
+  const splitTopLevel = (value, separator) => {
+    const parts = [];
+    let start = 0;
+    let depth = 0;
+    for (let index = 0; index < value.length; index += 1) {
+      if (value[index] === '(' || value[index] === '[') depth += 1;
+      else if (value[index] === ')' || value[index] === ']') depth -= 1;
+      else if (value[index] === separator && depth === 0) {
+        parts.push(value.slice(start, index));
+        start = index + 1;
+      }
+    }
+    parts.push(value.slice(start));
+    return parts;
+  };
+  const matchingParen = (value, open) => {
+    let depth = 0;
+    for (let index = open; index < value.length; index += 1) {
+      if (value[index] === '(') depth += 1;
+      else if (value[index] === ')') {
+        depth -= 1;
+        if (depth === 0) return index;
+      }
+    }
+    return value.length;
+  };
+  const addSpecificity = (target, value) => {
+    for (let index = 0; index < 3; index += 1) target[index] += value[index];
+  };
+  const selectorSpecificity = selector => {
+    const result = [0, 0, 0];
+    let index = 0;
+    while (index < selector.length) {
+      const char = selector[index];
+      if (char === '#' || char === '.') {
+        const match = selector.slice(index + 1).match(/^[\w-]+/);
+        if (match) {
+          result[char === '#' ? 0 : 1] += 1;
+          index += match[0].length + 1;
+        } else index += 1;
+      } else if (char === '[') {
+        result[1] += 1;
+        let depth = 0;
+        while (index < selector.length) {
+          if (selector[index] === '[') depth += 1;
+          else if (selector[index] === ']') {
+            depth -= 1;
+            if (depth === 0) { index += 1; break; }
+          }
+          index += 1;
+        }
+      } else if (char === ':') {
+        const isPseudoElement = selector[index + 1] === ':';
+        const start = index + (isPseudoElement ? 2 : 1);
+        const match = selector.slice(start).match(/^[\w-]+/);
+        if (!match) { index += 1; continue; }
+        index = start + match[0].length;
+        let argument = null;
+        if (selector[index] === '(') {
+          const end = matchingParen(selector, index);
+          argument = selector.slice(index + 1, end);
+          index = end + 1;
+        }
+        if (isPseudoElement) result[2] += 1;
+        else if (match[0] === 'where') { /* zero specificity */ }
+        else if (match[0] === 'is' || match[0] === 'not' || match[0] === 'has') {
+          if (argument !== null) {
+            const best = splitTopLevel(argument, ',').map(selectorSpecificity)
+              .reduce((current, candidate) =>
+                compareSpecificity(candidate, current) > 0 ? candidate : current, [0, 0, 0]);
+            addSpecificity(result, best);
+          }
+        } else result[1] += 1;
+      } else if (/[a-zA-Z]/.test(char)) {
+        const match = selector.slice(index).match(/^[a-zA-Z][\w-]*/);
+        result[2] += 1;
+        index += match ? match[0].length : 1;
+      } else index += 1;
+    }
+    return result;
+  };
+  const matches = [];
+  let order = 0;
+  const walk = rules => {
+    for (const rule of rules) {
+      if (rule.media && !matchMedia(rule.media.mediaText).matches) continue;
+      if (rule.constructor.name === 'CSSSupportsRule' && !CSS.supports(rule.conditionText)) continue;
+      order += 1;
+      if (rule.cssRules) walk(rule.cssRules);
+      if (!rule.selectorText || !rule.style.color) continue;
+      const matching = splitTopLevel(rule.selectorText, ',').map(selector => selector.trim())
+        .filter(selector => selector.includes(':visited'))
+        .map(selector => selector.replaceAll(':visited', ':link'))
+        .filter(selector => element.matches(selector));
+      if (!matching.length) continue;
+      const specificity = matching.map(selectorSpecificity)
+        .reduce((best, current) => compareSpecificity(current, best) > 0 ? current : best);
+      matches.push({
+        declaration: rule.style.color,
+        important: rule.style.getPropertyPriority('color') === 'important',
+        specificity,
+        order,
+      });
+    }
+  };
+  for (const sheet of document.styleSheets) {
+    // External font sheets are blocked, not part of the local color cascade.
+    if (sheet.href && new URL(sheet.href).origin !== location.origin) continue;
+    walk(sheet.cssRules);
+  }
+  matches.sort((a, b) =>
+    Number(a.important) - Number(b.important) ||
+    compareSpecificity(a.specificity, b.specificity) ||
+    a.order - b.order);
+  return matches.length ? [matches.at(-1).declaration] : [];
+}
+
+export function visitedBackgroundDeclarations(element) {
+  // A visited-only fill would invalidate the unvisited background contrast probe.
   const declarations = [];
   const walk = rules => {
     for (const rule of rules) {
       if (rule.cssRules) walk(rule.cssRules);
-      if (!rule.selectorText?.includes(':visited') || !rule.style.color) continue;
-      if (element.matches(rule.selectorText.replaceAll(':visited', ':link'))) declarations.push(rule.style.color);
+      if (!rule.selectorText?.includes(':visited')) continue;
+      const declaration = rule.style.background || rule.style.backgroundColor;
+      if (!declaration) continue;
+      if (element.matches(rule.selectorText.replaceAll(':visited', ':link'))) declarations.push(declaration);
     }
   };
   for (const sheet of document.styleSheets) {
@@ -156,23 +293,22 @@ export function visitedDeclarations(element) {
   return declarations;
 }
 
-export async function themeSnapshot(page) {
-  const toggle = page.getByRole('button', { name: /^Switch to (dark mode|system theme|light mode)$/ });
-  const icons = toggle.locator('ph-sun, ph-moon, ph-monitor');
-  const visible = [];
-  for (const icon of await icons.all()) {
-    if (await icon.isVisible()) visible.push(await icon.evaluate(element => element.localName));
-  }
-  return visible;
+
+async function settleTransitions(locator) {
+  await locator.evaluate(element => Promise.allSettled(
+    element.getAnimations().map(animation => animation.finished)));
 }
 
-export async function ctaSnapshot(page) {
-  const cta = page.locator('.hero-setup-link');
+export async function ctaSnapshot(page, selector = '.hero-setup-link', anchorSelector = null) {
+  const cta = page.locator(selector);
+  await settleTransitions(cta);
   const normal = await ctaState(cta);
   await cta.hover();
+  await settleTransitions(cta);
   const hover = await ctaState(cta);
   await page.mouse.move(0, 0);
-  await keyboardFocus(page, cta);
+  await settleTransitions(cta);
+  await keyboardFocus(page, cta, anchorSelector);
   const focus = await cta.evaluate(paintedColors);
   return { normal, hover, focus };
 }
@@ -183,24 +319,35 @@ function resolvedVisitedColors(element, declarations) {
   const colors = document.createElement('canvas').getContext('2d');
   return declarations.map(declaration => {
     const token = declaration.match(/^var\((--[\w-]+)\)$/)?.[1];
-    const value = token ? style.getPropertyValue(token).trim() : '';
+    const value = token ? style.getPropertyValue(token).trim() : declaration;
     if (token && !CSS.supports('color', value)) throw new Error(`Invalid CTA token ${token}: ${value}`);
-    if (token) colors.fillStyle = value;
-    return { declaration, color: token ? colors.fillStyle : null };
+    if (!CSS.supports('color', value)) return { declaration, color: null };
+    colors.fillStyle = value;
+    return { declaration, color: colors.fillStyle };
   });
 }
 
 async function ctaState(cta) {
   const declarations = await cta.evaluate(visitedDeclarations);
   const visited = await cta.evaluate(resolvedVisitedColors, declarations);
-  return { ...await cta.evaluate(paintedColors), visited };
+  const backgroundDeclarations = await cta.evaluate(visitedBackgroundDeclarations);
+  const visitedBackgrounds = await cta.evaluate(resolvedVisitedColors, backgroundDeclarations);
+  return { ...await cta.evaluate(paintedColors), visited, visitedBackgrounds };
 }
 
-export async function keyboardFocus(page, target) {
+export async function keyboardFocus(page, target, anchorSelector = null) {
   await target.scrollIntoViewIfNeeded();
+  // A page that puts the CTA far down the tab order passes the control just
+  // before it: one Tab from there proves keyboard reachability without walking
+  // every interactive element above.
+  if (anchorSelector) {
+    await page.locator(anchorSelector).focus();
+    await page.keyboard.press('Tab');
+    if (await target.evaluate(element => element === document.activeElement)) return;
+  }
   for (let step = 0; step < 100; step++) {
     await page.keyboard.press('Tab');
     if (await target.evaluate(element => element === document.activeElement)) return;
   }
-  throw new Error('Hero CTA is not reachable with Tab');
+  throw new Error('CTA is not reachable with Tab');
 }

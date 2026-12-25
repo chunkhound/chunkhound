@@ -523,39 +523,17 @@ class ProviderRegistry:
             self.register_provider("database", provider, singleton=True)
             return
 
-        provider_type = self._config.database.provider
         # Use get_db_path() to get the actual database location (includes provider-specific transformations)
         db_path = str(self._config.database.get_db_path())
 
         # Get base directory from config (guaranteed to be set)
         base_directory = self._config.target_dir
 
-        # Create the appropriate provider
-        if provider_type == "duckdb":
-            from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+        # DuckDB is the only supported backend; DatabaseConfig validation
+        # already rejects anything else before this point.
+        from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 
-            provider = DuckDBProvider(
-                db_path, base_directory, config=self._config.database
-            )
-        elif provider_type == "lancedb":
-            from chunkhound.providers.database.lancedb_provider import LanceDBProvider
-
-            # Get embedding_manager if available for dimension detection
-            embedding_manager = getattr(self, "_embedding_manager", None)
-
-            provider = LanceDBProvider(
-                db_path,
-                base_directory,
-                embedding_manager=embedding_manager,
-                config=self._config.database,
-            )
-        else:
-            logger.warning(f"Unknown provider {provider_type}, defaulting to DuckDB")
-            from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-
-            provider = DuckDBProvider(
-                db_path, base_directory, config=self._config.database
-            )
+        provider = DuckDBProvider(db_path, base_directory, config=self._config.database)
 
         # Connect and register
         provider.connect()

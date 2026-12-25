@@ -45,7 +45,7 @@ class TestVueTemplateMapping:
     def test_get_query_for_concept_structure(self):
         """Test getting query for STRUCTURE concept."""
         query = self.mapping.get_query_for_concept(UniversalConcept.STRUCTURE)
-        # Components are now handled in DEFINITION query, so STRUCTURE query may be empty
+        # Components are handled in DEFINITION query, so STRUCTURE may be empty
         assert query is not None
         # STRUCTURE query is now empty since components moved to DEFINITION
         assert query == ""
@@ -72,18 +72,18 @@ class TestVueParserTemplateDirectives:
 
         chunks = self.parser.parse_file(self.fixture_path, FileId(1))
 
-        # Should have chunks from both script and template sections
-        assert len(chunks) > 0
+        # Both script and template sections contribute chunks
+        sections = {c.metadata.get("vue_section") for c in chunks}
+        assert {"script", "template"} <= sections
 
-        # Check for script chunks
         script_chunks = [c for c in chunks if c.metadata.get("vue_section") == "script"]
-        assert len(script_chunks) > 0
+        assert "increment" in {c.symbol for c in script_chunks}
 
-        # Check for template chunks
         template_chunks = [
             c for c in chunks if c.metadata.get("vue_section") == "template"
         ]
-        assert len(template_chunks) > 0
+        directive_types = {c.metadata.get("directive_type") for c in template_chunks}
+        assert {"v-if", "v-for", "event_handler", "component_usage"} <= directive_types
 
     def test_parse_v_if_directive(self):
         """Test extraction of v-if directives."""
@@ -100,12 +100,12 @@ class TestVueParserTemplateDirectives:
             or c.metadata.get("directive_type") == "v-else-if"
         ]
 
-        # Should find at least one v-if directive
-        assert len(vif_chunks) > 0
-        # Check that condition is extracted
-        for chunk in vif_chunks:
-            if "condition" in chunk.metadata:
-                assert chunk.metadata["condition"]
+        # Both v-if conditions from the fixture are extracted verbatim
+        conditions = {c.metadata.get("condition") for c in vif_chunks}
+        assert conditions == {
+            "isLoggedIn",
+            "user.isAdmin && user.permissions.includes('write')",
+        }
 
     def test_parse_v_for_directive(self):
         """Test extraction of v-for directives."""
@@ -115,16 +115,11 @@ class TestVueParserTemplateDirectives:
         chunks = self.parser.parse_file(self.fixture_path, FileId(1))
 
         # Find v-for directive chunks
-        vfor_chunks = [
-            c for c in chunks if c.metadata.get("directive_type") == "v-for"
-        ]
+        vfor_chunks = [c for c in chunks if c.metadata.get("directive_type") == "v-for"]
 
-        # Should find at least one v-for directive
-        assert len(vfor_chunks) > 0
-        # Check that loop expression is extracted
-        for chunk in vfor_chunks:
-            if "loop_expression" in chunk.metadata:
-                assert chunk.metadata["loop_expression"]
+        # Both loop expressions from the fixture are extracted verbatim
+        loop_expressions = {c.metadata.get("loop_expression") for c in vfor_chunks}
+        assert loop_expressions == {"item in items", "(item, index) in products"}
 
     def test_parse_event_handlers(self):
         """Test extraction of event handlers (@click, @submit, etc.)."""
@@ -138,14 +133,9 @@ class TestVueParserTemplateDirectives:
             c for c in chunks if c.metadata.get("directive_type") == "event_handler"
         ]
 
-        # Should find event handlers
-        assert len(event_chunks) > 0
-        # Check that event names are extracted
-        event_names = [
-            c.metadata.get("event_name") for c in event_chunks if "event_name" in c.metadata
-        ]
-        assert event_names, "No event names extracted from event handler chunks"
-        assert "click" in event_names or "submit" in event_names
+        # The fixture's @click handlers are extracted with their event name
+        event_names = [c.metadata.get("event_name") for c in event_chunks]
+        assert event_names == ["click", "click"]
 
     def test_parse_property_bindings(self):
         """Test extraction of property bindings (:prop, v-bind)."""
@@ -159,12 +149,9 @@ class TestVueParserTemplateDirectives:
             c for c in chunks if c.metadata.get("directive_type") == "property_binding"
         ]
 
-        # Should find property bindings
-        assert len(bind_chunks) > 0
-        # Check that property names are extracted
-        for chunk in bind_chunks:
-            if "property_name" in chunk.metadata:
-                assert chunk.metadata["property_name"]
+        # Bound property names from the fixture are extracted
+        property_names = {c.metadata.get("property_name") for c in bind_chunks}
+        assert property_names == {"user", "src", "alt", "key"}
 
     def test_parse_v_model(self):
         """Test extraction of v-model (two-way binding) including modifiers."""
@@ -178,11 +165,12 @@ class TestVueParserTemplateDirectives:
             c for c in chunks if c.metadata.get("directive_type") == "v-model"
         ]
 
-        # Should find v-model directives
-        assert len(vmodel_chunks) > 0
+        assert [c.metadata.get("model_binding") for c in vmodel_chunks] == ["message"]
 
         # Check plain v-model="message" (present in fixture)
-        plain_vmodel = [c for c in vmodel_chunks if c.metadata.get("model_binding") == "message"]
+        plain_vmodel = [
+            c for c in vmodel_chunks if c.metadata.get("model_binding") == "message"
+        ]
         assert len(plain_vmodel) == 1
         assert plain_vmodel[0].metadata.get("modifiers") == []
         assert "script_references" in plain_vmodel[0].metadata
@@ -200,17 +188,9 @@ class TestVueParserTemplateDirectives:
             c for c in chunks if c.metadata.get("directive_type") == "component_usage"
         ]
 
-        # Should find components (UserProfile, BaseButton, Modal)
-        assert len(component_chunks) > 0
-        # Check that component names are extracted
-        component_names = [
-            c.metadata.get("component_name") for c in component_chunks if "component_name" in c.metadata
-        ]
-        assert component_names, "No component names extracted from component usage chunks"
-        assert any(
-            name in component_names
-            for name in ["UserProfile", "BaseButton", "Modal"]
-        )
+        # All three PascalCase components in the fixture are extracted
+        component_names = {c.metadata.get("component_name") for c in component_chunks}
+        assert component_names == {"UserProfile", "BaseButton", "Modal"}
 
     def test_parse_interpolations(self):
         """Test extraction of interpolations ({{ variable }})."""
@@ -224,16 +204,22 @@ class TestVueParserTemplateDirectives:
             c for c in chunks if c.metadata.get("directive_type") == "interpolation"
         ]
 
-        # Should find interpolations
-        assert len(interp_chunks) > 0
-        # Check that expressions are extracted
-        for chunk in interp_chunks:
-            if "interpolation_expression" in chunk.metadata:
-                assert chunk.metadata["interpolation_expression"]
+        # Interpolation expressions from the fixture are extracted verbatim, also
+        # when two of them share a line
+        expressions = {
+            c.metadata.get("interpolation_expression") for c in interp_chunks
+        }
+        assert expressions == {
+            "userName",
+            "item.name",
+            "item.price",
+            "count",
+            "item.title",
+        }
 
     def test_parse_simple_template(self):
         """Test parsing a simple template with basic directives."""
-        simple_vue = '''<template>
+        simple_vue = """<template>
   <div v-if="show">
     <p>{{ message }}</p>
     <button @click="handleClick">Click me</button>
@@ -244,16 +230,27 @@ class TestVueParserTemplateDirectives:
 const show = ref(true)
 const message = ref('Hello')
 const handleClick = () => console.log('clicked')
-</script>'''
+</script>"""
 
         chunks = self.parser.parse_content(simple_vue)
 
-        # Should have chunks
-        assert len(chunks) > 0
-
-        # Should have both script and template chunks
+        # Both sections are present, with the named script symbol and
+        # the v-if condition / interpolation from the template
         sections = {c.metadata.get("vue_section") for c in chunks}
-        assert "script" in sections or "template" in sections
+        assert sections == {"script", "template"}
+        assert "handleClick" in {c.symbol for c in chunks}
+        conditions = {
+            c.metadata.get("condition")
+            for c in chunks
+            if c.metadata.get("directive_type") == "v-if"
+        }
+        assert conditions == {"show"}
+        expressions = {
+            c.metadata.get("interpolation_expression")
+            for c in chunks
+            if c.metadata.get("directive_type") == "interpolation"
+        }
+        assert expressions == {"message"}
 
     def test_fallback_to_text_block(self):
         """Test fallback to simple text block if tree-sitter parsing fails."""
@@ -262,24 +259,23 @@ const handleClick = () => console.log('clicked')
         # Force template parser to None to test fallback
         parser.template_parser = None
 
-        simple_vue = '''<template>
+        simple_vue = """<template>
   <div>{{ message }}</div>
 </template>
 
 <script setup>
 const message = ref('Hello')
-</script>'''
+</script>"""
 
         chunks = parser.parse_content(simple_vue)
 
-        # Should have chunks (using fallback)
-        assert len(chunks) > 0
-
-        # Should have a template chunk (as fallback text block)
+        # Fallback yields one template text block carrying the raw markup
         template_chunks = [
             c for c in chunks if c.metadata.get("vue_section") == "template"
         ]
-        assert len(template_chunks) > 0
+        assert [c.symbol for c in template_chunks] == ["vue_template"]
+        assert "{{ message }}" in template_chunks[0].code
+        assert len(chunks) == 1
 
 
 class TestVueTemplateMetadata:
@@ -291,7 +287,7 @@ class TestVueTemplateMetadata:
 
     def test_conditional_directive_metadata(self):
         """Test metadata extraction for conditional directives."""
-        vue_content = '''<template>
+        vue_content = """<template>
   <div v-if="isActive">Active</div>
   <div v-else-if="isLoading">Loading</div>
 </template>
@@ -299,7 +295,7 @@ class TestVueTemplateMetadata:
 <script setup>
 const isActive = ref(true)
 const isLoading = ref(false)
-</script>'''
+</script>"""
 
         chunks = self.parser.parse_content(vue_content)
         template_chunks = [
@@ -314,7 +310,7 @@ const isLoading = ref(false)
 
     def test_loop_directive_metadata(self):
         """Test metadata extraction for loop directives."""
-        vue_content = '''<template>
+        vue_content = """<template>
   <ul>
     <li v-for="item in items" :key="item.id">{{ item.name }}</li>
   </ul>
@@ -322,7 +318,7 @@ const isLoading = ref(false)
 
 <script setup>
 const items = ref([{ id: 1, name: 'Item 1' }])
-</script>'''
+</script>"""
 
         chunks = self.parser.parse_content(vue_content)
         template_chunks = [
@@ -331,12 +327,12 @@ const items = ref([{ id: 1, name: 'Item 1' }])
 
         # Check that v-for directive is properly extracted
         assert any(
-            chunk.metadata.get("directive_type") == "v-for"
-            for chunk in template_chunks
+            chunk.metadata.get("directive_type") == "v-for" for chunk in template_chunks
         )
         # Check that loop metadata is extracted
         vfor_chunks = [
-            chunk for chunk in template_chunks
+            chunk
+            for chunk in template_chunks
             if chunk.metadata.get("directive_type") == "v-for"
         ]
         for chunk in vfor_chunks:
@@ -345,7 +341,7 @@ const items = ref([{ id: 1, name: 'Item 1' }])
 
     def test_all_chunks_have_vue_metadata(self):
         """Test that all template chunks have vue-specific metadata."""
-        vue_content = '''<template>
+        vue_content = """<template>
   <div>
     <p>{{ message }}</p>
   </div>
@@ -353,7 +349,7 @@ const items = ref([{ id: 1, name: 'Item 1' }])
 
 <script setup>
 const message = ref('Hello')
-</script>'''
+</script>"""
 
         chunks = self.parser.parse_content(vue_content)
 
@@ -364,14 +360,14 @@ const message = ref('Hello')
 
     def test_v_else_directive_metadata(self):
         """Test metadata extraction for bare v-else directives."""
-        vue_content = '''<template>
+        vue_content = """<template>
   <div v-if="condition">Content</div>
   <div v-else>Else content</div>
 </template>
 
 <script setup>
 const condition = ref(true)
-</script>'''
+</script>"""
 
         chunks = self.parser.parse_content(vue_content)
         template_chunks = [
@@ -385,7 +381,8 @@ const condition = ref(true)
         )
         # Check that v-else chunk has deterministic name (not "unnamed")
         v_else_chunks = [
-            chunk for chunk in template_chunks
+            chunk
+            for chunk in template_chunks
             if chunk.metadata.get("directive_type") == "v-else"
         ]
         for chunk in v_else_chunks:

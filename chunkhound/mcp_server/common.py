@@ -413,7 +413,7 @@ def add_common_mcp_arguments(parser: Any) -> None:
     # Database arguments
     parser.add_argument("--db", type=str, help="Database path")
     parser.add_argument(
-        "--database-provider", choices=["duckdb", "lancedb"], help="Database provider"
+        "--database-provider", help="Database provider. Only 'duckdb' is supported."
     )
 
     # Embedding arguments

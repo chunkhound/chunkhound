@@ -1,18 +1,17 @@
 """Runs the Rust indexing pipeline for one process_directory() call and bridges
 its progress_callback(phase, current, total, chunks=0) protocol to Rich bars.
 
-Extracted from IndexingCoordinator.process_directory()'s `if _use_rust:`
+Extracted from IndexingCoordinator.process_directory()'s former Rust
 branch and the module-scope progress-bridge class it built inline — both are
 fully self-contained given plain values (Progress/TaskID/Path/bool/dict), so
 neither needs the coordinator instance itself. Kept in chunkhound/services/
 (not chunkhound/) because run_rust_indexing_phase() produces
-process_directory()-shaped output, matching chunkhound/services/
-batch_processor.py's precedent for a DB-free, plain function/class service
-module.
+process_directory()-shaped output, matching chunkhound/services/'s
+precedent for a DB-free, plain function/class service module.
 
 Used by:
-- IndexingCoordinator.process_directory() — calls run_rust_indexing_phase()
-  when the Rust pipeline decision (_use_rust) is True.
+- IndexingCoordinator.process_directory() — the only bulk-index path, so it
+  always calls run_rust_indexing_phase().
 """
 
 import os
@@ -35,9 +34,8 @@ class RustProgressBridge:
     values `run_rust_indexing_phase` needs to read back after the run
     completes.
 
-    Constructed once per `run_rust_pipeline()` call, only when both
-    `_use_rust` and `progress` are truthy -- callers pass `None`
-    instead of an instance otherwise.
+    Constructed once per `run_rust_pipeline()` call, only when `progress`
+    is set -- callers pass `None` instead of an instance otherwise.
     """
 
     def __init__(
@@ -291,6 +289,8 @@ class RustPhaseResult:
     total_files: int
     total_chunks: int
     embeddings_generated: int
+    files_removed: int
+    cleanup_secs: float
     errors: list[dict[str, Any]]
     files_skipped_unchanged: int
     skipped_paths: list[tuple[str, str]]
@@ -308,7 +308,8 @@ async def run_rust_indexing_phase(
     embedding_provider: APIEmbeddingProvider | None,
     progress: Progress | None,
     files_to_process: list[tuple[Path, str | None]],
-    directory: Path,
+    project_root: Path,
+    cleanup_scope: str | None,
     force_reindex: bool,
     do_cleanup: bool,
     diff_task: TaskID | None,
@@ -321,11 +322,20 @@ async def run_rust_indexing_phase(
     chunkhound.pipeline_bridge.run_rust_pipeline(), and returns the
     aggregated stats plus the progress-bridge readback fields.
 
+    *project_root* is the provider's DB key namespace (``get_base_directory()``),
+    resolved once by the caller — it is NOT re-derived here, so a subdirectory
+    run can never fall back to the run directory and reintroduce relative-key
+    bugs. *cleanup_scope* must likewise be the caller's computed scope; a
+    ``None`` here means the whole index was deliberately chosen, never
+    "could not compute".
+
     Exceptions from run_rust_pipeline() (RustPipelineError,
     DiskUsageLimitExceededError, etc.) propagate uncaught — the caller's own
     exception handling is unchanged by this extraction.
     """
-    db_path = Path(str(db.db_path)).parent
+    # The Rust pipeline indexes exactly this file; it no longer appends
+    # "chunks.db" to a directory (see src/pipeline/pipeline.rs).
+    db_path = Path(str(db.db_path))
     embeddings_disabled_by_config = (
         config.embeddings_disabled
         if config and hasattr(config, "embeddings_disabled")
@@ -466,7 +476,8 @@ async def run_rust_indexing_phase(
         rust_stats = await run_rust_pipeline(
             files_to_process,
             db_path=db_path,
-            project_root=directory,
+            project_root=project_root,
+            cleanup_scope=cleanup_scope,
             force_reindex=force_reindex,
             skip_embeddings=skip_embeddings,
             do_cleanup=do_cleanup,
@@ -504,6 +515,8 @@ async def run_rust_indexing_phase(
         total_files=int(rust_stats.get("total_files", 0)),
         total_chunks=int(rust_stats.get("total_chunks", 0)),
         embeddings_generated=int(rust_stats.get("embeddings_generated", 0)),
+        files_removed=int(rust_stats.get("files_removed", 0)),
+        cleanup_secs=float(rust_stats.get("cleanup_secs", 0.0)),
         errors=list(rust_stats.get("errors", [])),
         files_skipped_unchanged=int(rust_stats.get("files_skipped_unchanged", 0)),
         skipped_paths=[

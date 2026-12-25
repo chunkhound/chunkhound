@@ -7,6 +7,8 @@ instances, eliminating duplication across CLI commands and MCP servers.
 import argparse
 from pathlib import Path
 
+from pydantic import ValidationError as PydanticValidationError
+
 from chunkhound.core.config.config import Config
 from chunkhound.core.config.database_config import DatabaseConfig
 from chunkhound.core.config.indexing_config import IndexingConfig
@@ -14,6 +16,40 @@ from chunkhound.core.config.mcp_config import MCPConfig
 from chunkhound.core.config.remote import run_remote_config_fetch
 from chunkhound.core.config.research_config import ResearchConfig
 from chunkhound.core.config.websearch_config import WebSearchConfig
+from chunkhound.core.exceptions.core import UnsupportedDatabaseError
+
+# Commands that resolve and open (or create) the project's DuckDB index. The
+# leftover-LanceDB guard must not block commands that never touch it, such as
+# fetchurl, websearch, and calibrate.
+_INDEX_OPENING_COMMANDS = frozenset(
+    {"index", "mcp", "search", "research", "map", "_daemon"}
+)
+
+
+def _opens_project_index(command: str, args: argparse.Namespace) -> bool:
+    """Whether ``command`` opens or creates the project's DuckDB index."""
+    return command in _INDEX_OPENING_COMMANDS
+
+
+def _clean_config_error(exc: ValueError) -> str:
+    """Format a ``Config`` construction failure for the user.
+
+    A non-DuckDB provider surfaces as a pydantic ``ValidationError`` whose
+    entries wrap ``UnsupportedDatabaseError``. Stringifying the pydantic error
+    verbatim hides the human-readable removal message behind a header,
+    ``input_value`` and a docs URL, so emit the wrapped messages instead.
+    """
+    if isinstance(exc, PydanticValidationError):
+        wrapped = [
+            str(error["ctx"]["error"])
+            for error in exc.errors()
+            if isinstance(
+                (error.get("ctx") or {}).get("error"), UnsupportedDatabaseError
+            )
+        ]
+        if wrapped:
+            return "; ".join(wrapped)
+    return str(exc)
 
 
 def _fallback_config(args: argparse.Namespace) -> Config:
@@ -67,9 +103,22 @@ async def create_validated_config(
     try:
         config = Config(args=args)
     except ValueError as exc:
-        return _fallback_config(args), [str(exc)]
+        return _fallback_config(args), [_clean_config_error(exc)]
 
     validation_errors = config.validate_for_command(command, args)
+
+    # Surface leftover-LanceDB / explicit .lancedb path errors as structured
+    # config errors rather than letting them escape from a later get_db_path()
+    # call with an unhandled traceback. Catch only UnsupportedDatabaseError —
+    # a generic ValueError (e.g. an unset path) is not a config error for every
+    # command and must not newly abort startup. Only commands that open the
+    # project index are checked; the rest never resolve its path.
+    if _opens_project_index(command, args):
+        try:
+            config.database.validate_db_path()
+        except UnsupportedDatabaseError as exc:
+            validation_errors.append(str(exc))
+
     return config, validation_errors
 
 

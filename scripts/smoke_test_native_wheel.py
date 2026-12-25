@@ -20,7 +20,7 @@ from chunkhound_native import (
     IndexingPipeline,
     ParseCallConfig,
     PipelineReport,
-    scan_files,
+    scan_files_with_errors,
 )
 
 _CONFIG_TEMPLATE = {
@@ -34,6 +34,7 @@ _CONFIG_TEMPLATE = {
     "force_reindex": False,
     "mtime_epsilon_seconds": 0.01,
     "do_cleanup": True,
+    "cleanup_scope": None,
     "skip_embeddings": True,
     "per_file_timeout_secs": 3.0,
     "per_file_timeout_min_size_kb": 128,
@@ -49,7 +50,7 @@ def main() -> None:
         root = Path(temp_dir)
         source_file = root / "sample.py"
         source_file.write_text("def sample():\n    return 1\n")
-        discovered = scan_files(str(root), ["py"])
+        discovered, _walk_errors = scan_files_with_errors(str(root), ["py"])
         assert str(source_file) in discovered
 
         ignored_dir = root / "vendor"
@@ -61,7 +62,9 @@ def main() -> None:
 
         db_dir = root / "db"
         db_dir.mkdir()
-        config = {**_CONFIG_TEMPLATE, "db_path": str(db_dir)}
+        # The Rust pipeline indexes the db_path verbatim -- pass the DuckDB
+        # file, not its parent directory (see src/pipeline/pipeline.rs).
+        config = {**_CONFIG_TEMPLATE, "db_path": str(db_dir / "chunks.db")}
         seen_parse_configs: list[ParseCallConfig] = []
 
         def parse_batch_callback(

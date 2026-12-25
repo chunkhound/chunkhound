@@ -1,7 +1,7 @@
 """
 Embedding provider parity contract tests.
 
-Three suites:
+Four suites:
 
 1. TestRequestShapeParity — the Rust native provider sends the same HTTP
    request body fields as the Python golden master for every config
@@ -14,6 +14,9 @@ Three suites:
 
 3. TestRetrySemantics — the Rust provider never sleeps less than the
    server's Retry-After value and caps at 120 s.
+
+4. TestClientSideTruncation — vectors truncated by the Rust provider are
+   stored exactly as the Python provider would return them.
 """
 
 from __future__ import annotations
@@ -25,9 +28,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
 from chunkhound.pipeline_bridge import parse_batch_callback
+from chunkhound.providers.embeddings.shared_utils import apply_client_side_truncation
 from chunkhound_native import IndexingPipeline
 
 
@@ -119,7 +124,8 @@ def _run_pipeline(
 
     pipeline = IndexingPipeline(
         {
-            "db_path": str(tmp_path / "db"),
+            "db_path": str(tmp_path / "db" / "chunks.db"),
+            "cleanup_scope": None,
             "db_batch_size": 100,
             "compaction_threshold": None,
             "compaction_min_size_mb": 10,
@@ -474,3 +480,58 @@ class TestRetrySemantics:
         assert report.embeddings_generated > 0
         # Server received ≥ 2 requests: the initial 429 and at least one retry.
         assert len(server.captured) >= 2, "expected at least one retry request after 429"
+
+
+# ── Suite 4: Client-side truncation ──────────────────────────────────────────
+
+class TestClientSideTruncation:
+    """With client_side_truncation the API returns full-length vectors, and the
+    provider must cut them to output_dims and L2-normalize the result, as
+    ``shared_utils.apply_client_side_truncation`` does on the Python side.
+    """
+
+    @pytest.mark.parametrize(
+        ("provider", "model"),
+        [("openai", "text-embedding-3-small"), ("voyageai", "voyage-3")],
+    )
+    def test_stored_vectors_match_python_truncation(
+        self, tmp_path: Path, provider: str, model: str
+    ) -> None:
+        full_vectors: list[list[float]] = []
+
+        def _full_length_vectors(body: dict[str, Any]) -> tuple:
+            full_vectors.extend(
+                [float(i + 1), 2.0, 3.0, 4.0] for i in range(len(body["input"]))
+            )
+            return (
+                200,
+                {},
+                {
+                    "data": [
+                        {"index": i, "embedding": vector}
+                        for i, vector in enumerate(full_vectors)
+                    ]
+                },
+            )
+
+        with _ScriptableServer(responses=[_full_length_vectors]) as server:
+            _run_pipeline(
+                tmp_path,
+                server,
+                provider=provider,
+                model=model,
+                output_dims=2,
+                client_side_truncation=True,
+            )
+
+        conn = duckdb.connect(str(tmp_path / "db" / "chunks.db"))
+        try:
+            rows = conn.execute("SELECT embedding FROM embeddings_2").fetchall()
+        finally:
+            conn.close()
+
+        expected = sorted(apply_client_side_truncation(full_vectors, 2))
+        stored = sorted(list(embedding) for (embedding,) in rows)
+        assert len(stored) == len(expected) > 0
+        for actual, wanted in zip(stored, expected):
+            assert actual == pytest.approx(wanted, abs=1e-6)

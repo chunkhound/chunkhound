@@ -5,6 +5,7 @@ from pathlib import Path
 
 from chunkhound.core.types.common import Language, ChunkType
 from chunkhound.parsers.parser_factory import ParserFactory
+from tests.helpers.mapping_helpers import assert_chunk_contains, find_chunk
 
 
 @pytest.fixture
@@ -191,6 +192,7 @@ def test_metadata_abstract(php_parser):
     # Find class with abstract metadata
     abstract_classes = [c for c in chunks if c.metadata and c.metadata.get("is_abstract")]
     assert len(abstract_classes) > 0, "No abstract classes found"
+    assert any("AbstractClass" in (c.symbol or "") for c in abstract_classes)
 
 
 def test_metadata_final(php_parser):
@@ -204,6 +206,7 @@ def test_metadata_final(php_parser):
     # Find class with final metadata
     final_classes = [c for c in chunks if c.metadata and c.metadata.get("is_final")]
     assert len(final_classes) > 0, "No final classes found"
+    assert any("FinalClass" in (c.symbol or "") for c in final_classes)
 
 
 def test_metadata_parameters(php_parser):
@@ -219,6 +222,7 @@ def test_metadata_parameters(php_parser):
     # Find function with parameters
     funcs_with_params = [c for c in chunks if c.metadata and "parameters" in c.metadata]
     assert len(funcs_with_params) > 0, "No functions with parameters found"
+    assert any("myFunc" in (c.symbol or "") for c in funcs_with_params)
 
     # Check parameter structure
     params = funcs_with_params[0].metadata["parameters"]
@@ -238,6 +242,8 @@ def test_metadata_return_type(php_parser):
     # Find function with return type
     funcs_with_return = [c for c in chunks if c.metadata and "return_type" in c.metadata]
     assert len(funcs_with_return) > 0, "No functions with return type found"
+    assert any("myFunc" in (c.symbol or "") for c in funcs_with_return)
+    assert funcs_with_return[0].metadata["return_type"] == "bool"
 
 
 def test_parse_comments(php_parser):
@@ -429,6 +435,80 @@ def test_php_metadata_features(php_parser, test_name, php_code, expected_checks)
         actual_value = chunk.metadata.get(key)
         assert actual_value == expected_value, \
             f"{test_name}: {key} mismatch - expected {expected_value}, got {actual_value}"
+
+
+def test_enums_are_indexed(php_parser):
+    """An enum is an ENUM chunk that carries its cases, like classes and traits."""
+    code = """<?php
+enum Suit: string implements HasLabel
+{
+    case Hearts = 'H';
+    case Spades = 'S';
+
+    const Wild = self::Spades;
+
+    public function label(): string
+    {
+        return ucfirst(strtolower($this->name));
+    }
+}
+"""
+
+    chunks = php_parser.parse_content(code, Path("Suit.php"), file_id=1)
+
+    assert_chunk_contains(chunks, "case Hearts = 'H';", ChunkType.ENUM, "Suit")
+    find_chunk(chunks, ChunkType.METHOD, "label")
+
+
+@pytest.mark.parametrize(
+    "signature,parameters,return_type",
+    [
+        (
+            "__construct(private readonly string $name, protected ?int $age = null)",
+            [
+                {"name": "$name", "type": "string"},
+                {"name": "$age", "type": "?int"},
+            ],
+            None,
+        ),
+        (
+            "sum(int|float ...$numbers): int|float",
+            [{"name": "$numbers", "type": "int|float"}],
+            "int|float",
+        ),
+        (
+            "merge(Countable&Traversable $items, array &$into, $strict): static",
+            [
+                {"name": "$items", "type": "Countable&Traversable"},
+                {"name": "$into", "type": "array"},
+                {"name": "$strict"},
+            ],
+            "static",
+        ),
+    ],
+)
+def test_every_parameter_kind_is_read(php_parser, signature, parameters, return_type):
+    """Promoted and variadic parameters count, and compound types are kept whole."""
+    code = f"<?php\nclass Person {{\n    public function {signature} {{}}\n}}\n"
+
+    chunks = php_parser.parse_content(code, Path("Person.php"), file_id=1)
+
+    method = find_chunk(chunks, ChunkType.METHOD, signature.split("(")[0])
+    assert method.metadata["parameters"] == parameters
+    assert method.metadata.get("return_type") == return_type
+
+
+@pytest.mark.parametrize(
+    "value", ["self::DEFAULT", "60 * 60", "-1", "PHP_INT_MAX", "User::class", "['a']"]
+)
+def test_const_is_named_and_keeps_its_expression(php_parser, value):
+    """A constant is findable by name and has its value, even if not a literal."""
+    chunks = php_parser.parse_content(
+        f"<?php\nconst LIMIT = {value};\n", Path("limits.php"), file_id=1
+    )
+
+    chunk = find_chunk(chunks, ChunkType.VARIABLE, "LIMIT")
+    assert chunk.metadata["constants"] == [{"name": "LIMIT", "value": value}]
 
 
 if __name__ == "__main__":
