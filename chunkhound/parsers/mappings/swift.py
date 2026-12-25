@@ -125,17 +125,10 @@ class SwiftMapping(BaseMapping):
                     return f"subscript({', '.join(params)})"
                 return "subscript"
 
-            # Handle regular functions and methods
-            name_node = self.find_child_by_type(node, "simple_identifier")
+            # Handle regular functions, methods and operators such as `func ==`
+            name_node = node.child_by_field_name("name")
             if name_node:
-                func_name = self.get_node_text(name_node, source).strip()
-
-                # Check for generic parameters
-                generic_params = self.extract_generic_parameters(node, source)
-                if generic_params:
-                    func_name += f"<{', '.join(generic_params)}>"
-
-                return func_name
+                return self.get_node_text(name_node, source).strip()
 
         except Exception as e:
             logger.error(f"Failed to extract Swift function name: {e}")
@@ -172,11 +165,6 @@ class SwiftMapping(BaseMapping):
                         if child.type == "actor":
                             type_name = f"actor {type_name}"
                             break
-
-                # Check for generic parameters
-                generic_params = self.extract_generic_parameters(node, source)
-                if generic_params:
-                    type_name += f"<{', '.join(generic_params)}>"
 
                 return type_name
 
@@ -238,10 +226,13 @@ class SwiftMapping(BaseMapping):
             # Find type_parameters node
             type_params_node = self.find_child_by_type(node, "type_parameters")
             if type_params_node:
-                # Extract type_identifier children
-                for identifier in self.find_children_by_type(
-                    type_params_node, "type_identifier"
+                # `T` and `T: Hashable` are both a type_parameter
+                for type_param in self.find_children_by_type(
+                    type_params_node, "type_parameter"
                 ):
+                    identifier = self.find_child_by_type(type_param, "type_identifier")
+                    if identifier is None:
+                        continue
                     param_name = self.get_node_text(identifier, source).strip()
                     if param_name:
                         generic_params.append(param_name)
@@ -252,14 +243,17 @@ class SwiftMapping(BaseMapping):
         return generic_params
 
     def extract_parameter_types(self, node: TSNode | None, source: str) -> list[str]:
-        """Extract parameter types from a function or subscript.
+        """Extract the parameter types that name a subscript overload.
+
+        Keeps what follows the colon as written, so `Int`, `inout Int` and
+        `Int...` stay apart.
 
         Args:
-            node: Tree-sitter function/subscript node
+            node: Tree-sitter subscript node
             source: Source code string
 
         Returns:
-            List of parameter type names
+            List of parameter types as written
         """
         if node is None:
             return []
@@ -267,19 +261,14 @@ class SwiftMapping(BaseMapping):
         param_types: list[str] = []
 
         try:
-            # Find parameter list
-            params_node = self.find_child_by_type(node, "parameter")
-            if params_node:
-                # Extract type annotations
-                for param in self.find_children_by_type(params_node, "parameter"):
-                    type_node = self.find_child_by_type(param, "type_annotation")
-                    if type_node:
-                        type_text = self.get_node_text(type_node, source).strip()
-                        # Remove leading colon
-                        if type_text.startswith(":"):
-                            type_text = type_text[1:].strip()
-                        if type_text:
-                            param_types.append(type_text)
+            for param in self.find_children_by_type(node, "parameter"):
+                colon = self.find_child_by_type(param, ":")
+                if colon is None or param.text is None:
+                    continue
+                type_bytes = param.text[colon.end_byte - param.start_byte :]
+                type_text = " ".join(type_bytes.decode("utf-8").split())
+                if type_text:
+                    param_types.append(type_text)
 
         except Exception as e:
             logger.error(f"Failed to extract parameter types: {e}")
@@ -383,8 +372,7 @@ class SwiftMapping(BaseMapping):
         if node is None:
             return False
 
-        # `func f() async` puts an `async` keyword child on the declaration
-        return any(child.type == "async" for child in node.children)
+        return self._has_keyword(node, "async")
 
     def is_throwing_function(self, node: TSNode | None, source: str) -> bool:
         """Check if a function can throw errors.
@@ -399,14 +387,18 @@ class SwiftMapping(BaseMapping):
         if node is None:
             return False
 
-        try:
-            # Check for "throws" or "rethrows" keywords
-            node_text = self.get_node_text(node, source)
-            return "throws" in node_text or "rethrows" in node_text
+        return self._has_keyword(node, "throws", "rethrows")
 
-        except Exception:
-            pass
-
+    def _has_keyword(self, node: TSNode, *keywords: str) -> bool:
+        """Check for a keyword in a function's signature, not in its body."""
+        for child in node.children:
+            if child.type in keywords:
+                return True
+            # The grammar lacks typed `throws(MyError)` and wraps it in an ERROR
+            if child.type == "ERROR" and any(
+                c.type in keywords for c in child.children
+            ):
+                return True
         return False
 
     def should_include_node(self, node: TSNode | None, source: str) -> bool:
@@ -466,6 +458,11 @@ class SwiftMapping(BaseMapping):
 
             (property_declaration) @definition
 
+            ; Not the ones in a protocol body: those only state a requirement
+            (class_body (subscript_declaration) @definition)
+
+            (enum_class_body (subscript_declaration) @definition)
+
             (typealias_declaration) @definition
             """
 
@@ -507,6 +504,7 @@ class SwiftMapping(BaseMapping):
                     "function_declaration",
                     "init_declaration",
                     "deinit_declaration",
+                    "subscript_declaration",
                 ):
                     return self.extract_function_name(def_node, source)
 
@@ -525,13 +523,10 @@ class SwiftMapping(BaseMapping):
 
                 # Properties
                 elif def_node.type == "property_declaration":
-                    name_node = self.find_child_by_type(def_node, "pattern_binding")
-                    if name_node:
-                        identifier = self.find_child_by_type(
-                            name_node, "simple_identifier"
-                        )
-                        if identifier:
-                            return self.get_node_text(identifier, source).strip()
+                    pattern = self.find_child_by_type(def_node, "pattern")
+                    if pattern:
+                        # `var (width, height) = size` binds a tuple of patterns
+                        return " ".join(self.get_node_text(pattern, source).split())
 
                 # Type aliases
                 elif def_node.type == "typealias_declaration":
@@ -701,9 +696,17 @@ class SwiftMapping(BaseMapping):
                     if inherited:
                         metadata["inherits"] = inherited
 
+                    # Primary associated types, as in `protocol Store<Element>`
+                    generic_params = self.extract_generic_parameters(def_node, source)
+                    if generic_params:
+                        metadata["generic_parameters"] = generic_params
+
                 # For properties
                 elif def_node.type == "property_declaration":
                     metadata["kind"] = "property"
+
+                elif def_node.type == "typealias_declaration":
+                    metadata["kind"] = "type_alias"
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
@@ -775,53 +778,22 @@ class SwiftMapping(BaseMapping):
             # Extract all let bindings (Swift let is immutable)
             # Includes module-level, static, and instance properties
             if is_let:
-                # Extract from pattern node (contains property name)
-                pattern_node = self.find_child_by_type(def_node, "pattern")
-                if pattern_node:
-                    # Get the identifier (property name)
-                    identifier = self.find_child_by_type(
-                        pattern_node, "simple_identifier"
-                    )
-                    if identifier:
-                        name = self.get_node_text(identifier, source).strip()
-
-                        # Get the value from property_declaration's children
-                        value_text = ""
-                        for value_child in self.walk_tree(def_node):
-                            if value_child and value_child.type in (
-                                "integer_literal",
-                                "real_literal",
-                                "string_literal",
-                                "boolean_literal",
-                                "nil",
-                            ):
-                                value_text = self.get_node_text(
-                                    value_child, source
-                                ).strip()
-                                break
-
-                        # Truncate to 50 chars if longer
-                        if len(value_text) > MAX_CONSTANT_VALUE_LENGTH:
-                            value_text = value_text[:MAX_CONSTANT_VALUE_LENGTH]
-
-                        # Extract type annotation from property_declaration
-                        type_text = ""
-                        type_annotation = self.find_child_by_type(
-                            def_node, "type_annotation"
-                        )
-                        if type_annotation:
-                            type_text = self.get_node_text(
-                                type_annotation, source
-                            ).strip()
-                            # Remove leading colon
-                            if type_text.startswith(":"):
-                                type_text = type_text[1:].strip()
-
-                        const_info: dict[str, str] = {"name": name, "value": value_text}
-                        if type_text:
-                            const_info["type"] = type_text
-
-                        constants.append(const_info)
+                # `let a = 1, b: Int = 2` repeats pattern, type_annotation and value
+                constant: dict[str, str] = {}
+                for i, child in enumerate(def_node.children):
+                    if child.type == "pattern":
+                        constant = {"name": "", "value": ""}
+                        identifier = child.child_by_field_name("bound_identifier")
+                        # A tuple pattern has no single name
+                        if identifier:
+                            constant["name"] = self.get_node_text(identifier, source)
+                            constants.append(constant)
+                    elif child.type == "type_annotation":
+                        text = self.get_node_text(child, source).strip()
+                        constant["type"] = text.removeprefix(":").strip()
+                    elif def_node.field_name_for_child(i) == "value":
+                        text = self.get_node_text(child, source).strip()
+                        constant["value"] = text[:MAX_CONSTANT_VALUE_LENGTH]
 
         return constants if constants else None
 
