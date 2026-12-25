@@ -397,14 +397,14 @@ export const llmProviders: ConfiguratorProviderOption[] = [
   },
   {
     id: "uberllm",
-    name: "UberLLM",
+    name: "MartLLM",
     svg: UBERLLM_SVG,
     description: "Recommended model: DeepSeek V4.1 Flash",
     config: { provider: "uberllm", model: RESEARCH_MODEL },
-    apiKeyPlaceholder: "<YOUR_UBERLLM_API_KEY>",
+    apiKeyPlaceholder: "<YOUR_MARTLLM_API_KEY>",
     group: "cloud",
     requirements: [requirements.uberllmApiKey],
-    recommendation: `<strong>DeepSeek V4.1 Flash</strong> (<code>${RESEARCH_MODEL}</code>) — the OpenAI-compatible route through UberLLM.`,
+    recommendation: `<strong>DeepSeek V4.1 Flash</strong> (<code>${RESEARCH_MODEL}</code>) — the OpenAI-compatible route through MartLLM.`,
   },
   {
     id: "aigrow",
