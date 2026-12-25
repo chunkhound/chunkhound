@@ -223,7 +223,7 @@ SPECS = [
             "provider": "uberllm",
             "model": "deepseek/deepseek-v4.1-flash",
             "expected_name": "uberllm",
-            "expected_base_url": "https://api.uberllm.dev/v1",
+            "expected_base_url": "https://api.martllm.com/v1",
             "expected_sso": False,
             "expected_class": OpenAICompatibleProvider,
             "expected_missing_model_error": (
