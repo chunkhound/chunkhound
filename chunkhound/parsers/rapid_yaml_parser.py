@@ -659,9 +659,11 @@ class _RapidYamlChunkBuilder:
         root = self.tree.root_id()
         chunks: list[Chunk] = []
         path: list[str] = []
+        # A file with `---` markers has an extra document level above its keys
+        key_depth = 2 if self.tree.is_stream(root) else 1
 
         for node, depth in self.ryml.walk(self.tree, root):
-            ancestor_len = max(depth - 1, 0)
+            ancestor_len = max(depth - key_depth, 0)
             if len(path) != ancestor_len:
                 path = path[:ancestor_len]
             self.locator.truncate(depth)
