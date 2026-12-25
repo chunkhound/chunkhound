@@ -194,12 +194,12 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
     ),
     "uberllm": OpenAICompatibleSpec(
         name="uberllm",
-        default_base_url="https://api.uberllm.dev/v1",
+        default_base_url="https://api.martllm.com/v1",
         supports_structured_outputs=False,
         max_tokens_param_name="max_tokens",
         synthesis_concurrency=10,
-        docs_url="https://uberllm.dev/docs/quickstart",
-        auth_url="https://uberllm.dev/signup",
+        docs_url="https://martllm.com/docs/quickstart",
+        auth_url="https://martllm.com/signup",
     ),
     "aigrow": OpenAICompatibleSpec(
         name="aigrow",
