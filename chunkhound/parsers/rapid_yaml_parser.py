@@ -28,6 +28,9 @@ from chunkhound.utils.chunk_deduplication import deduplicate_chunks
 
 logger = logging.getLogger(__name__)
 
+# Indentation and list markers in front of the first key of a list item
+_KEY_PREFIX_RE = re.compile(r"\s*(?:-\s+)*")
+
 
 def _env_wants_tree_sitter() -> bool:
     """Return True when RapidYAML should be disabled via env."""
@@ -320,7 +323,9 @@ class _LineLocator:
         self.fallback_line = 0
         self.perf = perf
         # Precompute stripped lines to avoid repeated .strip()
-        self._stripped_lines: list[str] = [ln.strip() for ln in self.lines]
+        self._stripped_lines: list[str] = [
+            re.sub(r"^-\s+", "- ", ln.strip()) for ln in self.lines
+        ]
         # Index map for exact-match lookups: stripped_line -> indices
         self._index_map: dict[str, list[int]] = {}
         for idx, s in enumerate(self._stripped_lines):
@@ -354,6 +359,7 @@ class _LineLocator:
         node_type: str = "KEYVAL",
         parent_key: str | None = None,
         emitted_yaml: str | None = None,
+        list_marker: str = "",
     ) -> tuple[int, int]:
         """Locate source lines for a YAML node using progressive fallback strategy.
 
@@ -363,6 +369,7 @@ class _LineLocator:
             node_type: Type of node (KEYVAL, KEYSEQ, KEYMAP)
             parent_key: Optional parent key name for scoped search
             emitted_yaml: Full emitted YAML for multi-line context
+            list_marker: "- " (once per list) if node is the first key of a list item
         """
         _t0 = perf_counter()
         if not self.lines:
@@ -382,7 +389,9 @@ class _LineLocator:
 
         # Level 1: Multi-line context match (most accurate)
         if emitted_yaml:
-            context_lines = self._extract_context_signature(emitted_yaml, max_lines=3)
+            context_lines = self._extract_context_signature(
+                list_marker + emitted_yaml, max_lines=3
+            )
             if len(context_lines) >= 2:  # Need at least 2 lines for good context
                 idx = self._find_by_context(context_lines, start_search)
                 if idx is None and start_search > 0:
@@ -390,10 +399,15 @@ class _LineLocator:
                     idx = self._find_by_context(context_lines, 0)
 
         # Level 2: Single-line with parent scope awareness
-        if idx is None and parent_key:
+        if idx is None and parent_key and not list_marker:
             idx = self._find_with_parent_scope(first_line, start_search, parent_key)
 
         # Level 3: Node-type specific search (KEYSEQ special handling)
+        if idx is None and list_marker:
+            marked_line = list_marker + first_line
+            idx = self._find_from(marked_line, start_search, node_type)
+            if idx is None and start_search > 0:
+                idx = self._find_from(marked_line, 0, node_type)
         if idx is None:
             idx = self._find_from(first_line, start_search, node_type)
             if idx is None and start_search > 0:
@@ -432,7 +446,7 @@ class _LineLocator:
         # KEYSEQ nodes need special handling
         if node_type == "KEYSEQ":
             # Block-style arrays: "- item"
-            if stripped_target.startswith("- "):
+            if stripped_target.startswith("- ") and "[" not in stripped_target:
                 return self._find_keyseq_item(stripped_target, start)
             # Inline arrays: "key: [...]" - use fuzzy matching for JSON normalization
             # RapidYAML may normalize spaces in JSON arrays
@@ -477,7 +491,7 @@ class _LineLocator:
         if start_idx >= len(self.lines):
             return start_idx
 
-        base_indent = self._indent_level(self.lines[start_idx])
+        base_indent = self._key_column(self.lines[start_idx])
         end_idx = start_idx
 
         for idx in range(start_idx + 1, len(self.lines)):
@@ -496,8 +510,8 @@ class _LineLocator:
                     end_idx = idx
                     continue
 
-            # Stop at same or less indent (unless continuing array)
-            if indent <= base_indent and not stripped.startswith("- "):
+            # Stop at same or less indent
+            if indent <= base_indent:
                 break
 
             end_idx = idx
@@ -513,6 +527,11 @@ class _LineLocator:
             else:
                 break
         return idx
+
+    @staticmethod
+    def _key_column(line: str) -> int:
+        match = _KEY_PREFIX_RE.match(line)
+        return match.end() if match else 0
 
     def _extract_context_signature(self, text: str, max_lines: int = 3) -> list[str]:
         """Extract up to max_lines of non-blank text as context signature.
@@ -720,6 +739,7 @@ class _RapidYamlChunkBuilder:
             node_type=node_type,
             parent_key=parent_key,
             emitted_yaml=normalized,
+            list_marker=self._list_marker(node),
         )
 
         file_snippet = self._slice_content(start_line, end_line)
@@ -761,6 +781,21 @@ class _RapidYamlChunkBuilder:
             )
             for uc in validated_chunks
         ]
+
+    def _list_marker(self, node: int) -> str:
+        """Return the "- " markers in front of node if it opens a list item."""
+        marker = ""
+        root = self.tree.root_id()
+        item = self.tree.parent(node)
+        while (
+            item != root
+            and self.tree.first_child(item) == node
+            and self.tree.is_seq(self.tree.parent(item))
+            and not self.tree.is_stream(self.tree.parent(item))
+        ):
+            marker += "- "
+            node, item = item, self.tree.parent(item)
+        return marker
 
     def _slice_content(self, start_line: int, end_line: int) -> str:
         if not self.content:
