@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **YAML key paths are right in files with `---` markers.** The first key of a document was put in front of the other top-level keys, so `metadata.name` was indexed as `kind.metadata.name`. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 
 ### Security
+- **Creating an embedding provider no longer logs model names.** The debug message for a new OpenAI, Azure OpenAI or VoyageAI provider printed the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. It now only says whether the optional ones are set. (#749)
 
 ## [7.0.0] - 2026-12-22
 
