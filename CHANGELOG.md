@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **C, C++ and Metal functions that return a pointer or reference are indexed as functions.** `list *listCreate(void) {...}` got no function chunk: only its body was indexed, as an anonymous `block_line_N` without the name and signature. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **C# fields, events, operators, indexers and destructors are indexed under their own names, and records as classes.** A field or local variable was indexed as `field_line_N` or `local_line_N`, the other members got no chunk of their own, and a record was typed as a function. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
+- **YAML key paths are right in files with `---` markers.** The first key of a document was put in front of the other top-level keys, so `metadata.name` was indexed as `kind.metadata.name`. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 
 ### Security
 
