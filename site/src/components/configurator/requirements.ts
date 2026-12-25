@@ -12,6 +12,7 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  SIDEHOP_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -343,5 +344,11 @@ export const requirements = {
     label: "Hopscotch API key",
     provider: "hopscotch",
     svg: HOPSCOTCH_SVG,
+  }),
+  sidehopApiKey: apiKeyRequirement({
+    id: "sidehop-api-key",
+    label: "Sidehop API key",
+    provider: "sidehop",
+    svg: SIDEHOP_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;
