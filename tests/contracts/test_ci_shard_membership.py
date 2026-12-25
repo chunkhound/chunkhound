@@ -114,7 +114,7 @@ def test_workflow_shards_every_test_job_by_the_checked_count() -> None:
     for name in ("tests", "tests-macos", "site-tests"):
         matrix = jobs[name]["strategy"]["matrix"]["split"]
         assert matrix == list(range(1, len(matrix) + 1)), name
-        text = str(jobs[name])
+        text = str(jobs[name]) + ((REPO_ROOT / ".github/actions/run-test-shard/action.yml").read_text(encoding="utf-8") if "run-test-shard" in str(jobs[name]) else "")
         assert {int(c) for c in re.findall(r"--ci-splits (\d+)", text)} == {
             len(matrix)
         }, name
