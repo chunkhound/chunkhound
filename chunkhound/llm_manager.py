@@ -231,6 +231,11 @@ class LLMManager:
             )
 
         base_url = config.get("base_url")
+        if base_url is None and spec.requires_base_url:
+            raise ValueError(
+                f"llm.base_url is required for '{name}': the provider has no "
+                "baked-in endpoint. Set `llm.base_url` in your configuration."
+            )
         if (
             base_url is not None
             and spec.structured_reasoning_disable_extra_body is not None

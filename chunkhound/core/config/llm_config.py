@@ -164,6 +164,7 @@ LLMProviderLiteral = Literal[
     "sidehop",
     "opencode-cli",
     "antigravity-cli",
+    "truefoundry",
 ]
 
 _PROVIDER_CHOICES: list[str] = list(get_args(LLMProviderLiteral))
@@ -225,6 +226,7 @@ CLI_PROVIDER_CHOICES = (
     "sidehop",
     "opencode-cli",
     "antigravity-cli",
+    "truefoundry",
 )
 
 
@@ -239,6 +241,24 @@ def _parse_llm_provider_arg(value: str) -> str:
             f"invalid choice: {value!r} (choose from {allowed})"
         )
     return normalized
+
+
+def _parse_oauth_option_args(items: list[str]) -> dict[str, str]:
+    """Parse repeated ``KEY=VALUE`` ``--llm-oauth-option`` flags into a mapping.
+
+    The value may contain ``=`` (URLs with query strings), so only the first
+    separator splits key from value.
+    """
+    options: dict[str, str] = {}
+    for item in items:
+        key, separator, value = item.partition("=")
+        key = key.strip()
+        if not separator or not key:
+            raise ValueError(
+                f"--llm-oauth-option expects KEY=VALUE, got {item!r}"
+            )
+        options[key] = value
+    return options
 
 
 class LLMConfig(BaseSettings):
@@ -643,6 +663,30 @@ class LLMConfig(BaseSettings):
         ),
     )
 
+    # Authentication method (static key, or an interactive OAuth provider)
+    auth_method: Literal["api_key", "oauth"] = Field(
+        default="api_key",
+        description=(
+            "How the LLM provider authenticates: 'api_key' (default, unchanged) "
+            "or 'oauth' (silent token refresh from a stored login). Applies to "
+            "the whole llm section."
+        ),
+    )
+    oauth_provider: str | None = Field(
+        default=None,
+        description=(
+            "Registered OAuth provider name, for example 'truefoundry'. Required "
+            "when auth_method is 'oauth'."
+        ),
+    )
+    oauth_options: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Provider-specific OAuth settings, for example control_plane_url, "
+            "tenant and verification_hosts. Only used when auth_method is 'oauth'."
+        ),
+    )
+
     # LLM request settings
     timeout: int = Field(
         default=DEFAULT_LLM_TIMEOUT, description="LLM request timeout in seconds"
@@ -701,6 +745,59 @@ class LLMConfig(BaseSettings):
             if isinstance(v, str) and v.lower() in REMOVED_PROVIDERS:
                 raise ValueError(f"{REMOVED_PROVIDERS[v.lower()]} (found in '{field}')")
         return data
+
+    @model_validator(mode="after")
+    def validate_auth_method(self) -> "LLMConfig":
+        """Reject contradictory api_key / OAuth settings when the config loads.
+
+        The check runs on the final merged config, so a stray
+        ``CHUNKHOUND_LLM_API_KEY`` or ``--llm-api-key`` combined with
+        ``auth_method: "oauth"`` from a file is an error here, before any
+        network call. ``resolve_auth`` repeats it for configs built outside the
+        normal loader.
+        """
+        from chunkhound.auth.resolve import api_key_env_var, validate_auth_settings
+
+        validate_auth_settings(
+            section="llm",
+            auth_method=self.auth_method,
+            api_key=self.api_key,
+            oauth_provider=self.oauth_provider,
+            oauth_options=self.oauth_options,
+            api_key_source=(
+                api_key_env_var("llm") if os.getenv(api_key_env_var("llm")) else None
+            ),
+            provider=self.provider,
+        )
+        if self.auth_method == "oauth":
+            self._validate_oauth_roles()
+        return self
+
+    def _validate_oauth_roles(self) -> None:
+        """OAuth applies to the whole ``llm`` section, for every role.
+
+        A section cannot mix an OAuth provider with an API-key provider: the two
+        need different credentials, and one shared ``base_url``/``api_key``
+        cannot serve both. Such a mix is rejected with a clear message rather
+        than guessed at (the Phase-1 section limit). Whether the provider itself
+        can carry an OAuth token is checked by the shared
+        :func:`chunkhound.auth.resolve.validate_auth_settings`, which also binds
+        the gateway to its identity provider.
+        """
+        for role, override in (
+            ("utility", self.utility_provider),
+            ("synthesis", self.synthesis_provider),
+            ("map_hyde", self.map_hyde_provider),
+            ("autodoc_cleanup", self.autodoc_cleanup_provider),
+        ):
+            if override is not None and override != self.provider:
+                raise ValueError(
+                    "auth_method 'oauth' applies to the whole llm section, but "
+                    f"{role}_provider is {override!r} while provider is "
+                    f"{self.provider!r}. A section cannot mix an OAuth provider "
+                    "with an API-key provider; set auth_method to 'api_key', or "
+                    "use one OAuth provider for every role."
+                )
 
     @field_validator("base_url")
     def validate_base_url(cls, v: str | None) -> str | None:  # noqa: N805
@@ -897,6 +994,7 @@ class LLMConfig(BaseSettings):
         "anthropic_thinking_display",
         "anthropic_cache_ttl",
         "gemini_thinking_level",
+        "auth_method",
         mode="before",
     )
     def _normalize_string_fields(cls, v: str | None) -> str | None:  # noqa: N805
@@ -970,7 +1068,25 @@ class LLMConfig(BaseSettings):
             "max_retries": self.max_retries,
         }
 
-        if self.api_key and provider not in NO_KEY_PROVIDERS:
+        if self.auth_method == "oauth":
+            # OAuth applies to the whole llm section, and only OpenAI-compatible
+            # providers can carry a per-request bearer token (the openai SDK
+            # accepts an async callable for api_key and calls it per request, so
+            # a rotated token needs no client rebuild).
+            if provider not in OPENAI_COMPATIBLE_LLM_PROVIDERS:
+                raise ConfigurationError(
+                    config_key="llm.auth_method",
+                    reason=(
+                        f"auth_method 'oauth' applies to the whole llm section, "
+                        f"but provider {provider!r} does not support OAuth in this "
+                        "phase. Set auth_method to 'api_key', or use an OAuth "
+                        "provider for every role."
+                    ),
+                )
+            from chunkhound.auth.resolve import resolve_auth
+
+            config["api_key"] = resolve_auth(self).get_token
+        elif self.api_key and provider not in NO_KEY_PROVIDERS:
             config["api_key"] = self.api_key.get_secret_value()
 
         if base_url := self._base_url_for_provider(provider):
@@ -1297,7 +1413,11 @@ class LLMConfig(BaseSettings):
         """Get missing config for a specific set of roles."""
         missing: list[str] = []
 
-        if any(
+        if self.auth_method == "oauth":
+            oauth_missing = self._oauth_credential_missing()
+            if oauth_missing:
+                missing.append(oauth_missing)
+        elif any(
             self._provider_requires_api_key(self._resolved_provider_for_role(role))
             for role in roles
         ):
@@ -1339,6 +1459,26 @@ class LLMConfig(BaseSettings):
             )
 
         return missing
+
+    def _oauth_credential_missing(self) -> str | None:
+        """Return a message when OAuth is selected but no credential is stored.
+
+        This is a synchronous, file-only check: it answers "has the user logged
+        in?" and never triggers a network refresh, so an availability check can
+        run in any command without side effects.
+        """
+        provider = self.oauth_provider
+        if not provider:
+            return "oauth_provider (set CHUNKHOUND_LLM_OAUTH_PROVIDER)"
+        from chunkhound.auth.resolve import token_store_path
+        from chunkhound.auth.token_store import TokenStore
+
+        if not TokenStore(token_store_path(provider)).has_credential():
+            return (
+                f"stored OAuth credential for '{provider}' "
+                f"(run `chunkhound auth login {provider}`)"
+            )
+        return None
 
     def get_missing_config(self) -> list[str]:
         """
@@ -1397,6 +1537,34 @@ class LLMConfig(BaseSettings):
             type=_parse_llm_provider_arg,
             metavar="{" + ",".join(CLI_PROVIDER_CHOICES) + "}",
             help="Default LLM provider for both roles",
+        )
+
+        parser.add_argument(
+            "--llm-auth-method",
+            choices=["api_key", "oauth"],
+            help=(
+                "LLM authentication method for the whole llm section: "
+                "api_key (default) or oauth"
+            ),
+        )
+
+        parser.add_argument(
+            "--llm-oauth-provider",
+            help=(
+                "Registered OAuth provider name, for example truefoundry "
+                "(required with --llm-auth-method oauth)"
+            ),
+        )
+
+        parser.add_argument(
+            "--llm-oauth-option",
+            action="append",
+            default=None,
+            metavar="KEY=VALUE",
+            help=(
+                "Provider-specific OAuth option, repeatable (for example "
+                "control_plane_url=https://ctrl.example.com)"
+            ),
         )
 
         parser.add_argument(
@@ -1602,6 +1770,10 @@ class LLMConfig(BaseSettings):
                 config["ssl_verify"] = ssl_verify
         if provider := os.getenv("CHUNKHOUND_LLM_PROVIDER"):
             config["provider"] = provider
+        if auth_method := os.getenv("CHUNKHOUND_LLM_AUTH_METHOD"):
+            config["auth_method"] = auth_method.strip().lower()
+        if oauth_provider := os.getenv("CHUNKHOUND_LLM_OAUTH_PROVIDER"):
+            config["oauth_provider"] = oauth_provider.strip()
         if model := os.getenv("CHUNKHOUND_LLM_MODEL"):
             config["model"] = model
         if u_provider := os.getenv("CHUNKHOUND_LLM_UTILITY_PROVIDER"):
@@ -1748,6 +1920,13 @@ class LLMConfig(BaseSettings):
             overrides["ssl_verify"] = args.llm_ssl_verify
         if hasattr(args, "llm_provider") and args.llm_provider:
             overrides["provider"] = args.llm_provider
+        if hasattr(args, "llm_auth_method") and args.llm_auth_method:
+            overrides["auth_method"] = args.llm_auth_method
+        if hasattr(args, "llm_oauth_provider") and args.llm_oauth_provider:
+            overrides["oauth_provider"] = args.llm_oauth_provider
+        oauth_option_args = getattr(args, "llm_oauth_option", None)
+        if oauth_option_args:
+            overrides["oauth_options"] = _parse_oauth_option_args(oauth_option_args)
         if hasattr(args, "llm_utility_provider") and args.llm_utility_provider:
             overrides["utility_provider"] = args.llm_utility_provider
         if hasattr(args, "llm_synthesis_provider") and args.llm_synthesis_provider:
