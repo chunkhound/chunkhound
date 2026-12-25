@@ -27,9 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Watchdog can remove an indexed file on explicit deletion even when its parent links outside the root or filtering fails.** A replacement link at the deleted name cannot redirect cleanup. Replacing a parent directory is tracked separately in #740. (#485)
 - **Watchdog checks the event path before following links.** It rejects writes outside the watch root and applies language filtering to in-root targets even without configuration. Watchman keeps admitted logical names in subscribed scopes on all platforms. Polling and new-directory expansion skip file aliases and linked directories. (#485)
 - **Polling and native scans reach admitted files in nested repositories.** A repository-specific exclusion keeps the path to an inner repository open when its own rules govern the files. Workspace exclusions still apply throughout the tree, and polling skips default dependency directories such as `node_modules` without opening them. (#485)
+- **The first key of a YAML list item is indexed with its own line and text.** `- name: web` was stored with the text of an unrelated line near the top of the file, and the last key of an item also contained the start of the next one. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **YAML key paths are right in files with `---` markers.** The first key of a document was put in front of the other top-level keys, so `metadata.name` was indexed as `kind.metadata.name`. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 
 ### Security
+- **Creating an embedding provider no longer logs model names.** The debug message for a new OpenAI, Azure OpenAI or VoyageAI provider printed the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. It now only says whether the optional ones are set. (#749)
 
 ## [7.0.0] - 2026-12-22
 
