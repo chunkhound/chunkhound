@@ -23,9 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **C# fields, events, operators, indexers and destructors are indexed under their own names, and records as classes.** A field or local variable was indexed as `field_line_N` or `local_line_N`, the other members got no chunk of their own, and a record was typed as a function. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **Embeddings truncated with `client_side_truncation` are normalized again when indexing.** The Rust pipeline cut each vector to `output_dims` without rescaling it to unit length, unlike the Python providers that embed search queries, so L2 and inner-product distances were wrong (cosine search was not affected). Indexes built with `client_side_truncation` keep their old vectors until `chunkhound index --force-reindex` re-embeds them. (#713)
 - **Search results show the right lines after a live update.** When an edit moved code without changing its text, realtime indexing kept the old line numbers and byte offsets of that code. Moved chunks are now deleted and stored again at their new position, and embedded again, as a full index run does.
+- **The first key of a YAML list item is indexed with its own line and text.** `- name: web` was stored with the text of an unrelated line near the top of the file, and the last key of an item also contained the start of the next one. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **YAML key paths are right in files with `---` markers.** The first key of a document was put in front of the other top-level keys, so `metadata.name` was indexed as `kind.metadata.name`. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 
 ### Security
+- **Creating an embedding provider no longer logs model names.** The debug message for a new OpenAI, Azure OpenAI or VoyageAI provider printed the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. It now only says whether the optional ones are set. (#749)
 
 ## [7.0.0] - 2026-12-22
 
