@@ -164,8 +164,14 @@ class ConceptExtractor:
         if not def_node:
             return None
 
-        start_line = def_node.start_point[0] + 1
-        end_line = def_node.end_point[0] + 1
+        # Some grammars have no node around a declaration and its body, so a query
+        # can capture the last sibling that belongs to it as @definition_end
+        end_node = captures.get("definition_end") or def_node
+        # Likewise the first sibling, when the content starts before the node
+        start_node = captures.get("definition_start") or def_node
+
+        start_line = start_node.start_point[0] + 1
+        end_line = end_node.end_point[0] + 1
 
         return UniversalChunk(
             concept=concept,
