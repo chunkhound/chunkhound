@@ -298,4 +298,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://docs.hopscotchlabs.ai",
         auth_url="https://hopscotchlabs.ai",
     ),
+    "sidehop": OpenAICompatibleSpec(
+        name="sidehop",
+        default_base_url="https://api.sidehop.com/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://sidehop.com/docs/",
+        auth_url="https://sidehop.com/dashboard/settings/keys/",
+    ),
 }
