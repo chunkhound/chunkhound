@@ -172,7 +172,7 @@
       "id": "uberllm",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://uberllm.dev/signup"
+      "authUrl": "https://martllm.com/signup"
     },
     {
       "id": "vercel",

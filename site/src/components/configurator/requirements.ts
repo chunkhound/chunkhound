@@ -274,7 +274,7 @@ export const requirements = {
   }),
   uberllmApiKey: apiKeyRequirement({
     id: "uberllm-api-key",
-    label: "UberLLM API key",
+    label: "MartLLM API key",
     provider: "uberllm",
     svg: UBERLLM_SVG,
   }),

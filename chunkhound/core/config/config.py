@@ -780,10 +780,8 @@ class Config(BaseModel):
             )
 
         # Validate websearch dependencies before fetching remote pages.
-        requires_llm = (
-            command in ("research", "websearch", "fetchurl")
-            or (command == "map" and not getattr(args, "overview_only", False))
-            or (command == "autodoc" and not getattr(args, "assets_only", False))
+        requires_llm = command in ("research", "websearch", "fetchurl") or (
+            command == "map" and not getattr(args, "overview_only", False)
         )
         if requires_llm:
             if self.llm is None:
@@ -798,8 +796,6 @@ class Config(BaseModel):
                     or self.llm.map_hyde_reasoning_effort
                 ):
                     llm_roles.append("map_hyde")
-                if command == "autodoc":
-                    llm_roles.append("autodoc_cleanup")
 
                 llm_missing = self.llm.get_missing_config_for_roles(tuple(llm_roles))
                 if llm_missing:
