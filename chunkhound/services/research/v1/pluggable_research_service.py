@@ -25,6 +25,7 @@ from chunkhound.embeddings import EmbeddingManager
 from chunkhound.interfaces.llm_provider import (
     PROVIDER_MANAGED_OUTPUT,
     OutputLimitDecisionKind,
+    is_output_truncated_error,
 )
 from chunkhound.llm_manager import LLMManager
 from chunkhound.services import prompts
@@ -45,6 +46,7 @@ from chunkhound.services.research.shared.file_reader import (
     resolve_source_text_async,
 )
 from chunkhound.services.research.shared.models import (
+    FACT_EXTRACTION_TOKENS,
     MAX_FILE_CONTENT_TOKENS,
     NUM_LLM_EXPANDED_QUERIES,
     OUTPUT_TOKENS_WITH_REASONING,
@@ -63,6 +65,37 @@ if TYPE_CHECKING:
     from chunkhound.core.config.research_config import ResearchConfig
 
 
+def _prepend_warning(result: dict[str, Any], warning: str) -> dict[str, Any]:
+    """Show a warning to the caller in both the metadata and the answer."""
+    metadata = result.setdefault("metadata", {})
+    metadata.setdefault("warnings", []).append(warning)
+    answer = result.get("answer", "")
+    result["answer"] = f"> **Note:** {warning}\n\n{answer}"
+    return result
+
+
+def apply_fact_extraction_note(
+    result: dict[str, Any],
+    *,
+    attempted: int,
+    failed_clusters: dict[int, Exception],
+) -> dict[str, Any]:
+    """Prepend a caller-visible note when clusters lost their extracted facts."""
+    if not failed_clusters:
+        return result
+    warning = (
+        f"facts were extracted from only {attempted - len(failed_clusters)} of "
+        f"{attempted} source cluster(s); results may be incomplete"
+    )
+    truncated = sum(map(is_output_truncated_error, failed_clusters.values()))
+    if truncated:
+        warning += (
+            f" — {truncated} ran out of output tokens, consider raising "
+            "`research.extraction_max_completion_tokens`"
+        )
+    return _prepend_warning(result, warning)
+
+
 def apply_structured_reasoning_degradation_note(
     result: dict[str, Any],
     *,
@@ -78,11 +111,7 @@ def apply_structured_reasoning_degradation_note(
         f"{provider}:{model} cannot disable reasoning; results may be "
         "incomplete — consider switching `llm.utility_model`"
     )
-    metadata = result.setdefault("metadata", {})
-    metadata.setdefault("warnings", []).append(warning)
-    answer = result.get("answer", "")
-    result["answer"] = f"> **Note:** {warning}\n\n{answer}"
-    return result
+    return _prepend_warning(result, warning)
 
 
 class PluggableResearchService(ProgressEmitterMixin):
@@ -152,6 +181,13 @@ class PluggableResearchService(ProgressEmitterMixin):
         if self._config is not None:
             return self._config.num_expanded_queries
         return NUM_LLM_EXPANDED_QUERIES
+
+    @property
+    def _extraction_max_completion_tokens(self) -> int:
+        """Get fact extraction budget from config or fallback to constant."""
+        if self._config is not None:
+            return self._config.extraction_max_completion_tokens
+        return FACT_EXTRACTION_TOKENS
 
     def _structured_reasoning_health(self) -> dict[str, Any] | None:
         get_utility = getattr(self._llm_manager, "get_utility_provider", None)
@@ -395,6 +431,7 @@ class PluggableResearchService(ProgressEmitterMixin):
             root_query=query,
             llm_provider=self._llm_manager.get_utility_provider(),
             embedding_provider=self._embedding_manager.get_provider(),
+            max_completion_tokens=self._extraction_max_completion_tokens,
         )
         cluster_groups = extraction_result.cluster_groups
         cluster_metadata = extraction_result.cluster_metadata
@@ -509,9 +546,12 @@ class PluggableResearchService(ProgressEmitterMixin):
             chunks_analyzed=metadata["chunks_analyzed"],
         )
 
-        return self._attach_structured_reasoning_note(
-            {"answer": answer, "metadata": metadata}
+        result = apply_fact_extraction_note(
+            {"answer": answer, "metadata": metadata},
+            attempted=len(cluster_groups),
+            failed_clusters=extraction_result.failed_clusters,
         )
+        return self._attach_structured_reasoning_note(result)
 
     async def _run_synthesis_maps(
         self,

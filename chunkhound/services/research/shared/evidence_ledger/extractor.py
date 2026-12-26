@@ -3,7 +3,9 @@
 INTERNAL: Extracted facts feed into EvidenceLedger which an LLM synthesizer
 reads during map-reduce research. Skipped facts (returning ``None`` from
 ``_parse_fact_item``) simply mean that evidence is absent from the LLM's
-synthesis context, not user-facing data loss.
+synthesis context, not user-facing data loss. A cluster whose whole extraction
+fails is different: it is kept in ``FactExtractor.failed_clusters`` so the caller
+can report it.
 """
 
 from __future__ import annotations
@@ -15,15 +17,15 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from chunkhound.interfaces.llm_provider import is_output_truncated_error
+from chunkhound.services.research.shared.models import FACT_EXTRACTION_TOKENS
+
 from .ledger import EvidenceLedger
 from .models import ConfidenceLevel, FactEntry
 from .prompts import FACT_EXTRACTION_SYSTEM, FACT_EXTRACTION_USER
 
 if TYPE_CHECKING:
-    from chunkhound.interfaces.llm_provider import LLMProvider
-
-# Token budget for fact extraction responses
-FACT_EXTRACTION_TOKENS = 8000
+    from chunkhound.interfaces.llm_provider import LLMProvider, LLMResponse
 
 # Maximum characters for fact statements (enforced at extraction time)
 MAX_STATEMENT_CHARS = 100
@@ -53,7 +55,10 @@ def _extract_json_array(response: str) -> list[dict]:
         response: Raw LLM response text
 
     Returns:
-        Parsed JSON array, or empty list on failure
+        Parsed JSON array
+
+    Raises:
+        ValueError: If the response holds no JSON array
     """
     text = response.strip()
 
@@ -72,19 +77,18 @@ def _extract_json_array(response: str) -> list[dict]:
 
     try:
         result = json.loads(text)
-        if isinstance(result, list):
-            # LLM responses occasionally include bare strings/numbers instead of dicts
-            dicts = [item for item in result if isinstance(item, dict)]
-            if len(dicts) < len(result):
-                logger.debug(
-                    "Filtering "
-                    f"{len(result) - len(dicts)} non-dict items from JSON array"
-                )
-            return dicts
-        return []
     except json.JSONDecodeError as e:
-        logger.warning(f"Failed to parse JSON from LLM response: {e}")
-        return []
+        raise ValueError(f"Failed to parse JSON from LLM response: {e}") from e
+    if not isinstance(result, list):
+        raise ValueError("LLM response is not a JSON array")
+
+    # LLM responses occasionally include bare strings/numbers instead of dicts
+    dicts = [item for item in result if isinstance(item, dict)]
+    if len(dicts) < len(result):
+        logger.debug(
+            f"Filtering {len(result) - len(dicts)} non-dict items from JSON array"
+        )
+    return dicts
 
 
 def _parse_confidence(value: str) -> ConfidenceLevel:
@@ -106,13 +110,20 @@ def _parse_confidence(value: str) -> ConfidenceLevel:
 class FactExtractor:
     """LLM-based extraction of atomic facts from cluster chunks."""
 
-    def __init__(self, llm_provider: LLMProvider):
+    def __init__(
+        self,
+        llm_provider: LLMProvider,
+        max_completion_tokens: int = FACT_EXTRACTION_TOKENS,
+    ):
         """Initialize fact extractor.
 
         Args:
             llm_provider: LLM provider for fact extraction calls
+            max_completion_tokens: Output budget for one cluster's extraction
         """
         self._llm = llm_provider
+        self._max_completion_tokens = max_completion_tokens
+        self.failed_clusters: dict[int, Exception] = {}
 
     def _format_source_context(self, cluster_content: dict[str, str]) -> str:
         """Format cluster sources for LLM prompt.
@@ -275,6 +286,26 @@ class FactExtractor:
             fact_id,
         )
 
+    async def _complete_with_retry(
+        self, cluster_id: int, prompt: str, system: str
+    ) -> LLMResponse:
+        """Call the LLM; retry a truncated completion once with twice the budget."""
+        budget = self._max_completion_tokens
+        try:
+            return await self._llm.complete(
+                prompt, system=system, max_completion_tokens=budget
+            )
+        except Exception as e:
+            if not is_output_truncated_error(e):
+                raise
+            logger.warning(
+                f"Fact extraction for cluster {cluster_id} was truncated at "
+                f"{budget:,} completion tokens; retrying once with {budget * 2:,}"
+            )
+        return await self._llm.complete(
+            prompt, system=system, max_completion_tokens=budget * 2
+        )
+
     async def extract_from_cluster(
         self,
         cluster_id: int,
@@ -283,6 +314,9 @@ class FactExtractor:
         max_facts: int = 30,
     ) -> EvidenceLedger:
         """Extract facts from a single cluster via LLM call.
+
+        A failure does not raise: it is recorded in ``failed_clusters`` and the
+        returned ledger is empty.
 
         Args:
             cluster_id: Identifier for this cluster
@@ -305,16 +339,12 @@ class FactExtractor:
         )
 
         try:
-            response = await self._llm.complete(
-                prompt,
-                system=system,
-                max_completion_tokens=FACT_EXTRACTION_TOKENS,
-            )
+            response = await self._complete_with_retry(cluster_id, prompt, system)
+            facts_data = _extract_json_array(response.content)
         except Exception as e:
-            logger.warning(f"LLM call failed for cluster {cluster_id}: {e}")
+            logger.warning(f"Fact extraction failed for cluster {cluster_id}: {e}")
+            self.failed_clusters[cluster_id] = e
             return ledger
-
-        facts_data = _extract_json_array(response.content)
 
         for item in facts_data:
             try:

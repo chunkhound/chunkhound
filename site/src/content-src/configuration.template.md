@@ -792,6 +792,7 @@ Controls the `code_research` MCP tool and `chunkhound research` command.
     "target_tokens": 20000,
     "query_expansion_enabled": true,
     "depth_exploration_max_completion_tokens": 10000,
+    "extraction_max_completion_tokens": 8000,
     "relevance_threshold": 0.5
   }
 }

@@ -8,6 +8,10 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from chunkhound.core.config.research_config import (
+    DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS,
+)
+
 if TYPE_CHECKING:
     pass
 
@@ -127,7 +131,9 @@ CLUSTER_OUTPUT_TOKEN_BUDGET = (
 )
 
 # Fact extraction
-FACT_EXTRACTION_TOKENS = 8_000  # Output budget per cluster
+FACT_EXTRACTION_TOKENS = (
+    DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS  # Output budget per cluster
+)
 MAX_FACTS_PER_CLUSTER = 30  # Limit per cluster
 FACTS_LEDGER_MAX_ENTRIES = 200  # Max in final ledger
 MAX_FACT_STATEMENT_CHARS = 100  # Hard limit enforced at extraction
