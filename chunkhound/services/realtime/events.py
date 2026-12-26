@@ -273,6 +273,13 @@ class SimpleEventHandler:
         self._handle_path(event_type, lexical_absolute_path(event.src_path))
 
     def _handle_path(self, event_type: str, in_tree: Path) -> None:
+        """Handle one event. An error drops that event, not the observer thread."""
+        try:
+            self._admit_path(event_type, in_tree)
+        except Exception as error:
+            logger.warning(f"Dropped {event_type} event for {in_tree}: {error}")
+
+    def _admit_path(self, event_type: str, in_tree: Path) -> None:
         """Record one event, then queue or filter it.
 
         1. The filter judges the name where it sits in the tree.

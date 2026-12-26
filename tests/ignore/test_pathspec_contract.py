@@ -11,6 +11,7 @@ directories pruned.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -75,6 +76,7 @@ def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -
     assert engine.matches(root / "src" / "app.py", is_dir=False) is None
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 @pytest.mark.parametrize(
     ("pattern", "pruned"),
     [

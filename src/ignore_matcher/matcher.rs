@@ -198,6 +198,11 @@ impl IgnoreMatcher {
 
     /// True when `path` is excluded by the active rules. Paths outside the root
     /// are never excluded (fail open).
+    ///
+    /// In libgit2 mode the repository search starts at the directory asked
+    /// about, so a directory below an excluded one can report false when a
+    /// repository is within `NESTED_REPO_DEPTH` of it but not of its ancestor.
+    /// A walk never asks: it stops at the excluded ancestor.
     pub fn matches(&self, path: &Path, is_dir: bool) -> bool {
         self.matches_in_walk(path, is_dir, None)
     }
@@ -336,12 +341,14 @@ impl IgnoreMatcher {
                     continue;
                 }
             };
+            let mut listing_failed = false;
             for entry in entries {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(e) if is_gone(&e) => continue,
                     Err(_) => {
-                        if !unreadable.contains(&dir) {
+                        if !listing_failed {
+                            listing_failed = true;
                             unreadable.push(dir.clone());
                         }
                         continue;
@@ -853,7 +860,12 @@ fn has_repo_below(
                 continue;
             }
             let child = entry.path();
-            if config.is_some_and(|cfg| cfg.matched_path_or_any_parents(&child, true).is_ignore()) {
+            // `ignore` panics on an absolute path that is not under its root.
+            let excluded = config.is_some_and(|cfg| {
+                path_strip_prefix(&child, cfg.path())
+                    .is_some_and(|rel| cfg.matched_path_or_any_parents(rel, true).is_ignore())
+            });
+            if excluded {
                 continue;
             }
             stack.push((child, depth + 1));
@@ -1205,6 +1217,23 @@ mod tests {
             assert_eq!(fresh, path == "far", "{path}");
             assert_eq!(mx.matches_in_walk(&dir, true, Some(&walk)), fresh);
         }
+    }
+
+    #[test]
+    fn repo_probe_outside_the_config_root_matches_nothing() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        git_init(&r.join("probed/skip/repo"));
+        let patterns = strings(&["skip/"]);
+        let own = build_patterns(&r.join("probed"), &patterns);
+        let other = build_patterns(&r.join("other"), &patterns);
+        assert!(!has_repo_below(&r.join("probed"), own.as_ref(), None, None));
+        assert!(has_repo_below(
+            &r.join("probed"),
+            other.as_ref(),
+            None,
+            None
+        ));
     }
 
     #[test]
