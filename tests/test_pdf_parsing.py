@@ -191,11 +191,8 @@ class TestPDFParsingWithPyMuPDF:
 
         chunks = pdf_parser.parse_file(pdf_path, FileId(3))
 
-        # Empty PDF might produce no chunks or minimal chunks
-        # This is acceptable behavior
-        for chunk in chunks:
-            assert chunk.language == Language.PDF
-            assert chunk.file_id == FileId(3)
+        # A page without text is skipped: no chunks, and no error chunk either
+        assert chunks == []
 
     @pytest.mark.skipif(not PYMUPDF_AVAILABLE, reason="PyMuPDF not installed")
     def test_pdf_chunk_symbol_naming(self, pdf_parser, test_pdf_files):
@@ -203,33 +200,26 @@ class TestPDFParsingWithPyMuPDF:
         pdf_path = test_pdf_files["multipage"]
         chunks = pdf_parser.parse_file(pdf_path, FileId(4))
 
-        for chunk in chunks:
-            symbol = chunk.symbol
-            
-            # Should contain page information
-            assert "page_" in symbol, f"Symbol should contain page info: {symbol}"
-            
-            # Should contain either paragraph or content identifier
-            assert any(
-                keyword in symbol 
-                for keyword in ["paragraph", "content", "unavailable"]
-            ), f"Symbol should contain content type: {symbol}"
+        # One paragraph per page, numbered from 1
+        assert [chunk.symbol for chunk in chunks] == [
+            "page_1_paragraph_1",
+            "page_2_paragraph_1",
+            "page_3_paragraph_1",
+        ]
 
     @pytest.mark.skipif(not PYMUPDF_AVAILABLE, reason="PyMuPDF not installed")
     def test_pdf_chunk_line_numbers(self, pdf_parser, test_pdf_files):
         """Test that PDF chunks have proper line number assignments."""
-        pdf_path = test_pdf_files["simple"]
+        # The multi-page file is needed here: the simple one yields a single chunk
+        pdf_path = test_pdf_files["multipage"]
         chunks = pdf_parser.parse_file(pdf_path, FileId(5))
 
-        if chunks:
-            # First chunk should start at line 1
-            assert chunks[0].start_line >= 1
-
-            # Line numbers should be sequential
-            for i in range(len(chunks) - 1):
-                current_end = chunks[i].end_line
-                next_start = chunks[i + 1].start_line
-                assert next_start >= current_end, "Line numbers should be sequential"
+        # Lines count on across pages, without gaps or overlaps
+        assert [(chunk.start_line, chunk.end_line) for chunk in chunks] == [
+            (1, 4),
+            (5, 11),
+            (12, 18),
+        ]
 
     @pytest.mark.skipif(not PYMUPDF_AVAILABLE, reason="PyMuPDF not installed")
     def test_pdf_content_extraction(self, pdf_parser, test_pdf_files):
@@ -296,9 +286,14 @@ class TestPDFParsingErrorHandling:
                 fake_pdf_path = Path("corrupted.pdf")
                 chunks = parser.parse_file(fake_pdf_path, FileId(9))
                 
-                # Should handle the error gracefully
-                # Exact behavior may vary, but should not crash
-                assert isinstance(chunks, list)
+                # The failure is reported as a single error chunk
+                assert len(chunks) == 1
+                chunk = chunks[0]
+                assert chunk.symbol == "pdf_parse_error"
+                assert chunk.code.startswith("Error parsing PDF:")
+                assert chunk.chunk_type == ChunkType.UNKNOWN
+                assert chunk.language == Language.PDF
+                assert chunk.file_id == FileId(9)
 
 
 class TestPDFParserFactory:
