@@ -10,6 +10,7 @@ from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
 from chunkhound.core.models import Chunk, File
+from chunkhound.core.types.common import ChunkId
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.file_discovery_cache import FileDiscoveryCache
 from chunkhound.providers.database.serial_executor import SerialDatabaseExecutor
@@ -420,10 +421,10 @@ class SerialDatabaseProvider(ABC):
         self,
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Store one parsed file and its chunks in ONE executor submission."""
         return cast(
-            tuple[int, bool, list[int]],
+            tuple[int, bool, list[Chunk]],
             await self._execute_in_db_thread("store_file_result", file, plan_chunks),
         )
 
@@ -433,7 +434,7 @@ class SerialDatabaseProvider(ABC):
         state: dict[str, Any],
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Upsert a file and apply its chunk changes inside one transaction.
 
         One submission, so no transaction is ever open between executor ops: a
@@ -470,11 +471,15 @@ class SerialDatabaseProvider(ABC):
             delete_ids, to_insert = plan_chunks(file_id, existing_chunks)
             if delete_ids and hasattr(self, "_executor_delete_chunks_batch"):
                 self._executor_delete_chunks_batch(conn, state, delete_ids)
-            inserted = (
+            inserted_ids = (
                 self._executor_insert_chunks_batch(conn, state, to_insert)
                 if to_insert
                 else []
             )
+            inserted = [
+                chunk.with_id(ChunkId(chunk_id))
+                for chunk, chunk_id in zip(to_insert, inserted_ids, strict=True)
+            ]
             if transactional:
                 self._executor_commit_transaction(conn, state, False)
         except BaseException:
