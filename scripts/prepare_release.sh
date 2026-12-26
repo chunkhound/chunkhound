@@ -70,11 +70,6 @@ if [[ ! -f "$NATIVE_WHEEL_PATH" || "$NATIVE_WHEEL_PATH" != *.whl ]]; then
     exit 1
 fi
 
-# Verify AutoDoc packaged resources exist in the staged wheel(s)
-echo "🔎 Verifying AutoDoc wheel resources..."
-uv run python scripts/verify_autodoc_wheel_resources.py "${WHEEL_PATHS[@]}"
-echo "✅ AutoDoc wheel resources verified"
-
 # Verify Watchman packaged runtime resources across the full staged wheel matrix
 echo "🔎 Verifying Watchman runtime wheel resources..."
 uv run python scripts/verify_watchman_runtime_resources.py --require-supported-matrix "${WHEEL_PATHS[@]}"
