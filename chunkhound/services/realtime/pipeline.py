@@ -1035,11 +1035,8 @@ class RealtimePipelineMixin:
                         self._set_warning(
                             f"{_POLLING_UNREADABLE_WARNING}{unreadable[0]}"
                         )
-                    elif (self._last_warning or "").startswith(
-                        _POLLING_UNREADABLE_WARNING
-                    ):
-                        self._last_warning = None
-                        self._last_warning_at = None
+                    else:
+                        self._clear_warning(_POLLING_UNREADABLE_WARNING)
                     if (unreadable or truncated) and deleted:
                         retained = await asyncio.to_thread(
                             self._retained_unseen_files,
