@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Security
 - **Creating an embedding provider no longer logs model names.** The debug message for a new OpenAI, Azure OpenAI or VoyageAI provider printed the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. It now only says whether the optional ones are set. (#749)
+- **Chrome-backed `websearch` and `fetchurl` validate intercepted navigation and resource requests.** Chrome pauses these requests while their destinations are checked, and requests that fail validation are blocked. This check covers the traffic Chrome exposes through its Fetch interception API. (#476)
 
 ## [7.0.0] - 2026-12-22
 
