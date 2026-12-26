@@ -116,9 +116,10 @@ class TestFilterChunksByElbow:
 
         filtered, stats = filter_chunks_by_elbow(chunks)
 
-        # Either elbow is detected or all are returned - both valid
-        assert stats["method"] in ["elbow", "passthrough"]
-        assert len(filtered) <= len(chunks)
+        # Equal steps between scores: no point stands out, so all are kept
+        assert stats["method"] == "passthrough"
+        assert stats["reason"] == "no_elbow_detected"
+        assert filtered == chunks
 
     def test_unsorted_input_gets_sorted(self):
         """Chunks are sorted by score descending before processing.
@@ -172,7 +173,10 @@ class TestFilterChunksByElbowScoreKey:
 
         filtered, stats = filter_chunks_by_elbow(chunks)  # No score_key arg
 
-        assert len(filtered) <= 3
+        # An elbow shows the scores were read: unread scores are all 0.0
+        assert stats["method"] == "elbow"
+        assert [c["chunk_id"] for c in filtered] == ["c1", "c2"]
+        assert stats["cutoff_score"] == 0.90
         assert stats["original_count"] == 3
 
     def test_custom_rerank_score_key(self):
@@ -188,7 +192,10 @@ class TestFilterChunksByElbowScoreKey:
 
         filtered, stats = filter_chunks_by_elbow(chunks, score_key="rerank_score")
 
-        assert len(filtered) <= 3
+        # An elbow shows the scores were read: unread scores are all 0.0
+        assert stats["method"] == "elbow"
+        assert [c["chunk_id"] for c in filtered] == ["c1", "c2"]
+        assert stats["cutoff_score"] == 0.90
         assert stats["original_count"] == 3
 
     def test_missing_score_key_uses_default_zero(self):
@@ -204,8 +211,9 @@ class TestFilterChunksByElbowScoreKey:
 
         filtered, stats = filter_chunks_by_elbow(chunks)
 
-        # Should not raise an error
-        assert len(filtered) <= 3
+        # c2 has no score: it sorts last as 0.0 and falls below the elbow
+        assert [c["chunk_id"] for c in filtered] == ["c1", "c3"]
+        assert stats["cutoff_score"] == 0.40
 
 
 class TestFilterChunksByElbowStats:
@@ -243,12 +251,11 @@ class TestFilterChunksByElbowStats:
 
         filtered, stats = filter_chunks_by_elbow(chunks)
 
-        if stats["method"] == "elbow":
-            assert "cutoff_score" in stats
-            assert "elbow_index" in stats
-            assert isinstance(stats["cutoff_score"], float)
-            assert isinstance(stats["elbow_index"], int)
-            assert stats["elbow_index"] >= 0
+        assert stats["method"] == "elbow"
+        assert isinstance(stats["cutoff_score"], float)
+        assert isinstance(stats["elbow_index"], int)
+        assert stats["cutoff_score"] == 0.85
+        assert stats["elbow_index"] == 2
 
     def test_passthrough_stats_have_correct_structure(self):
         """Passthrough stats have required fields but no elbow metadata.
@@ -285,11 +292,9 @@ class TestFilterChunksByElbowIntegration:
 
         filtered, stats = filter_chunks_by_elbow(chunks, score_key="score")
 
-        # All chunk fields should be preserved
-        for chunk in filtered:
-            assert "chunk_id" in chunk
-            assert "file_path" in chunk
-            assert "content" in chunk
+        # The kept chunks are the input dicts, with all fields, in score order
+        assert filtered
+        assert filtered == chunks[: len(filtered)]
 
     def test_realistic_wide_coverage_chunks(self):
         """Test with realistic WideCoverage chunk structure.
