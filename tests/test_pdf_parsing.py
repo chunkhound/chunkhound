@@ -251,6 +251,26 @@ class TestPDFParsingWithPyMuPDF:
             # Should contain readable text
             assert len(content.split()) > 0, "Should contain words"
 
+    @pytest.mark.skipif(not PYMUPDF_AVAILABLE, reason="PyMuPDF not installed")
+    def test_short_pages_count_their_lines_once(self, pdf_parser):
+        """A page with only short paragraphs becomes one chunk of its own lines."""
+        import pymupdf
+
+        body = "This paragraph is long enough to become a chunk of its own."
+        doc = pymupdf.open()
+        for text in ("Title page\nBy A. Author", "Part One", body):
+            doc.new_page().insert_text((72, 72), text)
+        chunks = pdf_parser.base_mapping.parse_pdf_content(
+            doc.tobytes(), None, FileId(1)
+        )
+        doc.close()
+
+        assert [(c.symbol, c.start_line, c.end_line, c.code) for c in chunks] == [
+            ("page_1_content", 1, 2, "Title page\nBy A. Author"),
+            ("page_2_content", 3, 3, "Part One"),
+            ("page_3_paragraph_1", 4, 4, body),
+        ]
+
 
 class TestPDFParsingErrorHandling:
     """Test error handling in PDF parsing."""
