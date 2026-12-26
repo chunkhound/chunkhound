@@ -97,11 +97,12 @@ impl DuckDbHnswBackend {
 
         // Discover embedding tables in the source catalog.
         let emb_tables: Vec<String> = import_conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT table_name FROM information_schema.tables \
                  WHERE table_catalog = 'src' \
-                 AND table_name SIMILAR TO 'embeddings_[0-9]+'",
-            )?
+                 AND table_name SIMILAR TO '{}'",
+                Self::EMBEDDING_TABLE_SIMILAR_PATTERN
+            ))?
             .query_map([], |row| row.get::<_, String>(0))?
             .filter_map(|r| r.ok())
             .collect();
@@ -160,10 +161,7 @@ impl DuckDbHnswBackend {
 
         // --- Copy embedding tables ---
         for tname in &emb_tables {
-            let dims: u32 = tname
-                .strip_prefix("embeddings_")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
+            let dims = Self::embedding_dims_from_table_name(tname).unwrap_or(0);
 
             import_conn.execute_batch(&format!(
                 "CREATE TABLE \"{tname}\" ({})",
@@ -270,7 +268,7 @@ impl DuckDbHnswBackend {
         let live_embeddings: i64 = {
             let mut total = 0i64;
             for &dims in &self.known_dims {
-                let table_name = format!("embeddings_{dims}");
+                let table_name = Self::embedding_table_name(dims);
                 if let Ok(cnt) =
                     conn.query_row(&format!("SELECT COUNT(*) FROM \"{table_name}\""), [], |r| {
                         r.get::<_, i64>(0)
@@ -290,7 +288,7 @@ impl DuckDbHnswBackend {
         let stored_embeddings: i64 = self
             .known_dims
             .iter()
-            .map(|dims| stored_rows(&format!("embeddings_{dims}")))
+            .map(|&dims| stored_rows(&Self::embedding_table_name(dims)))
             .sum();
 
         let total_stored = stored_chunks + stored_embeddings;

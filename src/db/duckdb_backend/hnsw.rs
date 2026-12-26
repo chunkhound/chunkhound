@@ -12,11 +12,12 @@ pub(super) struct HnswIndexInfo {
 
 impl DuckDbHnswBackend {
     pub(super) fn discover_hnsw_indexes(conn: &Connection) -> Result<Vec<HnswIndexInfo>, DbError> {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT index_name, table_name, sql FROM duckdb_indexes()
-             WHERE table_name SIMILAR TO 'embeddings_[0-9]+'
+             WHERE table_name SIMILAR TO '{}'
              AND schema_name = 'main'",
-        )?;
+            Self::EMBEDDING_TABLE_SIMILAR_PATTERN
+        ))?;
         let rows: Vec<(String, String, Option<String>)> = stmt
             .query_map([], |row| {
                 Ok((
@@ -75,11 +76,7 @@ impl DuckDbHnswBackend {
             Self::discover_hnsw_indexes(conn)?
         };
         for idx in indexes {
-            if let Some(dims) = idx
-                .table_name
-                .strip_prefix("embeddings_")
-                .and_then(|s| s.parse::<u32>().ok())
-            {
+            if let Some(dims) = Self::embedding_dims_from_table_name(&idx.table_name) {
                 self.saved_hnsw_metrics.insert(dims, idx.metric);
             }
         }
@@ -99,9 +96,7 @@ pub(super) fn drop_all_hnsw_indexes(backend: &mut DuckDbHnswBackend) -> Result<(
     backend.saved_hnsw_metrics = indexes
         .iter()
         .filter_map(|idx| {
-            idx.table_name
-                .strip_prefix("embeddings_")
-                .and_then(|s| s.parse::<u32>().ok())
+            DuckDbHnswBackend::embedding_dims_from_table_name(&idx.table_name)
                 .map(|dims| (dims, idx.metric.clone()))
         })
         .collect();
@@ -173,8 +168,9 @@ pub(super) fn ensure_all_hnsw_indexes(backend: &mut DuckDbHnswBackend) -> Result
     let build_result: Result<(), DbError> = (|| {
         for (dims, metric) in &dims_metrics {
             let hnsw_name = format!("idx_hnsw_{dims}");
+            let table = DuckDbHnswBackend::embedding_table_name(*dims);
             conn.execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS \"{hnsw_name}\" ON \"embeddings_{dims}\" USING HNSW (embedding) WITH (metric = '{metric}')"
+                "CREATE INDEX IF NOT EXISTS \"{hnsw_name}\" ON \"{table}\" USING HNSW (embedding) WITH (metric = '{metric}')"
             ))?;
         }
         if !dims_metrics.is_empty() {

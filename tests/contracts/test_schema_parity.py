@@ -20,13 +20,78 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from tests.contracts.pipeline_harness import index_with_rust
+from tests.contracts.pipeline_harness import default_rust_config, index_with_rust
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "pipeline"
 
 
 def _create_schema_via_rust(db_dir: Path) -> None:
     index_with_rust(FIXTURE_DIR, db_dir, skip_embeddings=True)
+
+
+def _run_rust_with_vectors(db_dir: Path, files: list[Path], dims: int) -> None:
+    from chunkhound.pipeline_bridge import parse_batch_callback
+    from chunkhound_native import IndexingPipeline  # type: ignore[import-untyped]
+
+    db_dir.mkdir(parents=True, exist_ok=True)
+    pipeline = IndexingPipeline(
+        default_rust_config(
+            db_dir,
+            skip_embeddings=False,
+            embedding_provider="mock-naming",
+            embedding_model="mock-naming-v1",
+        )
+    )
+    report = pipeline.run(
+        files=[(str(f), f.name) for f in files],
+        parse_batch_callback=parse_batch_callback,
+        embed_batch_callback=lambda texts: [[1.0] * dims for _ in texts],
+        progress_callback=None,
+        incremental=True,
+    )
+    assert not report.errors, f"Unexpected errors: {report.errors}"
+
+
+def _embedding_row_counts_and_indexes(
+    db_dir: Path,
+) -> tuple[dict[str, int], set[str]]:
+    conn = duckdb.connect(str(db_dir / "chunks.db"))
+    try:
+        tables = [
+            r[0]
+            for r in conn.execute(
+                "SELECT table_name FROM information_schema.columns "
+                "WHERE column_name = 'embedding' ORDER BY table_name"
+            ).fetchall()
+        ]
+        rows = {
+            t: conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables
+        }
+        indexes = {
+            r[0]
+            for r in conn.execute(
+                "SELECT index_name FROM duckdb_indexes() "
+                "WHERE list_contains(?, table_name)",
+                [tables],
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+    return rows, indexes
+
+
+def _embedding_dims_found_by_python(db_dir: Path) -> dict[str, int | None]:
+    from chunkhound.providers.database.duckdb.schema_constants import (
+        _embedding_dims_from_table_name,
+        fallback_embedding_tables,
+    )
+
+    conn = duckdb.connect(str(db_dir / "chunks.db"))
+    try:
+        tables = fallback_embedding_tables(conn)
+    finally:
+        conn.close()
+    return {t: _embedding_dims_from_table_name(t) for t in tables}
 
 
 class TestSchemaParity:
@@ -135,4 +200,59 @@ class TestSchemaParity:
             f"  Rust  : {rust_chunks_types}\n"
             f"  Python: {py_chunks_types}\n"
             "Update duckdb_backend.rs::setup_schema to match schema_constants.py."
+        )
+
+    @pytest.mark.parametrize("dims", [8, 1536])
+    def test_embedding_table_naming_matches_schema_constants(self, tmp_path, dims):
+        """Rust and Python must create and find embedding tables by the same name.
+
+        1536 is covered on its own because its chunk_id index keeps a legacy name.
+        """
+        from chunkhound.providers.database.duckdb.schema_constants import (
+            _embedding_chunk_id_index_name,
+            _embedding_provider_model_index_name,
+            _embedding_table_name,
+            _embedding_unique_index_name,
+        )
+
+        db_dir = tmp_path / "db"
+        files = sorted(f for f in FIXTURE_DIR.glob("*") if f.is_file())
+        python_table = _embedding_table_name(dims)
+        python_indexes = {
+            _embedding_chunk_id_index_name(dims),
+            _embedding_provider_model_index_name(dims),
+            _embedding_unique_index_name(dims),
+        }
+
+        _run_rust_with_vectors(db_dir, files, dims)
+        rust_rows, rust_indexes = _embedding_row_counts_and_indexes(db_dir)
+        assert list(rust_rows) == [python_table], (
+            f"embedding table name mismatch.\n"
+            f"  Rust  : {list(rust_rows)}\n"
+            f"  Python: {[python_table]}\n"
+            "Update embedding_table_name in src/db/duckdb_backend/schema.rs "
+            "to match schema_constants.py."
+        )
+        assert rust_rows[python_table] > 0, "expected the fixtures to produce vectors"
+        python_found = _embedding_dims_found_by_python(db_dir)
+        assert python_found == {python_table: dims}, (
+            f"Python does not recognise the table Rust wrote: {python_found}.\n"
+            "Check EMBEDDING_TABLE_SIMILAR_PATTERN and "
+            "_embedding_dims_from_table_name in schema_constants.py."
+        )
+        assert python_indexes <= rust_indexes, (
+            f"embedding index names mismatch.\n"
+            f"  Rust  : {sorted(rust_indexes)}\n"
+            f"  Python: {sorted(python_indexes)}\n"
+            "Update ensure_embedding_table_dims in src/db/duckdb_backend/schema.rs "
+            "to match schema_constants.py."
+        )
+
+        _run_rust_with_vectors(db_dir, [], dims)
+        rust_rows, _ = _embedding_row_counts_and_indexes(db_dir)
+        assert rust_rows == {python_table: 0}, (
+            f"Rust removed every file but left these embedding rows: {rust_rows}.\n"
+            "It did not recognise the table when it reopened the database. Check "
+            "EMBEDDING_TABLE_SIMILAR_PATTERN and embedding_dims_from_table_name "
+            "in src/db/duckdb_backend/schema.rs."
         )

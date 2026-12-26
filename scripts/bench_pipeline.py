@@ -138,17 +138,15 @@ def _query_db_counts(db_path: Path) -> dict[str, int]:
     """Row counts straight from the DB — authoritative, independent of stats bugs."""
     if not db_path.exists():
         return {"db_files": 0, "db_chunks": 0, "db_embs": 0}
+    from chunkhound.providers.database.duckdb.schema_constants import (
+        fallback_embedding_tables,
+    )
+
     conn = _connect_duckdb(db_path, read_only=True)
     try:
         n_files = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
         n_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-        emb_tables = [
-            r[0]
-            for r in conn.execute(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_name SIMILAR TO 'embeddings_[0-9]+'"
-            ).fetchall()
-        ]
+        emb_tables = fallback_embedding_tables(conn)
         n_embs = sum(
             conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in emb_tables
         )

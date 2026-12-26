@@ -2021,7 +2021,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Executor method for create_vector_index - runs in DB thread."""
         try:
             # Get the correct table name for the dimensions
-            table_name = f"embeddings_{dims}"
+            table_name = _embedding_table_name(dims)
 
             # Ensure the table exists before creating the index
             self._executor_ensure_embedding_table_exists(conn, state, dims)
@@ -3960,7 +3960,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # Detect dimensions from query embedding
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions
             if not self._executor_table_exists(conn, state, table_name):
@@ -4275,7 +4275,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         if not chunk_ids:
             return {}
         dims = len(query_embedding)
-        table_name = f"embeddings_{dims}"
+        table_name = _embedding_table_name(dims)
         if not self._executor_table_exists(conn, state, table_name):
             return {}
         placeholders = ", ".join(["?"] * len(chunk_ids))
@@ -4348,10 +4348,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
                 if result:
                     target_embedding = result[0]
-                    # Extract dimensions from table name (e.g., "embeddings_1536" -> 1536)
-                    dims_match = re.match(r"embeddings_(\d+)", table)
-                    if dims_match:
-                        dims = int(dims_match.group(1))
+                    dims = _embedding_dims_from_table_name(table)
+                    if dims is not None:
                         table_name = table
                         # logger.debug(f"Found embedding in table {table} for chunk_id={chunk_id}")
                         break
@@ -4496,7 +4494,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         try:
             # Detect dimensions from query embedding (reuse pattern from search_semantic)
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions (reuse existing validation pattern)
             if not self._executor_table_exists(conn, state, table_name):

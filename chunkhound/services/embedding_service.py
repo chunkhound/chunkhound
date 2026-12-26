@@ -13,6 +13,7 @@ from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.interfaces.embedding_provider import APIEmbeddingProvider
 from chunkhound.providers.database.duckdb.schema_constants import (
     EMBEDDING_TABLE_SIMILAR_PATTERN,
+    _embedding_table_name,
 )
 
 from .base_service import BaseService
@@ -443,7 +444,7 @@ class EmbeddingService(BaseService):
                 # Default to 1536 for most embedding models (OpenAI, etc.)
                 dims = 1536
 
-            table_name = f"embeddings_{dims}"
+            table_name = _embedding_table_name(dims)
 
             existing_chunk_ids = self._db.get_existing_embeddings(
                 chunk_ids=[int(cid) for cid in chunk_ids],

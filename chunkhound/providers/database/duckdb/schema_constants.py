@@ -141,7 +141,12 @@ def fallback_embedding_tables(connection: Any) -> list[str]:
 
 
 def _embedding_table_name(dims: int) -> str:
-    """Return the canonical embedding table name for one dimension count."""
+    """Return the canonical embedding table name for one dimension count.
+
+    The name is fixed on purpose: there is no setting to override it, because the
+    Rust pipeline opens the same database and builds the same name in
+    ``src/db/duckdb_backend/schema.rs`` (``embedding_table_name``).
+    """
     return f"embeddings_{dims}"
 
 
