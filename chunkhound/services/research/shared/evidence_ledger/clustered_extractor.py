@@ -11,12 +11,13 @@ clustering, improving performance.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 from chunkhound.services.clustering_service import ClusterGroup, ClusteringService
+from chunkhound.services.research.shared.models import FACT_EXTRACTION_TOKENS
 
 from .extractor import FactExtractor
 from .ledger import EvidenceLedger
@@ -42,11 +43,13 @@ class ClusteredExtractionResult:
         evidence_ledger: Merged EvidenceLedger with facts from all clusters
         cluster_groups: HDBSCAN cluster groups (reusable for synthesis)
         cluster_metadata: Clustering statistics (num_clusters, avg_tokens_per_cluster, etc.)
+        failed_clusters: Error by cluster_id for clusters whose extraction failed
     """
 
     evidence_ledger: EvidenceLedger
     cluster_groups: list[ClusterGroup]
     cluster_metadata: dict[str, Any]
+    failed_clusters: dict[int, Exception] = field(default_factory=dict)
 
 
 async def extract_facts_with_clustering(
@@ -57,6 +60,7 @@ async def extract_facts_with_clustering(
     max_concurrency: int = 4,
     min_tokens_per_cluster: int = MIN_TOKENS_PER_CLUSTER,
     max_tokens_per_cluster: int = MAX_TOKENS_PER_CLUSTER,
+    max_completion_tokens: int = FACT_EXTRACTION_TOKENS,
 ) -> ClusteredExtractionResult:
     """Extract facts from files using HDBSCAN bounded clustering.
 
@@ -76,12 +80,14 @@ async def extract_facts_with_clustering(
         max_concurrency: Maximum parallel LLM calls
         min_tokens_per_cluster: Minimum tokens per cluster (HDBSCAN bound)
         max_tokens_per_cluster: Maximum tokens per cluster (HDBSCAN bound)
+        max_completion_tokens: Output budget for one cluster's extraction
 
     Returns:
         ClusteredExtractionResult with:
         - evidence_ledger: Merged facts from all clusters
         - cluster_groups: HDBSCAN cluster groups (reuse for synthesis)
         - cluster_metadata: Clustering stats (num_clusters, etc.)
+        - failed_clusters: Error by cluster_id for clusters whose extraction failed
     """
     if not files:
         return ClusteredExtractionResult(
@@ -121,7 +127,7 @@ async def extract_facts_with_clustering(
     ]
 
     # Extract facts from all clusters
-    extractor = FactExtractor(llm_provider)
+    extractor = FactExtractor(llm_provider, max_completion_tokens)
     evidence_ledger = await extractor.extract_from_clusters(
         clusters=clusters_for_extraction,
         root_query=root_query,
@@ -132,4 +138,5 @@ async def extract_facts_with_clustering(
         evidence_ledger=evidence_ledger,
         cluster_groups=cluster_groups,
         cluster_metadata=metadata,
+        failed_clusters=extractor.failed_clusters,
     )
