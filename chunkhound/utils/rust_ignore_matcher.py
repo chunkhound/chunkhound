@@ -8,7 +8,7 @@ protocol used by ``IndexingCoordinator``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from chunkhound.utils.ignore_engine import MatchInfo
@@ -65,3 +65,39 @@ class RustIgnoreMatcher:
 
     def should_index(self, path: Path) -> bool:
         return bool(self._native.should_index(str(path)))
+
+    def realtime_target(
+        self,
+        path: Path,
+        include: Callable[[Path], bool],
+        *,
+        is_dir: bool = False,
+        deleted: bool = False,
+        logical_scope: bool = False,
+    ) -> Path | None:
+        """Return where an admitted event name leads, or None if it is rejected.
+
+        The caller must admit the name first. A delete resolves only the parent,
+        which may be gone, keeps the leaf and checks nothing else. A write whose
+        target differs from the name is checked against the ignore rules and,
+        for a file, against ``include``. Only ``logical_scope`` keeps a name
+        whose target is outside the root. An exception from ``include``
+        propagates.
+        """
+        target = self._native.realtime_target(
+            path, is_dir, deleted, logical_scope, lambda name: include(Path(name))
+        )
+        return Path(target) if target is not None else None
+
+    def walk_files(
+        self, top: Path, limit: int | None = None
+    ) -> tuple[list[Path], list[Path]]:
+        """Return regular files and the paths the walk could not read.
+
+        Links are skipped and ignored directories pruned. The caller must still
+        filter each file with ``matches`` and its include patterns. Order is
+        unspecified, so ``limit`` returns an arbitrary subset; it must not be
+        negative.
+        """
+        files, unreadable = self._native.walk_files(top, limit)
+        return list(map(Path, files)), list(map(Path, unreadable))

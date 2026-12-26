@@ -11,8 +11,11 @@ directories pruned.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from pathspec import PathSpec
 from pathspec.patterns.gitwildmatch import GitWildMatchPattern
 
@@ -48,9 +51,8 @@ def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -
 
     The file pattern must not stop the ``node_modules/`` directory pattern from
     pruning: the walk skips node_modules while every other file is decided on
-    its own. A config ``**/dist/**`` exclude is a file pattern, so it no longer
-    prunes the directory node itself (it excludes the files beneath it),
-    matching ``git check-ignore``.
+    its own. A config ``**/dist/**`` exclude covers all contents, so the
+    matcher can prune that directory too when there are no negations.
     """
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
@@ -59,14 +61,61 @@ def test_a_plain_file_pattern_keeps_ignored_directories_pruned(tmp_path: Path) -
     )
     from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
 
-    engine = build_repo_aware_ignore_engine(root, ["gitignore"], ["**/dist/**"])
+    engine = build_repo_aware_ignore_engine(
+        root, ["gitignore"], ["**/dist/**", "generated/** "]
+    )
 
     assert engine.matches(root / "node_modules", is_dir=True) is not None
     assert engine.matches(root / "pkg" / "node_modules", is_dir=True) is not None
-    # `**/dist/**` is a file pattern: the directory node is not ignored, but a
-    # file under it is.
+    assert engine.matches(root / "web" / "dist", is_dir=True) is not None
+    assert engine.matches(root / "generated", is_dir=True) is not None
     assert engine.matches(root / "web" / "dist" / "bundle.js", is_dir=False) is not None
     assert engine.matches(root / "src", is_dir=True) is None
     assert engine.matches(root / "src" / "Thumbs.db", is_dir=False) is not None
     assert engine.matches(root / "src" / "debug.log", is_dir=False) is not None
     assert engine.matches(root / "src" / "app.py", is_dir=False) is None
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
+@pytest.mark.parametrize(
+    ("pattern", "pruned"),
+    [
+        ("x/**", {"x"}),
+        ("**/x/**", {"x", "sub/x"}),
+        ("/**", {"x", "sub", "sub/x", "#x", "!x"}),
+        ("#x/**", set()),
+        ("\\#x/**", {"#x"}),
+        ("\\!x/**", {"!x"}),
+    ],
+)
+def test_contents_glob_excludes_the_files_git_ignores(
+    tmp_path: Path, pattern: str, pruned: set[str]
+) -> None:
+    """A config ``X/**`` also prunes directory X, which git does not report as
+    ignored. That is safe because git ignores every file below it, and each
+    file gets the same answer from git and the engine."""
+    from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
+
+    root = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".gitignore").write_text(f"{pattern}\n", encoding="utf-8")
+    directories = ["x", "sub", "sub/x", "#x", "!x"]
+    files = ["a.py", *(f"{d}/a.py" for d in directories), "x/deep/a.py"]
+    for name in files:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("X = 1\n", encoding="utf-8")
+
+    def git_ignores(name: str) -> bool:
+        command = ["git", "check-ignore", "-q", "--no-index", "--", name]
+        code = subprocess.run(command, cwd=root).returncode
+        assert code in (0, 1)
+        return code == 0
+
+    engine = build_repo_aware_ignore_engine(root, ["config"], [pattern])
+    for name in files:
+        excluded = engine.matches(root / name, is_dir=False) is not None
+        assert excluded == git_ignores(name), name
+
+    matched = {d for d in directories if engine.matches(root / d, is_dir=True)}
+    assert matched == pruned
+    assert all(git_ignores(f"{d}/a.py") for d in matched)

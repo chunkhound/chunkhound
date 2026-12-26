@@ -315,6 +315,12 @@ class RealtimeStartupMixin:
         self._last_warning_at = self._utc_now()
         self._emit_status_update()
 
+    def _clear_warning(self, prefix: str) -> None:
+        """Clear the last warning if it starts with ``prefix``."""
+        if (self._last_warning or "").startswith(prefix):
+            self._last_warning = None
+            self._last_warning_at = None
+
     def _set_error(self, message: str) -> None:
         self._last_error = message
         self._last_error_at = self._utc_now()
