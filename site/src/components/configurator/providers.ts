@@ -33,6 +33,7 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  SIDEHOP_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -540,6 +541,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.hopscotchApiKey],
     recommendation:
       "<strong>Gemini 4 Neon</strong>, through Hopscotch's OpenAI-compatible API. Model IDs name the serving provider (<code>provider/model</code>).",
+  },
+  {
+    id: "sidehop",
+    name: "Sidehop",
+    svg: SIDEHOP_SVG,
+    description: "Recommended model: GLM 5.3",
+    config: { provider: "sidehop", model: "glm-5.3" },
+    apiKeyPlaceholder: "<YOUR_SIDEHOP_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.sidehopApiKey],
+    recommendation:
+      "<strong>GLM 5.3</strong> (<code>glm-5.3</code>) — 1M-context model through Sidehop's OpenAI-compatible API; research sends code to Sidehop and may incur charges.",
   },
   {
     id: "anthropic",
