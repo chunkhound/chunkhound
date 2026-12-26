@@ -64,6 +64,7 @@ def _manager_provider(
         ("atlara", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("hopscotch", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("sidehop", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("xindu", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -132,6 +133,7 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
         ("atlara", "max_tokens"),
         ("hopscotch", "max_tokens"),
         ("sidehop", "max_tokens"),
+        ("xindu", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(

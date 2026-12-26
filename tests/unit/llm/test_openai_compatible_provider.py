@@ -415,6 +415,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "xindu",
+            "model": "deepseek-v3.2",
+            "expected_name": "xindu",
+            "expected_base_url": "https://xindu.xyz/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'xindu'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="xindu",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -587,6 +602,7 @@ class TestFactoryPipeline:
             "atlara": 5,
             "hopscotch": 5,
             "sidehop": 5,
+            "xindu": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected
