@@ -136,9 +136,9 @@ def _derive_page_title(
 # boundaries. Redirects get the same checks as in websearch, because the
 # fetch itself runs with ``fetch_url_to_content``'s default
 # ``validate_ssrf=True``: urllib validates every hop before requesting it,
-# and the Chrome branch validates the final URL before its content is
-# returned. Out of scope, as before: full DNS-rebind defence (urllib and
-# Chrome re-resolve independently).
+# and so does the Chrome branch, for subresources too. Out of scope, as
+# before: full DNS-rebind defence (urllib and Chrome re-resolve
+# independently).
 
 def _classify_and_raise_if_terminal(e: BaseException) -> None:
     """Re-raise ``e`` if non-retryable; return silently if retryable.
