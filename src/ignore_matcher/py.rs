@@ -50,7 +50,15 @@ impl PyIgnoreMatcher {
         py.allow_threads(move || inner.should_index(Path::new(&path)))
     }
 
-    /// Check an admitted event target, keeping external names only in logical scopes.
+    /// Return where an admitted event name leads, or None if it is rejected.
+    ///
+    /// The caller must admit the name first (`matches` and its include
+    /// patterns). A delete resolves only the parent, which may be gone, and
+    /// checks nothing else. A write whose target differs from the name is
+    /// checked against the ignore rules and, for a file, against `include`.
+    /// A target outside the root is rejected, unless `logical_scope` is set:
+    /// then the name is returned as given. An exception from `include`
+    /// propagates.
     fn realtime_target(
         &self,
         py: Python<'_>,
@@ -73,6 +81,11 @@ impl PyIgnoreMatcher {
     }
 
     /// Return regular file candidates and unreadable paths without following links.
+    ///
+    /// Ignored directories are pruned, but the caller must still filter each
+    /// file with `matches` and its include patterns. Order is unspecified, so
+    /// `limit` returns an arbitrary subset. A negative limit raises
+    /// OverflowError.
     #[pyo3(signature = (top, limit=None))]
     fn walk_files(
         &self,

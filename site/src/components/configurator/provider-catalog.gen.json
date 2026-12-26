@@ -163,6 +163,12 @@
       "authUrl": "https://www.runcrate.ai/dashboard/api-keys"
     },
     {
+      "id": "sidehop",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://sidehop.com/dashboard/settings/keys/"
+    },
+    {
       "id": "teamorouter",
       "requiresModel": true,
       "customEndpointRequiresModel": true,

@@ -1,7 +1,7 @@
 """File pattern matching utilities for directory traversal.
 
 # FILE_CONTEXT: Shared pattern matching logic for file discovery
-# ROLE: Picklable helpers for sequential and parallel file discovery
+# ROLE: Provides picklable helper functions for both sequential and parallel file discovery
 # RATIONALE: Eliminates code duplication between worker processes and main thread
 #
 # PERFORMANCE OPTIMIZATIONS:
@@ -652,9 +652,9 @@ def walk_subtree_worker(
     parent_gitignores: dict[Path, list[str]],
     ignore_engine_args: object | None = None,
 ) -> tuple[list[Path], list[str]]:
-    """Worker function for parallel directory traversal.
+    """Worker function for parallel directory traversal (must be module-level for pickling).
 
-    Keep this at module level so ProcessPoolExecutor can pickle it.
+    MULTIPROCESSING: This function must remain at module level to be picklable by ProcessPoolExecutor.
     Each worker process creates its own pattern cache to avoid sharing state.
 
     RACE CONDITION SAFETY: Gracefully handles directories deleted during traversal.
