@@ -219,14 +219,9 @@ class RealtimePathFilter:
             return False
         if not self._includes(file_path):
             return False
-        if not check_target or self._engine is None:
+        if not check_target:
             return True
-        return (
-            self._engine.realtime_target(
-                self._engine_path(file_path), self._includes, logical_scope=True
-            )
-            is not None
-        )
+        return self._realtime_target(file_path, logical_scope=True) is not None
 
     def watchdog_path(self, path: Path, event_type: str) -> Path | None:
         """Resolve watchdog writes inside the root and only the parent of deletes.
@@ -234,14 +229,40 @@ class RealtimePathFilter:
         Unlike Watchman, reject external targets. The handler can still remove
         an indexed logical name on an explicit delete.
         """
-        if not self._ensure_engine() or self._engine is None:
-            return None
-        return self._engine.realtime_target(
-            self._engine_path(path),
-            self._includes,
+        return self._realtime_target(
+            path,
             is_dir=event_type == "dir_created",
             deleted=event_type == "deleted",
         )
+
+    def _realtime_target(
+        self,
+        path: Path,
+        *,
+        is_dir: bool = False,
+        deleted: bool = False,
+        logical_scope: bool = False,
+    ) -> Path | None:
+        """Resolve an admitted name, or None when rejected or not evaluable.
+
+        An evaluation error marks the filter degraded and warns once, as in
+        ``_ignore_rule_matches``.
+        """
+        if not self._ensure_engine() or self._engine is None:
+            return None
+        try:
+            return self._engine.realtime_target(
+                self._engine_path(path),
+                self._includes,
+                is_dir=is_dir,
+                deleted=deleted,
+                logical_scope=logical_scope,
+            )
+        except Exception as error:
+            self._ignore_engine_degraded = True
+            self._engine = None
+            self._warn_ignore_engine_degraded_once(error)
+            return None
 
     def walk_files(
         self, top: Path, *, limit: int | None = None

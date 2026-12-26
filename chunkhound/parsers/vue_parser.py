@@ -203,8 +203,8 @@ class VueParser:
                 # Chunks are frozen dataclasses, so we need to create a new one
                 adjusted_chunk = replace(
                     chunk,
-                    start_line=LineNumber(chunk.start_line + start_line),
-                    end_line=LineNumber(chunk.end_line + start_line),
+                    start_line=LineNumber(chunk.start_line + start_line - 1),
+                    end_line=LineNumber(chunk.end_line + start_line - 1),
                     language=Language.VUE,  # Override to VUE from TYPESCRIPT
                     metadata=updated_metadata,
                 )

@@ -273,7 +273,14 @@ class SimpleEventHandler:
         self._handle_path(event_type, lexical_absolute_path(event.src_path))
 
     def _handle_path(self, event_type: str, in_tree: Path) -> None:
-        """Filter the event name before resolving its queue path."""
+        """Record one event, then queue or filter it.
+
+        1. The filter judges the name where it sits in the tree.
+        2. ``watchdog_path`` resolves an admitted name to the path to queue.
+        3. For files, the admission callback has the last word. It can reject
+           the event, or keep the delete of an indexed file that steps 1 or 2
+           rejected; that delete is queued under its name in the tree.
+        """
         self._record_source_event(event_type, in_tree)
         if event_type == "dir_created":
             admitted = not self._path_filter.excludes_directory(in_tree)

@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from chunkhound.core.utils.path_utils import lexical_absolute_path
+
 from ..watchman_runtime.loader import (
     build_watchman_client_command,
     build_watchman_runtime_environment,
@@ -19,7 +21,6 @@ from ..watchman_runtime.loader import (
 from .scope import (
     WatchmanScopePlan,
     WatchmanSubscriptionScope,
-    _lexical_absolute_path,
     build_watchman_scope_plan,
     discover_nested_linux_mount_roots,
     discover_nested_windows_junction_scopes,
@@ -136,7 +137,7 @@ def build_watchman_subscription_names_for_scope_plan(
     target_path: Path,
     scope_plan: WatchmanScopePlan,
 ) -> tuple[str, ...]:
-    target_root = _lexical_absolute_path(target_path)
+    target_root = lexical_absolute_path(target_path)
     resolved_names: list[str] = []
     secondary_suffixes: list[str | None] = []
     duplicate_counts: dict[str, int] = {}

@@ -428,9 +428,8 @@ jobs:
 
   # ignore_engine reads pathspec's compiled patterns, whose regex shape is not
   # public API. The lock pins pathspec 0.12, so the tests job covers 0.12;
-  # this job runs the ignore tests on pathspec 1.x, pinned so that a new
-  # upstream release cannot turn an unrelated PR red. Move the pin by hand to
-  # take a newer 1.x.
+  # this job runs the ignore tests on the newest 1.x, which is what a fresh
+  # install resolves. A pathspec release that changes the shape fails here.
   pathspec-1x:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -445,9 +444,9 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install pathspec 1.1.1 over the lock
+      - name: Install newest pathspec 1.x over the lock
         run: |
-          uv pip install "pathspec==1.1.1"
+          uv pip install "pathspec>=1,<2"
           uv run --no-sync python -c "import pathspec; print('pathspec', pathspec.__version__)"
 
       - name: Run ignore tests on pathspec 1.x
@@ -455,7 +454,7 @@ jobs:
           uv run --no-sync pytest
           tests/ignore
           tests/realtime/test_filter_consistency_realtime_cleanup.py
-          -v --timeout=300 --reruns 2 --reruns-delay 5
+          -v
 
   # ubuntu-24.04-arm has no track record in this project yet (added for the
   # chunkhound-native release wheel matrix) -- build+repair+smoke-import it on
