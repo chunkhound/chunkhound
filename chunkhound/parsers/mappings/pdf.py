@@ -146,13 +146,14 @@ class PDFMapping(BaseMapping):
                             content=page_text,
                             name=f"page_{page_num + 1}_content",
                             start_line=page_start_line,
-                            end_line=current_line + page_lines - 1,
+                            end_line=page_start_line + page_lines - 1,
                             file_path=file_path,
                             file_id=file_id,
                             language=Language.PDF,
                         )
                     )
-                    current_line += page_lines
+                    # The loop above already counted this page's short paragraphs
+                    current_line = page_start_line + page_lines
 
             doc.close()
             return chunks
