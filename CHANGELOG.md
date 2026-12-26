@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 - **Sidehop LLM provider** — OpenAI-compatible provider at `https://api.sidehop.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=sidehop` and choose a model ID.
+- **Flatkey LLM provider** — OpenAI-compatible provider at `https://router.flatkey.ai/v1`; set `CHUNKHOUND_LLM_PROVIDER=flatkey` and choose a model ID.
 
 ### Changed
 

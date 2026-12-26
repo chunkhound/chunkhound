@@ -307,4 +307,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://sidehop.com/docs/",
         auth_url="https://sidehop.com/dashboard/settings/keys/",
     ),
+    "flatkey": OpenAICompatibleSpec(
+        name="flatkey",
+        default_base_url="https://router.flatkey.ai/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://docs.flatkey.ai",
+        auth_url="https://console.flatkey.ai/keys",
+    ),
 }
