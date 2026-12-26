@@ -1,5 +1,6 @@
 """Path utility functions for ChunkHound."""
 
+import os
 from pathlib import Path
 
 
@@ -194,3 +195,13 @@ def normalize_realtime_path(
             return logical_base / relative_path
 
     return path_obj.resolve()
+
+
+def lexical_absolute_path(path: str | Path) -> Path:
+    """Expand ``~`` and make absolute without resolving links.
+
+    An absolute path keeps its spelling: collapsing ``..`` after a link would
+    name a different directory.
+    """
+    expanded = Path(path).expanduser()
+    return expanded if expanded.is_absolute() else Path(os.path.abspath(expanded))

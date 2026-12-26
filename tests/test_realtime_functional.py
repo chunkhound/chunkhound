@@ -366,7 +366,7 @@ class TestRealtimeFunctional:
         )
         monkeypatch.setattr(
             "chunkhound.services.realtime.service.discover_nested_windows_junction_scopes",
-            lambda target_path: (),
+            lambda target_path, excludes_directory=None: (),
         )
 
         service = RealtimeIndexingService(services, config)
@@ -2707,7 +2707,7 @@ class TestRealtimeFunctional:
             assert args == (watch_dir,)
             assert kwargs == {}
             to_thread_called.set()
-            return {}, 0, False
+            return {}, 0, False, []
 
         monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
         poll_task = asyncio.create_task(service._polling_monitor(watch_dir))
@@ -2730,9 +2730,9 @@ class TestRealtimeFunctional:
         add_calls: list[tuple[Path, str]] = []
         snapshots = iter(
             [
-                ({target_file: (100, 10)}, 1, False),
-                ({target_file: (100, 30)}, 1, False),
-                ({target_file: (100, 30)}, 1, False),
+                ({target_file: (100, 10)}, 1, False, []),
+                ({target_file: (100, 30)}, 1, False, []),
+                ({target_file: (100, 30)}, 1, False, []),
             ]
         )
 
@@ -2788,7 +2788,7 @@ class TestRealtimeFunctional:
             assert func == service._polling_snapshot
             assert args == (watch_dir,)
             assert kwargs == {}
-            return {target_file: (100, 10)}, 1, False
+            return {target_file: (100, 10)}, 1, False, []
 
         async def stop_after_first_iteration(_delay: float) -> None:
             raise asyncio.CancelledError

@@ -258,6 +258,18 @@ def test_native_extra_has_include_all():
 
 
 @requires_rust
+def test_file_symlinks_are_not_scanned(tmp_path):
+    """Only the real file is indexed, as in polling and new-directory indexing."""
+    real = tmp_path / "real.py"
+    real.write_text("R = 1\n")
+    try:
+        (tmp_path / "alias.py").symlink_to(real)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"symlink creation unavailable: {error}")
+    assert _scan_files(str(tmp_path), ["py"]) == [str(real)]
+
+
+@requires_rust
 def test_max_files_is_a_deterministic_sorted_prefix(tmp_path):
     """max_files keeps a stable, sorted prefix — not an arbitrary walk slice.
 

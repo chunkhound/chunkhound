@@ -5,11 +5,14 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 from chunkhound.core.config.config import Config
+
+if TYPE_CHECKING:
+    from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +65,7 @@ class RealtimePathFilter:
         root_path: Path | None = None,
         settings: RealtimePathFilterSettings | None = None,
     ) -> None:
-        self._engine: Any | None = None
+        self._engine: RustIgnoreMatcher | None = None
         self._engine_initialized = False
         self._engine_initialization_failed = False
         self._ignore_engine_degraded = False
@@ -95,10 +98,8 @@ class RealtimePathFilter:
     def is_degraded(self) -> bool:
         """Return True when ignore/include evaluation cannot be trusted.
 
-        Realtime admission still fails closed when the filter is degraded,
-        but cleanup paths use this flag to preserve rows we cannot prove are
-        excluded — losing rows when the exclusion oracle is broken would
-        be user-visible data loss.
+        Failed walks cannot establish that a file disappeared. Writes fail
+        closed, but an explicit delete can still be admitted by an indexed row.
         """
         return (
             self._engine_initialization_failed
@@ -155,11 +156,9 @@ class RealtimePathFilter:
         return self._engine_root / relative
 
     def _ensure_engine(self) -> bool:
-        """Build the ignore engine once; False if it could not be built."""
-        settings = self._settings
-        if settings is None:
-            return False
+        """Build once, using language filtering alone for unconfigured paths."""
         if not self._engine_initialized and not self._engine_initialization_failed:
+            settings = self._settings or RealtimePathFilterSettings()
             try:
                 from chunkhound.utils.ignore_engine import (
                     build_repo_aware_ignore_engine,
@@ -187,28 +186,92 @@ class RealtimePathFilter:
 
         return not self._engine_initialization_failed
 
-    def should_index(self, file_path: Path) -> bool:
+    def should_index(self, file_path: Path, *, check_target: bool = True) -> bool:
         """Return whether a path should enter the realtime indexing pipeline.
 
-        A path is judged where it sits in the tree. When a link is on its way
-        (the file itself, or a directory between it and the root), the indexer
-        reads the link's target, so the target has to pass as well: a link
-        ``src/a.py -> vendor/x.py`` with ``vendor/`` ignored is not indexed.
-        The startup scan never indexes a symlinked file at all.
+        Check the logical name first. By default, also check in-root targets.
+        Watchman supplies names from discovered scopes and drops link entries.
+        On any platform a target outside the root keeps its admitted logical
+        name here. This method does not validate the subscription.
+
+        Deletes and walks use only the name (``check_target=False``). Watchdog
+        checks writes separately with ``watchdog_path``.
         """
+        if self._ignore_rule_matches(file_path, is_dir=False) is not False:
+            return False
+        if not self._includes(file_path):
+            return False
+        if not check_target:
+            return True
+        return self._realtime_target(file_path, logical_scope=True) is not None
+
+    def watchdog_path(self, path: Path, event_type: str) -> Path | None:
+        """Resolve watchdog writes inside the root and only the parent of deletes.
+
+        Unlike Watchman, reject external targets. The handler can still remove
+        an indexed logical name on an explicit delete.
+        """
+        return self._realtime_target(
+            path,
+            is_dir=event_type == "dir_created",
+            deleted=event_type == "deleted",
+        )
+
+    def _realtime_target(
+        self,
+        path: Path,
+        *,
+        is_dir: bool = False,
+        deleted: bool = False,
+        logical_scope: bool = False,
+    ) -> Path | None:
+        """Resolve an admitted name, or None when rejected or not evaluable.
+
+        An evaluation error marks the filter degraded and warns once, as in
+        ``_ignore_rule_matches``.
+        """
+        if not self._ensure_engine() or self._engine is None:
+            return None
+        try:
+            return self._engine.realtime_target(
+                self._engine_path(path),
+                self._includes,
+                is_dir=is_dir,
+                deleted=deleted,
+                logical_scope=logical_scope,
+            )
+        except Exception as error:
+            self._ignore_engine_degraded = True
+            self._engine = None
+            self._warn_ignore_engine_degraded_once(error)
+            return None
+
+    def walk_files(
+        self, top: Path, *, limit: int | None = None
+    ) -> tuple[list[Path], int, bool, list[Path]]:
+        """Return admitted files, candidate count, truncation and unreadable paths.
+
+        Raise on filter failure so callers cannot treat a partial walk as complete.
+        """
+        if not self._ensure_engine() or self._engine is None or self.is_degraded:
+            raise RuntimeError(f"Realtime path filter unavailable for {top}")
+        candidates, unreadable = self._engine.walk_files(
+            top, None if limit is None else limit + 1
+        )
+        truncated = limit is not None and len(candidates) > limit
+        if truncated:
+            candidates.pop()
+        files = [
+            path for path in candidates if self.should_index(path, check_target=False)
+        ]
+        if self.is_degraded:
+            raise RuntimeError(f"Realtime path filtering failed while walking {top}")
+        return files, len(candidates), truncated, unreadable
+
+    def _includes(self, file_path: Path) -> bool:
         settings = self._settings
         if settings is None:
             return self._language_fallback(file_path)
-        if not self._admits(file_path, settings):
-            return False
-        target = file_path.resolve()
-        return target == self._engine_path(file_path) or self._admits(target, settings)
-
-    def _admits(self, file_path: Path, settings: RealtimePathFilterSettings) -> bool:
-        """The policy for ``file_path`` where it sits: ignore rules, then includes."""
-        # A match rejects the file, and so does a policy that cannot be evaluated.
-        if self._ignore_rule_matches(file_path, is_dir=False) is not False:
-            return False
 
         if self._include_degraded:
             return False
@@ -234,13 +297,14 @@ class RealtimePathFilter:
             if not self._include_patterns:
                 return False
 
-            from chunkhound.utils.file_patterns import should_include_file
+            from chunkhound.utils.file_patterns import matches_include_patterns
 
-            if not should_include_file(
-                file_path,
-                self._root,
-                self._include_patterns,
-                self._pattern_cache,
+            try:
+                relative = self._engine_path(file_path).relative_to(self._engine_root)
+            except ValueError:
+                relative = Path(file_path.name)
+            if not matches_include_patterns(
+                relative, self._include_patterns, self._pattern_cache
             ):
                 return False
 

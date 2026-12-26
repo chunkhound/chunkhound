@@ -250,11 +250,19 @@ def should_include_file(
         True if file should be included, False otherwise
     """
     try:
-        rel_path_str = get_relative_path_safe(file_path, root_dir).as_posix()
+        relative = get_relative_path_safe(file_path, root_dir)
     except ValueError:
         # Symlink pointing outside root_dir - use filename only for matching
-        rel_path_str = file_path.name
-    filename = file_path.name
+        relative = Path(file_path.name)
+    return matches_include_patterns(relative, patterns, cache)
+
+
+def matches_include_patterns(
+    relative: Path, patterns: list[str], cache: dict[str, Pattern[str]]
+) -> bool:
+    """Match an already relative path without consulting the filesystem."""
+    rel_path_str = relative.as_posix()
+    filename = relative.name
 
     for pattern in patterns:
         # Handle **/ prefix patterns (common from CLI conversion)
