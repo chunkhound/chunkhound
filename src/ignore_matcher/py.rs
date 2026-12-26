@@ -5,7 +5,7 @@
 use super::matcher::{Backend, IgnoreMatcher};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[pyclass(name = "IgnoreMatcher", module = "chunkhound_native")]
 pub struct PyIgnoreMatcher {
@@ -45,8 +45,60 @@ impl PyIgnoreMatcher {
         py.allow_threads(move || inner.matches(Path::new(&path), is_dir))
     }
 
+    fn excludes_workspace_subtree(&self, py: Python<'_>, directory: String) -> bool {
+        let inner = &self.inner;
+        py.allow_threads(move || inner.excludes_workspace_subtree(Path::new(&directory)))
+    }
+
     fn should_index(&self, py: Python<'_>, path: String) -> bool {
         let inner = &self.inner;
         py.allow_threads(move || inner.should_index(Path::new(&path)))
+    }
+
+    /// Return where an admitted event name leads, or None if it is rejected.
+    ///
+    /// The caller must admit the name first (`matches` and its include
+    /// patterns). A delete resolves only the parent, which may be gone, and
+    /// checks nothing else. A write whose target differs from the name is
+    /// checked against the ignore rules and, for a file, against `include`.
+    /// A target outside the root is rejected, unless `logical_scope` is set:
+    /// then the name is returned as given. An exception from `include`
+    /// propagates.
+    fn realtime_target(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        is_dir: bool,
+        deleted: bool,
+        logical_scope: bool,
+        include: PyObject,
+    ) -> PyResult<Option<PathBuf>> {
+        let inner = &self.inner;
+        let result =
+            py.allow_threads(move || inner.realtime_target(&path, is_dir, deleted, logical_scope));
+        let Some((target, check_include)) = result else {
+            return Ok(None);
+        };
+        if check_include && !include.call1(py, (&target,))?.is_truthy(py)? {
+            return Ok(None);
+        }
+        Ok(Some(target))
+    }
+
+    /// Return regular file candidates and unreadable paths without following links.
+    ///
+    /// Ignored directories are pruned, but the caller must still filter each
+    /// file with `matches` and its include patterns. Order is unspecified, so
+    /// `limit` returns an arbitrary subset. A negative limit raises
+    /// OverflowError.
+    #[pyo3(signature = (top, limit=None))]
+    fn walk_files(
+        &self,
+        py: Python<'_>,
+        top: PathBuf,
+        limit: Option<usize>,
+    ) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let inner = &self.inner;
+        py.allow_threads(move || inner.walk_files(&top, limit))
     }
 }

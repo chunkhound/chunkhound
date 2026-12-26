@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import os
 import random
+import stat
 import time
 from collections.abc import Awaitable
 from dataclasses import replace
@@ -17,13 +19,16 @@ from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConfl
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
+from chunkhound.services.realtime_path_filter import RealtimePathFilter
 
 from .events import (
     RealtimeMutation,
-    SimpleEventHandler,
     normalize_file_path,
     watchdog_event_filter,
 )
+
+_POLLING_FILE_LIMIT = 5_000
+_POLLING_UNREADABLE_WARNING = "Polling could not read "
 
 
 class RealtimePipelineMixin:
@@ -35,7 +40,9 @@ class RealtimePipelineMixin:
             # Status plumbing must never affect runtime behavior.
             pass
     def _record_source_event(self, event_type: str, file_path: Path | str) -> None:
-        normalized_path = str(self._normalize_mutation_path(file_path))
+        normalized_path = str(
+            self._normalize_mutation_path(file_path, keep_in_tree_spelling=True)
+        )
         self._last_source_event_at = self._utc_now()
         self._last_source_event_type = event_type
         self._last_source_event_path = normalized_path
@@ -156,9 +163,28 @@ class RealtimePipelineMixin:
         self, awaitable: Awaitable[Any]
     ) -> asyncio.Task[Any]:
         return self._transient_tasks.create_task(awaitable)
-    def _normalize_mutation_path(self, file_path: Path | str) -> Path:
+    def _normalize_mutation_path(
+        self, file_path: Path | str, *, keep_in_tree_spelling: bool = False
+    ) -> Path:
+        """Return the logical path realtime state is keyed by.
+
+        With ``keep_in_tree_spelling``, a path already spelled under the root is
+        returned as is, without resolving it. Event bookkeeping uses this so a
+        burst of rejected events does not pay for path resolution; it differs
+        from full normalization only for a path that passes through a link whose
+        target is also in the tree, or that the filesystem spells differently
+        (8.3 short names, letter case). It is for status bookkeeping only.
+        """
         path_obj = Path(file_path)
         base_dir = self.watch_path or getattr(self.config, "target_dir", None)
+        if keep_in_tree_spelling and isinstance(base_dir, Path):
+            path_str = str(path_obj)
+            if (
+                path_obj.is_absolute()
+                and path_str.startswith(str(base_dir) + os.sep)
+                and os.path.normpath(path_str) == path_str
+            ):
+                return path_obj
         return normalize_realtime_path(
             path_obj, base_dir if isinstance(base_dir, Path) else None
         )
@@ -902,70 +928,76 @@ class RealtimePipelineMixin:
                 details = self._last_resync_details
         finally:
             self._resync_dispatch_task = None
+
+    def _walk_filter(self, root: Path) -> RealtimePathFilter:
+        """Start each walk with current rules and a fresh filter after any failure."""
+        return RealtimePathFilter(config=self.config, root_path=root)
+
     def _polling_snapshot(
         self, watch_path: Path
-    ) -> tuple[dict[Path, tuple[int, int]], int, bool]:
+    ) -> tuple[dict[Path, tuple[int, int]], int, bool, list[Path]]:
         """Collect a filesystem snapshot off the event loop for polling mode."""
         current_files: dict[Path, tuple[int, int]] = {}
-        files_checked = 0
-        truncated = False
-        simple_handler = SimpleEventHandler(
-            None, self.config, None, root_path=watch_path
+        root = watch_path.resolve()
+        path_filter = self._walk_filter(root)
+        files, files_checked, truncated, unreadable = path_filter.walk_files(
+            root, limit=_POLLING_FILE_LIMIT
         )
-
-        rglob_gen = watch_path.rglob("*")
-        try:
-            for file_path in rglob_gen:
-                try:
-                    if not file_path.is_file():
-                        continue
-
-                    files_checked += 1
-                    if simple_handler._should_index(file_path):
-                        try:
-                            stat_result = file_path.stat()
-                        except OSError:
-                            continue
-
-                        current_files[file_path] = (
-                            stat_result.st_mtime_ns,
-                            stat_result.st_size,
-                        )
-
-                    if files_checked >= 5000:
-                        truncated = True
-                        break
-                except (OSError, PermissionError):
-                    continue
-        finally:
-            # Guard only the Python 3.14+ Windows case where rglob() can return a
-            # map object with no .close() (older Pythons returned a generator
-            # supporting explicit close for fd hygiene). Any actual error from
-            # calling close() when the attr exists is allowed to propagate so it
-            # is handled (and logged) by the existing monitor error loop, exactly
-            # as before the 3.14 regression.
-            if hasattr(rglob_gen, "close"):
-                rglob_gen.close()
-
-        return current_files, files_checked, truncated
-    def _collect_supported_files(self, dir_path: Path) -> list[Path]:
-        """Collect supported files in a directory off the event loop."""
-        simple_handler = SimpleEventHandler(
-            None,
-            self.config,
-            None,
-            root_path=self._path_filter_root(dir_path),
-        )
-        supported_files: list[Path] = []
-
-        for file_path in dir_path.rglob("*"):
+        for file_path in files:
             try:
-                if file_path.is_file() and simple_handler._should_index(file_path):
-                    supported_files.append(file_path)
-            except (OSError, PermissionError):
+                result = file_path.stat()
+            except (FileNotFoundError, NotADirectoryError):
                 continue
+            except OSError:
+                unreadable.append(file_path)
+                continue
+            current_files[file_path] = (result.st_mtime_ns, result.st_size)
+        return current_files, files_checked, truncated, unreadable
 
-        return supported_files
+    def _retained_unseen_files(
+        self,
+        watch_path: Path,
+        paths: set[Path],
+        truncated: bool,
+        unreadable: list[Path],
+    ) -> set[Path]:
+        """Keep unreadable paths and admitted files beyond the polling limit."""
+        failed = set(unreadable)
+        retained = {
+            p for p in paths if p in failed or not failed.isdisjoint(p.parents)
+        }
+        if not truncated:
+            return retained
+        path_filter = self._walk_filter(watch_path.resolve())
+        unseen = paths - retained
+        # Resolved once per directory, not once per file.
+        real_parents = {p for p in {u.parent for u in unseen} if p.resolve() == p}
+        for path in unseen:
+            try:
+                mode = path.stat(follow_symlinks=False).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                retained.add(path)
+                continue
+            if (
+                stat.S_ISREG(mode)
+                and path.parent in real_parents
+                and path_filter.should_index(path, check_target=False)
+            ):
+                retained.add(path)
+        if path_filter.is_degraded:
+            raise RuntimeError(
+                f"Realtime path filtering failed while walking {watch_path}"
+            )
+        return retained
+
+    def _collect_supported_files(self, dir_path: Path) -> tuple[list[Path], list[Path]]:
+        """Collect supported files in a directory off the event loop."""
+        path_filter = self._walk_filter(self._path_filter_root(dir_path))
+        files, _, _, unreadable = path_filter.walk_files(dir_path)
+        return files, unreadable
+
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
         """Return the logical workspace root for realtime scope decisions."""
         if self.watch_path is not None:
@@ -994,16 +1026,35 @@ class RealtimePipelineMixin:
         try:
             while True:
                 try:
-                    current_files, files_checked, truncated = await asyncio.to_thread(
+                    snapshot = await asyncio.to_thread(
                         self._polling_snapshot, watch_path
                     )
+                    current_files, files_checked, truncated, unreadable = snapshot
+                    deleted = known_files.keys() - current_files.keys()
+                    if unreadable:
+                        self._set_warning(
+                            f"{_POLLING_UNREADABLE_WARNING}{unreadable[0]}"
+                        )
+                    else:
+                        self._clear_warning(_POLLING_UNREADABLE_WARNING)
+                    if (unreadable or truncated) and deleted:
+                        retained = await asyncio.to_thread(
+                            self._retained_unseen_files,
+                            watch_path,
+                            deleted,
+                            truncated,
+                            unreadable,
+                        )
+                        deleted -= retained
+                        current_files.update((p, known_files[p]) for p in retained)
+
                     self._last_poll_snapshot_at = self._utc_now()
                     self._last_poll_files_checked = files_checked
                     self._last_poll_snapshot_truncated = truncated
                     if truncated:
                         self._set_warning(
-                            "Polling snapshot truncated after 5000 files to avoid "
-                            "event-loop starvation"
+                            f"Polling snapshot truncated after {_POLLING_FILE_LIMIT} "
+                            "files to avoid event-loop starvation"
                         )
 
                     for file_path, current_fingerprint in current_files.items():
@@ -1047,7 +1098,6 @@ class RealtimePipelineMixin:
                                 )
 
                     # Check for deleted files.
-                    deleted = set(known_files.keys()) - set(current_files.keys())
                     for file_path in deleted:
                         logger.debug(f"Polling detected deleted file: {file_path}")
                         self._record_source_event("deleted", file_path)
@@ -1584,13 +1634,15 @@ class RealtimePipelineMixin:
         self._record_processing_started(dir_path)
         completed = False
         try:
-            supported_files = await asyncio.to_thread(
+            supported_files, unreadable = await asyncio.to_thread(
                 self._collect_supported_files, dir_path
             )
 
             # Add files to processing queue
             for file_path in supported_files:
                 await self.add_file(file_path, priority="change")
+            if unreadable:
+                self._set_warning(f"Could not read {unreadable[0]}")
 
             logger.debug(
                 f"Queued {len(supported_files)} files from new directory: {dir_path}"
