@@ -12,7 +12,7 @@ ChunkHound is configured through a JSON file, environment variables, and CLI fla
 ChunkHound is a local-first runtime: the CLI, the local database, indexing, and the research pipeline run on your machine. Acquisition, indexing, and research stay local by default. Two boundaries are explicit:
 
 - **Web research always egresses.** `websearch` contacts its configured search engines (DuckDuckGo and Bing by default) for discovery and fetches the source websites; `fetchurl` contacts the target site. That traffic goes out from your machine and is inherent to web research.
-- **Remote providers receive relevant content.** If you configure remote embedding, reranking, or LLM providers, the content needed for those requests crosses that provider boundary. Local OpenAI-compatible endpoints (Ollama, vLLM) keep the entire workflow on your hardware.
+- **Remote providers receive relevant content.** If you configure remote embedding, reranking, or LLM providers, the content needed for those requests crosses that provider boundary. Local OpenAI-compatible endpoints (Ollama, vLLM, Rapid-MLX) keep the entire workflow on your hardware.
 
 Choose local providers for fully local operation; there is no mandatory hosted ChunkHound service either way.
 
@@ -1043,7 +1043,7 @@ Vercel AI Gateway is a first-class provider, and the configurator's default rese
 
 Both gateway presets pin `deepseek/deepseek-v4.1-flash`, so switching between them needs no model change. The catalogs list no expiration date for this model, and the gateway documents `max_tokens` as optional, so provider-managed synthesis sends no output cap (catalogs checked 2026-11).
 
-### Local OpenAI-compatible servers (Ollama, vLLM)
+### Local OpenAI-compatible servers (Ollama, vLLM, Rapid-MLX)
 
 Local inference servers that speak the OpenAI API work via `provider: "openai"` with `base_url` pointing at the local endpoint. No `api_key` is needed for servers that don't enforce auth, but you must set an explicit `model`.
 
@@ -1158,6 +1158,29 @@ LLM config:
 
 > **Ollama vs vLLM:** Ollama is simpler — one process, one command per model. vLLM is better for throughput and gives you full control over each serving process. Both work equally well with ChunkHound as long as `llm.model` is set explicitly.
 
+#### Rapid-MLX
+
+On Apple Silicon Macs, [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) serves MLX models through an OpenAI-compatible API on `http://localhost:8000/v1`. Start a chat model:
+
+```bash
+pip install rapid-mlx  # needs Python 3.12+
+rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000
+```
+
+LLM config:
+
+```json
+{
+  "llm": {
+    "provider": "openai",
+    "model": "qwen3.5-4b-4bit",
+    "base_url": "http://localhost:8000/v1"
+  }
+}
+```
+
+Set `llm.model` to the model you started, or to an ID from `GET http://localhost:8000/v1/models`. If port 8000 is taken (for example by the vLLM embedding service above), pick another `--port` and change `base_url` to match. This example configures only the LLM; configure embeddings with one of the providers above.
+
 ## Web Search
 
 The `websearch` tool searches the web via configurable search engines (DuckDuckGo by default, with Bing as a fallback), fetches the top pages, indexes the fetched content in memory, and runs the same deep research pipeline used for local code search. It is available as an MCP tool and as `chunkhound websearch`.
@@ -1188,7 +1211,7 @@ Every engine response is classified by per-response evidence, and that evidence 
 
 Transient failures fail over without cooldown; a layout change (drift) is reported as such. When every engine is cooling down, only the single engine that recovers soonest is probed instead of paying the full list's cost on every search. The discovery phase partitions its time budget across engines, so one hanging engine cannot starve its fallback.
 
-Web research is inherently external: `websearch` contacts its configured search engines (DuckDuckGo and Bing by default) and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM) keep processing local.
+Web research is inherently external: `websearch` contacts its configured search engines (DuckDuckGo and Bing by default) and the source websites it fetches over the network from your machine. Fetched content is rendered, chunked, and indexed locally. Remote embedding, reranking, or LLM providers receive only the content relevant to their requests; local endpoints (Ollama, vLLM, Rapid-MLX) keep processing local.
 
 ### Requirements
 
