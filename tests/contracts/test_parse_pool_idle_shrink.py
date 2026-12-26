@@ -8,7 +8,6 @@ batch creates a new one.
 """
 
 import os
-import time
 from types import SimpleNamespace
 
 import chunkhound.pipeline_bridge as pb
@@ -44,12 +43,13 @@ def test_idle_parse_pool_is_shut_down_and_recreated(monkeypatch, tmp_path):
         with pb._leased_parse_pool(1) as leased:
             assert leased is pool
 
-        deadline = time.monotonic() + 30
-        while pb._parse_pool is not None and time.monotonic() < deadline:
-            time.sleep(0.05)
+        # The timer clears _parse_pool before shutdown finishes joining workers.
+        timer = pb._parse_pool_idle_timer
+        assert timer is not None
+        timer.join(30)
+        assert not timer.is_alive(), "idle parse pool shutdown did not finish"
         assert pb._parse_pool is None, "idle parse pool was never shut down"
         for worker in workers:
-            worker.join(10)
             assert not worker.is_alive()
 
         assert pb.parse_batch_callback([str(src)], _CFG) == first
