@@ -422,30 +422,6 @@ class LLMConfig(BaseSettings):
         ),
     )
 
-    autodoc_cleanup_provider: LLMProviderLiteral | None = Field(
-        default=None,
-        description=(
-            "Override provider for AutoDoc LLM cleanup. "
-            "Falls back to the synthesis provider when unset."
-        ),
-    )
-
-    autodoc_cleanup_model: str | None = Field(
-        default=None,
-        description=(
-            "Override model for AutoDoc LLM cleanup. "
-            "Falls back to the synthesis model when unset."
-        ),
-    )
-
-    autodoc_cleanup_reasoning_effort: ReasoningEffortLiteral | None = Field(
-        default=None,
-        description=(
-            "Reasoning effort override for AutoDoc LLM cleanup. "
-            "Unset means no role-specific effort override."
-        ),
-    )
-
     # Anthropic Extended Thinking Configuration
     anthropic_thinking_enabled: bool = Field(
         default=False,
@@ -694,7 +670,6 @@ class LLMConfig(BaseSettings):
             "utility_provider",
             "synthesis_provider",
             "map_hyde_provider",
-            "autodoc_cleanup_provider",
         )
         for field in provider_fields:
             v = data.get(field)
@@ -753,11 +728,6 @@ class LLMConfig(BaseSettings):
 
         for role, role_provider, role_model in (
             ("map_hyde", self.map_hyde_provider, self.map_hyde_model),
-            (
-                "autodoc_cleanup",
-                self.autodoc_cleanup_provider,
-                self.autodoc_cleanup_model,
-            ),
         ):
             if (
                 role_provider is not None
@@ -781,11 +751,6 @@ class LLMConfig(BaseSettings):
                 "map_hyde",
                 self.map_hyde_provider or resolved_synthesis_provider,
                 self.map_hyde_model or self.synthesis_model,
-            ),
-            (
-                "autodoc_cleanup",
-                self.autodoc_cleanup_provider or resolved_synthesis_provider,
-                self.autodoc_cleanup_model or self.synthesis_model,
             ),
         ):
             if provider_name != "opencode-cli":
@@ -811,7 +776,7 @@ class LLMConfig(BaseSettings):
 
     def _validate_reasoning_effort_values(self) -> None:
         """Validate provider-specific reasoning effort values for each role."""
-        for role in ("utility", "synthesis", "map_hyde", "autodoc_cleanup"):
+        for role in ("utility", "synthesis", "map_hyde"):
             resolved_provider, _resolved_model, effort = self._resolve_role_config(role)
             if (
                 resolved_provider == "openai"
@@ -840,8 +805,7 @@ class LLMConfig(BaseSettings):
         without manual duplication (fix M2).
 
         Args:
-            role: One of ``"utility"``, ``"synthesis"``, ``"map_hyde"``,
-                or ``"autodoc_cleanup"``.
+            role: One of ``"utility"``, ``"synthesis"``, or ``"map_hyde"``.
 
         Returns:
             Tuple of ``(provider, model, reasoning_effort)`` where
@@ -869,15 +833,6 @@ class LLMConfig(BaseSettings):
             )
             # map_hyde does not inherit codex_reasoning_effort (by design)
             effort = self.map_hyde_reasoning_effort
-        elif role == "autodoc_cleanup":
-            provider = self.autodoc_cleanup_provider or resolved_synthesis_provider
-            model = (
-                self.autodoc_cleanup_model
-                or self.synthesis_model
-                or self._get_default_models_for(provider)[1]
-            )
-            # autodoc_cleanup does not inherit codex_reasoning_effort (by design)
-            effort = self.autodoc_cleanup_reasoning_effort
         else:
             raise ValueError(f"Unknown role: {role}")
 
@@ -891,7 +846,6 @@ class LLMConfig(BaseSettings):
         "codex_reasoning_effort_utility",
         "codex_reasoning_effort_synthesis",
         "map_hyde_reasoning_effort",
-        "autodoc_cleanup_reasoning_effort",
         "anthropic_effort",
         "anthropic_thinking_mode",
         "anthropic_thinking_display",
@@ -1024,12 +978,11 @@ class LLMConfig(BaseSettings):
     def get_provider_config_for_role(self, role: str) -> dict[str, Any]:
         """Resolve a single role to the exact provider config used at runtime.
 
-        Centralises role resolution so that consumers (autodoc_cleanup,
-        code_mapper, get_provider_configs) never duplicate the fallback chain.
+        Centralises role resolution so that consumers (code_mapper,
+        get_provider_configs) never duplicate the fallback chain.
 
         Args:
-            role: One of ``"utility"``, ``"synthesis"``, ``"map_hyde"``,
-                or ``"autodoc_cleanup"``.
+            role: One of ``"utility"``, ``"synthesis"``, or ``"map_hyde"``.
 
         Returns:
             dict with keys ``provider``, ``model``, and optionally
@@ -1163,16 +1116,12 @@ class LLMConfig(BaseSettings):
             return resolved_synth
         if role == "map_hyde":
             return self.map_hyde_provider or resolved_synth
-        if role == "autodoc_cleanup":
-            return self.autodoc_cleanup_provider or resolved_synth
         raise ValueError(f"Unknown LLM role: {role}")
 
     def _role_uses_synthesis_provider_fallback(self, role: str) -> bool:
         """Return whether a role falls back to synthesis provider settings."""
         if role == "map_hyde":
             return self.map_hyde_provider is None
-        if role == "autodoc_cleanup":
-            return self.autodoc_cleanup_provider is None
         return False
 
     def _explicit_model_for_role(self, role: str) -> str | None:
@@ -1188,8 +1137,6 @@ class LLMConfig(BaseSettings):
             return self.synthesis_model or self.model or None
         if role == "map_hyde":
             return self.map_hyde_model or None
-        if role == "autodoc_cleanup":
-            return self.autodoc_cleanup_model or None
         raise ValueError(f"Unknown LLM role: {role}")
 
     def _configured_model_for_role(self, role: str) -> str | None:
@@ -1348,7 +1295,7 @@ class LLMConfig(BaseSettings):
             List of missing configuration parameter names
         """
         return self.get_missing_config_for_roles(
-            ("utility", "synthesis", "map_hyde", "autodoc_cleanup")
+            ("utility", "synthesis", "map_hyde")
         )
 
     @classmethod
@@ -1480,25 +1427,6 @@ class LLMConfig(BaseSettings):
             choices=["minimal", "low", "medium", "high", "xhigh"],
             help=(
                 "Override reasoning effort for Code Mapper HyDE planning "
-                "(openai and grok exclude xhigh)"
-            ),
-        )
-
-        parser.add_argument(
-            "--llm-autodoc-cleanup-provider",
-            type=_parse_llm_provider_arg,
-            metavar="{" + ",".join(CLI_PROVIDER_CHOICES) + "}",
-            help="Override provider for AutoDoc LLM cleanup (falls back to synthesis)",
-        )
-        parser.add_argument(
-            "--llm-autodoc-cleanup-model",
-            help="Override model for AutoDoc LLM cleanup (falls back to synthesis)",
-        )
-        parser.add_argument(
-            "--llm-autodoc-cleanup-reasoning-effort",
-            choices=["minimal", "low", "medium", "high", "xhigh"],
-            help=(
-                "Override reasoning effort for AutoDoc LLM cleanup "
                 "(openai and grok exclude xhigh)"
             ),
         )
@@ -1649,15 +1577,6 @@ class LLMConfig(BaseSettings):
         if map_hyde_effort := os.getenv("CHUNKHOUND_LLM_MAP_HYDE_REASONING_EFFORT"):
             config["map_hyde_reasoning_effort"] = map_hyde_effort.strip().lower()
 
-        if cleanup_provider := os.getenv("CHUNKHOUND_LLM_AUTODOC_CLEANUP_PROVIDER"):
-            config["autodoc_cleanup_provider"] = cleanup_provider
-        if cleanup_model := os.getenv("CHUNKHOUND_LLM_AUTODOC_CLEANUP_MODEL"):
-            config["autodoc_cleanup_model"] = cleanup_model
-        if cleanup_effort := os.getenv(
-            "CHUNKHOUND_LLM_AUTODOC_CLEANUP_REASONING_EFFORT"
-        ):
-            config["autodoc_cleanup_reasoning_effort"] = cleanup_effort.strip().lower()
-
         def _bool_env(name: str) -> bool | None:
             raw = os.getenv(name)
             if raw is None:
@@ -1793,24 +1712,6 @@ class LLMConfig(BaseSettings):
             and args.llm_map_hyde_reasoning_effort
         ):
             overrides["map_hyde_reasoning_effort"] = args.llm_map_hyde_reasoning_effort
-
-        if (
-            hasattr(args, "llm_autodoc_cleanup_provider")
-            and args.llm_autodoc_cleanup_provider
-        ):
-            overrides["autodoc_cleanup_provider"] = args.llm_autodoc_cleanup_provider
-        if (
-            hasattr(args, "llm_autodoc_cleanup_model")
-            and args.llm_autodoc_cleanup_model
-        ):
-            overrides["autodoc_cleanup_model"] = args.llm_autodoc_cleanup_model
-        if (
-            hasattr(args, "llm_autodoc_cleanup_reasoning_effort")
-            and args.llm_autodoc_cleanup_reasoning_effort
-        ):
-            overrides["autodoc_cleanup_reasoning_effort"] = (
-                args.llm_autodoc_cleanup_reasoning_effort
-            )
 
         anthropic_flag_map = {
             "llm_anthropic_thinking_enabled": "anthropic_thinking_enabled",
