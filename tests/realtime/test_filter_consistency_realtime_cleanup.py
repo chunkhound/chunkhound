@@ -8,7 +8,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
+from watchdog.events import (
+    FileCreatedEvent,
+    FileDeletedEvent,
+    FileModifiedEvent,
+    FileMovedEvent,
+)
 
 import chunkhound.core.utils.path_utils as path_utils_module
 from chunkhound.core.config.config import Config
@@ -689,6 +694,44 @@ async def test_native_target_failure_rejects_the_event_and_marks_the_filter_degr
             path_filter.walk_files(root)
 
 
+@pytest.mark.asyncio
+async def test_admission_error_drops_only_that_event(tmp_path: Path) -> None:
+    """An exception in the handler would end watchdog's dispatch thread."""
+
+    def admit(event_type: str, _path: Path, allowed: bool) -> bool:
+        if event_type == "deleted":
+            raise RuntimeError("database unavailable")
+        return allowed
+
+    root = tmp_path.resolve()
+    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    handler = SimpleEventHandler(
+        event_queue,
+        loop=asyncio.get_running_loop(),
+        root_path=root,
+        admission_callback=admit,
+    )
+    old, new = root / "old.py", root / "new.py"
+    new.write_text("X = 1\n", encoding="utf-8")
+    handler.dispatch(FileMovedEvent(str(old), str(new)))
+    await asyncio.sleep(0)
+    assert event_queue.get_nowait() == ("created", new)
+    assert event_queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_delete_whose_parents_are_gone_is_queued(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    handler = SimpleEventHandler(
+        event_queue, loop=asyncio.get_running_loop(), root_path=root
+    )
+    deleted = root / "gone" / "deeper" / "app.py"
+    handler.dispatch(FileDeletedEvent(str(deleted)))
+    await asyncio.sleep(0)
+    assert event_queue.get_nowait() == ("deleted", deleted)
+
+
 def _linked_package_layout(tmp_path: Path) -> tuple[Path, Path, Config]:
     """A root whose node_modules/@scope/pkg (excluded) and vendor/pkg (included)
     link to packages outside it."""
@@ -835,10 +878,17 @@ async def test_polling_keeps_indexed_rows_in_an_unreadable_subtree(
         health = await service.get_health()
         assert health["last_error"] is None
         assert str(locked) in health["last_warning"]
+        # A later poll replaces the directory-indexing warning with its own.
+        for _ in range(100):
+            if service._last_warning.startswith("Polling could not read"):
+                break
+            await asyncio.sleep(0.1)
         locked.chmod(0o755)
         app.unlink()
         assert await service.wait_for_file_removed(app)
-        assert (await service.get_health())["last_error"] is None
+        health = await service.get_health()
+        assert health["last_error"] is None
+        assert health["last_warning"] is None
     finally:
         locked.chmod(0o755)
         await service.stop()

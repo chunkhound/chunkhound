@@ -28,6 +28,7 @@ from .events import (
 )
 
 _POLLING_FILE_LIMIT = 5_000
+_POLLING_UNREADABLE_WARNING = "Polling could not read "
 
 
 class RealtimePipelineMixin:
@@ -1031,7 +1032,11 @@ class RealtimePipelineMixin:
                     current_files, files_checked, truncated, unreadable = snapshot
                     deleted = known_files.keys() - current_files.keys()
                     if unreadable:
-                        self._set_warning(f"Polling could not read {unreadable[0]}")
+                        self._set_warning(
+                            f"{_POLLING_UNREADABLE_WARNING}{unreadable[0]}"
+                        )
+                    else:
+                        self._clear_warning(_POLLING_UNREADABLE_WARNING)
                     if (unreadable or truncated) and deleted:
                         retained = await asyncio.to_thread(
                             self._retained_unseen_files,

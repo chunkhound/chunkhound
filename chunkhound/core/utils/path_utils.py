@@ -198,5 +198,10 @@ def normalize_realtime_path(
 
 
 def lexical_absolute_path(path: str | Path) -> Path:
-    """Expand ``~``, make absolute and collapse ``..`` without resolving links."""
-    return Path(os.path.abspath(Path(path).expanduser()))
+    """Expand ``~`` and make absolute without resolving links.
+
+    An absolute path keeps its spelling: collapsing ``..`` after a link would
+    name a different directory.
+    """
+    expanded = Path(path).expanduser()
+    return expanded if expanded.is_absolute() else Path(os.path.abspath(expanded))
