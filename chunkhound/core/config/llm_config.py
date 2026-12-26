@@ -162,6 +162,7 @@ LLMProviderLiteral = Literal[
     "atlara",
     "hopscotch",
     "sidehop",
+    "xindu",
     "opencode-cli",
     "antigravity-cli",
 ]
@@ -223,6 +224,7 @@ CLI_PROVIDER_CHOICES = (
     "atlara",
     "hopscotch",
     "sidehop",
+    "xindu",
     "opencode-cli",
     "antigravity-cli",
 )

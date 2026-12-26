@@ -34,6 +34,7 @@ import {
   ATLARA_SVG,
   HOPSCOTCH_SVG,
   SIDEHOP_SVG,
+  XINDU_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -553,6 +554,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.sidehopApiKey],
     recommendation:
       "<strong>GLM 5.3</strong> (<code>glm-5.3</code>) — 1M-context model through Sidehop's OpenAI-compatible API; research sends code to Sidehop and may incur charges.",
+  },
+  {
+    id: "xindu",
+    name: "Xindu",
+    svg: XINDU_SVG,
+    description: "Recommended model: DeepSeek V3.2",
+    config: { provider: "xindu", model: "deepseek-v3.2" },
+    apiKeyPlaceholder: "<YOUR_XINDU_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.xinduApiKey],
+    recommendation:
+      "<strong>DeepSeek V3.2</strong> (<code>deepseek-v3.2</code>) — example Chat Completions model through Xindu's OpenAI-compatible API; choose any chat model listed by <code>GET /v1/models</code> for your key. Research sends code to Xindu and may incur charges.",
   },
   {
     id: "anthropic",
