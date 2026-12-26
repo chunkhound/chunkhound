@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from anyio import CancelScope
 from loguru import logger
 
 from chunkhound.core.config.config import Config
@@ -120,6 +121,16 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         "dir_index": 1,
         "embed": 2,
     }
+    # All other mutations outrank embeds. Bound their wait even during
+    # continuous edits or deletes by promoting one whole-index pass.
+    _EMBED_MAX_WAIT_SECONDS = 60.0
+    # Idle retry for a coverage check the database could not answer yet (the Rust
+    # pipeline or compaction owns it during start-up).
+    _COVERAGE_RETRY_SECONDS = 30.0
+    # Backoff before idle repair tries again after a temporary provider
+    # failure. It doubles up to the maximum until a pass has none.
+    _EMBED_RETRY_BASE_SECONDS = 5.0
+    _EMBED_RETRY_MAX_SECONDS = 300.0
 
     def __init__(
         self,
@@ -171,6 +182,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         self.pending_files: set[Path] = set()
         self._pending_mutations: dict[tuple[str, str], RealtimeMutation] = {}
+        # The idle wait for queued work; cancelling it re-measures coverage.
+        self._idle_wait_scope: CancelScope | None = None
+        self._index_generation = 0
+        self._reset_embedding_repair_state()
         self._pending_path_counts: dict[str, int] = {}
         self.failed_files: set[str] = set()
         self._last_warning: str | None = None
@@ -361,6 +376,34 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "last_observed_at": None,
         }
 
+    def _reset_embedding_repair_state(self) -> None:
+        """Forget what an earlier run measured, embedded or planned to retry."""
+        self._last_promoted_embed_attempt: float | None = None
+        self._embedding_coverage = self._default_embedding_coverage()
+        # True until coverage is measured once, and again after any work.
+        self._coverage_dirty = True
+        # Only watcher-indexed files may be retried before reconciliation.
+        self._index_reconciled = False
+        # Limit idle repair to one attempt per index generation.
+        self._last_embed_generation: int | None = None
+        # Chunks no pass sends for now, whichever caller runs it: already being
+        # sent, waiting for _embed_retry_at after a temporary provider failure,
+        # or rejected in this index generation.
+        self._chunks_in_flight: set[int] = set()
+        self._chunks_to_retry: set[int] = set()
+        self._rejected_chunks: set[int] = set()
+        self._embed_retry_at: float | None = None
+        self._embed_retry_delay = 0.0
+        # Before the first successful scan only these files' text may be sent.
+        self._watcher_indexed: set[Path] = set()
+        self._unindexed_changes: set[Path] = set()
+        # Deletes taken from the queue whose rows may still be there.
+        self._deletes_in_progress: set[tuple[str, str]] = set()
+
+    @staticmethod
+    def _default_embedding_coverage() -> dict[str, Any]:
+        return {"status": "not_measured", "missing_chunks": None, "checked_at": None}
+
     @classmethod
     def _default_pending_mutation_snapshot(cls) -> dict[str, Any]:
         counts_by_operation = {
@@ -428,6 +471,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "pending_files": 0,
             "pending_mutations": cls._default_pending_mutation_snapshot(),
             "failed_files": 0,
+            # Chunks with no vector for the current model, measured after start-up and
+            # after every embed pass. Such chunks are invisible to semantic search while
+            # regex search still finds them, so a non-zero count is the only signal.
+            "embedding_coverage": cls._default_embedding_coverage(),
             "last_warning": None,
             "last_warning_at": None,
             "last_error": None,
@@ -564,6 +611,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 "queue_size": self.file_queue.qsize(),
                 "pending_files": len(self.pending_files),
                 "failed_files": len(self.failed_files),
+                "embedding_coverage": dict(self._embedding_coverage),
                 "last_warning": self._last_warning,
                 "last_warning_at": self._last_warning_at,
                 "last_error": self._last_error,

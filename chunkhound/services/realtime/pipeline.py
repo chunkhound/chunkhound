@@ -4,14 +4,20 @@ import asyncio
 import gc
 import random
 import time
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+from anyio import CancelScope, move_on_after
 from loguru import logger
 
-from chunkhound.core.utils.path_utils import normalize_realtime_path
+from chunkhound.core.config.config import Config
+from chunkhound.core.utils.path_utils import (
+    normalize_path_for_lookup,
+    normalize_realtime_path,
+)
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConflictError
 from chunkhound.providers.database.serial_executor import (
@@ -27,6 +33,24 @@ from .events import (
 
 
 class RealtimePipelineMixin:
+    config: Config
+    _COVERAGE_RETRY_SECONDS: float
+    _EMBED_RETRY_BASE_SECONDS: float
+    _EMBED_RETRY_MAX_SECONDS: float
+    _pending_mutations: dict[tuple[str, str], RealtimeMutation]
+    _idle_wait_scope: CancelScope | None
+    _index_generation: int
+    _index_reconciled: bool
+    _last_embed_generation: int | None
+    _chunks_in_flight: set[int]
+    _chunks_to_retry: set[int]
+    _rejected_chunks: set[int]
+    _embed_retry_at: float | None
+    _embed_retry_delay: float
+    _watcher_indexed: set[Path]
+    _unindexed_changes: set[Path]
+    _deletes_in_progress: set[tuple[str, str]]
+
     def _emit_status_update(self) -> None:
         try:
             if self._status_callback:
@@ -190,6 +214,7 @@ class RealtimePipelineMixin:
         retry_count: int = 0,
         source_generation: int | None = None,
         first_queued_at: str | None = None,
+        queued_monotonic: float | None = None,
     ) -> RealtimeMutation:
         self._next_mutation_id += 1
         return RealtimeMutation(
@@ -197,6 +222,9 @@ class RealtimePipelineMixin:
             operation=operation,
             path=self._normalize_mutation_path(file_path),
             first_queued_at=first_queued_at or self._utc_now(),
+            queued_monotonic=(
+                time.monotonic() if queued_monotonic is None else queued_monotonic
+            ),
             retry_count=retry_count,
             source_generation=source_generation,
         )
@@ -426,6 +454,7 @@ class RealtimePipelineMixin:
                 retry_count=mutation.retry_count,
                 source_generation=mutation.source_generation,
                 first_queued_at=mutation.first_queued_at,
+                queued_monotonic=mutation.queued_monotonic,
             )
             if not self._register_pending_mutation(parked_mutation):
                 return True
@@ -453,6 +482,7 @@ class RealtimePipelineMixin:
             retry_count=mutation.retry_count + 1,
             source_generation=mutation.source_generation,
             first_queued_at=mutation.first_queued_at,
+            queued_monotonic=mutation.queued_monotonic,
         )
         if not self._register_pending_mutation(retry_mutation):
             return True
@@ -576,6 +606,7 @@ class RealtimePipelineMixin:
             retry_count=mutation.retry_count + 1,
             source_generation=mutation.source_generation,
             first_queued_at=mutation.first_queued_at,
+            queued_monotonic=mutation.queued_monotonic,
         )
         if not self._register_pending_mutation(retry_mutation):
             return True
@@ -601,6 +632,8 @@ class RealtimePipelineMixin:
         mutation = self._mutation_for_processing(mutation)
         owned_when_dequeued = self._owns_pending_mutation(mutation)
         self._release_pending_mutation(mutation)
+        if mutation.operation in {"delete", "dir_delete"}:
+            self._deletes_in_progress.add(self._pending_mutation_key(mutation))
         return mutation, owned_when_dequeued
     def _collect_delete_batch(
         self,
@@ -883,8 +916,8 @@ class RealtimePipelineMixin:
                     self._emit_status_update()
 
                 # A scan that raised (e.g. a failed Rust handover) is
-                # retried after a backoff. An error status from the embedding
-                # follow-up is not: re-running the scan cannot fix it.
+                # retried after a backoff. An error or partial status from the
+                # embedding follow-up is not: re-running the scan cannot fix it.
                 delays = self._RESYNC_RETRY_DELAYS_SECONDS
                 if scan_raised and self._resync_retry_count < len(delays):
                     delay = delays[self._resync_retry_count]
@@ -1089,6 +1122,11 @@ class RealtimePipelineMixin:
     async def add_file(self, file_path: Path, priority: str = "change") -> bool:
         """Add file to the realtime pipeline and report whether work was admitted."""
         operation, debounced = self._normalize_add_priority(priority)
+        if (
+            operation == "embed"
+            and not self.services.indexing_coordinator.has_embedding_provider
+        ):
+            return False
         source_generation = (
             self._current_source_generation(file_path)
             if operation == "change"
@@ -1293,7 +1331,10 @@ class RealtimePipelineMixin:
     async def remove_file(self, file_path: Path) -> None:
         """Remove file from database."""
         logger.debug(f"Removing file from database: {file_path}")
-        await self.services.provider.delete_file_completely_async(str(file_path))
+        if await self.services.provider.delete_file_completely_async(str(file_path)):
+            self.record_index_change()
+        self._watcher_indexed.discard(file_path)
+        self._unindexed_changes.discard(file_path)
         self._debug(f"removed file from database: {file_path}")
         normalized = normalize_file_path(file_path)
         async with self._file_condition:
@@ -1484,10 +1525,14 @@ class RealtimePipelineMixin:
             str(mutation.path) for mutation in executable_mutations[:3]
         )
         try:
-            await self.services.provider.delete_files_batch_async(
+            removed = await self.services.provider.delete_files_batch_async(
                 [str(mutation.path) for mutation in executable_mutations]
             )
+            if removed:
+                self.record_index_change()
             for mutation in executable_mutations:
+                self._watcher_indexed.discard(mutation.path)
+                self._unindexed_changes.discard(mutation.path)
                 self._record_processing_finished(mutation.path, completed=True)
                 finished_mutation_ids.add(mutation.mutation_id)
         except DuckDBTransactionConflictError as error:
@@ -1606,6 +1651,307 @@ class RealtimePipelineMixin:
             self._set_error(f"Error indexing new directory {dir_path}: {e}")
         finally:
             self._record_processing_finished(dir_path, completed=completed)
+    def _overdue_embed_mutations(self) -> list[RealtimeMutation]:
+        """Pending embeds, if the oldest has waited past _EMBED_MAX_WAIT_SECONDS."""
+        now = time.monotonic()
+        last = self._last_promoted_embed_attempt
+        if last is not None and now - last < self._EMBED_MAX_WAIT_SECONDS:
+            return []
+        pending = [
+            m for (op, _), m in self._pending_mutations.items() if op == "embed"
+        ]
+        if not pending:
+            return []
+        oldest = min(m.queued_monotonic for m in pending)
+        if now - oldest < self._EMBED_MAX_WAIT_SECONDS:
+            return []
+        return pending
+
+    def _paths_pending_deletion(self, file_paths: set[str]) -> set[str]:
+        """The indexed files that a queued, running or retrying delete covers."""
+        mutations = self._pending_mutations.keys() | self._deletes_in_progress
+        files, directories = (
+            self._indexed_paths(path for op, path in mutations if op == operation)
+            for operation in ("delete", "dir_delete")
+        )
+        if not files and not directories:
+            return set()
+        return {
+            path
+            for path in file_paths
+            if path in files
+            or not directories.isdisjoint(map(str, PurePosixPath(path).parents))
+        }
+
+    def _indexed_paths(self, paths: Iterable[Path | str]) -> set[str]:
+        """These paths as the index stores them, relative to the database's base."""
+        base = self.services.provider.get_base_directory()
+        return {normalize_path_for_lookup(path, base) for path in paths}
+
+    def _chunks_to_send(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The chunks of a whole-index pass whose text may be sent now."""
+        paths = {chunk["path"] for chunk in chunks}
+        blocked = self._paths_pending_deletion(paths)
+        blocked |= self._indexed_paths(self._unindexed_changes)
+        blocked |= self._indexed_paths(
+            path for op, path in self._pending_mutations if op in {"change", "scan"}
+        )
+        if not self._index_reconciled:
+            # Any other row may belong to a file removed while nothing watched.
+            blocked |= paths - self._indexed_paths(self._watcher_indexed)
+        held = self._chunks_in_flight | self._chunks_to_retry | self._rejected_chunks
+        return [c for c in chunks if c["path"] not in blocked and c["id"] not in held]
+
+    def _plan_embed_retry(self) -> None:
+        """Set one retry time for all chunks whose failure looked temporary.
+
+        A time rather than a queued mutation: a mutation parked through a long
+        outage would make the status report a stalled queue.
+        """
+        if not self._chunks_to_retry:
+            self._embed_retry_at = None
+            self._embed_retry_delay = 0.0
+        elif self._embed_retry_at is None:
+            self._embed_retry_delay = min(
+                max(self._embed_retry_delay * 2, self._EMBED_RETRY_BASE_SECONDS),
+                self._EMBED_RETRY_MAX_SECONDS,
+            )
+            self._embed_retry_at = time.monotonic() + self._embed_retry_delay
+
+    def _idle_wait_seconds(self) -> float | None:
+        """Time until idle work is due, or None to wait for queued work only."""
+        if self._coverage_dirty:
+            return self._COVERAGE_RETRY_SECONDS
+        if self._embed_retry_at is not None:
+            return max(0.0, self._embed_retry_at - time.monotonic())
+        return None
+
+    def _rearm_due_embed_retry(self) -> None:
+        """Let the next pass send the waiting chunks again once their time comes."""
+        if (
+            self._embed_retry_at is not None
+            and time.monotonic() >= self._embed_retry_at
+        ):
+            self._embed_retry_at = None
+            self._chunks_to_retry.clear()
+            self._last_embed_generation = None
+            self._coverage_dirty = True
+
+    async def _repair_missing_embeddings(self) -> dict[str, Any]:
+        """Run one whole-index pass. Every pass of a daemon goes through here.
+
+        Queued embeds, promotion, idle repair, scans and resyncs therefore share
+        what may be sent and when a failed chunk is sent again. A completed pass
+        covers the embeds queued before it. A pass the busy database blocked is
+        no attempt, so idle repair may queue another.
+        """
+        self._rearm_due_embed_retry()
+        covered = [m for (op, _), m in self._pending_mutations.items() if op == "embed"]
+        sent: set[int] = set()
+
+        def admit(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            admitted = self._chunks_to_send(chunks)
+            sent.update(chunk["id"] for chunk in admitted)
+            self._chunks_in_flight |= sent
+            return admitted
+
+        self._last_embed_generation = self._index_generation
+        try:
+            coordinator = self.services.indexing_coordinator
+            result: dict[str, Any] = await coordinator.generate_missing_embeddings(
+                exclude_patterns=self.config.indexing.get_effective_config_excludes(),
+                admit=admit,
+            )
+        except DatabaseTemporarilyUnavailableError:
+            self._last_embed_generation = None
+            raise
+        finally:
+            self._chunks_in_flight -= sent
+            self._request_coverage_check()
+        self._rejected_chunks.update(result.get("rejected", ()))
+        self._chunks_to_retry.update(result.get("retryable", ()))
+        self._plan_embed_retry()
+        if result["status"] != "error":
+            # Superseded heap entries will be skipped when dequeued.
+            for mutation in covered:
+                self._release_pending_mutation(mutation)
+            self._emit_status_update()
+        return result
+
+    async def repair_after_scan(self) -> dict[str, Any]:
+        """The embedding phase of a scan or resync, once its files are indexed.
+
+        The outcome counts for the index that scan wrote, so idle repair does
+        not follow it with a second attempt.
+        """
+        self.request_embedding_coverage_refresh(reconciled=True)
+        return await self._repair_missing_embeddings()
+
+    async def _run_embed_pass(
+        self, mutation: RealtimeMutation, *, promoted: bool = False
+    ) -> None:
+        """Run and record the whole-index pass a queued embed asks for."""
+        self._record_processing_started(mutation.path)
+        completed = False
+        try:
+            result = await self._repair_missing_embeddings()
+            if result["status"] == "error":
+                raise RuntimeError(result["error"])
+            completed = True
+        except DatabaseTemporarilyUnavailableError:
+            # Promoted entries are still queued. A dequeued entry needs a retry.
+            if not promoted:
+                self._handle_compaction_busy(mutation, "embed")
+        except Exception as error:
+            message = f"Embedding generation failed in realtime embed pass: {error}"
+            logger.warning(message)
+            self._record_processing_error()
+            self._set_warning(message)
+        finally:
+            self._record_processing_finished(mutation.path, completed=completed)
+
+    async def _promote_overdue_embeds(self) -> None:
+        overdue = self._overdue_embed_mutations()
+        if not overdue:
+            return
+        self._last_promoted_embed_attempt = time.monotonic()
+        await self._run_embed_pass(overdue[0], promoted=True)
+
+    def record_index_change(self) -> None:
+        """Release rejected chunks only after a confirmed write or removal."""
+        self._index_generation += 1
+        self._rejected_chunks.clear()
+
+    def _request_coverage_check(self) -> None:
+        self._coverage_dirty = True
+        if self._idle_wait_scope is not None:
+            self._idle_wait_scope.cancel()
+
+    def request_embedding_coverage_refresh(self, *, reconciled: bool) -> None:
+        """Measure coverage again at the next idle point.
+
+        A scan may have written chunks during a pass. Allow another check
+        without treating the refresh itself as evidence of a write.
+        """
+        self._index_reconciled = self._index_reconciled or reconciled
+        if self._index_reconciled:
+            self._last_embed_generation = None
+            self._watcher_indexed.clear()
+        self._request_coverage_check()
+
+    async def _refresh_embedding_coverage(self) -> None:
+        """Publish coverage when idle and retry after temporary database contention."""
+        self._coverage_dirty = False
+        try:
+            embeddings = self.services.embedding_service
+            missing = await embeddings.count_chunks_missing_embeddings(
+                self.config.indexing.get_effective_config_excludes()
+            )
+        except DatabaseTemporarilyUnavailableError:
+            self._coverage_dirty = True
+            missing = None
+            status = "unavailable"
+        except Exception as error:
+            self._embedding_coverage = {
+                "status": "error",
+                "missing_chunks": None,
+                "checked_at": self._utc_now(),
+            }
+            self._set_warning(f"Embedding coverage check failed: {error}")
+            return
+        else:
+            status = "no_provider" if missing is None else "measured"
+        self._embedding_coverage = {
+            "status": status,
+            "missing_chunks": missing,
+            "checked_at": self._utc_now(),
+        }
+        if (
+            missing
+            and (self._index_reconciled or self._watcher_indexed)
+            and self._last_embed_generation != self._index_generation
+            and not any(op == "embed" for op, _ in self._pending_mutations)
+        ):
+            path = self.watch_path or Path(".")
+            await self._enqueue_mutation(self._build_mutation("embed", path))
+        self._emit_status_update()
+
+    @asynccontextmanager
+    async def _active_index_mutation(
+        self, mutation: RealtimeMutation
+    ) -> AsyncIterator[None]:
+        """Reserve later writes to an active file, including during promotion."""
+        if mutation.operation == "dir_index":
+            yield
+            return
+
+        path = str(mutation.path)
+        # Revoke the previous contents before promotion, even if the edit fails.
+        self._watcher_indexed.discard(mutation.path)
+        self._unindexed_changes.add(mutation.path)
+        self._indexed_files.discard(normalize_file_path(mutation.path))
+        self._active_change_generations[path] = mutation.source_generation
+        processing_error = None
+        try:
+            yield
+        except Exception as error:
+            processing_error = error
+            raise
+        finally:
+            self._active_change_generations.pop(path, None)
+            await self._drain_reserved_follow_up_change(
+                mutation.path, normalized_path=path, processing_error=processing_error
+            )
+
+    async def _process_change_mutation(self, mutation: RealtimeMutation) -> None:
+        file_path = mutation.path
+        if not file_path.exists():
+            logger.debug(f"Skipping {file_path} - file no longer exists")
+            async with self._file_condition:
+                self.failed_files.add(normalize_file_path(file_path))
+                self._file_condition.notify_all()
+            return
+
+        self._record_processing_started(file_path)
+        completed = False
+        try:
+            completed = await self._index_and_record_change(mutation)
+        finally:
+            self._record_processing_finished(file_path, completed=completed)
+            # An event inside the dedup window may be the next chance to index.
+            self._recent_file_events.pop(str(file_path), None)
+
+    async def _index_and_record_change(self, mutation: RealtimeMutation) -> bool:
+        file_path = mutation.path
+        result = await self.services.indexing_coordinator.process_file(
+            file_path, skip_embeddings=True
+        )
+        normalized = normalize_file_path(file_path)
+        if result.get("status") in {"error", "skipped"}:
+            async with self._file_condition:
+                self.failed_files.add(normalized)
+                self._file_condition.notify_all()
+            return False
+        if hasattr(self.services.provider, "flush"):
+            await self.services.provider.flush()
+        if result.get("chunks"):
+            self.record_index_change()
+        self._unindexed_changes.discard(file_path)
+        if not self._index_reconciled:
+            self._watcher_indexed.add(file_path)
+        async with self._file_condition:
+            self.failed_files.discard(normalized)
+            self._indexed_files.add(normalized)
+            self._file_condition.notify_all()
+        await self.add_file(file_path, priority="embed")
+
+        self._debug(
+            f"processed {file_path} operation={mutation.operation} "
+            f"skip_embeddings=True chunks={result.get('chunks')} "
+            f"embeddings={result.get('embeddings_generated')}"
+        )
+        return True
+
     async def _process_loop(self) -> None:
         """Main processing loop - simple and robust."""
         logger.debug("Starting processing loop")
@@ -1615,7 +1961,21 @@ class RealtimePipelineMixin:
         while True:
             try:
                 if buffered_mutation is None:
-                    _, _, queued_mutation = await self.file_queue.get()
+                    self._deletes_in_progress.clear()
+                    if self._coverage_dirty and self.file_queue.empty():
+                        await self._refresh_embedding_coverage()
+                    # Keep queue.get in this task. On 3.10/3.11 wait_for can
+                    # consume external cancellation when its child just finished.
+                    with move_on_after(self._idle_wait_seconds()) as deadline:
+                        self._idle_wait_scope = deadline
+                        try:
+                            _, _, queued_mutation = await self.file_queue.get()
+                        finally:
+                            self._idle_wait_scope = None
+                    if deadline.cancelled_caught:
+                        self._rearm_due_embed_retry()
+                        continue
+                    self._coverage_dirty = True
                     mutation, owned_when_dequeued = self._prepare_dequeued_mutation(
                         queued_mutation
                     )
@@ -1623,42 +1983,18 @@ class RealtimePipelineMixin:
                     mutation, owned_when_dequeued = buffered_mutation
                     buffered_mutation = None
 
-                active_change_path: str | None = None
-                if mutation.operation in {"change", "scan"}:
-                    active_change_path = str(mutation.path)
-                    self._active_change_generations[active_change_path] = (
-                        mutation.source_generation
-                    )
+                if mutation.operation in {"change", "scan", "dir_index"}:
+                    async with self._active_index_mutation(mutation):
+                        await self._promote_overdue_embeds()
+                        if mutation.operation == "dir_index":
+                            await self._index_directory(mutation.path)
+                        else:
+                            await self._process_change_mutation(mutation)
+                    continue
 
-                # Fast path for embedding generation without re-parsing the file.
                 if mutation.operation == "embed":
-                    completed = False
-                    try:
-                        self._record_processing_started(mutation.path)
-                        indexing_coordinator = self.services.indexing_coordinator
-                        await indexing_coordinator.generate_missing_embeddings()
-                        completed = True
-                    except DatabaseTemporarilyUnavailableError:
-                        # Delegate to the shared compaction-busy handler:
-                        # schedules retry with backoff, or records permanent
-                        # error (including failed_files) when budget exhausted.
-                        # The finally block handles _record_processing_finished.
-                        if self._handle_compaction_busy(mutation, "embed"):
-                            continue
-                    except Exception as error:
-                        logger.warning(
-                            "Embedding generation failed in realtime "
-                            f"(embed pass): {error}"
-                        )
-                        self._record_processing_error()
-                        self._set_warning(
-                            "Embedding generation failed in realtime "
-                            f"embed pass: {error}"
-                        )
-                    finally:
-                        self._record_processing_finished(
-                            mutation.path, completed=completed
-                        )
+                    if owned_when_dequeued:
+                        await self._run_embed_pass(mutation)
                     continue
 
                 if mutation.operation == "delete":
@@ -1673,97 +2009,14 @@ class RealtimePipelineMixin:
                         )
                     else:
                         await self._process_delete_batch(delete_batch)
-                    continue
-
-                if mutation.operation == "dir_delete":
+                elif mutation.operation == "dir_delete":
                     await self._process_deleted_directory_mutation(mutation)
-                    continue
 
-                if mutation.operation == "dir_index":
-                    await self._index_directory(mutation.path)
-                    continue
-
-                file_path = mutation.path
-
-                # Check if file still exists (prevent race condition with deletion)
-                if not file_path.exists():
-                    if active_change_path is not None:
-                        self._active_change_generations.pop(active_change_path, None)
-                    logger.debug(f"Skipping {file_path} - file no longer exists")
-                    async with self._file_condition:
-                        self.failed_files.add(normalize_file_path(file_path))
-                        self._file_condition.notify_all()
-                    continue
-
-                # Process the file
-                logger.debug(
-                    f"Processing {file_path} (operation: {mutation.operation})"
-                )
-
-                # Skip embeddings for initial and change events to keep loop responsive.
-                # An explicit 'embed' follow-up event will generate embeddings.
-                skip_embeddings = True
-
-                # Use existing indexing coordinator
-                self._record_processing_started(file_path)
-                completed = False
-                processing_error: Exception | None = None
-                try:
-                    result = await self.services.indexing_coordinator.process_file(
-                        file_path, skip_embeddings=skip_embeddings
-                    )
-
-                    # Ensure database transaction is flushed for immediate visibility
-                    if hasattr(self.services.provider, "flush"):
-                        await self.services.provider.flush()
-
-                    normalized = normalize_file_path(file_path)
-                    async with self._file_condition:
-                        self._indexed_files.add(normalized)
-                        self._file_condition.notify_all()
-
-                    # If we skipped embeddings, queue for embedding generation
-                    if skip_embeddings:
-                        await self.add_file(file_path, priority="embed")
-
-                    # Record processing summary into MCP debug log
-                    try:
-                        chunks = (
-                            result.get("chunks", None)
-                            if isinstance(result, dict)
-                            else None
-                        )
-                        embeds = (
-                            result.get("embeddings", None)
-                            if isinstance(result, dict)
-                            else None
-                        )
-                        self._debug(
-                            f"processed {file_path} operation={mutation.operation} "
-                            f"skip_embeddings={skip_embeddings} "
-                            f"chunks={chunks} embeddings={embeds}"
-                        )
-                    except Exception:
-                        pass
-                    completed = True
-                except Exception as error:
-                    processing_error = error
-                finally:
-                    self._record_processing_finished(file_path, completed=completed)
-                    # Clear the event dedup entry whether or not processing
-                    # succeeded: once the path is no longer active, a same-type
-                    # write inside the window would be suppressed, and after a
-                    # failed attempt nothing else would index it.
-                    self._recent_file_events.pop(str(file_path), None)
-                    if active_change_path is not None:
-                        self._active_change_generations.pop(active_change_path, None)
-                        await self._drain_reserved_follow_up_change(
-                            file_path,
-                            normalized_path=active_change_path,
-                            processing_error=processing_error,
-                        )
-                if processing_error is not None:
-                    raise processing_error
+                # After the delete: its text is gone, or its file deletes are
+                # pending. A buffered mutation is no longer pending and may be a
+                # directory delete, so apply it first.
+                if buffered_mutation is None:
+                    await self._promote_overdue_embeds()
 
             except asyncio.CancelledError:
                 logger.debug("Processing loop cancelled")

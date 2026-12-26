@@ -557,6 +557,7 @@ class RealtimeStartupMixin:
             self._indexed_files.clear()
             self._removed_files.clear()
             self.failed_files.clear()
+            self._reset_embedding_repair_state()
             logger.debug(f"Starting real-time indexing for {requested_watch_path}")
             self._debug(f"start watch on {requested_watch_path}")
             self._service_state = "starting"

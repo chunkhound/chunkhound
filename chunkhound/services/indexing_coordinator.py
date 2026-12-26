@@ -16,6 +16,7 @@
 import asyncio
 import multiprocessing
 import os
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from fnmatch import fnmatch
@@ -1527,6 +1528,7 @@ class IndexingCoordinator(BaseService):
                 "status": "success",
                 "files_processed": total_files,
                 "total_chunks": total_chunks,
+                "cleanup": {"deleted_files": cleaned_files},
                 "embeddings_generated": stats.get("embeddings_generated", 0),
                 "errors": len(agg_errors),
                 "skipped": skipped_total + skipped_unchanged,
@@ -1761,18 +1763,29 @@ class IndexingCoordinator(BaseService):
             logger.error(f"Failed to remove file {file_path}: {e}")
             return 0
 
+    @property
+    def has_embedding_provider(self) -> bool:
+        """Whether this coordinator can generate vectors for indexed files."""
+        return self._embedding_provider is not None
+
     async def generate_missing_embeddings(
         self,
         exclude_patterns: list[str] | None = None,
         metrics_collector: BatchMetricsCollector | None = None,
+        admit: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Generate embeddings for chunks that don't have them.
 
         Args:
             exclude_patterns: Optional file patterns to exclude from embedding generation
+            admit: Optional filter over the chunks about to be sent; see
+                EmbeddingService.generate_missing_embeddings()
 
         Returns:
             Dictionary with generation results
+
+        Raises:
+            DatabaseTemporarilyUnavailableError: Retry when the database is available.
         """
         if not self._embedding_provider:
             return {
@@ -1806,10 +1819,12 @@ class IndexingCoordinator(BaseService):
             )
 
             result = await embedding_service.generate_missing_embeddings(
-                exclude_patterns=exclude_patterns
+                exclude_patterns=exclude_patterns, admit=admit
             )
             return result
 
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             logger.error(
                 f"[IndexCoord-Missing] Failed to generate missing embeddings: {e}"

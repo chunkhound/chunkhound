@@ -40,6 +40,7 @@ from chunkhound.services.directory_indexing_service import (
     DirectoryIndexingError,
     DirectoryIndexingService,
 )
+from chunkhound.services.embedding_service import best_effort_embedding_result
 from chunkhound.services.realtime import RealtimeStartupStatusTracker
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.utils.logging_guard import log_if_not_mcp
@@ -267,7 +268,9 @@ class MCPServerBase(ABC):
 
     @staticmethod
     def _is_authoritative_fresh_instance_resync_outcome(outcome: str | None) -> bool:
-        return outcome in {"success", "complete", "up_to_date", "embeddings_disabled"}
+        return outcome in {
+            "success", "complete", "up_to_date", "partial", "embeddings_disabled"
+        }
 
     def _should_skip_initial_scan_for_startup_fresh_instance(self) -> bool:
         return (
@@ -832,7 +835,12 @@ class MCPServerBase(ABC):
                     if task is not monitoring_task:
                         task.cancel()
 
-            await self._run_initial_scan_with_retry(target_path)
+            try:
+                await self._run_initial_scan_with_retry(target_path)
+            except Exception:
+                # Even a failed scan can write chunks outside the realtime queue.
+                realtime_indexing.request_embedding_coverage_refresh(reconciled=False)
+                raise
             if ready_task in done:
                 initial_scan_completed_monotonic = time.monotonic()
                 initial_scan_total_duration = self._duration_seconds(
@@ -989,7 +997,7 @@ class MCPServerBase(ABC):
                 f"reason={reason} duration={self._format_duration(rescan_duration)}",
                 daemon_visible=daemon_visible,
             )
-            if self.services is None:
+            if self.realtime_indexing is None:
                 return None
             embeddings_disabled = getattr(self.config, "embeddings_disabled", False)
             if not isinstance(embeddings_disabled, bool):
@@ -1011,17 +1019,14 @@ class MCPServerBase(ABC):
                     "message": "Embeddings explicitly disabled",
                 }
 
-            exclude_patterns = list(getattr(self.config.indexing, "exclude", []) or [])
             embed_started_monotonic = time.monotonic()
             self._timing_log(
                 "realtime resync embedding follow-up starting "
                 f"reason={reason} loss_of_sync_reason={loss_of_sync_reason or 'none'}",
                 daemon_visible=daemon_visible,
             )
-            embed_result = await (
-                self.services.indexing_coordinator.generate_missing_embeddings(
-                    exclude_patterns=exclude_patterns
-                )
+            embed_result = await best_effort_embedding_result(
+                self.realtime_indexing.repair_after_scan()
             )
             generated = embed_result.get("generated", 0)
             resync_outcome = str(embed_result.get("status") or "unknown")
@@ -1043,6 +1048,11 @@ class MCPServerBase(ABC):
             return embed_result
         except Exception:
             resync_outcome = "error"
+            # Even a failed resync can write chunks outside the realtime queue.
+            if self.realtime_indexing is not None:
+                self.realtime_indexing.request_embedding_coverage_refresh(
+                    reconciled=False
+                )
             raise
         finally:
             resync_completed_monotonic = time.monotonic()
@@ -1075,9 +1085,7 @@ class MCPServerBase(ABC):
         worker pool is replaced at that point, so a later scan can succeed,
         but nothing else would scan again until a realtime resync. Retries
         wait _INITIAL_SCAN_RETRY_DELAYS_SECONDS first, and a retry is skipped
-        when a newer scan has succeeded meanwhile. A retry also runs the
-        missing-embedding pass: the failed run may have committed files
-        without embeddings, which the retry skips as unchanged.
+        when a newer scan has succeeded meanwhile.
 
         Raises:
             Exception: A non-transient failure at once, or the last transient
@@ -1106,7 +1114,6 @@ class MCPServerBase(ABC):
                     trigger="initial",
                     reason=f"retry {attempt}/{len(delays)}",
                     superseded_after=failed_generation,
-                    check_missing_embeddings=True,
                 )
                 return
             except DirectoryIndexingError as error:
@@ -1122,7 +1129,6 @@ class MCPServerBase(ABC):
         reason: str | None = None,
         no_embeddings: bool = False,
         superseded_after: int | None = None,
-        check_missing_embeddings: bool = False,
     ) -> bool:
         """Perform an initial or reconciliation scan without overlapping other scans.
 
@@ -1134,8 +1140,6 @@ class MCPServerBase(ABC):
             superseded_after: A scan generation. If a scan started after it
                 has succeeded by the time this one holds the lock, this scan
                 is skipped: that scan already brought the index up to date.
-            check_missing_embeddings: Always run the missing-embedding pass;
-                see DirectoryIndexingService.process_directory().
 
         Returns:
             True if the scan ran and succeeded, False if it was skipped.
@@ -1202,13 +1206,22 @@ class MCPServerBase(ABC):
                     indexing_coordinator=services.indexing_coordinator,
                     config=self.config,
                     progress_callback=progress_callback,
+                    repair_embeddings=(
+                        self.realtime_indexing.repair_after_scan
+                        if self.realtime_indexing is not None
+                        else None
+                    ),
+                    on_index_change=(
+                        self.realtime_indexing.record_index_change
+                        if self.realtime_indexing is not None
+                        else None
+                    ),
                 )
 
                 # Perform scan with lower priority
                 stats = await indexing_service.process_directory(
                     target_path,
                     no_embeddings=no_embeddings,
-                    check_missing_embeddings=check_missing_embeddings,
                 )
 
                 # Update final stats

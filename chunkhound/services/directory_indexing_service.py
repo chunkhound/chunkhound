@@ -1,7 +1,7 @@
 """Directory indexing service - extracted from CLI indexer for shared use."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -9,6 +9,7 @@ from typing import Any
 from loguru import logger
 
 from chunkhound.core.diagnostics.batch_metrics import BatchMetricsCollector
+from chunkhound.services.embedding_service import best_effort_embedding_result
 from chunkhound.services.indexing_coordinator import run_batch_compaction_boundary
 from chunkhound.utils.file_patterns import normalize_include_patterns
 
@@ -69,6 +70,8 @@ class DirectoryIndexingService:
         progress_callback: Callable[[str], None] | None = None,
         progress: Any = None,
         metrics_collector: BatchMetricsCollector | None = None,
+        repair_embeddings: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+        on_index_change: Callable[[], None] | None = None,
     ):
         """Initialize directory indexing service.
 
@@ -78,12 +81,17 @@ class DirectoryIndexingService:
             progress_callback: Optional callback for progress messages
             progress: Optional Rich Progress instance for hierarchical progress display
             metrics_collector: Optional metrics collector for batch diagnostics
+            repair_embeddings: Optional replacement for the coordinator's
+                missing-embeddings pass. A daemon passes the realtime service's.
+            on_index_change: Notify the daemon of writes before either repair path.
         """
         self.indexing_coordinator = indexing_coordinator
         self.config = config
         self.progress_callback = progress_callback or (lambda msg: None)
         self.progress = progress
         self._metrics_collector = metrics_collector
+        self._repair_embeddings = repair_embeddings
+        self._on_index_change = on_index_change
 
         # Pass progress to coordinator if it supports it
         if hasattr(self.indexing_coordinator, "progress"):
@@ -93,7 +101,6 @@ class DirectoryIndexingService:
         self,
         target_path: Path,
         no_embeddings: bool = False,
-        check_missing_embeddings: bool = False,
     ) -> IndexingStats:
         """
         Main processing pipeline - extracted from run.py.
@@ -101,10 +108,6 @@ class DirectoryIndexingService:
         Args:
             target_path: Directory to process
             no_embeddings: Skip embedding generation
-            check_missing_embeddings: Run the missing-embedding pass even after
-                a Rust run that reported no errors. For a retry of a run that
-                failed partway: that run may have committed files without
-                embeddings, and the retry skips them as unchanged.
 
         Returns:
             IndexingStats with processing results
@@ -124,6 +127,10 @@ class DirectoryIndexingService:
 
             # Update stats from processing result
             self._update_stats_from_process_result(stats, process_result)
+            if self._on_index_change and (
+                stats.chunks_created or stats.cleanup_deleted_files
+            ):
+                self._on_index_change()
 
             # Only compact when actual work was done — avoids a costly
             # no-op compaction on the MCP initial scan path where all
@@ -131,16 +138,9 @@ class DirectoryIndexingService:
             if stats.files_processed > 0 or stats.chunks_created > 0:
                 await self._run_batch_compaction(stats)
 
-            # Embedding generation (extracted from run.py:85-88, 287-312)
-            # The Rust pipeline embeds before write, so this pass is a
-            # retry/recovery path: run it when the caller explicitly asks
-            # (check_missing_embeddings) or when the Rust run reported
-            # per-file errors. Its errors include embed failures
-            # (src/pipeline/pipeline.rs's embed_errors accumulator), and a
-            # file with a failed embed still gets its content_hash written
-            # as up to date — without this pass it would never be retried.
-            rust_had_errors = process_result.get("errors", 0) > 0
-            if not no_embeddings and (rust_had_errors or check_missing_embeddings):
+            # Rust embeds only files it processes. Repair missing vectors even
+            # after a clean scan that skipped every unchanged file.
+            if not no_embeddings and self.indexing_coordinator.has_embedding_provider:
                 self.progress_callback("Checking for missing embeddings...")
                 embed_result = await self._generate_missing_embeddings(exclude_patterns)
                 generated = embed_result.get("generated", 0)
@@ -209,12 +209,16 @@ class DirectoryIndexingService:
         self, exclude_patterns: list[str]
     ) -> dict[str, Any]:
         """Extracted from run.py:287-312 - embedding generation workflow."""
-        embed_result = await self.indexing_coordinator.generate_missing_embeddings(
-            exclude_patterns=exclude_patterns,
-            metrics_collector=self._metrics_collector,
+        embed_result = await best_effort_embedding_result(
+            self._repair_embeddings()
+            if self._repair_embeddings is not None
+            else self.indexing_coordinator.generate_missing_embeddings(
+                exclude_patterns=exclude_patterns,
+                metrics_collector=self._metrics_collector,
+            )
         )
 
-        if embed_result["status"] not in ["success", "up_to_date", "complete"]:
+        if embed_result["status"] == "error":
             logger.warning(f"Embedding generation failed: {embed_result}")
 
         return embed_result

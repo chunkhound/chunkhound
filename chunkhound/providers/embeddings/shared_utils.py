@@ -99,6 +99,39 @@ def ensure_vector_count(vectors: Sequence[Any], texts: Sequence[Any]) -> None:
         )
 
 
+def is_transient_provider_error(error: BaseException) -> bool:
+    """Whether the provider may accept the same request later.
+
+    An HTTP status decides when the SDK reports one. Otherwise the type name or
+    message does, for connection errors and for proxies that raise a bare
+    exception. Causes are checked too, because providers wrap SDK errors.
+    """
+    cause: BaseException | None = error
+    while cause is not None:
+        status = getattr(cause, "status_code", None) or getattr(
+            cause, "http_status", None
+        )
+        if isinstance(status, int):
+            return status in {408, 409, 429} or status >= 500
+        if isinstance(cause, ConnectionError) or any(
+            name in type(cause).__name__
+            for name in (
+                "ConnectionError",
+                "Timeout",
+                "RateLimitError",
+                "ServerError",
+                "ServiceUnavailableError",
+                "TryAgain",
+            )
+        ):
+            return True
+        message = str(cause).lower()
+        if "rate limit" in message or "upstream request timeout" in message:
+            return True
+        cause = cause.__cause__
+    return False
+
+
 def get_usage_stats_dict(
     requests_made: int, tokens_used: int, embeddings_generated: int
 ) -> dict[str, Any]:

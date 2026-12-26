@@ -1,6 +1,7 @@
 """Embedding service for ChunkHound - manages embedding generation and caching."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from loguru import logger
@@ -14,8 +15,25 @@ from chunkhound.interfaces.embedding_provider import APIEmbeddingProvider
 from chunkhound.providers.database.duckdb.schema_constants import (
     EMBEDDING_TABLE_SIMILAR_PATTERN,
 )
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
+from chunkhound.providers.embeddings.shared_utils import (
+    is_transient_provider_error,
+)
 
 from .base_service import BaseService
+
+
+async def best_effort_embedding_result(
+    generation: Awaitable[dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep the embedding phase of a directory scan on its result-dict contract."""
+    try:
+        return await generation
+    except DatabaseTemporarilyUnavailableError as error:
+        logger.warning(f"Database unavailable during embedding generation: {error}")
+        return {"status": "error", "error": str(error), "generated": 0}
 
 
 class EmbeddingService(BaseService):
@@ -143,9 +161,21 @@ class EmbeddingService(BaseService):
         Returns:
             Number of embeddings successfully generated
         """
+        generated, _, _ = await self._embed_chunks(
+            chunk_ids, chunk_texts, show_progress
+        )
+        return generated
+
+    async def _embed_chunks(
+        self,
+        chunk_ids: list[ChunkId],
+        chunk_texts: list[str],
+        show_progress: bool,
+    ) -> tuple[int, list[ChunkId], list[ChunkId]]:
+        """Return (stored embeddings, rejected chunks, chunks worth a retry)."""
         if not self._embedding_provider:
             logger.warning("No embedding provider configured")
-            return 0
+            return 0, [], []
 
         if len(chunk_ids) != len(chunk_texts):
             raise ValueError("chunk_ids and chunk_texts must have the same length")
@@ -175,16 +205,22 @@ class EmbeddingService(BaseService):
 
             if not filtered_chunks:
                 logger.debug("All chunks already have embeddings")
-                return 0
+                return 0, [], []
 
             # Generate embeddings in batches
-            total_generated = await self._generate_embeddings_in_batches(
+            (
+                total_generated,
+                rejected,
+                retryable,
+            ) = await self._generate_embeddings_in_batches(
                 filtered_chunks, show_progress
             )
 
             logger.debug(f"Successfully generated {total_generated} embeddings")
-            return total_generated
+            return total_generated, rejected, retryable
 
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             # Log chunk details for debugging oversized chunks
             chunk_sizes = [len(text) for text in chunk_texts]
@@ -208,35 +244,68 @@ class EmbeddingService(BaseService):
             logger.error(
                 f"[EmbSvc-L101] Failed to generate embeddings (chunks: {len(chunk_sizes)}, total_chars: {total_chars}, max_chars: {max_size}): {e}"
             )
-            return 0
+            return 0, list(chunk_ids), []
+
+    def _embedding_target(
+        self, provider_name: str | None = None, model_name: str | None = None
+    ) -> tuple[str, str] | None:
+        if self._embedding_provider is None:
+            return None
+        return (
+            provider_name or self._embedding_provider.name,
+            model_name or self._embedding_provider.model,
+        )
+
+    async def count_chunks_missing_embeddings(
+        self, exclude_patterns: list[str] | None = None
+    ) -> int | None:
+        """Count chunks without a vector for the configured provider and model.
+
+        exclude_patterns has the meaning it has for generate_missing_embeddings().
+        """
+        target = self._embedding_target()
+        if target is None:
+            return None
+        return await asyncio.to_thread(
+            self._count_chunks_without_embeddings, *target, exclude_patterns
+        )
 
     async def generate_missing_embeddings(
         self,
         provider_name: str | None = None,
         model_name: str | None = None,
         exclude_patterns: list[str] | None = None,
+        admit: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Generate embeddings for all chunks that don't have them yet.
 
         Args:
             provider_name: Optional specific provider to generate for
             model_name: Optional specific model to generate for
-            exclude_patterns: Optional file patterns to exclude from embedding generation
+            exclude_patterns: Optional exclusions, matched as the directory scan
+                and the file watcher match them: relative to the indexed root
+            admit: Optional function that takes the chunk rows about to be sent
+                (id, path, code) and returns those that may be sent. Called
+                once, after the chunks are read.
 
         Returns:
-            Dictionary with generation statistics
+            Dictionary with generation statistics. With status "partial",
+            "retryable" lists the chunk ids whose failure looked temporary and
+            "rejected" the others that failed.
+
+        Raises:
+            DatabaseTemporarilyUnavailableError: Retry when the database is available.
         """
         try:
-            if not self._embedding_provider:
+            target = self._embedding_target(provider_name, model_name)
+            if target is None:
                 return {
                     "status": "error",
                     "error": "No embedding provider configured",
                     "generated": 0,
                 }
 
-            # Use provided provider/model or fall back to configured defaults
-            target_provider = provider_name or self._embedding_provider.name
-            target_model = model_name or self._embedding_provider.model
+            target_provider, target_model = target
 
             chunk_ids_without_embeddings = await asyncio.to_thread(
                 self._get_chunk_ids_without_embeddings, target_provider, target_model, exclude_patterns,
@@ -252,12 +321,31 @@ class EmbeddingService(BaseService):
             chunks_data = await asyncio.to_thread(
                 self._get_chunks_by_ids, chunk_ids_without_embeddings,
             )
+            if admit is not None:
+                chunks_data = admit(chunks_data)
             chunk_id_list = [chunk["id"] for chunk in chunks_data]
             chunk_texts = [chunk["code"] for chunk in chunks_data]
 
-            generated_count = await self.generate_embeddings_for_chunks(
+            generated_count, rejected, retryable = await self._embed_chunks(
                 chunk_id_list, chunk_texts, show_progress=True
             )
+            failed_count = len(rejected) + len(retryable)
+            if failed_count:
+                message = (
+                    f"{failed_count} of {len(chunk_id_list)} chunks failed to embed"
+                )
+                logger.warning(f"Missing-embedding repair incomplete: {message}")
+                return {
+                    "status": "partial",
+                    "error": message,
+                    "generated": generated_count,
+                    "failed": failed_count,
+                    "rejected": rejected,
+                    "retryable": retryable,
+                    "total_chunks": len(chunk_ids_without_embeddings),
+                    "provider": target_provider,
+                    "model": target_model,
+                }
 
             return {
                 "status": "success",
@@ -267,6 +355,8 @@ class EmbeddingService(BaseService):
                 "model": target_model,
             }
 
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             logger.error(f"Failed to generate missing embeddings: {e}")
             return {"status": "error", "error": str(e), "generated": 0}
@@ -450,6 +540,8 @@ class EmbeddingService(BaseService):
                 provider=provider_name,
                 model=model_name,
             )
+        except DatabaseTemporarilyUnavailableError:
+            raise
         except Exception as e:
             logger.error(f"Failed to get existing embeddings: {e}")
             existing_chunk_ids = set()
@@ -478,17 +570,20 @@ class EmbeddingService(BaseService):
 
     async def _generate_embeddings_in_batches(
         self, chunk_data: list[tuple[ChunkId, str]], show_progress: bool = True
-    ) -> int:
+    ) -> tuple[int, list[ChunkId], list[ChunkId]]:
         """Generate embeddings for chunks in optimized batches.
 
         Args:
             chunk_data: List of (chunk_id, text) tuples
 
         Returns:
-            Number of embeddings successfully generated
+            (embeddings stored, chunks of rejected batches, chunks of batches
+            whose failure looked temporary)
         """
+        rejected: list[ChunkId] = []
+        retryable: list[ChunkId] = []
         if not chunk_data:
-            return 0
+            return 0, rejected, retryable
 
         # Create token-aware batches immediately (fast operation)
         batches = self._create_token_aware_batches(chunk_data)
@@ -537,6 +632,7 @@ class EmbeddingService(BaseService):
                         logger.warning(
                             f"Batch {batch_num}: Expected {len(chunk_ids)} embeddings, got {len(embedding_results)}"
                         )
+                        rejected.extend(chunk_ids)
                         return 0
 
                     # Prepare embedding data for database
@@ -570,6 +666,8 @@ class EmbeddingService(BaseService):
 
                     return stored_count
 
+                except DatabaseTemporarilyUnavailableError:
+                    raise
                 except Exception as e:
                     # Check if this is a token limit error that can be retried
                     error_message = str(e).lower()
@@ -621,6 +719,8 @@ class EmbeddingService(BaseService):
                     logger.error(
                         f"[EmbSvc-BatchProcess] Batch {batch_num + 1} failed (chunks: {len(batch)}, max_chars: {max_size}): {e}"
                     )
+                    failed = retryable if is_transient_provider_error(e) else rejected
+                    failed.extend(chunk_id for chunk_id, _ in batch)
                     return 0
                 finally:
                     if timing and self._metrics_collector:
@@ -667,6 +767,8 @@ class EmbeddingService(BaseService):
         total_generated = 0
         successful_batches = 0
         for i, result in enumerate(results):
+            if isinstance(result, DatabaseTemporarilyUnavailableError):
+                raise result
             if isinstance(result, int):
                 total_generated += result
                 if result > 0:
@@ -674,6 +776,7 @@ class EmbeddingService(BaseService):
             else:
                 # Find the failed batch and extract chunk details
                 failed_batch = batches[i] if i < len(batches) else []
+                rejected.extend(chunk_id for chunk_id, _ in failed_batch)
                 batch_sizes = [len(text) for _, text in failed_batch]
                 max_chars = max(batch_sizes) if batch_sizes else 0
                 total_chars = sum(batch_sizes)
@@ -707,7 +810,7 @@ class EmbeddingService(BaseService):
                     f"(chunks: {len(batch_sizes)}, total_chars: {total_chars:,}, max_chars: {max_chars:,}): {result}"
                 )
 
-        return total_generated
+        return total_generated, rejected, retryable
 
     def _create_token_aware_batches(
         self, chunk_data: list[tuple[ChunkId, str]]
@@ -815,96 +918,85 @@ class EmbeddingService(BaseService):
         embedding SQL queries.
         """
         if getattr(self._db, "supports_embedding_sql_queries", False):
-            embedding_tables = self._get_all_embedding_tables()
             return self._get_chunk_ids_without_embeddings_sql(
-                provider, model, exclude_patterns, embedding_tables
+                provider, model, exclude_patterns
             )
 
         return self._get_chunk_ids_without_embeddings_fallback(
             provider, model, exclude_patterns
         )
 
+    def _count_chunks_without_embeddings(
+        self, provider: str, model: str, exclude_patterns: list[str] | None = None
+    ) -> int:
+        """Count the chunks _get_chunk_ids_without_embeddings would return."""
+        if not getattr(self._db, "supports_embedding_sql_queries", False):
+            return len(
+                self._get_chunk_ids_without_embeddings(
+                    provider, model, exclude_patterns
+                )
+            )
+        where_clause, params = self._missing_embedding_filter(provider, model)
+        rows = self._db.execute_query(
+            "SELECT f.path, COUNT(*) AS missing FROM chunks c "
+            f"JOIN files f ON c.file_id = f.id {where_clause} GROUP BY f.path",
+            params,
+        )
+        excluded = self._excluded_paths({row["path"] for row in rows}, exclude_patterns)
+        return sum(int(row["missing"]) for row in rows if row["path"] not in excluded)
+
     def _get_chunk_ids_without_embeddings_sql(
         self,
         provider: str,
         model: str,
         exclude_patterns: list[str] | None,
-        embedding_tables: list[str],
     ) -> list[ChunkId]:
-        """SQL anti-join path (DuckDB). Returns only chunk IDs, no text."""
-        absent_clauses, embedding_params = self._build_embedding_absence_clauses(
-            embedding_tables, provider, model
+        """SQL anti-join path (DuckDB). Reads chunk IDs and paths, no text."""
+        where_clause, params = self._missing_embedding_filter(provider, model)
+        if not exclude_patterns:
+            rows = self._db.execute_query(
+                f"SELECT c.id FROM chunks c {where_clause} ORDER BY c.id", params
+            )
+            return [ChunkId(row["id"]) for row in rows]
+        rows = self._db.execute_query(
+            "SELECT c.id, f.path FROM chunks c "
+            f"JOIN files f ON c.file_id = f.id {where_clause} ORDER BY c.id",
+            params,
         )
-        sql_patterns, python_patterns = self._partition_exclude_patterns(
-            exclude_patterns
-        )
-        query, params = self._build_missing_embedding_query(
-            absent_clauses, embedding_params, sql_patterns, python_patterns
-        )
-        rows = self._db.execute_query(query, params)
-        rows = self._filter_excluded_pattern_rows(rows, python_patterns)
-        return [ChunkId(row["id"]) for row in rows]
+        excluded = self._excluded_paths({row["path"] for row in rows}, exclude_patterns)
+        return [ChunkId(row["id"]) for row in rows if row["path"] not in excluded]
 
-    @staticmethod
-    def _build_embedding_absence_clauses(
-        embedding_tables: list[str], provider: str, model: str
-    ) -> tuple[list[str], list[Any]]:
-        clauses = [
+    def _missing_embedding_filter(
+        self, provider: str, model: str
+    ) -> tuple[str, list[Any]]:
+        """WHERE clause and parameters that select the chunks c without a vector."""
+        tables = self._get_all_embedding_tables()
+        absent_clauses = [
             f"NOT EXISTS (SELECT 1 FROM {table} e "
             "WHERE e.chunk_id = c.id AND e.provider = ? AND e.model = ?)"
-            for table in embedding_tables
+            for table in tables
         ]
-        return clauses, [value for _ in embedding_tables for value in (provider, model)]
+        where_clause = f"WHERE {' AND '.join(absent_clauses)}" if tables else ""
+        return where_clause, [value for _ in tables for value in (provider, model)]
 
-    @staticmethod
-    def _partition_exclude_patterns(
-        exclude_patterns: list[str] | None,
-    ) -> tuple[list[str], list[str]]:
-        sql_patterns: list[str] = []
-        python_patterns: list[str] = []
-        for pattern in exclude_patterns or []:
-            target = (
-                python_patterns if "[" in pattern or "]" in pattern else sql_patterns
-            )
-            target.append(pattern)
-        return sql_patterns, python_patterns
+    def _excluded_paths(
+        self, paths: set[str], exclude_patterns: list[str] | None
+    ) -> set[str]:
+        """The indexed files these patterns keep out of the scan and the watcher.
 
-    def _build_missing_embedding_query(
-        self,
-        absent_clauses: list[str],
-        embedding_params: list[Any],
-        sql_patterns: list[str],
-        python_patterns: list[str],
-    ) -> tuple[str, list[Any]]:
-        where_parts = absent_clauses + [
-            "f.path NOT LIKE ? ESCAPE '\\'" for _ in sql_patterns
-        ]
-        params = embedding_params + [self._fnmatch_to_sql_like(p) for p in sql_patterns]
-        where_clause = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
-        needs_files = bool(sql_patterns or python_patterns)
-        files_join = "JOIN files f ON c.file_id = f.id" if needs_files else ""
-        columns = "c.id, f.path AS file_path" if python_patterns else "c.id"
-        query = (
-            f"SELECT {columns} FROM chunks c {files_join} {where_clause} ORDER BY c.id"
+        Their native matcher decides, relative to the indexed root, so
+        "**/private/**" covers a top-level private/ as well.
+        """
+        if not exclude_patterns:
+            return set()
+        from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+
+        matcher = RustIgnoreMatcher(
+            self._db.get_base_directory(),
+            sources=["config"],
+            config_exclude=exclude_patterns,
         )
-        return query, params
-
-    @staticmethod
-    def _filter_excluded_pattern_rows(
-        rows: list[dict[str, Any]], python_patterns: list[str]
-    ) -> list[dict[str, Any]]:
-        if not python_patterns:
-            return rows
-        import fnmatch
-
-        return [
-            row
-            for row in rows
-            if not any(
-                fnmatch.fnmatch(row.get("file_path") or "", pattern)
-                for pattern in python_patterns
-            )
-        ]
+        return {path for path in paths if matcher.matches(matcher.root / path)}
 
     def _get_chunk_ids_without_embeddings_fallback(
         self,
@@ -917,16 +1009,10 @@ class EmbeddingService(BaseService):
 
         all_chunks = self._db.get_all_chunks_with_metadata()
 
-        if exclude_patterns:
-            import fnmatch
-
-            all_chunks = [
-                c for c in all_chunks
-                if not any(
-                    fnmatch.fnmatch(c.get("file_path", ""), p)
-                    for p in exclude_patterns
-                )
-            ]
+        excluded = self._excluded_paths(
+            {c.get("file_path", "") for c in all_chunks}, exclude_patterns
+        )
+        all_chunks = [c for c in all_chunks if c.get("file_path", "") not in excluded]
 
         all_chunk_ids = [
             int(cid)
@@ -944,21 +1030,6 @@ class EmbeddingService(BaseService):
             for cid in all_chunk_ids
             if cid not in existing_chunk_ids
         ]
-
-    @staticmethod
-    def _fnmatch_to_sql_like(pattern: str) -> str:
-        """Convert an fnmatch glob pattern to a SQL LIKE pattern."""
-        result: list[str] = []
-        for ch in pattern:
-            if ch == "*":
-                result.append("%")
-            elif ch == "?":
-                result.append("_")
-            elif ch in ("%", "_", "\\"):
-                result.append("\\" + ch)
-            else:
-                result.append(ch)
-        return "".join(result)
 
     def _get_chunks_by_ids(self, chunk_ids: list[ChunkId]) -> list[dict[str, Any]]:
         """Get chunk data (id, code, symbol, path) for specific chunk IDs.

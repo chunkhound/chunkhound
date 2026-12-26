@@ -1498,14 +1498,11 @@ class TestIndexFlowCompaction:
             )
         )
         coordinator = SimpleNamespace(
+            has_embedding_provider=True,
             compact_database_with_metrics=AsyncMock(side_effect=_compact_database_with_metrics),
         )
 
-        # The Rust pipeline embeds before write; the Python embed pass now runs
-        # only for an explicit retry request, which is what this exercises.
-        stats = await _Service(coordinator, config).process_directory(
-            tmp_path, no_embeddings=False, check_missing_embeddings=True
-        )
+        stats = await _Service(coordinator, config).process_directory(tmp_path)
 
         assert events == ["chunk", "compact", "embed", "compact"]
         assert stats.db_compactions == 2
