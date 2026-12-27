@@ -1,5 +1,6 @@
 """Shared utilities for embedding providers."""
 
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
@@ -99,6 +100,22 @@ def ensure_vector_count(vectors: Sequence[Any], texts: Sequence[Any]) -> None:
         )
 
 
+# Messages of bare exceptions from proxies. A status code counts only next to a
+# word that marks it as one, so that "expected 512 dimensions" does not match.
+_TRANSIENT_MESSAGE = re.compile(
+    r"time[- ]?out|timed out"
+    r"|rate[ _-]?limit|too many requests"
+    r"|connection (?:was |has been )?"
+    r"(?:reset|refused|aborted|closed|lost|error|failed|failure)"
+    r"|failed to connect|cannot connect"
+    r"|service unavailable|temporarily unavailable|overloaded"
+    r"|bad gateway|internal server error"
+    r"|(?:http(?:/[\d.]+)?|status|code)\W*(?:error|status|code)?\W*"
+    r"(?:408|409|429|5\d\d)\b",
+    re.IGNORECASE,
+)
+
+
 def is_transient_provider_error(error: BaseException) -> bool:
     """Whether the provider may accept the same request later.
 
@@ -125,8 +142,7 @@ def is_transient_provider_error(error: BaseException) -> bool:
             )
         ):
             return True
-        message = str(cause).lower()
-        if "rate limit" in message or "upstream request timeout" in message:
+        if _TRANSIENT_MESSAGE.search(str(cause)):
             return True
         cause = cause.__cause__
     return False
