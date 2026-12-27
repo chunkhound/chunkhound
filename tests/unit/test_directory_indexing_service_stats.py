@@ -46,6 +46,9 @@ class _FakeConfig:
         exclude: list[str] = []
         config_file_size_threshold_kb = 512
 
+        def get_effective_config_excludes(self) -> list[str]:
+            return self.exclude
+
     indexing = _Indexing()
 
 
@@ -199,6 +202,39 @@ async def test_clean_rust_run_still_repairs_chunks_missing_vectors(
     assert (
         services.provider.execute_query("SELECT id FROM chunks ORDER BY id") == chunks
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("realtime_setup", [MockEmbeddingProvider], indirect=True)
+async def test_standalone_repair_applies_default_excludes_with_custom_ones(
+    realtime_setup, monkeypatch
+):
+    """`chunkhound index` with its own indexing.exclude still keeps the text of
+    default-excluded files from the provider."""
+    service, root, _, services = realtime_setup
+    service.config.indexing.exclude = ["*.log"]
+    service.config.indexing.cleanup = False
+    coordinator = services.indexing_coordinator
+    for path, name in (
+        (root / "node_modules" / "stale.py", "excluded_text"),
+        (root / "kept.py", "kept_text"),
+    ):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"def {name}():\n    return 1\n", encoding="utf-8")
+        await coordinator.process_file(path, skip_embeddings=True)
+    provider = coordinator._embedding_provider
+    embed = provider.embed
+    sent = []
+
+    async def recording_embed(texts):
+        sent.extend(texts)
+        return await embed(texts)
+
+    monkeypatch.setattr(provider, "embed", recording_embed)
+    await DirectoryIndexingService(coordinator, service.config).process_directory(root)
+
+    assert any("kept_text" in text for text in sent)
+    assert not any("excluded_text" in text for text in sent)
 
 
 @pytest.mark.asyncio
