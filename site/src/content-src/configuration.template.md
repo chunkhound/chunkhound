@@ -708,6 +708,10 @@ The environment variables are `CHUNKHOUND_LLM_CLAUDE_APPEND_SYSTEM_PROMPT` and `
 
 {{CONFIG_TABLE:llm}}
 
+### OAuth 2 authentication
+
+An `llm` section can authenticate through an OAuth 2 device flow instead of a static API key: set `llm.auth_method` to `oauth` and `llm.oauth_provider` to a registered provider (for example `truefoundry`), then sign in once with `chunkhound auth login <provider>`. `index` and `mcp` refresh the token silently afterwards. See [Authentication](/docs/authentication/).
+
 ### Research Synthesis Output Limits
 
 Provider-managed output limits are the default (`llm.output_limits_enabled: false`). This policy applies only to the final research synthesis path: single-pass synthesis and the map and reduce calls of map-reduce synthesis. Non-research LLM operations continue to use their existing explicit numeric caps unchanged.
