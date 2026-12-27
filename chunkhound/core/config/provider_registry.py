@@ -367,6 +367,15 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://docs.gmicloud.ai",
         auth_url="https://console.gmicloud.ai",
     ),
+    "xindu": OpenAICompatibleSpec(
+        name="xindu",
+        default_base_url="https://xindu.xyz/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://xindu.xyz/docs",
+        auth_url="https://xindu.xyz",
+    ),
 }
 
 
