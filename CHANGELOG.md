@@ -9,7 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Breaking Changes
 
 ### Added
+- **OAuth 2.0 authentication for the LLM provider.** `llm.auth_method` now accepts `oauth` beside the default `api_key`, selecting a registered auth provider (`llm.oauth_provider`, with provider settings in `llm.oauth_options`). The built-in `truefoundry` provider implements the device-code flow with an https-only, allow-listed verification URL; the OpenAI-compatible LLM path takes its bearer token from `auth.get_token`, so a silently rotated token is used on the next request without rebuilding the client. Contradictory settings — an `api_key` together with `auth_method: "oauth"`, OAuth settings under `api_key`, an `oauth` section without a registered provider, or a gateway that does not accept the configured identity provider's tokens — are rejected when the config loads, before any network call. Configured through `CHUNKHOUND_LLM_AUTH_METHOD` / `CHUNKHOUND_LLM_OAUTH_PROVIDER` / `CHUNKHOUND_LLM_OAUTH_OPTIONS__*` and the matching `--llm-auth-method` / `--llm-oauth-provider` / `--llm-oauth-option` flags. Existing configs are unchanged: `auth_method` defaults to `api_key`.
 - **Sidehop LLM provider** — OpenAI-compatible provider at `https://api.sidehop.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=sidehop` and choose a model ID.
+- **GMI Cloud LLM provider** — OpenAI-compatible provider at `https://api.gmi-serving.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=gmicloud` and choose a model ID.
+- **Flatkey LLM provider** — OpenAI-compatible provider at `https://router.flatkey.ai/v1`; set `CHUNKHOUND_LLM_PROVIDER=flatkey` and choose a model ID.
 
 ### Changed
 
@@ -27,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Search results show the right lines after a live update.** When an edit moved code without changing its text, realtime indexing kept the old line numbers and byte offsets of that code. Moved chunks are now deleted and stored again at their new position, and embedded again, as a full index run does.
 - **The first key of a YAML list item is indexed with its own line and text.** `- name: web` was stored with the text of an unrelated line near the top of the file, and the last key of an item also contained the start of the next one. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **YAML key paths are right in files with `---` markers.** The first key of a document was put in front of the other top-level keys, so `metadata.name` was indexed as `kind.metadata.name`. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
+- **One non-ASCII file name no longer hides a Git repository's other files on Windows.** Git's output was decoded with the system code page instead of UTF-8. On cp950, for example, one committed file with a Chinese name could leave only the untracked files in the index, or drop a whole repository from a multi-repo workspace, without a warning. On Linux, a name that is not valid UTF-8 made the listing fail.
+- **PDF chunks after a page with only short paragraphs point at the right lines.** The lines of such a page, for example a title page, were counted twice, so its chunk ended too late and every later chunk was shifted down. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 
 ### Security
 - **Creating an embedding provider no longer logs model names.** The debug message for a new OpenAI, Azure OpenAI or VoyageAI provider printed the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. It now only says whether the optional ones are set. (#749)

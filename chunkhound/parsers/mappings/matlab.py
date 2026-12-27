@@ -555,7 +555,22 @@ class MatlabMapping(BaseMapping):
         Returns:
             Dictionary of metadata
         """
-        return {}
+        def_node = captures.get("definition")
+        if def_node is None:
+            return {}
+
+        kind = {
+            "class_definition": "class",
+            "properties": "property",
+            "assignment": "constant",
+        }.get(def_node.type, "function")
+        if (
+            def_node.type == "function_definition"
+            and def_node.parent is not None
+            and def_node.parent.type == "methods"
+        ):
+            kind = "method"
+        return {"kind": kind}
 
     def should_include_node(self, node: TSNode | None, source: str) -> bool:
         """Determine if a MATLAB node should be included as a chunk.
