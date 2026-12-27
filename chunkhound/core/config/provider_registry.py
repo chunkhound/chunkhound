@@ -51,6 +51,16 @@ class OpenAICompatibleSpec:
         auth_url: Authentication portal URL
         structured_reasoning_disable_extra_body: Extra request body sent only
             for structured calls when the canonical endpoint accepts it
+        requires_base_url: ``True`` when the provider has no default endpoint,
+            so ``default_base_url`` must be empty and ``llm.base_url`` is
+            mandatory. Keeps "no default endpoint" an explicit, testable fact
+            instead of an empty string that a typo can hide behind.
+        oauth_provider: Name of the OAuth identity provider whose tokens this
+            gateway accepts, when it supports OAuth. ``None`` means the gateway
+            does not declare an OAuth binding, so ``auth_method: "oauth"`` is
+            rejected for it. Set to the same name as the auth provider (for
+            example ``"truefoundry"``) so a token can never be sent to a
+            different vendor's endpoint.
     """
 
     name: str
@@ -63,6 +73,8 @@ class OpenAICompatibleSpec:
     docs_url: str = ""
     auth_url: str = ""
     structured_reasoning_disable_extra_body: Mapping[str, Any] | None = None
+    requires_base_url: bool = False
+    oauth_provider: str | None = None
 
 
 # ── Provider specs ─────────────────────────────────────────────────────────
@@ -298,6 +310,23 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://docs.hopscotchlabs.ai",
         auth_url="https://hopscotchlabs.ai",
     ),
+    # TrueFoundry speaks the OpenAI Chat Completions protocol, but its gateway
+    # URL is deployment-specific, so no default is baked in. An empty
+    # default_base_url makes a missing llm.base_url a clear error at provider
+    # build time instead of a silent fall-through to api.openai.com. It is the
+    # built-in consumer of the OAuth auth framework (see chunkhound/auth).
+    "truefoundry": OpenAICompatibleSpec(
+        name="truefoundry",
+        default_base_url="",
+        requires_base_url=True,
+        # The gateway and the identity provider share the name: a TrueFoundry
+        # gateway accepts TrueFoundry OAuth tokens, and nothing else. Declaring
+        # it lets config validation refuse a token meant for another vendor.
+        oauth_provider="truefoundry",
+        synthesis_concurrency=5,
+        docs_url="",
+        auth_url="",
+    ),
     "sidehop": OpenAICompatibleSpec(
         name="sidehop",
         default_base_url="https://api.sidehop.com/v1",
@@ -308,3 +337,14 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         auth_url="https://sidehop.com/dashboard/settings/keys/",
     ),
 }
+
+
+def oauth_identity_provider(provider: str) -> str | None:
+    """The OAuth identity provider whose tokens ``provider`` accepts, if any.
+
+    Returns ``None`` when the gateway does not declare an OAuth binding -- a
+    native SDK provider, or a gateway that has not opted in -- so
+    ``auth_method: "oauth"`` is not offered for it.
+    """
+    spec = OPENAI_COMPATIBLE_PROVIDERS.get(provider)
+    return spec.oauth_provider if spec is not None else None

@@ -175,6 +175,12 @@
       "authUrl": "https://teamorouter.com/dashboard?tab=api-keys"
     },
     {
+      "id": "truefoundry",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": ""
+    },
+    {
       "id": "uberllm",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
