@@ -46,7 +46,7 @@ class JSFamilyExtraction:
 
         if concept == UniversalConcept.IMPORT and "definition" in captures:
             node = captures["definition"]
-            module_node = node.child_by_field_name("source")
+            module_node = captures.get("module") or node.child_by_field_name("source")
             if module_node is not None:
                 return f"import_{self._string_value(module_node, source)}"
             return f"import_line_{node.start_point[0] + 1}"
