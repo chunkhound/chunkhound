@@ -1,11 +1,14 @@
 """Tests for the ``chunkhound auth`` CLI surface (Phase C, wiki steps 8-9).
 
-The provider and its fake control plane are the real code used elsewhere in
-``tests/auth``; only the CLI's provider-construction seam (``build_oauth_provider``)
-is patched so a fake ``httpx`` client can be injected. Covered: login stores the
-tokens (mode 0600) and prints no token values, login refuses an unsafe
-verification URL, login surfaces a bounded timeout, ``status`` reports expiry and
-identity without any network call, ``logout`` is idempotent, and the
+The provider, the token store and the fake control plane are the real code used
+elsewhere in ``tests/auth``; the CLI is driven through its real
+``build_oauth_provider`` and ``token_store_path``. Only two true external
+boundaries are faked: the network (``httpx.AsyncClient`` is redirected onto the
+fake control plane's ``MockTransport``) and the filesystem home (``HOME`` is
+pointed at ``tmp_path``, so the credential lands in a temp directory). Covered:
+login stores the tokens (mode 0600) and prints no token values, login refuses an
+unsafe verification URL, login surfaces a bounded timeout, ``status`` reports
+expiry and identity without any network call, ``logout`` is idempotent, and the
 non-interactive refresh path never prompts.
 """
 
@@ -20,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from chunkhound.api.cli.commands import auth as auth_cmd
@@ -31,11 +35,43 @@ from tests.auth.fake_truefoundry import FakeTrueFoundry, make_jwt
 
 
 @pytest.fixture
-def cred_path(tmp_path: Path, monkeypatch) -> Path:
-    """Point the CLI at a temp credential file so tests never touch $HOME."""
-    path = tmp_path / "truefoundry.json"
-    monkeypatch.setattr(auth_cmd, "token_store_path", lambda provider: path)
-    return path
+def auth_home(tmp_path: Path, monkeypatch) -> Path:
+    """Point ``$HOME`` at a temp dir so the real store path is used, not a mock.
+
+    ``token_store_path`` resolves ``Path.home()/.chunkhound/auth/<provider>.json``,
+    so overriding ``HOME`` exercises the real path-building code rather than
+    patching it away; the credential then lands under ``tmp_path``.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    return tmp_path / ".chunkhound" / "auth" / "truefoundry.json"
+
+
+@pytest.fixture
+def fake_transport(monkeypatch):
+    """Redirect every ``httpx.AsyncClient`` onto a chosen fake control plane.
+
+    The provider opens its own client internally (``build_oauth_provider`` passes
+    no transport), so the network boundary is patched once here rather than the
+    CLI's provider-construction seam. Call the returned setter with the server
+    the current test wants; the fake's own client is built from the real
+    constructor beforehand, so patching cannot recurse into itself.
+    """
+    real_client = httpx.AsyncClient
+    current: dict[str, FakeTrueFoundry] = {}
+
+    def select(server: FakeTrueFoundry) -> FakeTrueFoundry:
+        current["server"] = server
+        return server
+
+    def _client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        # A fresh client per call: the provider enters/exits it as a context
+        # manager, and a client cannot be reopened once closed. All of them share
+        # the one server, so request bookkeeping stays on the fake.
+        return real_client(transport=current["server"].transport())
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client)
+    return select
 
 
 def _config(*, oauth_provider: str | None = "truefoundry", **llm_kwargs: Any) -> Any:
@@ -61,70 +97,16 @@ def _args(**overrides: Any) -> Namespace:
     return Namespace(**base)
 
 
-def _install_fake_provider(monkeypatch, server: FakeTrueFoundry, path: Path):
-    """Patch the CLI's build seam to a real provider over the fake transport."""
-
-    def fake_build(name, options=None, *, section="llm", ssl_verify=None):
-        provider = TrueFoundryAuth(
-            TokenStore(path),
-            control_plane_url="https://ctrl.example.com",
-            tenant="acme",
-            client=server.client(),
-        )
-        original = provider.complete_device_login
-
-        async def _fast(device, *, deadline_seconds=300.0, sleep=None):
-            async def _no_sleep(_seconds: float) -> None:
-                return None
-
-            return await original(
-                device, deadline_seconds=deadline_seconds, sleep=_no_sleep
-            )
-
-        provider.complete_device_login = _fast  # type: ignore[method-assign]
-        return provider
-
-    monkeypatch.setattr(auth_cmd, "build_oauth_provider", fake_build)
-
-
-class _StubProvider:
-    """Minimal device-flow provider for the failure paths."""
-
-    def __init__(self, store: TokenStore, *, complete):
-        self.store = store
-        self._complete = complete
-        self.opened: list[str] = []
-
-    async def request_device_code(self) -> dict[str, Any]:
-        return {
-            "device_code": "device-1",
-            "user_code": "USER-1",
-            "verification_uri_complete": "https://ctrl.example.com/device?user_code=USER-1",
-            "interval": 1,
-        }
-
-    async def complete_device_login(self, device, **kwargs):
-        return await self._complete()
-
-    def open_verification_url(self, url: str) -> bool:
-        self.opened.append(url)
-        return True
-
-    def save_login(self, payload) -> None:
-        self.store.save(payload)
-
-
-def _install_stub_provider(monkeypatch, path: Path, *, complete):
-    store = TokenStore(path)
-    stub = _StubProvider(store, complete=complete)
-    monkeypatch.setattr(auth_cmd, "build_oauth_provider", lambda *a, **k: stub)
-    return stub
+def _truefoundry_options() -> dict[str, Any]:
+    """The ``oauth_options`` a real ``truefoundry`` provider needs to build."""
+    return {"control_plane_url": "https://ctrl.example.com", "tenant": "acme"}
 
 
 # --- parser -----------------------------------------------------------------
 
 
-def test_auth_help_lists_the_three_subcommands() -> None:
+def test_auth_parses_the_three_subcommands() -> None:
+    """The parser accepts the three subcommands (their behavior, not plumbing)."""
     parser = create_parser()
     parser.parse_args(["auth", "login", "truefoundry"])
     parser.parse_args(["auth", "status"])
@@ -141,24 +123,23 @@ def test_auth_login_requires_a_provider_name() -> None:
 
 
 async def test_login_stores_tokens_privately_and_prints_no_secrets(
-    cred_path: Path, monkeypatch, capsys
+    auth_home: Path, fake_transport, monkeypatch, capsys
 ) -> None:
-    server = FakeTrueFoundry(pending_times=1)
-    _install_fake_provider(monkeypatch, server, cred_path)
+    fake_transport(FakeTrueFoundry(pending_times=1))
     opened: list[str] = []
     monkeypatch.setattr(
         "chunkhound.auth.truefoundry.webbrowser.open",
         lambda url: opened.append(url) or True,
     )
 
-    await auth_cmd.auth_command(_args(), _config())
+    await auth_cmd.auth_command(_args(), _config(oauth_options=_truefoundry_options()))
 
     out, err = capsys.readouterr()
-    record = TokenStore(cred_path).load()
+    record = TokenStore(auth_home).load()
     assert record is not None
     assert record["access_token"] and record["refresh_token"]
     # The credential file is owner-only.
-    assert stat.S_IMODE(cred_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(auth_home.stat().st_mode) == 0o600
     # The output names the provider and code, but never a token value.
     assert "Signed in to truefoundry" in out
     assert "USER-1" in out
@@ -170,26 +151,22 @@ async def test_login_stores_tokens_privately_and_prints_no_secrets(
 
 
 async def test_login_polls_through_pending_then_succeeds(
-    cred_path: Path, monkeypatch
+    auth_home: Path, fake_transport, monkeypatch
 ) -> None:
     """A 202 'pending' answer is retried, not treated as failure."""
-    server = FakeTrueFoundry(pending_times=2)
-    _install_fake_provider(monkeypatch, server, cred_path)
-    monkeypatch.setattr(
-        "chunkhound.auth.truefoundry.webbrowser.open", lambda url: True
-    )
+    fake_transport(FakeTrueFoundry(pending_times=2))
+    monkeypatch.setattr("chunkhound.auth.truefoundry.webbrowser.open", lambda url: True)
 
-    await auth_cmd.auth_command(_args(), _config())
+    await auth_cmd.auth_command(_args(), _config(oauth_options=_truefoundry_options()))
 
-    assert TokenStore(cred_path).load() is not None
+    assert TokenStore(auth_home).load() is not None
 
 
 async def test_login_refuses_an_unsafe_verification_url(
-    cred_path: Path, monkeypatch, capsys
+    auth_home: Path, fake_transport, monkeypatch, capsys
 ) -> None:
     """A non-https URL from the server is refused before the browser opens."""
-    server = FakeTrueFoundry(verification_scheme="http")
-    _install_fake_provider(monkeypatch, server, cred_path)
+    fake_transport(FakeTrueFoundry(verification_scheme="http"))
     opened: list[str] = []
     monkeypatch.setattr(
         "chunkhound.auth.truefoundry.webbrowser.open",
@@ -197,7 +174,9 @@ async def test_login_refuses_an_unsafe_verification_url(
     )
 
     with pytest.raises(SystemExit) as excinfo:
-        await auth_cmd.auth_command(_args(), _config())
+        await auth_cmd.auth_command(
+            _args(), _config(oauth_options=_truefoundry_options())
+        )
 
     assert excinfo.value.code == 1
     assert "https" in capsys.readouterr().err
@@ -205,20 +184,36 @@ async def test_login_refuses_an_unsafe_verification_url(
 
 
 async def test_login_timeout_exits_nonzero(
-    cred_path: Path, monkeypatch, capsys
+    auth_home: Path, fake_transport, monkeypatch, capsys
 ) -> None:
-    """A timed-out device authorization is a clean exit 1, not a traceback."""
+    """A timed-out device authorization is a clean exit 1, not a traceback.
 
-    async def _timeout() -> dict[str, Any]:
-        raise AuthRequiredError(
-            "Timed out waiting for the device authorization to be approved.",
-            provider="truefoundry",
-        )
+    The real provider's poll loop runs against a server that never approves. The
+    deadline is shortened and the sleep is stubbed so the bounded timeout is
+    exercised without waiting in real time; ``complete_device_login`` is the real
+    method, only its clock is controlled.
+    """
+    fake_transport(FakeTrueFoundry(pending_times=10_000))
+    original = TrueFoundryAuth.complete_device_login
 
-    _install_stub_provider(monkeypatch, cred_path, complete=_timeout)
+    async def _fast_timeout(
+        self: TrueFoundryAuth,
+        device: Any,
+        *,
+        deadline_seconds: float = 300.0,
+        sleep: Any = None,
+    ) -> Any:
+        async def _no_sleep(_seconds: float) -> None:
+            return None
+
+        return await original(self, device, deadline_seconds=0.01, sleep=_no_sleep)
+
+    monkeypatch.setattr(TrueFoundryAuth, "complete_device_login", _fast_timeout)
 
     with pytest.raises(SystemExit) as excinfo:
-        await auth_cmd.auth_command(_args(), _config())
+        await auth_cmd.auth_command(
+            _args(), _config(oauth_options=_truefoundry_options())
+        )
 
     assert excinfo.value.code == 1
     assert "chunkhound auth login truefoundry" in capsys.readouterr().err
@@ -235,12 +230,20 @@ async def test_login_unknown_provider_lists_registered_names(capsys) -> None:
 
 
 async def test_login_without_a_device_flow_fails_cleanly(
-    cred_path: Path, monkeypatch, capsys
+    auth_home: Path, monkeypatch, capsys
 ) -> None:
+    """A provider that is not a device flow cannot be logged in interactively.
+
+    ``build_oauth_provider`` returns a real :class:`ApiKeyAuth` (a valid
+    ``AuthProvider`` with no device flow), so the CLI's capability check — not a
+    hand-rolled stub — is what refuses the login.
+    """
+    from chunkhound.auth import ApiKeyAuth
+
     monkeypatch.setattr(
         auth_cmd,
         "build_oauth_provider",
-        lambda *a, **k: SimpleNamespace(store=TokenStore(cred_path)),
+        lambda *a, **k: ApiKeyAuth("static-key"),
     )
 
     with pytest.raises(SystemExit) as excinfo:
@@ -254,9 +257,9 @@ async def test_login_without_a_device_flow_fails_cleanly(
 
 
 async def test_status_reports_expiry_and_identity_without_tokens(
-    cred_path: Path, monkeypatch, capsys
+    auth_home: Path, capsys
 ) -> None:
-    TokenStore(cred_path).save(
+    TokenStore(auth_home).save(
         {
             "access_token": make_jwt(time.time() + 3600, sub="alice@example.com"),
             "refresh_token": "refresh-secret",
@@ -275,9 +278,9 @@ async def test_status_reports_expiry_and_identity_without_tokens(
 
 
 async def test_status_defaults_to_the_configured_provider(
-    cred_path: Path, capsys
+    auth_home: Path, capsys
 ) -> None:
-    TokenStore(cred_path).save(
+    TokenStore(auth_home).save(
         {"access_token": "access", "expires_at": time.time() + 3600}
     )
     args = _args(auth_action="status", provider=None)
@@ -287,7 +290,7 @@ async def test_status_defaults_to_the_configured_provider(
     assert "truefoundry" in capsys.readouterr().out
 
 
-async def test_status_not_signed_in_exits_one(cred_path: Path, capsys) -> None:
+async def test_status_not_signed_in_exits_one(auth_home: Path, capsys) -> None:
     args = _args(auth_action="status", provider="truefoundry")
 
     with pytest.raises(SystemExit) as excinfo:
@@ -297,8 +300,8 @@ async def test_status_not_signed_in_exits_one(cred_path: Path, capsys) -> None:
     assert "Not signed in to truefoundry" in capsys.readouterr().out
 
 
-async def test_status_expired_credential_exits_one(cred_path: Path, capsys) -> None:
-    TokenStore(cred_path).save(
+async def test_status_expired_credential_exits_one(auth_home: Path, capsys) -> None:
+    TokenStore(auth_home).save(
         {"access_token": "access", "expires_at": time.time() - 60}
     )
     args = _args(auth_action="status", provider="truefoundry")
@@ -310,9 +313,9 @@ async def test_status_expired_credential_exits_one(cred_path: Path, capsys) -> N
     assert "expired" in capsys.readouterr().out
 
 
-async def test_status_valid_credential_exits_zero(cred_path: Path, capsys) -> None:
+async def test_status_valid_credential_exits_zero(auth_home: Path, capsys) -> None:
     """A credential with a future expiry returns normally, i.e. exits 0."""
-    TokenStore(cred_path).save(
+    TokenStore(auth_home).save(
         {"access_token": "access", "expires_at": time.time() + 3600}
     )
     args = _args(auth_action="status", provider="truefoundry")
@@ -326,17 +329,13 @@ async def test_status_valid_credential_exits_zero(cred_path: Path, capsys) -> No
     "record",
     [
         pytest.param({"access_token": "access"}, id="absent"),
-        pytest.param(
-            {"access_token": "access", "expires_at": None}, id="null"
-        ),
-        pytest.param(
-            {"access_token": "access", "expires_at": "soon"}, id="string"
-        ),
+        pytest.param({"access_token": "access", "expires_at": None}, id="null"),
+        pytest.param({"access_token": "access", "expires_at": "soon"}, id="string"),
         pytest.param({"access_token": "access", "expires_at": True}, id="bool"),
     ],
 )
 async def test_status_unknown_expiry_exits_one(
-    cred_path: Path, capsys, record: dict[str, Any]
+    auth_home: Path, capsys, record: dict[str, Any]
 ) -> None:
     """An unreadable expiry is not a success.
 
@@ -344,7 +343,7 @@ async def test_status_unknown_expiry_exits_one(
     credential), so a credential whose lifetime cannot be read must not report
     success just because it carries an access token.
     """
-    TokenStore(cred_path).save(record)
+    TokenStore(auth_home).save(record)
     args = _args(auth_action="status", provider="truefoundry")
 
     with pytest.raises(SystemExit) as excinfo:
@@ -358,13 +357,13 @@ async def test_status_unknown_expiry_exits_one(
 
 
 async def test_logout_removes_the_file_and_is_idempotent(
-    cred_path: Path, capsys
+    auth_home: Path, capsys
 ) -> None:
-    TokenStore(cred_path).save({"access_token": "access", "refresh_token": "r"})
+    TokenStore(auth_home).save({"access_token": "access", "refresh_token": "r"})
     args = _args(auth_action="logout", provider="truefoundry")
 
     await auth_cmd.auth_command(args, _config())
-    assert not cred_path.exists()
+    assert not auth_home.exists()
     assert "Signed out of truefoundry" in capsys.readouterr().out
 
     # A second logout succeeds and reports there was nothing to remove.

@@ -11,7 +11,7 @@ Public surface:
   (:mod:`chunkhound.auth.registry`)
 """
 
-from chunkhound.auth.base import AuthProvider, AuthRequiredError
+from chunkhound.auth.base import AuthProvider, AuthRequiredError, DeviceFlowProvider
 from chunkhound.auth.oauth import DeviceFlowOAuthProvider, RefreshTokenRejectedError
 from chunkhound.auth.registry import (
     UnknownAuthProviderError,
@@ -55,6 +55,7 @@ __all__ = [
     "ControlPlaneUnreachableError",
     "DeviceAuthorizationPendingError",
     "DeviceFlowOAuthProvider",
+    "DeviceFlowProvider",
     "RefreshTokenRejectedError",
     "TokenRecord",
     "TokenStore",

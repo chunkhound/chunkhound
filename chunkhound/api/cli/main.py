@@ -36,7 +36,8 @@ _ANALYTICS_ACTION_ARGS: dict[str, tuple[str, ...]] = {
 
 # Bounded, single-shot commands analytics wraps -- excludes "mcp" (handled by
 # the MCP tool-call hook instead), "_daemon" (long-running, per the design's
-# non-goal for long-running commands).
+# non-goal for long-running commands), and "auth" (deliberately: login output is
+# sensitive, and its exit code and messages must never be sampled).
 _ANALYTICS_WRAPPED_COMMANDS = frozenset(
     {
         "index",

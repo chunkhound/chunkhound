@@ -245,11 +245,14 @@ def _parse_llm_provider_arg(value: str) -> str:
     return normalized
 
 
-def _parse_oauth_option_args(items: list[str]) -> dict[str, str]:
+def parse_oauth_option_args(items: list[str]) -> dict[str, str]:
     """Parse repeated ``KEY=VALUE`` ``--llm-oauth-option`` flags into a mapping.
 
     The value may contain ``=`` (URLs with query strings), so only the first
     separator splits key from value.
+
+    Public because the ``chunkhound auth`` CLI parses the same ``--llm-oauth-option``
+    flags and must not reach into a private helper.
     """
     options: dict[str, str] = {}
     for item in items:
@@ -1928,7 +1931,7 @@ class LLMConfig(BaseSettings):
             overrides["oauth_provider"] = args.llm_oauth_provider
         oauth_option_args = getattr(args, "llm_oauth_option", None)
         if oauth_option_args:
-            overrides["oauth_options"] = _parse_oauth_option_args(oauth_option_args)
+            overrides["oauth_options"] = parse_oauth_option_args(oauth_option_args)
         if hasattr(args, "llm_utility_provider") and args.llm_utility_provider:
             overrides["utility_provider"] = args.llm_utility_provider
         if hasattr(args, "llm_synthesis_provider") and args.llm_synthesis_provider:

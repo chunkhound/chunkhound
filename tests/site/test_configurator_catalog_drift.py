@@ -141,10 +141,10 @@ def test_unpinned_opencode_cli_preset_is_flagged() -> None:
 #: the configurator cannot express: its presets are API-key providers that emit
 #: an ``api_key``, and ``truefoundry`` has no backend default model to pin (the
 #: model name is a deployment value), so a preset would emit a config that is
-#: wrong twice over. The preset is therefore a separate configurator feature --
-#: see the design page's Open items -- not part of the Phase C CLI. Listed
-#: explicitly so the guard below cannot be bypassed silently: add a preset, or a
-#: name here, for any new backend provider.
+#: wrong twice over. The preset is therefore a separate configurator feature, not
+#: part of the Phase C CLI: the OAuth design page's "Open items" section records
+#: this deferral. Listed explicitly so the guard below cannot be bypassed
+#: silently: add a preset, or a name here, for any new backend provider.
 _DEFERRED_PRESETS = frozenset({"truefoundry"})
 
 

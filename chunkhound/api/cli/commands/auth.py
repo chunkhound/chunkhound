@@ -20,19 +20,20 @@ from typing import Any, NoReturn
 from loguru import logger
 
 from chunkhound.auth import (
+    AuthConfigurationError,
     AuthRequiredError,
+    DeviceFlowProvider,
     TokenStore,
     UnknownAuthProviderError,
     build_oauth_provider,
     token_store_path,
 )
-from chunkhound.auth.resolve import AuthConfigurationError
 from chunkhound.auth.truefoundry import (
     ControlPlaneUnreachableError,
     UnsafeVerificationUrlError,
 )
 from chunkhound.core.config.config import Config
-from chunkhound.core.config.llm_config import _parse_oauth_option_args
+from chunkhound.core.config.llm_config import parse_oauth_option_args
 
 __all__ = ["auth_command"]
 
@@ -43,18 +44,18 @@ def _fail(message: str) -> NoReturn:
     sys.exit(1)
 
 
-def _owner_of(token: Any) -> tuple[str, TokenStore]:
-    """Return the store path and store for a provider name.
+def _open_store(provider: str) -> TokenStore:
+    """Return a :class:`TokenStore` for ``provider``'s credential file.
 
     ``token_store_path`` rejects a name that would escape the auth directory, so
     a bad positional is mapped to the same clean CLI error as an unknown
     provider rather than a traceback.
     """
     try:
-        path = token_store_path(str(token))
+        path = token_store_path(provider)
     except ValueError as exc:
         _fail(str(exc))
-    return str(token), TokenStore(path)
+    return TokenStore(path)
 
 
 async def auth_command(args: argparse.Namespace, config: Config) -> None:
@@ -90,39 +91,29 @@ async def _login(args: argparse.Namespace, config: Config) -> None:
     name = args.provider
     provider = _build_provider(args, config, name)
 
-    request_device_code = getattr(provider, "request_device_code", None)
-    complete_login = getattr(provider, "complete_device_login", None)
-    if not callable(request_device_code) or not callable(complete_login):
+    if not isinstance(provider, DeviceFlowProvider):
         _fail(
             f"Provider {name!r} does not support interactive login; it has no "
             "device-authorization flow."
         )
 
     try:
-        device = await request_device_code()
-    except ControlPlaneUnreachableError as exc:
-        _fail(str(exc))
-
-    try:
+        device = await provider.request_device_code()
         _announce(provider, device)
-    except UnsafeVerificationUrlError as exc:
+        payload = await provider.complete_device_login(device)
+    except (ControlPlaneUnreachableError, UnsafeVerificationUrlError) as exc:
         _fail(str(exc))
-
-    try:
-        payload = await complete_login(device)
     except AuthRequiredError as exc:
-        _fail(str(exc))
-    except ControlPlaneUnreachableError as exc:
         _fail(str(exc))
 
     provider.save_login(payload)
-    record = provider.store.load() or {}
+    record: dict[str, Any] = provider.store.load() or {}
     expiry = _format_expiry(record.get("expires_at"))
     suffix = f" Token expires at {expiry}." if expiry else ""
     print(f"Signed in to {name}.{suffix}")
 
 
-def _announce(provider: Any, device: Any) -> None:
+def _announce(provider: DeviceFlowProvider, device: Any) -> None:
     """Print the verification URL and user code, then open the browser.
 
     The URL comes from the network, so it is validated (https only, allow-listed
@@ -158,14 +149,13 @@ def _status(args: argparse.Namespace, config: Config) -> None:
             "No OAuth provider configured. Set llm.oauth_provider or pass a "
             "provider name: `chunkhound auth status <provider>`."
         )
-    name, store = _owner_of(name)
+    store = _open_store(name)
 
     record = store.load()
     access = record.get("access_token") if record else None
     if not record or not access:
         print(
-            f"Not signed in to {name}. "
-            f"Run `chunkhound auth login {name}` to sign in."
+            f"Not signed in to {name}. Run `chunkhound auth login {name}` to sign in."
         )
         sys.exit(1)
 
@@ -186,7 +176,8 @@ def _status(args: argparse.Namespace, config: Config) -> None:
 
 
 def _logout(args: argparse.Namespace, config: Config) -> None:
-    name, store = _owner_of(args.provider)
+    name = args.provider
+    store = _open_store(name)
     with store.lock():
         removed = _unlink(store.path)
     # Best-effort: drop the now-idle lock file. Done after releasing the lock so
@@ -226,7 +217,7 @@ def _build_provider(args: argparse.Namespace, config: Config, name: str) -> Any:
     raw = getattr(args, "auth_oauth_option", None)
     if raw:
         try:
-            options.update(_parse_oauth_option_args(raw))
+            options.update(parse_oauth_option_args(raw))
         except ValueError as exc:
             _fail(str(exc))
 
@@ -262,6 +253,17 @@ def _identity(access_token: Any) -> str | None:
     return None
 
 
+def _as_timestamp(value: Any) -> float | None:
+    """Return ``value`` as a float epoch second, or ``None`` when it is not one.
+
+    A bool is rejected even though it is an ``int`` subclass: ``True`` in a
+    token record is a corrupt expiry, not the epoch second 1.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return float(value)
+
+
 def _is_unexpired(expires_at: Any) -> bool:
     """Whether ``expires_at`` is a real timestamp still in the future.
 
@@ -269,24 +271,27 @@ def _is_unexpired(expires_at: Any) -> bool:
     is unknown, and ``status`` only exits 0 for a credential it can show is
     still valid.
     """
-    if not isinstance(expires_at, (int, float)) or isinstance(expires_at, bool):
+    timestamp = _as_timestamp(expires_at)
+    if timestamp is None:
         return False
-    return datetime.now().timestamp() < float(expires_at)
+    return datetime.now().timestamp() < timestamp
 
 
 def _format_expiry(expires_at: Any) -> str | None:
     """ISO local time for ``expires_at``, or ``None`` when it is not a number."""
-    if not isinstance(expires_at, (int, float)) or isinstance(expires_at, bool):
+    timestamp = _as_timestamp(expires_at)
+    if timestamp is None:
         return None
-    return datetime.fromtimestamp(float(expires_at)).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(timestamp).isoformat(timespec="seconds")
 
 
 def _expiry_line(expires_at: Any) -> str:
     """Human expiry summary: absolute time plus minutes remaining/elapsed."""
-    if not isinstance(expires_at, (int, float)) or isinstance(expires_at, bool):
+    timestamp = _as_timestamp(expires_at)
+    if timestamp is None:
         return "Expiry:           unknown (no expiry recorded)"
-    minutes = (float(expires_at) - datetime.now().timestamp()) / 60.0
-    when = _format_expiry(expires_at)
+    minutes = (timestamp - datetime.now().timestamp()) / 60.0
+    when = _format_expiry(timestamp)
     if minutes >= 0:
         return f"Expiry:           {when} (valid for {int(minutes)}m)"
     return f"Expiry:           {when} (expired {abs(int(minutes))}m ago)"
@@ -299,6 +304,6 @@ def _unlink(path: Path) -> bool:
     except FileNotFoundError:
         return False
     except OSError as exc:
-        logger.debug("Could not remove %s: %s", path, exc)
+        logger.debug("Could not remove {}: {}", path, exc)
         return False
     return True
