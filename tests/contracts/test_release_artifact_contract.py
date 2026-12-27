@@ -370,6 +370,40 @@ def test_release_workflows_keep_native_first_and_isolate_alpha_approvals():
     assert native_validation["env"]["RELEASE_VERSION"] == (
         "${{ needs.prepare.outputs.release_version }}"
     )
+    native_steps = jobs["publish-native"]["steps"]
+    stale_guard = next(
+        step for step in native_steps if step.get("id") == "check-alpha-unused"
+    )
+    assert stale_guard["if"] == "${{ needs.prepare.outputs.alpha == 'true' }}"
+    assert stale_guard["env"]["RELEASE_VERSION"] == (
+        "${{ needs.prepare.outputs.release_version }}"
+    )
+    assert "scripts/next_alpha_version.py" in stale_guard["run"]
+    assert '--check-unused "$RELEASE_VERSION"' in stale_guard["run"]
+    assert "set -o pipefail" in stale_guard["run"]
+    assert 'tee -a "$GITHUB_STEP_SUMMARY"' in stale_guard["run"]
+
+    publish_native_index = next(
+        index
+        for index, step in enumerate(native_steps)
+        if step.get("id") == "publish-native"
+    )
+    stale_guard_index = native_steps.index(stale_guard)
+    record_gate_index = next(
+        index
+        for index, step in enumerate(native_steps)
+        if step.get("name") == "Validate native wheels match their RECORD"
+    )
+    assert record_gate_index < stale_guard_index < publish_native_index
+
+    native_alert = next(
+        step
+        for step in native_steps
+        if step.get("name") == "Alert on native publish failure"
+    )
+    assert native_alert["if"] == (
+        "${{ failure() && steps.check-alpha-unused.outcome != 'failure' }}"
+    )
     for job_name, suffix in [("publish", ""), ("publish-native", "-native")]:
         assert jobs[job_name]["environment"] == (
             "${{ needs.prepare.outputs.alpha == 'true' && "

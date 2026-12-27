@@ -329,6 +329,18 @@ jobs:
         # than at the upload, which cannot be undone.
         run: uv run --no-project python scripts/validate_wheel_record.py dist-native
 
+      - name: Refuse a stale automatic-alpha allocation
+        id: check-alpha-unused
+        if: ${{ needs.prepare.outputs.alpha == 'true' }}
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run --no-project --with packaging python \
+            scripts/next_alpha_version.py --check-unused "$RELEASE_VERSION" \
+            2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Publish chunkhound-native to PyPI
         id: publish-native
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -342,7 +354,7 @@ jobs:
         # Native publication runs before publish, so a failure prevents the
         # main package from being released. The alert still makes failures in
         # publication or the pre-publish version gate visible to maintainers.
-        if: failure()
+        if: ${{ failure() && steps.check-alpha-unused.outcome != 'failure' }}
         uses: ./.github/actions/alert-native-publish-failure
         with:
           version-or-tag: ${{ needs.prepare.outputs.release_tag || needs.prepare.outputs.release_version }}
