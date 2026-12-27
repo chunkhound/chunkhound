@@ -88,7 +88,7 @@
       "id": "hopscotch",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://hopscotchlabs.ai"
+      "authUrl": "https://platform.hopscotchlabs.ai/keys"
     },
     {
       "id": "infer",
