@@ -16,20 +16,10 @@ class DummyProvider:
         self._chunks = [
             {"file_path": "scope/a.py", "start_line": 1, "end_line": 10},
             {"file_path": "scope/b.py", "start_line": 5, "end_line": 15},
+            # Extra indexed file never referenced in the fake deep-research
+            # results so code_mapper emits an "unreferenced files" artifact.
+            {"file_path": "scope/c.py", "start_line": 1, "end_line": 5},
         ]
-
-    def get_scope_stats(self, scope_prefix: str | None) -> tuple[int, int]:
-        # Include one extra indexed file that is never referenced in the fake
-        # deep-research results so code_mapper can emit an "unreferenced files"
-        # artifact.
-        if scope_prefix == "scope/":
-            return 3, 2
-        return 0, 0
-
-    def get_scope_file_paths(self, scope_prefix: str | None) -> list[str]:
-        if scope_prefix == "scope/":
-            return ["scope/a.py", "scope/b.py", "scope/c.py"]
-        return []
 
     def get_all_chunks_with_metadata(self) -> list[dict[str, Any]]:
         return list(self._chunks)

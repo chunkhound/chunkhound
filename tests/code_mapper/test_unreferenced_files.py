@@ -5,12 +5,10 @@ from chunkhound.code_mapper.coverage import compute_unreferenced_scope_files
 
 class _Provider:
     def __init__(self) -> None:
-        self._files = ["scope/a.py", "scope/b.py", "scope/c.py"]
+        self._files = ["scope/a.py", "scope/b.py", "scope/c.py", "other/d.py"]
 
-    def get_scope_file_paths(self, scope_prefix: str | None) -> list[str]:
-        if scope_prefix == "scope/":
-            return list(self._files)
-        return []
+    def get_all_chunks_with_metadata(self) -> list[dict[str, Any]]:
+        return [{"file_path": p} for p in self._files]
 
 
 class _Services:

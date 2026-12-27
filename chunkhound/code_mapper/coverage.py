@@ -47,12 +47,22 @@ def compute_unreferenced_scope_files(
     """Return list of unreferenced files for the scope, or None if unavailable."""
     try:
         provider = getattr(services, "provider", None)
-        get_scope_file_paths = getattr(provider, "get_scope_file_paths", None)
-        if not callable(get_scope_file_paths):
+        get_chunks = getattr(provider, "get_all_chunks_with_metadata", None)
+        if not callable(get_chunks):
             return None
 
         prefix = compute_scope_prefix(scope_label)
-        all_files = get_scope_file_paths(prefix)
+        all_files = sorted(
+            {
+                (c.get("file_path") or "").replace("\\", "/")
+                for c in get_chunks()
+                if (c.get("file_path") or "")
+                and (
+                    not prefix
+                    or (c.get("file_path") or "").replace("\\", "/").startswith(prefix)
+                )
+            }
+        )
         referenced_set = {
             str(p).replace("\\", "/")
             for p in referenced_files
