@@ -106,7 +106,8 @@ class ImportContextService:
                 tree.root_node, content_bytes, UniversalConcept.IMPORT
             )
 
-            import_lines = [chunk.content for chunk in import_chunks]
+            # A statement with several captures is still one statement
+            import_lines = list(dict.fromkeys(chunk.content for chunk in import_chunks))
 
             # Cache and return
             self._import_cache[file_path] = import_lines
