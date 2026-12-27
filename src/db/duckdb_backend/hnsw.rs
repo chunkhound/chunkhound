@@ -16,7 +16,7 @@ impl DuckDbHnswBackend {
             "SELECT index_name, table_name, sql FROM duckdb_indexes()
              WHERE table_name SIMILAR TO '{}'
              AND schema_name = 'main'",
-            Self::EMBEDDING_TABLE_SIMILAR_PATTERN
+            Self::embedding_table_similar_pattern()
         ))?;
         let rows: Vec<(String, String, Option<String>)> = stmt
             .query_map([], |row| {

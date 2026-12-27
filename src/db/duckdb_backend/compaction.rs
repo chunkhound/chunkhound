@@ -101,7 +101,7 @@ impl DuckDbHnswBackend {
                 "SELECT table_name FROM information_schema.tables \
                  WHERE table_catalog = 'src' \
                  AND table_name SIMILAR TO '{}'",
-                Self::EMBEDDING_TABLE_SIMILAR_PATTERN
+                Self::embedding_table_similar_pattern()
             ))?
             .query_map([], |row| row.get::<_, String>(0))?
             .filter_map(|r| r.ok())
