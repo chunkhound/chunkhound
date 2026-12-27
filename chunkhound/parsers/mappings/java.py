@@ -15,7 +15,7 @@ from tree_sitter import Node as TSNode
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.universal_engine import UniversalConcept
 
-from ._shared.jvm_imports import resolve_jvm_import
+from ._shared.jvm_imports import JAVA_EXTENSIONS, JvmImportResolver
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 
@@ -25,6 +25,7 @@ class JavaMapping(BaseMapping):
     def __init__(self) -> None:
         """Initialize Java mapping."""
         super().__init__(Language.JAVA)
+        self._jvm_imports = JvmImportResolver()
 
     def get_function_query(self) -> str:
         """Get tree-sitter query pattern for Java method definitions.
@@ -478,15 +479,12 @@ class JavaMapping(BaseMapping):
             Path to the imported file (empty list if not found)
         """
         # A static import, an alias or a wildcard can follow the class
-        match = re.search(r"import\s+(?:static\s+)?([\w.]+)", import_text)
+        match = re.search(r"import\s+(?:static\s+)?([\w.$]+)", import_text)
         if not match:
             return []
 
-        return resolve_jvm_import(
-            match.group(1).rstrip("."),
-            (".java", ".kt", ".groovy"),
-            base_dir,
-            source_file,
+        return self._jvm_imports.resolve(
+            match.group(1).rstrip("."), JAVA_EXTENSIONS, base_dir, source_file
         )
 
     def extract_constants(

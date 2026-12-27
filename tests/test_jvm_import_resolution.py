@@ -1,12 +1,13 @@
 """Java, Kotlin and Groovy imports resolve to the project file of the class."""
 
-import os
 from pathlib import Path
 
 import pytest
 
-from chunkhound.parsers.parser_factory import get_parser_factory
+from chunkhound.core.types.common import Language
+from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.services.research.shared.import_resolver import ImportResolverService
+from chunkhound.utils import file_patterns
 
 
 async def _resolve(base_dir: Path, source: str, *imports: str) -> list[str]:
@@ -14,7 +15,7 @@ async def _resolve(base_dir: Path, source: str, *imports: str) -> list[str]:
     content = "package com.acme.app" + end + "\n\n"
     content += "".join(f"import {name}{end}\n" for name in imports)
 
-    resolver = ImportResolverService(get_parser_factory())
+    resolver = ImportResolverService(ParserFactory())
     paths = await resolver.resolve_imports(source, content, base_dir)
     return [path.relative_to(base_dir).as_posix() for path in paths]
 
@@ -117,9 +118,175 @@ async def test_a_local_class_needs_no_search_of_the_project(tmp_path, monkeypatc
     _touch(tmp_path, order)
 
     def no_walk(*args, **kwargs):
-        raise AssertionError("searched the whole project")
+        raise AssertionError("listed the whole project")
 
-    monkeypatch.setattr(os, "walk", no_walk)
+    monkeypatch.setattr(file_patterns, "walk_directory_tree", no_walk)
 
     source = "src/main/java/com/acme/app/App.java"
     assert await _resolve(tmp_path, source, "com.acme.model.Order") == [order]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("declaring_file", "content"),
+    [
+        ("Order.kt", "class Order {\n    class Status\n}\n"),
+        ("Models.kt", "data class Item(val id: Int)\n\nclass Order {\n}\n"),
+    ],
+)
+async def test_kotlin_nested_class(tmp_path, declaring_file, content):
+    """Kotlin does not require a file to be named after its class."""
+    models = f"src/main/kotlin/com/acme/model/{declaring_file}"
+    _touch(tmp_path, models)
+    (tmp_path / models).write_text(content)
+
+    source = "src/main/kotlin/com/acme/app/App.kt"
+    imported = "com.acme.model.Order.Status"
+    assert await _resolve(tmp_path, source, imported) == [models]
+
+
+@pytest.mark.asyncio
+async def test_lower_case_class_name(tmp_path):
+    order = "src/main/java/com/acme/model/order.java"
+    _touch(tmp_path, order)
+    (tmp_path / order).write_text("public class order { public class Status {} }\n")
+
+    source = "src/main/java/com/acme/app/App.java"
+    imported = "com.acme.model.order.Status"
+    assert await _resolve(tmp_path, source, imported) == [order]
+
+
+@pytest.mark.asyncio
+async def test_dollar_is_part_of_a_java_name(tmp_path):
+    _touch(tmp_path, "src/main/java/com/acme/Foo.java")
+    _touch(tmp_path, "src/main/java/com/acme/Foo$Bar.java")
+
+    source = "src/main/java/com/acme/app/App.java"
+    assert await _resolve(tmp_path, source, "com.acme.Foo$Bar.Inner") == [
+        "src/main/java/com/acme/Foo$Bar.java"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_directory_is_not_a_class_file(tmp_path):
+    (tmp_path / "src/main/java/com/acme/Order.java").mkdir(parents=True)
+
+    source = "src/main/java/com/acme/app/App.java"
+    assert await _resolve(tmp_path, source, "com.acme.Order") == []
+
+
+@pytest.mark.asyncio
+async def test_a_package_directory_is_not_a_source_root(tmp_path):
+    model = "src/main/java/com/model/Order.java"
+    _touch(tmp_path, model, "src/main/java/com/shop/com/model/Order.java")
+
+    source = "src/main/java/com/shop/App.java"
+    assert await _resolve(tmp_path, source, "com.model.Order") == [model]
+
+
+@pytest.mark.asyncio
+async def test_project_without_a_standard_layout(tmp_path):
+    order = "server/com/acme/Order.java"
+    _touch(tmp_path, order)
+
+    source = "server/com/acme/app/App.java"
+    assert await _resolve(tmp_path, source, "com.acme.Order") == [order]
+
+
+def test_source_outside_the_project_stays_inside_it(tmp_path):
+    project = tmp_path / "project"
+    _touch(tmp_path, "com/acme/Outside.java")
+    _touch(project, "common/src/main/java/com/acme/Inside.java")
+    mapping = ParserFactory().create_parser(Language.JAVA).extractor.mapping
+    source = tmp_path / "elsewhere/App.java"
+
+    outside = mapping.resolve_import_paths("import com.acme.Outside;", project, source)
+    inside = mapping.resolve_import_paths("import com.acme.Inside;", project, source)
+
+    assert outside == []
+    assert inside == [project / "common/src/main/java/com/acme/Inside.java"]
+
+
+def test_relative_source_file_finds_its_own_module(tmp_path):
+    _touch(
+        tmp_path,
+        "a/src/main/java/com/acme/Config.java",
+        "b/src/main/java/com/acme/Config.java",
+    )
+    mapping = ParserFactory().create_parser(Language.JAVA).extractor.mapping
+
+    paths = mapping.resolve_import_paths(
+        "import com.acme.Config;",
+        tmp_path,
+        Path("b/src/main/java/com/acme/app/App.java"),
+    )
+
+    assert paths == [tmp_path / "b/src/main/java/com/acme/Config.java"]
+
+
+@pytest.mark.asyncio
+async def test_relative_project_directory(tmp_path, monkeypatch):
+    config = "project/b/src/main/java/com/acme/Config.java"
+    _touch(tmp_path, "project/a/src/main/java/com/acme/Config.java", config)
+    monkeypatch.chdir(tmp_path)
+
+    resolver = ImportResolverService(ParserFactory())
+    paths = await resolver.resolve_imports(
+        "b/src/main/java/com/acme/app/App.java",
+        "import com.acme.Config;\n",
+        Path("project"),
+    )
+
+    assert paths == [tmp_path / config]
+
+
+@pytest.mark.asyncio
+async def test_other_modules_follow_the_indexing_ignore_rules(tmp_path):
+    """A file that is never indexed has nothing for research to read."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text("vendor/\n")
+    _touch(
+        tmp_path,
+        "vendor/lib/src/main/java/com/acme/Vendored.java",
+        ".venv/lib/src/main/java/com/acme/Installed.java",
+        "build/lib/src/main/java/com/acme/Generated.java",
+    )
+
+    source = "app/src/main/java/com/acme/app/App.java"
+    assert (
+        await _resolve(
+            tmp_path,
+            source,
+            "com.acme.Vendored",
+            "com.acme.Installed",
+            "com.acme.Generated",
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_project_is_listed_once_per_resolver(tmp_path, monkeypatch):
+    walks = []
+    walk = file_patterns.walk_directory_tree
+
+    def counting_walk(*args, **kwargs):
+        walks.append(args)
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(file_patterns, "walk_directory_tree", counting_walk)
+    clock = "common/src/main/java/com/acme/Clock.java"
+    source = "app/src/main/java/com/acme/app/App.java"
+    content = "import java.util.List;\nimport com.acme.Clock;\n"
+    resolver = ImportResolverService(ParserFactory())
+
+    assert await resolver.resolve_imports(source, content, tmp_path) == []
+    assert len(walks) == 1
+
+    # Clearing the resolver picks up files added since
+    _touch(tmp_path, clock)
+    resolver.clear_cache()
+    assert await resolver.resolve_imports(source, content, tmp_path) == [
+        tmp_path / clock
+    ]
+    assert len(walks) == 2

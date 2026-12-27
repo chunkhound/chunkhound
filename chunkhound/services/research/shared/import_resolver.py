@@ -31,7 +31,6 @@ from typing import Any
 
 from loguru import logger
 
-from chunkhound.parsers.mappings._shared.jvm_imports import clear_module_cache
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.services.research.shared.import_context import ImportContextService
 
@@ -49,8 +48,6 @@ class ImportResolverService:
         self._import_context_service = ImportContextService(parser_factory)
         # Cache: (file_path, import_text) -> resolved_paths
         self._resolution_cache: dict[tuple[str, str], list[Path]] = {}
-        # A new service sees modules added since the last one
-        clear_module_cache()
 
     async def resolve_imports(
         self,
@@ -81,6 +78,9 @@ class ImportResolverService:
             >>> paths
             [Path('/project/src/utils.py')]  # pathlib is external, skipped
         """
+        # A relative base would be joined twice when a mapping anchors to it
+        base_dir = base_dir.absolute()
+
         # Extract imports using ImportContextService
         import_statements = self._import_context_service.get_file_imports(
             file_path, content
@@ -160,7 +160,8 @@ class ImportResolverService:
 
         self._import_context_service.clear_cache()
         self._resolution_cache.clear()
-        clear_module_cache()
+        # Mappings can keep what they learned about the project
+        self._parser_factory.clear_cache()
 
         logger.debug(
             f"Cleared import resolver caches "

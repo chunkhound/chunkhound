@@ -16,7 +16,7 @@ from tree_sitter import Node as TSNode
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.universal_engine import UniversalConcept
 
-from ._shared.jvm_imports import resolve_jvm_import
+from ._shared.jvm_imports import KOTLIN_EXTENSIONS, JvmImportResolver
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 
@@ -26,6 +26,7 @@ class KotlinMapping(BaseMapping):
     def __init__(self) -> None:
         """Initialize Kotlin mapping."""
         super().__init__(Language.KOTLIN)
+        self._jvm_imports = JvmImportResolver()
 
     def get_function_query(self) -> str:
         """Get tree-sitter query pattern for Kotlin function definitions.
@@ -587,11 +588,8 @@ class KotlinMapping(BaseMapping):
         if not match:
             return []
 
-        return resolve_jvm_import(
-            match.group(1).rstrip("."),
-            (".kt", ".java", ".groovy"),
-            base_dir,
-            source_file,
+        return self._jvm_imports.resolve(
+            match.group(1).rstrip("."), KOTLIN_EXTENSIONS, base_dir, source_file
         )
 
     def extract_constants(
