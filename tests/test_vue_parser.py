@@ -144,21 +144,28 @@ div { color: blue; }
         """Test _extract_attributes helper method."""
         from tree_sitter_language_pack import get_parser
 
-        content = '<script setup lang="ts">'
+        content = '<script setup lang="ts"></script>'
         parser = get_parser("vue")
         tree = parser.parse(content.encode())
 
         mapping = VueMapping()
 
         # Find the start_tag node
+        start_tag = None
         for child in tree.root_node.children:
             if child.type == "script_element":
                 for c in child.children:
                     if c.type == "start_tag":
-                        attrs = mapping._extract_attributes(c, content)
-                        assert 'setup' in attrs
-                        assert 'lang="ts"' in attrs
+                        start_tag = c
                         break
+            if start_tag is not None:
+                break
+
+        assert start_tag is not None, (
+            "Expected a start_tag node inside script_element"
+        )
+        attrs = mapping._extract_attributes(start_tag, content)
+        assert attrs == 'setup lang="ts"'
 
 
 class TestVueParser:
