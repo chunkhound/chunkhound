@@ -35,6 +35,7 @@ import {
   HOPSCOTCH_SVG,
   SIDEHOP_SVG,
   FLATKEY_SVG,
+  XINDU_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -578,6 +579,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.gmicloudApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-ai/DeepSeek-V4.1-Flash</code>) — 1M-context model through GMI Cloud's OpenAI-compatible API; research sends code to GMI Cloud and may incur charges.",
+  },
+  {
+    id: "xindu",
+    name: "Xindu",
+    svg: XINDU_SVG,
+    description: "Recommended model: DeepSeek V3.2",
+    config: { provider: "xindu", model: "deepseek-v3.2" },
+    apiKeyPlaceholder: "<YOUR_XINDU_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.xinduApiKey],
+    recommendation:
+      "<strong>DeepSeek V3.2</strong> (<code>deepseek-v3.2</code>) — example Chat Completions model through Xindu's OpenAI-compatible API; choose any chat model listed by <code>GET /v1/models</code> for your key. Research sends code to Xindu and may incur charges.",
   },
   {
     id: "anthropic",
