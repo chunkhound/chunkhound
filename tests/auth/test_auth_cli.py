@@ -29,6 +29,7 @@ import pytest
 from chunkhound.api.cli.commands import auth as auth_cmd
 from chunkhound.api.cli.parsers import create_parser
 from chunkhound.auth import AuthRequiredError, TokenStore, TrueFoundryAuth
+from chunkhound.core.config.config import Config
 from tests.auth.fake_truefoundry import FakeTrueFoundry, make_jwt
 
 # --- helpers ----------------------------------------------------------------
@@ -89,7 +90,7 @@ def _args(**overrides: Any) -> Namespace:
     base = dict(
         command="auth",
         auth_action="login",
-        provider="truefoundry",
+        auth_provider="truefoundry",
         auth_oauth_option=None,
         verbose=False,
     )
@@ -216,7 +217,7 @@ async def test_login_timeout_exits_nonzero(
 
 async def test_login_unknown_provider_lists_registered_names(capsys) -> None:
     with pytest.raises(SystemExit) as excinfo:
-        await auth_cmd.auth_command(_args(provider="nope"), _config())
+        await auth_cmd.auth_command(_args(auth_provider="nope"), _config())
 
     assert excinfo.value.code == 1
     err = capsys.readouterr().err
@@ -251,7 +252,7 @@ async def test_login_without_a_device_flow_fails_cleanly(
     try:
         with pytest.raises(SystemExit) as excinfo:
             await auth_cmd.auth_command(
-                _args(provider="tokenonly"), _config(oauth_provider="tokenonly")
+                _args(auth_provider="tokenonly"), _config(oauth_provider="tokenonly")
             )
     finally:
         registry._REGISTRY.clear()
@@ -274,7 +275,7 @@ async def test_status_reports_expiry_and_identity_without_tokens(
             "expires_at": time.time() + 3600,
         }
     )
-    args = _args(auth_action="status", provider="truefoundry")
+    args = _args(auth_action="status", auth_provider="truefoundry")
 
     await auth_cmd.auth_command(args, _config())
 
@@ -291,7 +292,7 @@ async def test_status_defaults_to_the_configured_provider(
     TokenStore(auth_home).save(
         {"access_token": "access", "expires_at": time.time() + 3600}
     )
-    args = _args(auth_action="status", provider=None)
+    args = _args(auth_action="status", auth_provider=None)
 
     await auth_cmd.auth_command(args, _config(oauth_provider="truefoundry"))
 
@@ -299,7 +300,7 @@ async def test_status_defaults_to_the_configured_provider(
 
 
 async def test_status_not_signed_in_exits_one(auth_home: Path, capsys) -> None:
-    args = _args(auth_action="status", provider="truefoundry")
+    args = _args(auth_action="status", auth_provider="truefoundry")
 
     with pytest.raises(SystemExit) as excinfo:
         await auth_cmd.auth_command(args, _config())
@@ -312,7 +313,7 @@ async def test_status_expired_credential_exits_one(auth_home: Path, capsys) -> N
     TokenStore(auth_home).save(
         {"access_token": "access", "expires_at": time.time() - 60}
     )
-    args = _args(auth_action="status", provider="truefoundry")
+    args = _args(auth_action="status", auth_provider="truefoundry")
 
     with pytest.raises(SystemExit) as excinfo:
         await auth_cmd.auth_command(args, _config())
@@ -326,7 +327,7 @@ async def test_status_valid_credential_exits_zero(auth_home: Path, capsys) -> No
     TokenStore(auth_home).save(
         {"access_token": "access", "expires_at": time.time() + 3600}
     )
-    args = _args(auth_action="status", provider="truefoundry")
+    args = _args(auth_action="status", auth_provider="truefoundry")
 
     await auth_cmd.auth_command(args, _config())
 
@@ -352,7 +353,7 @@ async def test_status_unknown_expiry_exits_one(
     success just because it carries an access token.
     """
     TokenStore(auth_home).save(record)
-    args = _args(auth_action="status", provider="truefoundry")
+    args = _args(auth_action="status", auth_provider="truefoundry")
 
     with pytest.raises(SystemExit) as excinfo:
         await auth_cmd.auth_command(args, _config())
@@ -368,7 +369,7 @@ async def test_logout_removes_the_file_and_is_idempotent(
     auth_home: Path, capsys
 ) -> None:
     TokenStore(auth_home).save({"access_token": "access", "refresh_token": "r"})
-    args = _args(auth_action="logout", provider="truefoundry")
+    args = _args(auth_action="logout", auth_provider="truefoundry")
 
     await auth_cmd.auth_command(args, _config())
     assert not auth_home.exists()
@@ -420,3 +421,37 @@ def test_identity_is_read_from_the_jwt_unverified() -> None:
     assert auth_cmd._identity("not-a-jwt") is None
     # A JWT with no recognised claim has no identity either.
     assert auth_cmd._identity(make_jwt(time.time() + 60, sub="")) is None
+
+
+def test_auth_login_parse_does_not_override_the_embedding_provider(
+    tmp_path: Path,
+) -> None:
+    """A real parse of ``auth login <provider>`` must not leak into embedding config.
+
+    Regression test for issue #803: the ``login``/``status``/``logout``
+    subparsers and ``EmbeddingConfig.extract_cli_overrides`` both read a bare
+    ``args.provider``, so ``chunkhound auth login truefoundry`` turned the
+    OAuth provider name into an embedding-provider override and failed config
+    validation (``Input should be 'openai' or 'voyageai'``) before the device
+    flow could even start.
+    """
+    parser = create_parser()
+    args = parser.parse_args(["auth", "login", "truefoundry"])
+    assert args.auth_provider == "truefoundry"
+    assert not hasattr(args, "provider")
+
+    config = Config(
+        args=args,
+        target_dir=tmp_path,
+        llm={
+            "provider": "truefoundry",
+            "base_url": "https://gw.example/api/llm",
+            "model": "acct/model",
+            "auth_method": "oauth",
+            "oauth_provider": "truefoundry",
+        },
+    )
+
+    assert config.embedding is None
+    assert config.llm is not None
+    assert config.llm.oauth_provider == "truefoundry"

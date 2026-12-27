@@ -103,7 +103,7 @@ async def auth_command(args: argparse.Namespace, config: Config) -> None:
 
 
 async def _login(args: argparse.Namespace, config: Config) -> None:
-    name = args.provider
+    name = args.auth_provider
     provider = _build_provider(args, config, name)
 
     if not isinstance(provider, DeviceFlowProvider):
@@ -157,7 +157,7 @@ def _announce(provider: DeviceFlowProvider, device: Any) -> None:
 
 
 def _status(args: argparse.Namespace, config: Config) -> None:
-    name = getattr(args, "provider", None) or _configured_provider(config)
+    name = getattr(args, "auth_provider", None) or _configured_provider(config)
     if not name:
         _fail(
             "No OAuth provider configured. Set llm.oauth_provider or pass a "
@@ -190,7 +190,7 @@ def _status(args: argparse.Namespace, config: Config) -> None:
 
 
 def _logout(args: argparse.Namespace) -> None:
-    name = args.provider
+    name = args.auth_provider
     store = _open_store(name)
     with store.lock():
         removed = _unlink(store.path)

@@ -71,7 +71,8 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
         ),
     )
     login_parser.add_argument(
-        "provider",
+        "auth_provider",
+        metavar="provider",
         help="Registered provider name, for example truefoundry",
     )
     login_parser.add_argument(
@@ -107,7 +108,8 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
         ),
     )
     status_parser.add_argument(
-        "provider",
+        "auth_provider",
+        metavar="provider",
         nargs="?",
         default=None,
         help=(
@@ -134,7 +136,8 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
         ),
     )
     logout_parser.add_argument(
-        "provider",
+        "auth_provider",
+        metavar="provider",
         help="Registered provider name, for example truefoundry",
     )
     add_common_arguments(logout_parser)
