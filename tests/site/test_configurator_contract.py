@@ -556,6 +556,7 @@ def test_vllm_generated_config_passes_research_validation(
         ("atlara", "atlara", "DeepSeek-V4.1-Flash"),
         ("hopscotch", "hopscotch", "google-aistudio/gemini-4-neon"),
         ("sidehop", "sidehop", "glm-5.3"),
+        ("flatkey", "flatkey", "deepseek-v4-1-flash-1214"),
     ],
 )
 def test_every_supported_llm_preset_parses_through_backend_config(
@@ -741,6 +742,7 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "atlara": "DeepSeek-V4.1-Flash",
         "hopscotch": "google-aistudio/gemini-4-neon",
         "sidehop": "glm-5.3",
+        "flatkey": "deepseek-v4-1-flash-1214",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",

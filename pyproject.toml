@@ -40,7 +40,11 @@ path = "hatch_build.py"
 # chunkhound-native with the exact main version and persist it in the sdist.
 dependencies = [
     "duckdb==1.5.4",
-    "openai>=1.0.0",
+    # callable api_key support (per-request token refresh for the OAuth
+    # path — see chunkhound/providers/llm/openai_compatible_provider.py)
+    # landed in 1.106.0 (openai/openai-python#2588). An older SDK would
+    # treat the callable as a literal key and fail to authenticate.
+    "openai>=1.106.0",
     "jsonschema>=4.0.0",
     "packaging>=21.0",
     "aiohttp>=3.12.15",
