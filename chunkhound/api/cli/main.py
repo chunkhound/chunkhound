@@ -318,6 +318,11 @@ async def async_main() -> None:
             from .commands.calibrate import calibrate_command
 
             await calibrate_command(args, config)
+        elif args.command == "auth":
+            # Dynamic import to avoid early chunkhound module loading
+            from .commands.auth import auth_command
+
+            await auth_command(args, config)
         elif args.command == "_daemon":
             # Internal: run the multi-client daemon process
             from .commands.daemon import daemon_command
