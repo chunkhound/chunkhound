@@ -40,7 +40,7 @@
       "id": "atlascloud",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://console.atlascloud.ai/api-keys"
+      "authUrl": "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=chunkhound"
     },
     {
       "id": "bf16",
