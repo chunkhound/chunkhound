@@ -502,8 +502,8 @@ def _build_native_matcher(
     native_mode: str,
     workspace_root_only_gitignore: bool | None,
 ) -> RustIgnoreMatcher:
-    """Build the shared native matcher. Both factories construct it here, so the
-    two paths cannot drift apart."""
+    """Build the shared native matcher. Every factory constructs it here, so the
+    paths cannot drift apart."""
     from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
 
     return RustIgnoreMatcher(
@@ -535,6 +535,15 @@ def build_repo_aware_ignore_engine(
         config_exclude,
         native_backend_mode(backend),
         workspace_root_only_gitignore,
+    )
+
+
+def build_config_exclude_engine(
+    root: Path, config_exclude: Iterable[str]
+) -> RustIgnoreMatcher:
+    """Build a matcher for the configured excludes only, without gitignore files."""
+    return _build_native_matcher(
+        root, ["config"], config_exclude, native_backend_mode("python"), None
     )
 
 

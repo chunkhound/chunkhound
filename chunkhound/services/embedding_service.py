@@ -989,12 +989,10 @@ class EmbeddingService(BaseService):
         """
         if not exclude_patterns:
             return set()
-        from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
+        from chunkhound.utils.ignore_engine import build_config_exclude_engine
 
-        matcher = RustIgnoreMatcher(
-            self._db.get_base_directory(),
-            sources=["config"],
-            config_exclude=exclude_patterns,
+        matcher = build_config_exclude_engine(
+            self._db.get_base_directory(), exclude_patterns
         )
         return {path for path in paths if matcher.matches(matcher.root / path)}
 
