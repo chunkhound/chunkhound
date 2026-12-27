@@ -14,6 +14,7 @@ import {
   HOPSCOTCH_SVG,
   SIDEHOP_SVG,
   FLATKEY_SVG,
+  XINDU_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -357,5 +358,17 @@ export const requirements = {
     label: "Flatkey API key",
     provider: "flatkey",
     svg: FLATKEY_SVG,
+  }),
+  gmicloudApiKey: apiKeyRequirement({
+    id: "gmicloud-api-key",
+    label: "GMI Cloud API key",
+    provider: "gmicloud",
+    svg: API_ROUTE_SVG,
+  }),
+  xinduApiKey: apiKeyRequirement({
+    id: "xindu-api-key",
+    label: "Xindu API key",
+    provider: "xindu",
+    svg: XINDU_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

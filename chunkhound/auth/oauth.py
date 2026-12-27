@@ -204,6 +204,16 @@ class DeviceFlowOAuthProvider(AuthProvider):
                     return token
                 return await self._refresh(tokens)
 
+    def save_login(self, payload: Any) -> None:
+        """Persist the token payload an interactive login produced.
+
+        The payload is normalised by :func:`_coerce_token_payload` -- the same
+        path a silent refresh uses -- so the CLI does not reach into private
+        helpers, and the two writers cannot drift. Takes the store lock through
+        :meth:`TokenStore.save`.
+        """
+        self.store.save(_coerce_token_payload(payload))
+
     async def _refresh(self, tokens: dict[str, Any] | None) -> str:
         if not tokens:
             raise AuthRequiredError(
