@@ -248,7 +248,7 @@ class DatabaseProvider(Protocol):
         ...
 
     def insert_chunks_batch(self, chunks: list[Chunk]) -> list[int]:
-        """Insert multiple chunks in batch and return chunk IDs."""
+        """Insert multiple chunks in batch and return their IDs in input order."""
         ...
 
     def get_chunk_by_id(
