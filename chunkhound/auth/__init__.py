@@ -11,7 +11,7 @@ Public surface:
   (:mod:`chunkhound.auth.registry`)
 """
 
-from chunkhound.auth.base import AuthProvider, AuthRequiredError
+from chunkhound.auth.base import AuthProvider, AuthRequiredError, DeviceFlowProvider
 from chunkhound.auth.oauth import DeviceFlowOAuthProvider, RefreshTokenRejectedError
 from chunkhound.auth.registry import (
     UnknownAuthProviderError,
@@ -25,6 +25,7 @@ from chunkhound.auth.resolve import (
     AUTH_METHODS,
     OAUTH_METHOD,
     AuthConfigurationError,
+    build_oauth_provider,
     resolve_auth,
     token_store_path,
     validate_auth_settings,
@@ -54,6 +55,7 @@ __all__ = [
     "ControlPlaneUnreachableError",
     "DeviceAuthorizationPendingError",
     "DeviceFlowOAuthProvider",
+    "DeviceFlowProvider",
     "RefreshTokenRejectedError",
     "TokenRecord",
     "TokenStore",
@@ -61,6 +63,7 @@ __all__ = [
     "TrueFoundryAuth",
     "UnknownAuthProviderError",
     "UnsafeVerificationUrlError",
+    "build_oauth_provider",
     "discover_entry_point_providers",
     "get_auth_provider",
     "register_auth_provider",

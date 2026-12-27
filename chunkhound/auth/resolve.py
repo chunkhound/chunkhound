@@ -19,6 +19,7 @@ import inspect
 import logging
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +44,7 @@ __all__ = [
     "OAUTH_METHOD",
     "AuthConfigurationError",
     "api_key_env_var",
+    "build_oauth_provider",
     "resolve_auth",
     "token_store_path",
     "validate_auth_settings",
@@ -264,26 +266,54 @@ def resolve_auth(config: "LLMConfig", *, section: str = "llm") -> AuthProvider:
             )
         return ApiKeyAuth(key)
 
-    provider_cls: Any = get_auth_provider(str(oauth_provider))
-    name = str(oauth_provider)
-    store = TokenStore(token_store_path(name))
-    options = dict(oauth_options)
+    return build_oauth_provider(
+        str(oauth_provider),
+        oauth_options,
+        section=section,
+        ssl_verify=getattr(config, "ssl_verify", None),
+    )
+
+
+def build_oauth_provider(
+    name: str,
+    options: Mapping[str, Any] | None = None,
+    *,
+    section: str = "llm",
+    ssl_verify: bool | None = None,
+) -> AuthProvider:
+    """Construct the registered OAuth provider ``name`` from ``options``.
+
+    The single construction path shared by :func:`resolve_auth` and the
+    ``chunkhound auth`` CLI, so both resolve the credential file, thread the
+    section's TLS setting and map constructor failures to the same error the
+    same way. Entry-point providers are discovered first so a plugin name
+    resolves.
+
+    Raises :class:`~chunkhound.auth.registry.UnknownAuthProviderError` when the
+    name is not registered, and :class:`AuthConfigurationError` when the
+    provider rejects the options or does not build an :class:`AuthProvider`.
+    """
+    # Idempotent: the first call (validate_auth_settings or the CLI's own
+    # build path) sets a module flag, so a later call is a no-op.
+    _ensure_providers_discovered()
+    provider_cls: Any = get_auth_provider(str(name))
+    store = TokenStore(token_store_path(str(name)))
+    merged = dict(options or {})
     # Thread the section's TLS setting into the provider's HTTP client when the
     # provider accepts it, so a self-signed or corporate-CA control plane can be
     # reached with the same llm.ssl_verify the rest of the config uses.
-    ssl_verify = getattr(config, "ssl_verify", None)
     if (
         ssl_verify is not None
-        and "ssl_verify" not in options
+        and "ssl_verify" not in merged
         and _accepts_keyword(provider_cls, "ssl_verify")
     ):
-        options["ssl_verify"] = ssl_verify
+        merged["ssl_verify"] = ssl_verify
     try:
-        provider_obj = provider_cls(store, **options)
+        provider_obj = provider_cls(store, **merged)
     except (TypeError, ValueError) as exc:
         raise AuthConfigurationError(
             f"Could not configure OAuth provider {name!r} for {section} from "
-            f"oauth_options {sorted(options)!r}: {exc}"
+            f"oauth_options {sorted(merged)!r}: {exc}"
         ) from exc
     if not isinstance(provider_obj, AuthProvider):
         raise AuthConfigurationError(

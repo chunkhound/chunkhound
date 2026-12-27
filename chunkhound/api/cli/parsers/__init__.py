@@ -11,6 +11,7 @@ __all__ = [
     "create_parser",
     "create_main_parser",
     "setup_subparsers",
+    "add_auth_subparser",
     "add_run_subparser",
     "add_mcp_subparser",
     "add_search_subparser",
@@ -24,6 +25,7 @@ def create_parser() -> argparse.ArgumentParser:
         Configured ArgumentParser instance
     """
     # Import parsers dynamically to avoid early loading
+    from .auth_parser import add_auth_subparser
     from .calibrate_parser import add_calibrate_subparser
     from .code_mapper_parser import add_map_subparser
     from .daemon_parser import add_daemon_subparser
@@ -47,6 +49,7 @@ def create_parser() -> argparse.ArgumentParser:
     add_map_subparser(subparsers)
     # Diagnose command retired; functionality lives under: index --check-ignores
     add_calibrate_subparser(subparsers)
+    add_auth_subparser(subparsers)
     # Internal commands (hidden from help)
     add_daemon_subparser(subparsers)
 
