@@ -37,6 +37,7 @@ else:
 
 from chunkhound.utils.ssrf import SsrfBlockedError, validate_url_sync
 from chunkhound.utils.websearch_core import (
+    _block_private_requests,
     _fetch_content,
     _fetch_page,
     _fetch_url,
@@ -415,6 +416,7 @@ class _FakeConnection:
         self.handler: Any = None
         self.answer: str | None = None
         self.sent: list[str] = []
+        self.enable_calls = 0
 
     def add_handler(self, _event_type: object, handler: Any) -> None:
         self.handler = handler
@@ -423,9 +425,11 @@ class _FakeConnection:
         method = next(cmd)["method"]
         if method != "Fetch.enable":
             self.answer = method
-        elif self.enable_error is not None:
-            raise self.enable_error
         else:
+            self.enable_calls += 1
+            await asyncio.sleep(0)
+            if self.enable_error is not None:
+                raise self.enable_error
             self.intercepting = True
 
     async def request(self, url: str, resource_type: str) -> bool:
@@ -477,7 +481,9 @@ class _FakeTab:
         if self.handler is None:  # first: ResponseReceived; ignore DataReceived
             self.handler = handler
 
-    async def send(self, _cmd: object) -> Any:
+    async def send(self, cmd: Any) -> Any:
+        if next(cmd)["method"] == "Page.getFrameTree":
+            return SimpleNamespace(frame=SimpleNamespace(id_="frame1"))
         if not self.enabled:
             self.enabled = True
             return None  # cdp.network.enable()
@@ -520,6 +526,18 @@ class _FakeBrowser:
 
 
 @pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
+async def test_concurrent_fetches_share_one_chrome_guard() -> None:
+    """Concurrent setup waits for one successful Fetch enable on a browser."""
+    tab = _FakeTab(final_url=None)
+    browser: Any = _FakeBrowser(tab)
+    first, second = await asyncio.gather(
+        _block_private_requests(browser), _block_private_requests(browser)
+    )
+    assert first is second
+    assert tab.connection.enable_calls == 1
+
+
+@pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
 async def test_fetch_page_rejects_private_initial_url_before_navigation() -> None:
     tab = _FakeTab(final_url=None)
     with pytest.raises(SsrfBlockedError):
@@ -550,9 +568,12 @@ _PRIVATE_URL = "http://127.0.0.1:9/secret"
 @pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
 async def test_fetch_page_never_sends_private_redirect_hop() -> None:
     tab = _FakeTab(final_url=_PRIVATE_URL, hops=(_PUBLIC_URL, _PRIVATE_URL))
+    browser: Any = _FakeBrowser(tab)
+    guard = await _block_private_requests(browser)
     with pytest.raises(SsrfBlockedError):
-        await _fetch_page(_FakeBrowser(tab), _PUBLIC_URL)  # type: ignore[arg-type]
+        await _fetch_page(browser, _PUBLIC_URL)
     assert tab.connection.sent == [_PUBLIC_URL]
+    assert not guard.frames
 
 
 @pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
