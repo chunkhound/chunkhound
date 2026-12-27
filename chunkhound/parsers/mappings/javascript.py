@@ -244,8 +244,10 @@ class JavaScriptMapping(BaseMapping, JSFamilyExtraction):
             Tree-sitter query string for finding JSDoc comments
         """
         return """
-        (comment) @jsdoc
-        (#match? @jsdoc "^/\\*\\*")
+        (
+            (comment) @jsdoc
+            (#match? @jsdoc "^/[*][*]")
+        )
         """
 
     def extract_function_name(self, node: TSNode | None, source: str) -> str:
