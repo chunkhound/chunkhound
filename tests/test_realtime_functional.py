@@ -881,30 +881,28 @@ class TestRealtimeFunctional:
         The change is held in the promoted embed pass that runs before the
         existence check, the file is re-created and its event reserves a
         follow-up, and the file is missing at the check. The follow-up must
-        still be queued.
+        still be queued. The first pass fails, so the embed stays queued and
+        another pass runs before the follow-up, which restores the file.
         """
         service, watch_dir, _, _ = realtime_setup
+        clock_ahead = 0.0
+        service.now = lambda: time.monotonic() + clock_ahead
         target_file = watch_dir / "missing_at_check.py"
         target_file.write_text("value = 1\n")
         processed_contents: list[str] = []
         follow_up_processed = asyncio.Event()
         promoted_pass_started = asyncio.Event()
         release_promoted_pass = asyncio.Event()
-        missing_at_next_check = False
 
         async def held_embed_pass(**_: object) -> dict:
+            nonlocal clock_ahead
+            if promoted_pass_started.is_set():
+                target_file.write_text("value = 2\n")
+                return {"status": "complete", "generated": 0}
             promoted_pass_started.set()
             await release_promoted_pass.wait()
-            return {"status": "complete", "generated": 0}
-
-        original_exists = Path.exists
-
-        def exists_missing_once(path: Path, *args: object, **kwargs: object) -> bool:
-            nonlocal missing_at_next_check
-            if missing_at_next_check and path == target_file:
-                missing_at_next_check = False
-                return False
-            return original_exists(path, *args, **kwargs)
+            clock_ahead += 60
+            return {"status": "error", "error": "offline", "generated": 0}
 
         async def recording_process_file(
             file_path: Path, skip_embeddings: bool = False
@@ -933,7 +931,6 @@ class TestRealtimeFunctional:
             "generate_missing_embeddings",
             held_embed_pass,
         )
-        monkeypatch.setattr(Path, "exists", exists_missing_once)
 
         service._service_state = "running"
         service._effective_backend = "watchdog"
@@ -951,16 +948,15 @@ class TestRealtimeFunctional:
         try:
             await watcher_event("modified")
             await _wait_for_realtime_condition(service, lambda h: h["queue_size"] > 0)
-            monkeypatch.setattr(service, "_EMBED_MAX_WAIT_SECONDS", 0)
             await service._enqueue_mutation(service._build_mutation("embed", target_file))
+            clock_ahead += 60
             service.process_task = asyncio.create_task(service._process_loop())
             await asyncio.wait_for(promoted_pass_started.wait(), timeout=3.0)
 
-            target_file.write_text("value = 2\n")
             await watcher_event("created")
             await asyncio.wait_for(service.event_queue.join(), timeout=2.0)
 
-            missing_at_next_check = True
+            target_file.unlink()
             release_promoted_pass.set()
             await asyncio.wait_for(follow_up_processed.wait(), timeout=3.0)
             assert processed_contents == ["value = 2\n"]
