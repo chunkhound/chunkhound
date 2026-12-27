@@ -136,11 +136,15 @@ def test_unpinned_opencode_cli_preset_is_flagged() -> None:
     assert any("opencode-cli" in s and "no backend default" in s for s in drift), drift
 
 
-#: Backend providers whose configurator preset is deliberately deferred to a
-#: later phase. ``truefoundry`` uses an OAuth device flow that the configurator
-#: (which models API-key providers) cannot express yet, so its preset lands with
-#: the Phase C CLI. Listed explicitly so the guard below cannot be bypassed
-#: silently -- add a preset, or a name here, for any new backend provider.
+#: Backend providers whose configurator preset is deliberately deferred to its
+#: own delivery. ``truefoundry`` authenticates through an OAuth device flow that
+#: the configurator cannot express: its presets are API-key providers that emit
+#: an ``api_key``, and ``truefoundry`` has no backend default model to pin (the
+#: model name is a deployment value), so a preset would emit a config that is
+#: wrong twice over. The preset is therefore a separate configurator feature --
+#: see the design page's Open items -- not part of the Phase C CLI. Listed
+#: explicitly so the guard below cannot be bypassed silently: add a preset, or a
+#: name here, for any new backend provider.
 _DEFERRED_PRESETS = frozenset({"truefoundry"})
 
 
