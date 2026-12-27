@@ -77,6 +77,27 @@ class LuaMapping(BaseMapping):
         """Extract class name from a class definition node (not native in Lua)."""
         return ""
 
+    def _get_function_node(self, def_node: Node) -> Node | None:
+        """Return the function a definition declares or assigns, if any.
+
+        `function f()`, `local f = function()` and `M.f = function()` all
+        define a function. In an assignment, only the first value counts.
+        """
+        if def_node.type == "function_declaration":
+            return def_node
+
+        assignment: Node | None = def_node
+        if def_node.type == "variable_declaration":
+            assignment = self.find_child_by_type(def_node, "assignment_statement")
+        if assignment is None or assignment.type != "assignment_statement":
+            return None
+
+        values = self.find_child_by_type(assignment, "expression_list")
+        first = values.named_child(0) if values else None
+        if first is not None and first.type == "function_definition":
+            return first
+        return None
+
     # LanguageMapping protocol methods
     def get_query_for_concept(self, concept: UniversalConcept) -> str | None:
         """Get tree-sitter query for universal concept in Lua.
@@ -85,6 +106,8 @@ class LuaMapping(BaseMapping):
         - Both global and local functions use function_declaration
         - Local functions have a 'local' child node
         - variable_declaration contains assignment_statement
+        - `M.setup = function() ... end` is an assignment_statement whose
+          value is a function_definition
         """
 
         if concept == UniversalConcept.DEFINITION:
@@ -98,6 +121,20 @@ class LuaMapping(BaseMapping):
             ) @definition
 
             (variable_declaration) @definition
+
+            (chunk
+                (assignment_statement
+                    (variable_list . name: (_) @name)
+                    (expression_list . value: (function_definition))
+                ) @definition
+            )
+
+            (block
+                (assignment_statement
+                    (variable_list . name: (_) @name)
+                    (expression_list . value: (function_definition))
+                ) @definition
+            )
             """
 
         elif concept == UniversalConcept.BLOCK:
@@ -274,21 +311,18 @@ class LuaMapping(BaseMapping):
                 metadata["node_type"] = def_node.type
 
                 # For functions, extract basic info
-                if def_node.type == "function_declaration":
+                function_node = self._get_function_node(def_node)
+                if function_node:
                     metadata["kind"] = "function"
 
                     # Extract function body size as a complexity metric
-                    body_node = self.find_child_by_type(def_node, "block")
+                    body_node = self.find_child_by_type(function_node, "block")
                     if body_node:
                         body_text = self.get_node_text(body_node, source)
                         metadata["body_lines"] = len(body_text.splitlines())
 
                 # For variable declarations
                 elif def_node.type == "variable_declaration":
-                    metadata["kind"] = "variable"
-
-                # For variable assignments
-                elif def_node.type == "assignment_statement":
                     metadata["kind"] = "variable"
 
         elif concept == UniversalConcept.BLOCK:

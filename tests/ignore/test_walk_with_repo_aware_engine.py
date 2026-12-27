@@ -64,6 +64,40 @@ def test_walk_honors_call_time_exclude_patterns(tmp_path: Path, backend: str) ->
     assert "drop.py" not in names, f"call-time exclude dropped: {names}"
 
 
+def test_walk_reaches_an_admitted_repository_far_below_an_ignored_directory(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    repo = root / "far" / "a" / "b" / "c" / "repo"
+    repo.mkdir(parents=True)
+    assert run_git(["init"], root).returncode == 0
+    assert run_git(["init"], repo).returncode == 0
+    (root / ".gitignore").write_text("far/\n")
+    app = repo / "app.py"
+    app.write_text("x")
+    matcher = IgnoreMatcher(str(root), ["gitignore"], [], "libgit2")
+
+    assert matcher.should_index(str(app))
+    assert app in map(Path, matcher.walk_files(root)[0])
+
+
+def test_walk_reaches_a_file_that_a_config_exception_admits(
+    tmp_path: Path, backend: str
+) -> None:
+    root = tmp_path.resolve()
+    keep = root / "cache" / "keep.py"
+    other = root / "dist" / "skip.py"
+    for path in (keep, other):
+        path.parent.mkdir()
+        path.write_text("x")
+    excludes = ["cache/", "dist/", "!cache/keep.py"]
+    matcher = IgnoreMatcher(str(root), ["config"], excludes, backend)
+
+    assert matcher.should_index(str(keep))
+    # The exception does not reach into dist/, so that directory stays pruned.
+    assert [Path(p) for p in matcher.walk_files(root)[0]] == [keep]
+
+
 def test_walk_files_reports_an_unreadable_directory_under_a_local_ignore_rule(
     tmp_path: Path,
 ) -> None:
