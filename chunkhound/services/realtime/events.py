@@ -290,7 +290,7 @@ class SimpleEventHandler:
         """
         self._record_source_event(event_type, in_tree)
         if event_type == "dir_created":
-            admitted = not self._path_filter.excludes_directory(in_tree)
+            admitted = self._path_filter.admits_new_directory(in_tree)
         else:
             admitted = self._should_index(in_tree, check_target=False)
 

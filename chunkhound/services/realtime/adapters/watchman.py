@@ -358,10 +358,10 @@ class WatchmanRealtimeAdapter:
         path_filter: RealtimePathFilter,
     ) -> bool:
         if event_type == "dir_created":
-            # As in the watchdog handler, an excluded directory is never
-            # walked. The path is the directory where it sits under the
+            # As in the watchdog handler, an excluded or linked directory is
+            # never walked. The path is the directory where it sits under the
             # requested root, with links unresolved.
-            return not path_filter.excludes_directory(file_path)
+            return path_filter.admits_new_directory(file_path)
         if event_type == "dir_deleted":
             return True
         # As in the watchdog handler, a delete is judged where the path sits:
