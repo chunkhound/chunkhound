@@ -448,6 +448,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "gmicloud",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+            "expected_name": "gmicloud",
+            "expected_base_url": "https://api.gmi-serving.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'gmicloud'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="gmicloud",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -622,6 +637,7 @@ class TestFactoryPipeline:
             "truefoundry": 5,
             "sidehop": 5,
             "flatkey": 5,
+            "gmicloud": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

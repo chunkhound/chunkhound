@@ -59,3 +59,27 @@ cleanup() {
     assert [c.symbol for c in chunks if c.chunk_type == ChunkType.VARIABLE] == [
         "target"
     ]
+
+
+@pytest.mark.parametrize("code", [': "${HOME:=/root}"\n', ":\n", "w\n"])
+def test_one_character_command_is_not_an_import(code):
+    assert _parse(code) == []
+
+
+@pytest.mark.parametrize(
+    ("code", "symbol"),
+    [
+        ("source ./lib/common.sh\n", "source_common.sh"),
+        (". ./lib/env.sh\n", "source_env.sh"),
+    ],
+)
+def test_source_and_dot_are_imports(code, symbol):
+    chunks = _parse(code)
+    assert [(c.symbol, c.chunk_type) for c in chunks] == [(symbol, ChunkType.IMPORT)]
+
+
+def test_import_chunk_leaves_out_a_neighbouring_one_character_command():
+    chunks = _parse(': "${HOME:=/root}"\nsource ./lib/common.sh\n')
+    assert [(c.symbol, c.chunk_type, c.code) for c in chunks] == [
+        ("source_common.sh", ChunkType.IMPORT, "source ./lib/common.sh")
+    ]
