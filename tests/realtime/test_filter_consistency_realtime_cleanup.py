@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from watchdog.events import (
+    DirCreatedEvent,
     FileCreatedEvent,
     FileDeletedEvent,
     FileModifiedEvent,
@@ -840,6 +841,77 @@ async def test_directory_removed_before_indexing_leaves_no_error(
     health = await service.get_health()
     assert health["last_error"] is None
     assert health["last_warning"] is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX permissions")
+@pytest.mark.asyncio
+async def test_new_directory_unreadable_warning_clears_after_a_clean_walk(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    locked = root / "private"
+    locked.mkdir(parents=True)
+    db = tmp_path / "index.duckdb"
+    config = _build_config(root, db)
+    service = RealtimeIndexingService(create_services(db, config), config)
+    locked.chmod(0)
+    try:
+        try:
+            list(locked.iterdir())
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("directory is still readable")
+        await service._index_directory(locked)
+        assert str(locked) in (await service.get_health())["last_warning"]
+    finally:
+        locked.chmod(0o755)
+    await service._index_directory(locked)
+    assert (await service.get_health())["last_warning"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_keeps_the_event_spelling_under_a_filesystem_root(
+    tmp_path: Path,
+) -> None:
+    config = _build_config(tmp_path, tmp_path / "index.duckdb")
+    services = create_services(tmp_path / "index.duckdb", config)
+    service = RealtimeIndexingService(services, config)
+    service.watch_path = Path(tmp_path.anchor)
+    target = tmp_path / "target"
+    (target / "sub").mkdir(parents=True)
+    link = tmp_path / "link"
+    _link_directory(link, target / "sub")
+
+    for reported, recorded in [
+        (link / "app.py", link / "app.py"),
+        # Lexically this is tmp_path/app.py, but the link leads elsewhere.
+        (link / ".." / "app.py", (target / "app.py").resolve()),
+    ]:
+        service._record_source_event("modified", reported)
+        health = await service.get_health()
+        assert health["pipeline"]["last_source_event_path"] == str(recorded)
+
+
+@pytest.mark.asyncio
+async def test_created_directory_link_is_not_expanded_at_its_target(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    real = root / "src"
+    real.mkdir(parents=True)
+    _link_directory(root / "alias", real)
+    config = _build_config(root, tmp_path / "index.duckdb")
+    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    handler = SimpleEventHandler(
+        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+    )
+    handler.dispatch(DirCreatedEvent(str(root / "alias")))
+    handler.dispatch(DirCreatedEvent(str(real)))
+    await asyncio.sleep(0)
+
+    assert event_queue.get_nowait() == ("dir_created", real.resolve())
+    assert event_queue.empty()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX permissions")

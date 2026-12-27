@@ -21,6 +21,7 @@ from chunkhound.database_factory import create_services
 from chunkhound.providers.database.duckdb_provider import (
     DuckDBTransactionConflictError,
 )
+from chunkhound.services.realtime.pipeline import PollingSnapshot
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.services.realtime.events import SimpleEventHandler
 from chunkhound.services.realtime.startup import WatchdogBootstrap
@@ -2707,7 +2708,7 @@ class TestRealtimeFunctional:
             assert args == (watch_dir,)
             assert kwargs == {}
             to_thread_called.set()
-            return {}, 0, False, []
+            return PollingSnapshot({}, 0, False, [])
 
         monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
         poll_task = asyncio.create_task(service._polling_monitor(watch_dir))
@@ -2730,9 +2731,9 @@ class TestRealtimeFunctional:
         add_calls: list[tuple[Path, str]] = []
         snapshots = iter(
             [
-                ({target_file: (100, 10)}, 1, False, []),
-                ({target_file: (100, 30)}, 1, False, []),
-                ({target_file: (100, 30)}, 1, False, []),
+                PollingSnapshot({target_file: (100, 10)}, 1, False, []),
+                PollingSnapshot({target_file: (100, 30)}, 1, False, []),
+                PollingSnapshot({target_file: (100, 30)}, 1, False, []),
             ]
         )
 
@@ -2788,7 +2789,7 @@ class TestRealtimeFunctional:
             assert func == service._polling_snapshot
             assert args == (watch_dir,)
             assert kwargs == {}
-            return {target_file: (100, 10)}, 1, False, []
+            return PollingSnapshot({target_file: (100, 10)}, 1, False, [])
 
         async def stop_after_first_iteration(_delay: float) -> None:
             raise asyncio.CancelledError

@@ -18,7 +18,8 @@
 //! also matches config relative to the governing repository.
 //!
 //! A directory match lets a walk prune the entire subtree. A repo-local rule
-//! cannot do that when a nested repo can admit files under its own rules.
+//! cannot do that when a nested repo can admit files under its own rules, and
+//! a config exclude cannot when a config `!` pattern can admit a path below.
 //! Inside one scope the deepest `.gitignore` wins, then the last matching line.
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -62,7 +63,7 @@ pub struct IgnoreMatcher {
     /// Config excludes as given. Compiled per base directory (see `config_for`).
     config_patterns: Vec<String>,
     /// Compiled config matchers by base directory (`None` = no patterns).
-    config: RwLock<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
+    config: RwLock<HashMap<PathBuf, Option<Arc<ConfigRules>>>>,
     workspace_gitignore: bool,
     /// Fallback global excludes file. Automatic mode lets each repository's
     /// local config override it; explicit mode is used by deterministic tests.
@@ -82,24 +83,77 @@ struct CacheEntry {
 /// `(mtime, size)` of a regular file. `None` for absent or non-file paths.
 type FileStamp = (SystemTime, u64);
 
-/// How far below an ignored directory a nested repository is searched for.
-/// Three levels reach `node_modules/@scope/pkg`, `build/_deps/name-src` and
-/// `vendor/github.com/org/repo`. A deeper repository is pruned with the
-/// ignored directory.
-///
-/// Only directories ignored by a repository's own rules are probed; workspace
-/// excludes, which include `node_modules` and `target` by default, never are.
-/// Medians in libgit2 mode, debug build, Linux, warm file cache:
-///
-/// | Ignored directory | Directories | Unbounded | Three levels |
-/// |---|---|---|---|
-/// | `node_modules` (920 packages) | 9,521 | 119.5 ms | 48.5 ms |
-/// | `target` | 2,491 | 32.5 ms | 7.6 ms |
-const NESTED_REPO_DEPTH: usize = 3;
+/// Config excludes compiled for one base directory.
+struct ConfigRules {
+    globs: Gitignore,
+    negations: Vec<Negation>,
+}
+
+impl ConfigRules {
+    /// Whether the excludes hide `rel`, a non-empty path relative to the base.
+    /// A directory is hidden only when nothing below it can be re-included.
+    fn hides(&self, rel: &Path, is_dir: bool) -> bool {
+        self.globs
+            .matched_path_or_any_parents(rel, is_dir)
+            .is_ignore()
+            && !(is_dir && self.negations.iter().any(|e| e.reaches_below(rel)))
+    }
+}
+
+/// Where a config `!` pattern can match, judged by its leading components
+/// without wildcards. Errs towards "can match", which only costs a walk.
+struct Negation {
+    prefix: PathBuf,
+    /// The prefix is the whole pattern, so it matches that one path only.
+    exact: bool,
+}
+
+impl Negation {
+    fn parse(pattern: &str) -> Option<Self> {
+        let body = pattern.strip_prefix('!')?.trim_end();
+        let body = body.strip_suffix('/').unwrap_or(body);
+        // As in a `.gitignore`, a pattern without a slash matches at any depth.
+        if !body.contains('/') {
+            return Some(Self {
+                prefix: PathBuf::new(),
+                exact: false,
+            });
+        }
+        let parts: Vec<&str> = body.trim_start_matches('/').split('/').collect();
+        let literal = parts
+            .iter()
+            .take_while(|part| !part.contains(['*', '?', '[', '{', '\\']))
+            .count();
+        Some(Self {
+            prefix: parts[..literal].iter().collect(),
+            exact: literal == parts.len(),
+        })
+    }
+
+    fn reaches_below(&self, dir: &Path) -> bool {
+        if self.exact {
+            self.prefix != dir && self.prefix.starts_with(dir)
+        } else {
+            self.prefix.starts_with(dir) || dir.starts_with(&self.prefix)
+        }
+    }
+}
 
 /// Nested-repository probe results, owned by one walk so that a repository
-/// created later is seen by the next one. Holds one entry per probed ignored
-/// directory plus the ancestors of each repository found.
+/// created later is seen by the next one.
+///
+/// A probe has no depth limit: a repository below a cutoff would be pruned
+/// while `should_index` still admits its files. A probe that finds a repository
+/// also records the directories it finished without finding one, so a walk
+/// lists each directory for probing at most once. Only directories ignored by a
+/// repository's own rules are probed; workspace excludes, which include
+/// `node_modules` and `target` by default, never are. Median probe in libgit2
+/// mode, debug build, Linux, warm file cache:
+///
+/// | Ignored directory | Directories | Probe |
+/// |---|---|---|
+/// | `node_modules` (920 packages) | 9,521 | 119.5 ms |
+/// | `target` | 2,491 | 32.5 ms |
 #[derive(Default)]
 pub struct RepoPresence(Mutex<HashMap<PathBuf, bool>>);
 
@@ -177,7 +231,6 @@ impl IgnoreMatcher {
                         &root,
                         build_patterns(&root, &config_patterns).as_ref(),
                         None,
-                        None,
                     )
             })
         };
@@ -198,17 +251,12 @@ impl IgnoreMatcher {
 
     /// True when `path` is excluded by the active rules. Paths outside the root
     /// are never excluded (fail open).
-    ///
-    /// In libgit2 mode the repository search starts at the directory asked
-    /// about, so a directory below an excluded one can report false when a
-    /// repository is within `NESTED_REPO_DEPTH` of it but not of its ancestor.
-    /// A walk never asks: it stops at the excluded ancestor.
     pub fn matches(&self, path: &Path, is_dir: bool) -> bool {
         self.matches_in_walk(path, is_dir, None)
     }
 
     /// `matches`, sharing nested-repository probes across one walk. A
-    /// standalone call probes again, at most `NESTED_REPO_DEPTH` levels deep.
+    /// standalone call probes again.
     pub fn matches_in_walk(&self, path: &Path, is_dir: bool, repos: Option<&RepoPresence>) -> bool {
         let Some(abs) = self.resolve(path) else {
             return false;
@@ -225,15 +273,8 @@ impl IgnoreMatcher {
 
         // Only look for nested repositories when a scope-local rule would
         // otherwise prune a directory. Files always use their own scope.
-        let can_prune = || {
-            !is_dir
-                || !has_repo_below(
-                    &abs,
-                    self.config_for(&self.root).as_deref(),
-                    repos,
-                    Some(NESTED_REPO_DEPTH),
-                )
-        };
+        let can_prune =
+            || !is_dir || !has_repo_below(&abs, self.config_for(&self.root).as_deref(), repos);
         // The probe is needed only for rules that stop at a nested repository.
         // In libgit2 mode every repository rule does. In python mode only a
         // config exclude relative to the governing repository does (checked
@@ -452,14 +493,12 @@ impl IgnoreMatcher {
             return false;
         };
         match abs.strip_prefix(base) {
-            Ok(rel) if !rel.as_os_str().is_empty() => {
-                cfg.matched_path_or_any_parents(rel, is_dir).is_ignore()
-            }
+            Ok(rel) if !rel.as_os_str().is_empty() => cfg.hides(rel, is_dir),
             _ => false,
         }
     }
 
-    fn config_for(&self, base: &Path) -> Option<Arc<Gitignore>> {
+    fn config_for(&self, base: &Path) -> Option<Arc<ConfigRules>> {
         if self.config_patterns.is_empty() {
             return None;
         }
@@ -764,7 +803,7 @@ fn build_file(file: &Path, base: &Path) -> Option<Gitignore> {
     }
 }
 
-fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
+fn build_patterns(root: &Path, patterns: &[String]) -> Option<ConfigRules> {
     let mut b = GitignoreBuilder::new(root);
     let has_negations = patterns.iter().any(|p| p.starts_with('!'));
     for p in patterns {
@@ -789,7 +828,10 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
         }
     }
     match b.build() {
-        Ok(g) if !g.is_empty() => Some(g),
+        Ok(globs) if !globs.is_empty() => Some(ConfigRules {
+            globs,
+            negations: patterns.iter().filter_map(|p| Negation::parse(p)).collect(),
+        }),
         Ok(_) => None,
         Err(err) => {
             log::debug!("ignore: could not build config excludes: {err}");
@@ -808,47 +850,37 @@ fn is_gone(error: &io::Error) -> bool {
     error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(NOT_A_DIRECTORY)
 }
 
-/// Search real directories at or below `root`, pruning only workspace excludes,
-/// down to `max_depth` levels below it (`None` = no limit).
+/// Search real directories at or below `root`, pruning only workspace excludes.
 ///
 /// A walk (`repos` given) treats an unreadable directory as if it held a
 /// repository, so that the walk enters the tree and reports it. A standalone
 /// check has nowhere to report it and skips it.
-fn has_repo_below(
-    root: &Path,
-    config: Option<&Gitignore>,
-    repos: Option<&RepoPresence>,
-    max_depth: Option<usize>,
-) -> bool {
+fn has_repo_below(root: &Path, config: Option<&ConfigRules>, repos: Option<&RepoPresence>) -> bool {
     if let Some(found) = repos.and_then(|r| r.0.lock().ok()?.get(root).copied()) {
         return found;
     }
     if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    let mut stack = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
+    let mut searched = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    let open = 'search: loop {
+        let Some(dir) = stack.pop() else {
+            break None;
+        };
         if dir.join(".git").exists() {
-            if let Some(mut cache) = repos.and_then(|r| r.0.lock().ok()) {
-                for open in dir.ancestors().take_while(|a| a.starts_with(root)) {
-                    cache.insert(open.to_path_buf(), true);
-                }
-            }
-            return true;
-        }
-        if Some(depth) == max_depth {
-            continue;
+            break Some(dir);
         }
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             // Keep the tree open for the walk to report unreadable paths.
-            Err(e) if repos.is_some() && !is_gone(&e) => return true,
+            Err(e) if repos.is_some() && !is_gone(&e) => break Some(dir),
             Err(_) => continue,
         };
         for entry in entries {
             let (entry, ft) = match entry.and_then(|e| e.file_type().map(|ft| (e, ft))) {
                 Ok(pair) => pair,
-                Err(e) if repos.is_some() && !is_gone(&e) => return true,
+                Err(e) if repos.is_some() && !is_gone(&e) => break 'search Some(dir),
                 Err(_) => continue,
             };
             if !ft.is_dir() || entry.file_name() == ".git" {
@@ -857,20 +889,34 @@ fn has_repo_below(
             let child = entry.path();
             // `ignore` panics on an absolute path that is not under its root.
             let excluded = config.is_some_and(|cfg| {
-                path_strip_prefix(&child, cfg.path())
-                    .is_some_and(|rel| cfg.matched_path_or_any_parents(rel, true).is_ignore())
+                path_strip_prefix(&child, cfg.globs.path()).is_some_and(|rel| cfg.hides(&rel, true))
             });
             if excluded {
                 continue;
             }
-            stack.push((child, depth + 1));
+            stack.push(child);
+        }
+        if repos.is_some() {
+            searched.push(dir);
+        }
+    };
+    if let Some(mut cache) = repos.and_then(|r| r.0.lock().ok()) {
+        match &open {
+            Some(dir) => {
+                // Depth first: everything searched so far is either above `dir`
+                // or was finished without finding a repository.
+                cache.extend(searched.into_iter().map(|d| (d, false)));
+                for above in dir.ancestors().take_while(|a| a.starts_with(root)) {
+                    cache.insert(above.to_path_buf(), true);
+                }
+            }
+            // The walk prunes `root`, so nothing below it is asked about.
+            None => {
+                cache.insert(root.to_path_buf(), false);
+            }
         }
     }
-    // Only `root` was searched to the full depth, so only it is recorded.
-    if let Some(mut cache) = repos.and_then(|r| r.0.lock().ok()) {
-        cache.insert(root.to_path_buf(), false);
-    }
-    false
+    open.is_some()
 }
 
 /// UTF-8 decoding equivalent to Python's `errors="ignore"`.
@@ -1177,19 +1223,24 @@ mod tests {
     }
 
     #[test]
-    fn ignored_directory_stays_open_for_a_repo_within_the_probe_depth() {
+    fn ignored_directory_stays_open_for_a_repo_at_any_depth() {
         let t = tempfile::tempdir().expect("tmp");
         let r = t.path();
         git_init(r);
         write(r, ".gitignore", "near/\nfar/\n");
         git_init(&r.join("near/github.com/org/repo"));
         git_init(&r.join("far/a/b/c/repo"));
+        let repo_free = ["far/a/before", "far/a/b/zz", "near/github.com/org/docs"];
+        for path in repo_free {
+            fs::create_dir_all(r.join(path)).expect("mkdir");
+        }
         let mx = m(r, Backend::Libgit2, &[], &["gitignore"]);
         let walk = RepoPresence::default();
-        for path in ["near", "far", "near/github.com", "far/a/b/c", "far/a"] {
+        let open = ["near", "far", "near/github.com", "far/a/b/c", "far/a"];
+        for path in open.into_iter().chain(repo_free) {
             let dir = r.join(path);
             let fresh = mx.matches(&dir, true);
-            assert_eq!(fresh, path == "far", "{path}");
+            assert_eq!(fresh, repo_free.contains(&path), "{path}");
             assert_eq!(mx.matches_in_walk(&dir, true, Some(&walk)), fresh);
         }
     }
@@ -1202,13 +1253,8 @@ mod tests {
         let patterns = strings(&["skip/"]);
         let own = build_patterns(&r.join("probed"), &patterns);
         let other = build_patterns(&r.join("other"), &patterns);
-        assert!(!has_repo_below(&r.join("probed"), own.as_ref(), None, None));
-        assert!(has_repo_below(
-            &r.join("probed"),
-            other.as_ref(),
-            None,
-            None
-        ));
+        assert!(!has_repo_below(&r.join("probed"), own.as_ref(), None));
+        assert!(has_repo_below(&r.join("probed"), other.as_ref(), None));
     }
 
     #[test]
