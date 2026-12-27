@@ -112,9 +112,36 @@ def test_spec_has_non_empty_name(name, spec):
     ids=OPENAI_COMPATIBLE_PROVIDERS.keys(),
 )
 def test_spec_default_base_url_is_https(name, spec):
-    assert spec.default_base_url.startswith("https://"), (
-        f"{name}: expected https:// default_base_url, got {spec.default_base_url!r}"
-    )
+    """A spec's default endpoint is https, unless it declares none.
+
+    ``requires_base_url`` makes "no default endpoint" an explicit fact, so an
+    accidental empty ``default_base_url`` cannot hide behind the allowance.
+    """
+    if spec.requires_base_url:
+        assert spec.default_base_url == "", (
+            f"{name}: requires_base_url=True but default_base_url is "
+            f"{spec.default_base_url!r}; it must be empty"
+        )
+    else:
+        assert spec.default_base_url.startswith("https://"), (
+            f"{name}: expected an https:// default_base_url or "
+            f"requires_base_url=True, got {spec.default_base_url!r}"
+        )
+
+
+@pytest.mark.parametrize(
+    "name,spec",
+    OPENAI_COMPATIBLE_PROVIDERS.items(),
+    ids=OPENAI_COMPATIBLE_PROVIDERS.keys(),
+)
+def test_spec_oauth_provider_names_are_self_consistent(name, spec):
+    """An OAuth gateway declares its own name as the identity provider."""
+    if spec.oauth_provider is not None:
+        assert spec.oauth_provider == name, (
+            f"{name}: oauth_provider {spec.oauth_provider!r} does not match the "
+            "gateway name; a gateway accepts only its own identity provider's "
+            "tokens"
+        )
 
 
 @pytest.mark.parametrize(
@@ -169,6 +196,19 @@ def test_spec_auth_url_valid(name, spec):
 # ── Provider construction via factory ───────────────────────────────────────
 
 
+def _factory_config(spec: OpenAICompatibleSpec, **extra: Any) -> dict[str, Any]:
+    """A config dict for ``_create_openai_compatible_provider``.
+
+    A spec with no default endpoint (``default_base_url == ""``) requires an
+    explicit ``base_url``, so one is supplied for it here.
+    """
+    config: dict[str, Any] = {"model": "test-model", "api_key": "sk-test"}
+    if not spec.default_base_url:
+        config["base_url"] = "https://configured.example/v1"
+    config.update(extra)
+    return config
+
+
 @pytest.mark.parametrize(
     "name,spec",
     OPENAI_COMPATIBLE_PROVIDERS.items(),
@@ -182,7 +222,7 @@ def test_spec_constructs_provider_via_factory(name, spec):
     manager = object.__new__(LLMManager)
     provider = manager._create_openai_compatible_provider(
         name,
-        {"model": "test-model", "api_key": "sk-test"},
+        _factory_config(spec),
     )
 
     assert provider.name == name, (
@@ -318,11 +358,7 @@ def test_structured_outputs_config_overrides_spec(name, spec):
     inverted = not spec.supports_structured_outputs
     provider = manager._create_openai_compatible_provider(
         name,
-        {
-            "model": "test-model",
-            "api_key": "sk-test",
-            "supports_structured_outputs": inverted,
-        },
+        _factory_config(spec, supports_structured_outputs=inverted),
     )
     assert provider._supports_structured_outputs is inverted, (
         f"{name}: config override to {inverted} failed, "
@@ -342,7 +378,7 @@ def test_spec_default_supports_structured_outputs(name, spec):
     manager = object.__new__(LLMManager)
     provider = manager._create_openai_compatible_provider(
         name,
-        {"model": "test-model", "api_key": "sk-test"},
+        _factory_config(spec),
     )
     assert provider._supports_structured_outputs is spec.supports_structured_outputs, (
         f"{name}: expected spec.supports_structured_outputs="
@@ -363,11 +399,7 @@ def test_reasoning_effort_only_when_spec_says_so(name, spec):
     manager = object.__new__(LLMManager)
     provider = manager._create_openai_compatible_provider(
         name,
-        {
-            "model": "test-model",
-            "api_key": "sk-test",
-            "reasoning_effort": "high",
-        },
+        _factory_config(spec, reasoning_effort="high"),
     )
     if spec.supports_reasoning_effort:
         assert provider._reasoning_effort == "high"
