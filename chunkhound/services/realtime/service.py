@@ -144,9 +144,12 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         ]
         | None = None,
         startup_tracker: RealtimeStartupStatusTracker | None = None,
+        now: Callable[[], float] = time.monotonic,
     ):
         self.services = services
         self.config = config
+        # Monotonic clock for embed waits, retries and coverage checks.
+        self.now = now
         self._debug_sink = debug_sink
         self._status_callback = status_callback
         self._resync_callback = resync_callback

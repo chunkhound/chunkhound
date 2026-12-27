@@ -4,7 +4,7 @@ import asyncio
 import gc
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -34,6 +34,7 @@ from .events import (
 
 class RealtimePipelineMixin:
     config: Config
+    now: Callable[[], float]
     _COVERAGE_RETRY_SECONDS: float
     _EMBED_RETRY_BASE_SECONDS: float
     _EMBED_RETRY_MAX_SECONDS: float
@@ -223,7 +224,7 @@ class RealtimePipelineMixin:
             path=self._normalize_mutation_path(file_path),
             first_queued_at=first_queued_at or self._utc_now(),
             queued_monotonic=(
-                time.monotonic() if queued_monotonic is None else queued_monotonic
+                self.now() if queued_monotonic is None else queued_monotonic
             ),
             retry_count=retry_count,
             source_generation=source_generation,
@@ -1653,7 +1654,7 @@ class RealtimePipelineMixin:
             self._record_processing_finished(dir_path, completed=completed)
     def _overdue_embed_mutations(self) -> list[RealtimeMutation]:
         """Pending embeds, if the oldest has waited past _EMBED_MAX_WAIT_SECONDS."""
-        now = time.monotonic()
+        now = self.now()
         last = self._last_promoted_embed_attempt
         if last is not None and now - last < self._EMBED_MAX_WAIT_SECONDS:
             return []
@@ -1716,21 +1717,21 @@ class RealtimePipelineMixin:
                 max(self._embed_retry_delay * 2, self._EMBED_RETRY_BASE_SECONDS),
                 self._EMBED_RETRY_MAX_SECONDS,
             )
-            self._embed_retry_at = time.monotonic() + self._embed_retry_delay
+            self._embed_retry_at = self.now() + self._embed_retry_delay
 
     def _idle_wait_seconds(self) -> float | None:
         """Time until idle work is due, or None to wait for queued work only."""
         if self._coverage_dirty:
             return self._COVERAGE_RETRY_SECONDS
         if self._embed_retry_at is not None:
-            return max(0.0, self._embed_retry_at - time.monotonic())
+            return max(0.0, self._embed_retry_at - self.now())
         return None
 
     def _rearm_due_embed_retry(self) -> None:
         """Let the next pass send the waiting chunks again once their time comes."""
         if (
             self._embed_retry_at is not None
-            and time.monotonic() >= self._embed_retry_at
+            and self.now() >= self._embed_retry_at
         ):
             self._embed_retry_at = None
             self._chunks_to_retry.clear()
@@ -1814,7 +1815,7 @@ class RealtimePipelineMixin:
         overdue = self._overdue_embed_mutations()
         if not overdue:
             return
-        self._last_promoted_embed_attempt = time.monotonic()
+        self._last_promoted_embed_attempt = self.now()
         await self._run_embed_pass(overdue[0], promoted=True)
 
     def record_index_change(self) -> None:
