@@ -1494,6 +1494,7 @@ class TestIndexFlowCompaction:
             indexing=SimpleNamespace(
                 include=[],
                 exclude=[],
+                get_effective_config_excludes=lambda: [],
                 config_file_size_threshold_kb=20,
             )
         )

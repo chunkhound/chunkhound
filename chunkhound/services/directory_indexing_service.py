@@ -142,7 +142,10 @@ class DirectoryIndexingService:
             # after a clean scan that skipped every unchanged file.
             if not no_embeddings and self.indexing_coordinator.has_embedding_provider:
                 self.progress_callback("Checking for missing embeddings...")
-                embed_result = await self._generate_missing_embeddings()
+                # Discovery adds the default excludes itself; repair needs them here.
+                embed_result = await self._generate_missing_embeddings(
+                    self.config.indexing.get_effective_config_excludes()
+                )
                 generated = embed_result.get("generated", 0)
                 stats.embeddings_generated += generated
                 if generated > 0:
@@ -205,13 +208,15 @@ class DirectoryIndexingService:
 
         return result
 
-    async def _generate_missing_embeddings(self) -> dict[str, Any]:
+    async def _generate_missing_embeddings(
+        self, exclude_patterns: list[str]
+    ) -> dict[str, Any]:
         """Extracted from run.py:287-312 - embedding generation workflow."""
         embed_result = await best_effort_embedding_result(
             self._repair_embeddings()
             if self._repair_embeddings is not None
             else self.indexing_coordinator.generate_missing_embeddings(
-                exclude_patterns=self.config.indexing.get_effective_config_excludes(),
+                exclude_patterns=exclude_patterns,
                 metrics_collector=self._metrics_collector,
             )
         )
