@@ -254,7 +254,7 @@ class LLMManager:
             "ssl_verify": config.get("ssl_verify", True),
             "timeout": config.get("timeout", DEFAULT_LLM_TIMEOUT),
             "max_retries": config.get("max_retries", 3),
-            "max_tokens_param_name": spec.max_tokens_param_name,
+            "max_tokens_param_name": spec.max_tokens_param_for(model_name),
             "synthesis_concurrency": spec.synthesis_concurrency,
             "output_limit_omission": (
                 spec.output_limit_omission
