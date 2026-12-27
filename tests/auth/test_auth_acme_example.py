@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import stat
+import sys
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -134,7 +135,10 @@ async def test_example_login_through_the_cli(
 
     out = capsys.readouterr().out
     assert "Signed in to acme" in out
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # POSIX modes are not enforced on Windows (NTFS ACLs apply there), so the
+    # owner-only check only applies where the mode carries meaning.
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     record = TokenStore(path).load()
     assert record is not None and record["access_token"]
     assert record["access_token"] not in out
