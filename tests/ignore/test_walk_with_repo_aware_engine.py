@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+import pytest
+
 from chunkhound.utils.file_patterns import walk_directory_tree
+from chunkhound_native import IgnoreMatcher
 from tests.ignore._git_oracle import build_backend_engine, run_git
 
 
@@ -58,3 +62,29 @@ def test_walk_honors_call_time_exclude_patterns(tmp_path: Path, backend: str) ->
     names = sorted(p.name for p in files)
     assert "keep.py" in names
     assert "drop.py" not in names, f"call-time exclude dropped: {names}"
+
+
+def test_walk_files_reports_an_unreadable_directory_under_a_local_ignore_rule(
+    tmp_path: Path,
+) -> None:
+    """The walk cannot see whether an ignored, unreadable directory holds a
+    repository, so it reports the directory instead of pruning it."""
+    root = (tmp_path / "repo").resolve()
+    locked = root / "locked"
+    locked.mkdir(parents=True)
+    assert run_git(["init"], root).returncode == 0
+    (root / ".gitignore").write_text("locked/\n")
+    matcher = IgnoreMatcher(str(root), ["gitignore"], [], "libgit2")
+
+    locked.chmod(0)
+    try:
+        try:
+            os.listdir(locked)
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("cannot make a directory unreadable here (root or Windows)")
+        _, unreadable = matcher.walk_files(root)
+    finally:
+        locked.chmod(0o755)
+    assert [Path(p) for p in unreadable] == [locked]

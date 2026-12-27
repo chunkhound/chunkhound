@@ -234,6 +234,12 @@ impl IgnoreMatcher {
                     Some(NESTED_REPO_DEPTH),
                 )
         };
+        // The probe is needed only for rules that stop at a nested repository.
+        // In libgit2 mode every repository rule does. In python mode only a
+        // config exclude relative to the governing repository does (checked
+        // next); a `.gitignore` rule also hides the repositories below the
+        // directory it ignores, so it prunes without a probe.
+        let gitignore_can_prune = || !self.libgit2 || can_prune();
         if !self.libgit2
             && scope_is_repo
             && scope != self.root
@@ -256,14 +262,14 @@ impl IgnoreMatcher {
             }
             let (dir_scope, dir_is_repo) = self.scope_of(dir.parent().unwrap_or(&self.root));
             if self.ignored_under(&dir_scope, dir_is_repo, &dir, true) {
-                return !self.libgit2 || can_prune();
+                return gitignore_can_prune();
             }
         }
 
         if is_dir && abs.join(".git").is_dir() {
             return false;
         }
-        self.ignored_under(&scope, scope_is_repo, &abs, is_dir) && (!self.libgit2 || can_prune())
+        self.ignored_under(&scope, scope_is_repo, &abs, is_dir) && gitignore_can_prune()
     }
 
     /// Admission check for batch/realtime callers: the complement of `matches`
@@ -313,6 +319,10 @@ impl IgnoreMatcher {
     /// Directories are pruned by the ignore rules; the caller applies file
     /// rules and include patterns. Order is unspecified, so `limit` returns an
     /// arbitrary subset.
+    ///
+    /// Not built on the scanner's `WalkBuilder` traversal in `lib.rs`: that one
+    /// counts errors without naming the paths, treats a vanished path as an
+    /// error, follows a linked top, and has no candidate limit.
     pub fn walk_files(&self, top: &Path, limit: Option<usize>) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut files = Vec::new();
         let mut unreadable = Vec::new();
@@ -755,9 +765,6 @@ fn build_file(file: &Path, base: &Path) -> Option<Gitignore> {
 }
 
 fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
-    if patterns.is_empty() {
-        return None;
-    }
     let mut b = GitignoreBuilder::new(root);
     let has_negations = patterns.iter().any(|p| p.starts_with('!'));
     for p in patterns {
@@ -773,6 +780,7 @@ fn build_patterns(root: &Path, patterns: &[String]) -> Option<Gitignore> {
                 if dir.is_empty() {
                     continue;
                 }
+                // A leading `\` stays: in `/\#x/` it still escapes the `#`.
                 let anchored = format!("/{dir}/");
                 if let Err(err) = b.add_line(None, &anchored) {
                     log::debug!("ignore: skipping directory glob {anchored:?}: {err}");
@@ -1112,26 +1120,6 @@ mod tests {
         assert_eq!(mx.walk_files(r, Some(1)).0.len(), 1);
         assert!(mx.walk_files(r, Some(0)).0.is_empty());
         assert!(mx.walk_files(&r.join("one.py"), None).1.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn walk_files_reports_unreadable_paths_under_a_local_ignore_rule() {
-        use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().expect("tmp");
-        let r = t.path();
-        git_init(r);
-        write(r, ".gitignore", "locked/\n");
-        write(r, "locked/app.py", "x");
-        let locked = r.join("locked");
-        let mx = m(r, Backend::Libgit2, &[], &["gitignore"]);
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock");
-        let readable = fs::read_dir(&locked).is_ok();
-        let (_, unreadable) = mx.walk_files(r, None);
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
-        if !readable {
-            assert_eq!(unreadable, [locked]);
-        }
     }
 
     #[cfg(unix)]
