@@ -12,7 +12,8 @@ import argparse
 import base64
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -21,6 +22,7 @@ from loguru import logger
 
 from chunkhound.auth import (
     AuthConfigurationError,
+    AuthProvider,
     AuthRequiredError,
     DeviceFlowProvider,
     TokenStore,
@@ -44,6 +46,21 @@ def _fail(message: str) -> NoReturn:
     sys.exit(1)
 
 
+@contextmanager
+def _fail_on(*exceptions: type[BaseException]) -> Iterator[None]:
+    """Map any of ``exceptions`` raised inside the block to a clean CLI exit.
+
+    Every command turns a caught error into ``_fail(str(exc))``: a message on
+    stderr and exit 1, never a traceback. Centralising it keeps the identical
+    ``except ...: _fail(str(exc))`` pairs (in ``_login`` and ``_build_provider``)
+    from drifting apart.
+    """
+    try:
+        yield
+    except exceptions as exc:
+        _fail(str(exc))
+
+
 def _open_store(provider: str) -> TokenStore:
     """Return a :class:`TokenStore` for ``provider``'s credential file.
 
@@ -51,10 +68,8 @@ def _open_store(provider: str) -> TokenStore:
     a bad positional is mapped to the same clean CLI error as an unknown
     provider rather than a traceback.
     """
-    try:
+    with _fail_on(ValueError):
         path = token_store_path(provider)
-    except ValueError as exc:
-        _fail(str(exc))
     return TokenStore(path)
 
 
@@ -72,7 +87,7 @@ async def auth_command(args: argparse.Namespace, config: Config) -> None:
     elif action == "status":
         _status(args, config)
     elif action == "logout":
-        _logout(args, config)
+        _logout(args)
     else:
         # No subcommand: argparse cannot print help from inside the dispatch, so
         # point the user at it and fail.
@@ -97,14 +112,12 @@ async def _login(args: argparse.Namespace, config: Config) -> None:
             "device-authorization flow."
         )
 
-    try:
+    with _fail_on(
+        ControlPlaneUnreachableError, UnsafeVerificationUrlError, AuthRequiredError
+    ):
         device = await provider.request_device_code()
         _announce(provider, device)
         payload = await provider.complete_device_login(device)
-    except (ControlPlaneUnreachableError, UnsafeVerificationUrlError) as exc:
-        _fail(str(exc))
-    except AuthRequiredError as exc:
-        _fail(str(exc))
 
     provider.save_login(payload)
     record: dict[str, Any] = provider.store.load() or {}
@@ -116,9 +129,10 @@ async def _login(args: argparse.Namespace, config: Config) -> None:
 def _announce(provider: DeviceFlowProvider, device: Any) -> None:
     """Print the verification URL and user code, then open the browser.
 
-    The URL comes from the network, so it is validated (https only, allow-listed
-    host) before being handed to the browser; a provider without the hook is
-    left to print by hand. Opening a browser is best-effort and never fatal.
+    ``provider`` is a :class:`DeviceFlowProvider`, so ``open_verification_url`` is
+    guaranteed present -- no capability probe is needed. The URL itself still
+    comes from the network, so the method validates it (https only, allow-listed
+    host) before opening. Opening a browser is best-effort and never fatal.
     """
     url = ""
     if isinstance(device, Mapping):
@@ -134,9 +148,9 @@ def _announce(provider: DeviceFlowProvider, device: Any) -> None:
     elif url:
         print(f"To sign in, open {url}")
 
-    opener = getattr(provider, "open_verification_url", None)
-    if url and callable(opener):
-        opener(url)  # validates first; raises UnsafeVerificationUrlError if bad
+    if url:
+        # Validates first; raises UnsafeVerificationUrlError if the URL is bad.
+        provider.open_verification_url(url)
 
 
 # --- status -----------------------------------------------------------------
@@ -175,7 +189,7 @@ def _status(args: argparse.Namespace, config: Config) -> None:
 # --- logout -----------------------------------------------------------------
 
 
-def _logout(args: argparse.Namespace, config: Config) -> None:
+def _logout(args: argparse.Namespace) -> None:
     name = args.provider
     store = _open_store(name)
     with store.lock():
@@ -200,13 +214,16 @@ def _configured_provider(config: Config) -> str | None:
     return getattr(llm, "oauth_provider", None)
 
 
-def _build_provider(args: argparse.Namespace, config: Config, name: str) -> Any:
+def _build_provider(
+    args: argparse.Namespace, config: Config, name: str
+) -> AuthProvider:
     """Construct the provider ``name`` from config and CLI options.
 
     Provider options come from the ``llm`` section's ``oauth_options`` when its
     ``oauth_provider`` names the same provider; otherwise from repeated
     ``--llm-oauth-option KEY=VALUE`` flags. Flags always win, so a one-off value
-    can override the file.
+    can override the file. Returns the base :class:`AuthProvider`; the caller
+    narrows it to a device-flow provider when it needs the interactive surface.
     """
     options: dict[str, Any] = {}
     llm = getattr(config, "llm", None)
@@ -216,17 +233,11 @@ def _build_provider(args: argparse.Namespace, config: Config, name: str) -> Any:
 
     raw = getattr(args, "auth_oauth_option", None)
     if raw:
-        try:
+        with _fail_on(ValueError):
             options.update(parse_oauth_option_args(raw))
-        except ValueError as exc:
-            _fail(str(exc))
 
-    try:
+    with _fail_on(UnknownAuthProviderError, AuthConfigurationError):
         return build_oauth_provider(name, options, section="llm", ssl_verify=ssl_verify)
-    except UnknownAuthProviderError as exc:
-        _fail(str(exc))
-    except AuthConfigurationError as exc:
-        _fail(str(exc))
 
 
 def _identity(access_token: Any) -> str | None:

@@ -293,6 +293,8 @@ def build_oauth_provider(
     name is not registered, and :class:`AuthConfigurationError` when the
     provider rejects the options or does not build an :class:`AuthProvider`.
     """
+    # Idempotent: the first call (validate_auth_settings or the CLI's own
+    # build path) sets a module flag, so a later call is a no-op.
     _ensure_providers_discovered()
     provider_cls: Any = get_auth_provider(str(name))
     store = TokenStore(token_store_path(str(name)))

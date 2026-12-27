@@ -21,7 +21,9 @@ from chunkhound.api.cli.commands import auth as auth_cmd
 from chunkhound.auth import (
     AuthProvider,
     DeviceFlowOAuthProvider,
+    DeviceFlowProvider,
     TokenStore,
+    TrueFoundryAuth,
     register_auth_provider,
     registry,
 )
@@ -54,6 +56,29 @@ def test_example_provider_is_a_device_flow_provider(acme) -> None:
     assert issubclass(acme, DeviceFlowOAuthProvider)
     assert issubclass(acme, AuthProvider)
     assert acme.name == "acme"
+
+
+def test_device_flow_providers_conform_to_the_protocol(tmp_path: Path, acme) -> None:
+    """The built-in and example providers satisfy the CLI's Protocol.
+
+    ``DeviceFlowProvider`` is what ``chunkhound auth login`` narrows to, so a
+    change to either provider that drops a member must fail here rather than at
+    the login call site.
+    """
+    example = acme(
+        TokenStore(tmp_path / "acme.json"),
+        control_plane_url="https://ctrl.example.com",
+        tenant="acme",
+        client=FakeTrueFoundry(tenant="acme").client(),
+    )
+    builtin = TrueFoundryAuth(
+        TokenStore(tmp_path / "truefoundry.json"),
+        control_plane_url="https://ctrl.example.com",
+        tenant="acme",
+        client=FakeTrueFoundry().client(),
+    )
+    for provider in (example, builtin):
+        assert isinstance(provider, DeviceFlowProvider)
 
 
 async def test_example_hooks_exchange_a_device_code(tmp_path: Path, acme) -> None:

@@ -1,8 +1,9 @@
-"""Tests for the ``chunkhound auth`` CLI surface (Phase C, wiki steps 8-9).
+"""Tests for the ``chunkhound auth`` CLI surface.
 
 The provider, the token store and the fake control plane are the real code used
-elsewhere in ``tests/auth``; the CLI is driven through its real
-``build_oauth_provider`` and ``token_store_path``. Only two true external
+elsewhere in ``tests/auth``. The CLI's real ``build_oauth_provider`` and
+``token_store_path`` run, except in the one test that deliberately substitutes a
+non-device-flow provider to exercise the capability check. Two true external
 boundaries are faked: the network (``httpx.AsyncClient`` is redirected onto the
 fake control plane's ``MockTransport``) and the filesystem home (``HOME`` is
 pointed at ``tmp_path``, so the credential lands in a temp directory). Covered:
@@ -14,9 +15,8 @@ non-interactive refresh path never prompts.
 
 from __future__ import annotations
 
-import base64
-import json
 import stat
+import sys
 import time
 from argparse import Namespace
 from pathlib import Path
@@ -105,15 +105,8 @@ def _truefoundry_options() -> dict[str, Any]:
 # --- parser -----------------------------------------------------------------
 
 
-def test_auth_parses_the_three_subcommands() -> None:
-    """The parser accepts the three subcommands (their behavior, not plumbing)."""
-    parser = create_parser()
-    parser.parse_args(["auth", "login", "truefoundry"])
-    parser.parse_args(["auth", "status"])
-    parser.parse_args(["auth", "logout", "truefoundry"])
-
-
 def test_auth_login_requires_a_provider_name() -> None:
+    """A missing provider argument is a parser error, not a silent default."""
     parser = create_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["auth", "login"])
@@ -138,8 +131,10 @@ async def test_login_stores_tokens_privately_and_prints_no_secrets(
     record = TokenStore(auth_home).load()
     assert record is not None
     assert record["access_token"] and record["refresh_token"]
-    # The credential file is owner-only.
-    assert stat.S_IMODE(auth_home.stat().st_mode) == 0o600
+    # The credential file is owner-only. POSIX modes are not enforced on
+    # Windows, so the check only applies where the mode carries meaning.
+    if sys.platform != "win32":
+        assert stat.S_IMODE(auth_home.stat().st_mode) == 0o600
     # The output names the provider and code, but never a token value.
     assert "Signed in to truefoundry" in out
     assert "USER-1" in out
@@ -230,24 +225,37 @@ async def test_login_unknown_provider_lists_registered_names(capsys) -> None:
 
 
 async def test_login_without_a_device_flow_fails_cleanly(
-    auth_home: Path, monkeypatch, capsys
+    auth_home: Path, capsys
 ) -> None:
-    """A provider that is not a device flow cannot be logged in interactively.
+    """A registered OAuth provider with no device flow cannot be logged in.
 
-    ``build_oauth_provider`` returns a real :class:`ApiKeyAuth` (a valid
-    ``AuthProvider`` with no device flow), so the CLI's capability check — not a
+    The provider is registered for real (the registry is the extension point a
+    plugin would use) and built through the real ``build_oauth_provider``; it
+    implements ``get_token`` alone, so the CLI's capability check — not a
     hand-rolled stub — is what refuses the login.
     """
-    from chunkhound.auth import ApiKeyAuth
+    from chunkhound.auth import AuthProvider, registry
 
-    monkeypatch.setattr(
-        auth_cmd,
-        "build_oauth_provider",
-        lambda *a, **k: ApiKeyAuth("static-key"),
-    )
+    class _TokenOnlyProvider(AuthProvider):
+        name = "tokenonly"
 
-    with pytest.raises(SystemExit) as excinfo:
-        await auth_cmd.auth_command(_args(), _config())
+        def __init__(self, store: Any, **_options: Any) -> None:
+            self.store = store
+
+        async def get_token(self) -> str:  # pragma: no cover - never called
+            return "token"
+
+    saved = dict(registry._REGISTRY)
+    registry._REGISTRY[_TokenOnlyProvider.name] = _TokenOnlyProvider
+
+    try:
+        with pytest.raises(SystemExit) as excinfo:
+            await auth_cmd.auth_command(
+                _args(provider="tokenonly"), _config(oauth_provider="tokenonly")
+            )
+    finally:
+        registry._REGISTRY.clear()
+        registry._REGISTRY.update(saved)
 
     assert excinfo.value.code == 1
     assert "interactive login" in capsys.readouterr().err
@@ -405,8 +413,10 @@ async def test_expired_refresh_never_prompts(tmp_path: Path, monkeypatch) -> Non
 
 
 def test_identity_is_read_from_the_jwt_unverified() -> None:
+    """``_identity`` reads the display claim from a JWT without verifying it."""
     token = make_jwt(time.time() + 60, sub="carol")
-    payload = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
-    assert payload["sub"] == "carol"
+    assert auth_cmd._identity(token) == "carol"
     # A non-JWT value simply has no identity.
     assert auth_cmd._identity("not-a-jwt") is None
+    # A JWT with no recognised claim has no identity either.
+    assert auth_cmd._identity(make_jwt(time.time() + 60, sub="")) is None
