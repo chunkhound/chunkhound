@@ -46,6 +46,7 @@ class OpenAICompatibleSpec:
             (``"max_completion_tokens"`` for newer APIs, ``"max_tokens"`` for older)
         max_completion_tokens_model_prefix: Models whose ID starts with this use
             ``"max_completion_tokens"`` regardless of ``max_tokens_param_name``
+            (case-sensitive, matching the IDs the provider lists)
         synthesis_concurrency: Recommended parallel synthesis operations count
         output_limit_omission: Whether the canonical endpoint authoritatively
             supports omitting its output-token cap
@@ -78,6 +79,13 @@ class OpenAICompatibleSpec:
     structured_reasoning_disable_extra_body: Mapping[str, Any] | None = None
     requires_base_url: bool = False
     oauth_provider: str | None = None
+
+    def max_tokens_param_for(self, model: str) -> str:
+        """Return the output-token parameter name to send for ``model``."""
+        prefix = self.max_completion_tokens_model_prefix
+        if prefix and model.startswith(prefix):
+            return "max_completion_tokens"
+        return self.max_tokens_param_name
 
 
 # ── Provider specs ─────────────────────────────────────────────────────────
@@ -354,6 +362,7 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         supports_structured_outputs=False,
         max_tokens_param_name="max_tokens",
         max_completion_tokens_model_prefix="openai/",
+        # Same value as the Sidehop and Flatkey entries; not a GMI Cloud limit.
         synthesis_concurrency=5,
         docs_url="https://docs.gmicloud.ai",
         auth_url="https://console.gmicloud.ai",

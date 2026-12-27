@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import pytest
 from openai import AsyncOpenAI
 
+from chunkhound.core.config.llm_config import LLMConfig
 from chunkhound.interfaces.llm_provider import (
     PROVIDER_MANAGED_OUTPUT,
     OutputLimitCapability,
@@ -118,21 +119,56 @@ async def test_gmicloud_cap_field_follows_model_family(
 ) -> None:
     marker = f"gmicloud-{cap_field}"
     with _server(marker) as server:
-        provider = _manager_provider("gmicloud", model=model)
+        provider = _manager_provider("gmicloud", model=model, base_url=server.base_url)
+        await provider.complete(marker, max_completion_tokens=321)
         await provider._client.close()
-        provider._client = AsyncOpenAI(
-            api_key="sk-test",
-            base_url=server.base_url,
-            max_retries=0,
-        )
-        try:
-            await provider.complete(marker, max_completion_tokens=321)
-        finally:
-            await provider._client.close()
 
         body = server.requests[0]["json"]
         assert body[cap_field] == 321
         assert other_field not in body
+
+
+@pytest.mark.asyncio
+async def test_gmicloud_cap_field_is_chosen_for_each_role_model() -> None:
+    roles = {
+        "utility": ("openai/gpt-5.5", "max_completion_tokens"),
+        "synthesis": ("deepseek-ai/DeepSeek-V4.1-Flash", "max_tokens"),
+        "map_hyde": ("openai/gpt-5.6-sol", "max_completion_tokens"),
+    }
+    scripts = [
+        ChatCompletionScript(name=role, marker=f"role-{role}", content="done")
+        for role in roles
+    ]
+    with OpenAICompatibleTestServer(scripts) as server:
+        config = LLMConfig(
+            provider="gmicloud",
+            api_key="sk-test",
+            base_url=server.base_url,
+            utility_model=roles["utility"][0],
+            synthesis_model=roles["synthesis"][0],
+            map_hyde_model=roles["map_hyde"][0],
+        )
+        manager = LLMManager(*config.get_provider_configs())
+        providers = {
+            "utility": manager.get_utility_provider(),
+            "synthesis": manager.get_synthesis_provider(),
+            "map_hyde": manager.create_provider_for_config(
+                config.get_provider_config_for_role("map_hyde")
+            ),
+        }
+        for role, provider in providers.items():
+            await provider.complete(f"role-{role}", max_completion_tokens=321)
+        server.assert_all_scripts_consumed()
+
+    sent = {
+        body["model"]: {
+            key: body[key]
+            for key in ("max_tokens", "max_completion_tokens")
+            if key in body
+        }
+        for body in (request["json"] for request in server.requests)
+    }
+    assert sent == {model: {field: 321} for model, field in roles.values()}
 
 
 @pytest.mark.asyncio
