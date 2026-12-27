@@ -93,7 +93,7 @@ async def test_poll_token_raises_pending_until_approved(tmp_path) -> None:
 
     assert tokens["access_token"]
     assert tokens["refresh_token"] == "refresh-1"
-    # The token endpoint saw the device-code grant with tenantName and returnJWT set.
+    # The token endpoint saw device_code with tenantName and returnJWT set.
     assert server.token_requests() == [
         {
             "grantType": "device_code",
@@ -186,10 +186,10 @@ async def test_refresh_rejects_mismatched_tenant(tmp_path) -> None:
         }
     )
 
-    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+    with pytest.raises(AuthRequiredError) as excinfo:
         await provider.get_token()
 
-    assert excinfo.value.response.status_code == 400
+    assert "chunkhound auth login truefoundry" in str(excinfo.value)
 
 
 async def test_rejected_refresh_raises_auth_required(tmp_path) -> None:
