@@ -124,8 +124,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     # All other mutations outrank embeds. Bound their wait even during
     # continuous edits or deletes by promoting one whole-index pass.
     _EMBED_MAX_WAIT_SECONDS = 60.0
-    # Idle retry for a coverage check the database could not answer yet (the Rust
-    # pipeline or compaction owns it during start-up).
+    # Idle retry for a coverage check that failed or that the database could not
+    # answer yet (the Rust pipeline or compaction owns it during start-up).
     _COVERAGE_RETRY_SECONDS = 30.0
     # Backoff before idle repair tries again after a temporary provider
     # failure. It doubles up to the maximum until a pass has none.
@@ -383,8 +383,11 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         """Forget what an earlier run measured, embedded or planned to retry."""
         self._last_promoted_embed_attempt: float | None = None
         self._embedding_coverage = self._default_embedding_coverage()
-        # True until coverage is measured once, and again after any work.
+        # A count is wanted at the next idle point: at start, and after a write,
+        # removal, scan or repair pass.
         self._coverage_dirty = True
+        # When to repeat a count that failed or found the database busy.
+        self._coverage_retry_at: float | None = None
         # Only watcher-indexed files may be retried before reconciliation.
         self._index_reconciled = False
         # Limit idle repair to one attempt per index generation.

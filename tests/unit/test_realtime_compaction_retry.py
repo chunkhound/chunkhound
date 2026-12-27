@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -298,7 +299,10 @@ async def test_delete_processing_retries_when_compaction_is_active(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("realtime_setup", [MockEmbeddingProvider], indirect=True)
-async def test_embed_processing_retries_when_compaction_is_active(realtime_setup):
+@pytest.mark.parametrize("promoted", [False, True], ids=["dequeued", "promoted"])
+async def test_embed_processing_retries_when_compaction_is_active(
+    realtime_setup, promoted
+):
     service, root, _, services = realtime_setup
     path = root / "busy_embed.py"
     path.write_text("def busy_embed():\n    return 1\n", encoding="utf-8")
@@ -318,6 +322,10 @@ async def test_embed_processing_retries_when_compaction_is_active(realtime_setup
     service._status_callback = observe
     service.request_embedding_coverage_refresh(reconciled=True)
     await service.add_file(path, priority="embed")
+    if promoted:
+        # An overdue embed runs before this scan entry, whose file is missing.
+        service.now = lambda: time.monotonic() + 60
+        await service.add_file(root / "missing.py", priority="scan")
     services.provider._executor.set_compaction_in_progress(True)
     try:
         service.process_task = asyncio.create_task(service._process_loop())
@@ -331,7 +339,8 @@ async def test_embed_processing_retries_when_compaction_is_active(realtime_setup
 
     await asyncio.wait_for(repaired.wait(), timeout=5)
     assert await services.embedding_service.count_chunks_missing_embeddings() == 0
-    assert (await service.get_health())["last_warning"] is None
+    warning = (await service.get_health())["last_warning"]
+    assert ("Database busy" in warning) if promoted else (warning is None)
 
 
 @pytest.mark.asyncio
