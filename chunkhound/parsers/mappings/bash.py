@@ -342,12 +342,17 @@ class BashMapping(BaseMapping):
         return metadata
 
     def _declared_name(self, node: Node, source: str) -> str:
-        """Return the first name a declaration_command declares."""
+        """Return the first name a declaration_command declares.
+
+        `export A=1 B=2` is one chunk, named A. Returns "" when no variable is
+        named, as in `declare -f`.
+        """
         for child in node.named_children:
+            name_node: Node | None = child
             if child.type == "variable_assignment":
-                child = self.find_child_by_type(child, "variable_name") or child
-            if child.type == "variable_name":
-                return self.get_node_text(child, source).strip()
+                name_node = self.find_child_by_type(child, "variable_name")
+            if name_node is not None and name_node.type == "variable_name":
+                return self.get_node_text(name_node, source).strip()
         return ""
 
     def _extract_pipeline_commands(self, pipeline_node: Node, source: str) -> list[str]:

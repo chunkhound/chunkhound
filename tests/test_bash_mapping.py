@@ -27,6 +27,21 @@ def test_declaration_is_a_named_variable(code, symbol):
     assert {(c.symbol, c.chunk_type) for c in chunks} == {(symbol, ChunkType.VARIABLE)}
 
 
+def test_declaration_with_several_names_is_one_chunk_named_after_the_first():
+    chunks = _parse("export A=1 B=2\n")
+    assert [(c.symbol, c.chunk_type, c.code) for c in chunks] == [
+        ("A", ChunkType.VARIABLE, "export A=1 B=2")
+    ]
+
+
+@pytest.mark.parametrize("code", ["declare -f\n", "declare -p\n", "export -n\n"])
+def test_declaration_without_a_name_uses_the_fallback(code):
+    chunks = _parse(code)
+    assert [(c.symbol, c.chunk_type) for c in chunks] == [
+        ("unnamed_definition", ChunkType.VARIABLE)
+    ]
+
+
 def test_local_variable_does_not_swallow_the_next_function():
     code = """deploy() {
   local target=$1
