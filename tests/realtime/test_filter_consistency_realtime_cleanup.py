@@ -883,10 +883,11 @@ async def test_status_keeps_the_event_spelling_under_a_filesystem_root(
     link = tmp_path / "link"
     _link_directory(link, target / "sub")
 
+    # Windows removes ".." before following a link; POSIX follows the link first.
+    parent = tmp_path if sys.platform == "win32" else target
     for reported, recorded in [
         (link / "app.py", link / "app.py"),
-        # Lexically this is tmp_path/app.py, but the link leads elsewhere.
-        (link / ".." / "app.py", (target / "app.py").resolve()),
+        (link / ".." / "app.py", (parent / "app.py").resolve()),
     ]:
         service._record_source_event("modified", reported)
         health = await service.get_health()
