@@ -94,6 +94,13 @@ def run_git(
             if timeout_s is not None
             else float(os.environ.get("CHUNKHOUND_GIT_TIMEOUT_SECONDS", "15")),
             text=True,
+            # Git writes paths as raw bytes (UTF-8 on Windows). Decoding with
+            # the locale's code page drops or mangles non-ASCII names, and on
+            # Windows the decode error is lost in subprocess's reader thread,
+            # leaving stdout None. surrogateescape keeps undecodable POSIX
+            # names round-trippable through os.fsencode.
+            encoding="utf-8",
+            errors="surrogateescape",
         )
         return proc
     except subprocess.TimeoutExpired as te:

@@ -20,19 +20,15 @@ from chunkhound.core.exceptions.core import UnsupportedDatabaseError
 
 # Commands that resolve and open (or create) the project's DuckDB index. The
 # leftover-LanceDB guard must not block commands that never touch it, such as
-# fetchurl, websearch, calibrate, and `autodoc --assets-only`.
+# fetchurl, websearch, and calibrate.
 _INDEX_OPENING_COMMANDS = frozenset(
-    {"index", "mcp", "search", "research", "map", "autodoc", "_daemon"}
+    {"index", "mcp", "search", "research", "map", "_daemon"}
 )
 
 
 def _opens_project_index(command: str, args: argparse.Namespace) -> bool:
     """Whether ``command`` opens or creates the project's DuckDB index."""
-    if command not in _INDEX_OPENING_COMMANDS:
-        return False
-    if command == "autodoc" and getattr(args, "assets_only", False):
-        return False
-    return True
+    return command in _INDEX_OPENING_COMMANDS
 
 
 def _clean_config_error(exc: ValueError) -> str:

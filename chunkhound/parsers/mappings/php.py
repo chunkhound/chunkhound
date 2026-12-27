@@ -11,6 +11,7 @@ Based on inspection of tree-sitter-php (verified via scripts/inspect_php_ast.py)
 - Classes: class_declaration (name child is "name" node)
 - Interfaces: interface_declaration (name child is "name" node)
 - Traits: trait_declaration (name child is "name" node)
+- Enums: enum_declaration (name child is "name" node)
 - Namespaces: namespace_definition (namespace_name child contains "name" nodes)
 - Comments: comment (includes //, /* */, and /** */ styles)
 - Names: name (not "identifier")
@@ -57,7 +58,7 @@ class PHPMapping(BaseMapping):
 
     Handles PHP's unique language features including:
     - Namespaces with backslash separators
-    - Classes, interfaces, traits
+    - Classes, interfaces, traits, enums
     - Visibility modifiers (public, private, protected)
     - Type hints and return types
     - PHPDoc comments
@@ -88,7 +89,7 @@ class PHPMapping(BaseMapping):
     def get_class_query(self) -> str:
         """Get tree-sitter query pattern for PHP class-like definitions.
 
-        Captures classes, interfaces, and traits since they're all
+        Captures classes, interfaces, traits, and enums since they're all
         similar structural concepts in PHP.
         """
         return """
@@ -103,6 +104,10 @@ class PHPMapping(BaseMapping):
             (trait_declaration
                 name: (name) @trait_name
             ) @trait_def
+
+            (enum_declaration
+                name: (name) @enum_name
+            ) @enum_def
         """
 
     def get_comment_query(self) -> str:
@@ -163,6 +168,10 @@ class PHPMapping(BaseMapping):
             ) @definition
 
             (trait_declaration
+                name: (name) @name
+            ) @definition
+
+            (enum_declaration
                 name: (name) @name
             ) @definition
 
@@ -263,9 +272,16 @@ class PHPMapping(BaseMapping):
                     return self.get_fallback_name(def_node, "interface")
                 elif def_node.type == "trait_declaration":
                     return self.get_fallback_name(def_node, "trait")
+                elif def_node.type == "enum_declaration":
+                    return self.get_fallback_name(def_node, "enum")
                 elif def_node.type == "function_definition":
                     return self.get_fallback_name(def_node, "function")
                 elif def_node.type == "const_declaration":
+                    elements = self.find_children_by_type(def_node, "const_element")
+                    if len(elements) == 1:
+                        name_node = self.find_child_by_type(elements[0], "name")
+                        if name_node:
+                            return self.get_node_text(name_node, source).strip()
                     line = def_node.start_point[0] + 1
                     return f"const_line_{line}"
                 elif def_node.type == "expression_statement":
@@ -387,11 +403,12 @@ class PHPMapping(BaseMapping):
                     if return_type:
                         metadata["return_type"] = return_type
 
-                # Class, interface, or trait
+                # Class, interface, trait, or enum
                 elif def_node.type in (
                     "class_declaration",
                     "interface_declaration",
                     "trait_declaration",
+                    "enum_declaration",
                 ):
                     if def_node.type == "class_declaration":
                         metadata["kind"] = "class"
@@ -404,6 +421,8 @@ class PHPMapping(BaseMapping):
                         metadata["kind"] = "interface"
                     elif def_node.type == "trait_declaration":
                         metadata["kind"] = "trait"
+                    elif def_node.type == "enum_declaration":
+                        metadata["kind"] = "enum"
 
                 # Config returns (e.g., return [ 'key' => env('FOO') ])
                 elif def_node.type == "return_statement":
@@ -483,29 +502,17 @@ class PHPMapping(BaseMapping):
         if not params_node:
             return parameters
 
-        # Walk through and find parameter nodes
-        for child in self.walk_tree(params_node):
-            if child and child.type == "simple_parameter":
-                param_info = {}
+        # simple_parameter, variadic_parameter or property_promotion_parameter
+        for param_node in params_node.named_children:
+            name_node = param_node.child_by_field_name("name")
+            if name_node is None:
+                continue
 
-                # Extract parameter name (variable_name starts with $)
-                for param_child in child.children:
-                    if param_child.type == "variable_name":
-                        param_info["name"] = self.get_node_text(
-                            param_child, source
-                        ).strip()
-                    elif param_child.type in (
-                        "primitive_type",
-                        "named_type",
-                        "optional_type",
-                    ):
-                        # Type hint
-                        param_info["type"] = self.get_node_text(
-                            param_child, source
-                        ).strip()
-
-                if param_info:
-                    parameters.append(param_info)
+            param_info = {"name": self.get_node_text(name_node, source).strip()}
+            type_node = param_node.child_by_field_name("type")
+            if type_node is not None:
+                param_info["type"] = self.get_node_text(type_node, source).strip()
+            parameters.append(param_info)
 
         return parameters
 
@@ -522,28 +529,10 @@ class PHPMapping(BaseMapping):
         if func_node is None:
             return None
 
-        # Look for return type (appears after : in function signature)
-        for child in func_node.children:
-            if child and child.type in (
-                "primitive_type",
-                "named_type",
-                "optional_type",
-                "union_type",
-            ):
-                # Check if this is after the parameter list (return type, not
-                # parameter type). Return type appears after formal_parameters
-                params_idx = -1
-                for i, c in enumerate(func_node.children):
-                    if c.type == "formal_parameters":
-                        params_idx = i
-                        break
-
-                # If this type node comes after parameters, it's the return type
-                child_idx = list(func_node.children).index(child)
-                if params_idx >= 0 and child_idx > params_idx:
-                    return self.get_node_text(child, source).strip()
-
-        return None
+        type_node = func_node.child_by_field_name("return_type")
+        if type_node is None:
+            return None
+        return self.get_node_text(type_node, source).strip()
 
     def _extract_visibility(self, node: TSNode, source: str) -> str | None:
         """Extract visibility modifier (public, private, protected).
@@ -690,15 +679,12 @@ class PHPMapping(BaseMapping):
                     if name_node:
                         name = self.get_node_text(name_node, source).strip()
 
-                        # Get the value
+                        # The value is whatever expression follows the name
                         value_text = ""
-                        for value_child in child.children:
-                            if value_child.type in (
-                                "integer",
-                                "float",
-                                "string",
-                                "boolean",
-                                "null",
+                        for value_child in child.named_children:
+                            if (
+                                value_child.type != "comment"
+                                and value_child != name_node
                             ):
                                 value_text = self.get_node_text(
                                     value_child, source

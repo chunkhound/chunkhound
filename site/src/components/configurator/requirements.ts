@@ -12,6 +12,9 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  SIDEHOP_SVG,
+  FLATKEY_SVG,
+  XINDU_SVG,
   FLUENCE_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
@@ -275,7 +278,7 @@ export const requirements = {
   }),
   uberllmApiKey: apiKeyRequirement({
     id: "uberllm-api-key",
-    label: "UberLLM API key",
+    label: "MartLLM API key",
     provider: "uberllm",
     svg: UBERLLM_SVG,
   }),
@@ -350,5 +353,29 @@ export const requirements = {
     label: "Fluence API key",
     provider: "fluence",
     svg: FLUENCE_SVG,
+  }),
+  sidehopApiKey: apiKeyRequirement({
+    id: "sidehop-api-key",
+    label: "Sidehop API key",
+    provider: "sidehop",
+    svg: SIDEHOP_SVG,
+  }),
+  flatkeyApiKey: apiKeyRequirement({
+    id: "flatkey-api-key",
+    label: "Flatkey API key",
+    provider: "flatkey",
+    svg: FLATKEY_SVG,
+  }),
+  gmicloudApiKey: apiKeyRequirement({
+    id: "gmicloud-api-key",
+    label: "GMI Cloud API key",
+    provider: "gmicloud",
+    svg: API_ROUTE_SVG,
+  }),
+  xinduApiKey: apiKeyRequirement({
+    id: "xindu-api-key",
+    label: "Xindu API key",
+    provider: "xindu",
+    svg: XINDU_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

@@ -40,7 +40,7 @@
       "id": "atlascloud",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://console.atlascloud.ai/api-keys"
+      "authUrl": "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=chunkhound"
     },
     {
       "id": "bf16",
@@ -73,6 +73,12 @@
       "authUrl": "https://platform.deepseek.com/api_keys"
     },
     {
+      "id": "flatkey",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.flatkey.ai/keys"
+    },
+    {
       "id": "fluence",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
@@ -85,6 +91,12 @@
       "authUrl": ""
     },
     {
+      "id": "gmicloud",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.gmicloud.ai"
+    },
+    {
       "id": "grok",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
@@ -94,7 +106,7 @@
       "id": "hopscotch",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://hopscotchlabs.ai"
+      "authUrl": "https://platform.hopscotchlabs.ai/keys"
     },
     {
       "id": "infer",
@@ -169,16 +181,28 @@
       "authUrl": "https://www.runcrate.ai/dashboard/api-keys"
     },
     {
+      "id": "sidehop",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://sidehop.com/dashboard/settings/keys/"
+    },
+    {
       "id": "teamorouter",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://teamorouter.com/dashboard?tab=api-keys"
     },
     {
+      "id": "truefoundry",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": ""
+    },
+    {
       "id": "uberllm",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://uberllm.dev/signup"
+      "authUrl": "https://martllm.com/signup"
     },
     {
       "id": "vercel",
@@ -191,6 +215,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://www.worldrouter.ai/dashboard/api-keys"
+    },
+    {
+      "id": "xindu",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://xindu.xyz"
     }
   ],
   "embedding": [

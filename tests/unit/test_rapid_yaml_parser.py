@@ -57,6 +57,61 @@ def test_rapid_yaml_parser_emits_chunks():
     os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
     reason="RapidYAML disabled via environment",
 )
+def test_list_item_keys_point_at_their_own_lines():
+    pytest.importorskip("ryml")
+    parser = RapidYamlParser(_build_fallback_parser())
+
+    content = (
+        "# deployment\n"
+        "containers:\n"
+        "  - name: web\n"
+        "    port: 80\n"
+        "  -   name: db\n"
+        "      port: 5432\n"
+        "  - env:\n"
+        "      - key: A\n"
+        "    args: [x]\n"
+        "  -\n"
+        "    name: cache\n"
+        "matrix:\n"
+        "  - - os: linux\n"
+        "      arch: arm\n"
+        "steps:\n"
+        "  - run: [make, test]\n"
+        "    shell: sh\n"
+    )
+
+    chunks = parser.parse_content(content, None, FileId(3))
+    observed = {(int(c.start_line), int(c.end_line), c.code.strip()) for c in chunks}
+    assert observed == {
+        (2, 11, "\n".join(content.splitlines()[1:11])),
+        (3, 3, "- name: web"),
+        (4, 4, "port: 80"),
+        (5, 5, "-   name: db"),
+        (6, 6, "port: 5432"),
+        (7, 8, "- env:\n      - key: A"),
+        (8, 8, "- key: A"),
+        (9, 9, "args: [x]"),
+        (11, 11, "name: cache"),
+        (12, 14, "\n".join(content.splitlines()[11:14])),
+        (13, 13, "- - os: linux"),
+        (14, 14, "arch: arm"),
+        (15, 17, "\n".join(content.splitlines()[14:17])),
+        (16, 16, "- run: [make, test]"),
+        (17, 17, "shell: sh"),
+    }
+
+    # The first key of a document is not a list item
+    content = "---\nname: CI\nsteps:\n  - name: CI\n    run: make\n"
+    chunks = parser.parse_content(content, None, FileId(3))
+    observed = {(int(c.start_line), c.code.strip()) for c in chunks}
+    assert {(2, "name: CI"), (4, "- name: CI")} <= observed
+
+
+@pytest.mark.skipif(
+    os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
+    reason="RapidYAML disabled via environment",
+)
 def test_rapid_yaml_parser_handles_helm_templates():
     try:
         import ryml  # type: ignore # noqa: F401

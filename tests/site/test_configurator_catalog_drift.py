@@ -136,4 +136,37 @@ def test_unpinned_opencode_cli_preset_is_flagged() -> None:
     assert any("opencode-cli" in s and "no backend default" in s for s in drift), drift
 
 
+#: Backend providers whose configurator preset is deliberately deferred to its
+#: own delivery. ``truefoundry`` authenticates through an OAuth device flow that
+#: the configurator cannot express: its presets are API-key providers that emit
+#: an ``api_key``, and ``truefoundry`` has no backend default model to pin (the
+#: model name is a deployment value), so a preset would emit a config that is
+#: wrong twice over. The preset is therefore a separate configurator feature, not
+#: part of the Phase C CLI: the OAuth design page's "Open items" section records
+#: this deferral. Listed explicitly so the guard below cannot be bypassed
+#: silently: add a preset, or a name here, for any new backend provider.
+_DEFERRED_PRESETS = frozenset({"truefoundry"})
+
+
+def test_real_presets_cover_the_backend_catalog() -> None:
+    """The hand-authored presets cover every backend provider, bar the deferred.
+
+    Without this, ``catalogDrift`` is only exercised through synthetic
+    scenarios, so a real provider can ship with a dangling catalog entry (the
+    ``site-tests`` job stays green) -- which is exactly how the ``truefoundry``
+    entry went unnoticed.
+    """
+    script = (
+        "import { catalogDrift, embeddingProviders, llmProviders } from "
+        "'./site/src/components/configurator/index.ts';\n"
+        "console.log(JSON.stringify(catalogDrift(llmProviders, embeddingProviders)));"
+    )
+
+    drift = run_tsx_json(script)
+    unexpected = [
+        line
+        for line in drift
+        if not any(f"'{name}'" in line for name in _DEFERRED_PRESETS)
+    ]
+    assert unexpected == [], unexpected
 

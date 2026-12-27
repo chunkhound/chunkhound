@@ -144,21 +144,28 @@ div { color: blue; }
         """Test _extract_attributes helper method."""
         from tree_sitter_language_pack import get_parser
 
-        content = '<script setup lang="ts">'
+        content = '<script setup lang="ts"></script>'
         parser = get_parser("vue")
         tree = parser.parse(content.encode())
 
         mapping = VueMapping()
 
         # Find the start_tag node
+        start_tag = None
         for child in tree.root_node.children:
             if child.type == "script_element":
                 for c in child.children:
                     if c.type == "start_tag":
-                        attrs = mapping._extract_attributes(c, content)
-                        assert 'setup' in attrs
-                        assert 'lang="ts"' in attrs
+                        start_tag = c
                         break
+            if start_tag is not None:
+                break
+
+        assert start_tag is not None, (
+            "Expected a start_tag node inside script_element"
+        )
+        attrs = mapping._extract_attributes(start_tag, content)
+        assert attrs == 'setup lang="ts"'
 
 
 class TestVueParser:
@@ -448,8 +455,27 @@ const y = 2
         # Script chunks should start after template (line 5+)
         script_chunks = [c for c in chunks if c.metadata.get('vue_section') == 'script']
         assert len(script_chunks) >= 1
-        # Script section starts at line 5, chunks should be adjusted
-        assert all(c.start_line >= 5 for c in script_chunks)
+        # Every script chunk points at the file lines that hold its code
+        lines = content.splitlines()
+        for c in script_chunks:
+            assert "\n".join(lines[c.start_line - 1 : c.end_line]) == c.code
+
+    def test_script_lines_after_non_ascii_text(self):
+        """Test that text with accents above the script does not shift it."""
+        content = '''<template>
+  <p>Déjà vu, café</p>
+</template>
+<script setup lang="ts">
+import { ref } from 'vue'
+const x = 1
+</script>'''
+        chunks = VueParser().parse_content(content)
+
+        script_chunks = [c for c in chunks if c.metadata.get('vue_section') == 'script']
+        assert any("import { ref } from 'vue'" in c.code for c in script_chunks)
+        lines = content.splitlines()
+        for c in script_chunks:
+            assert "\n".join(lines[c.start_line - 1 : c.end_line]) == c.code
 
     def test_chunk_language_is_vue(self):
         """Test that all chunks have VUE language."""
