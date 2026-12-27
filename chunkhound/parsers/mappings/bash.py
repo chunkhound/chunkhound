@@ -113,7 +113,7 @@ class BashMapping(BaseMapping):
             return """
             (command
                 name: (command_name) @cmd_name
-                (#match? @cmd_name "^(source|\\.)$")
+                (#any-of? @cmd_name "source" ".")
             ) @definition
             """
 
