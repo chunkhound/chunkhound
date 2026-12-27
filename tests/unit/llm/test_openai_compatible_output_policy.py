@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import pytest
 from openai import AsyncOpenAI
 
+from chunkhound.core.config.llm_config import LLMConfig
 from chunkhound.interfaces.llm_provider import (
     PROVIDER_MANAGED_OUTPUT,
     OutputLimitCapability,
@@ -27,10 +28,10 @@ def _server(marker: str) -> Iterator[OpenAICompatibleTestServer]:
 
 
 def _manager_provider(
-    name: str, *, base_url: str | None = None
+    name: str, *, base_url: str | None = None, model: str = "contract-test-model"
 ) -> OpenAICompatibleProvider:
     manager = object.__new__(LLMManager)
-    config = {"model": "contract-test-model", "api_key": "sk-test"}
+    config = {"model": model, "api_key": "sk-test"}
     if base_url is not None:
         config["base_url"] = base_url
     return manager._create_openai_compatible_provider(name, config)
@@ -65,6 +66,7 @@ def _manager_provider(
         ("hopscotch", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("sidehop", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("flatkey", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("gmicloud", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -106,6 +108,71 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("model", "cap_field", "other_field"),
+    [
+        ("openai/gpt-5.5", "max_completion_tokens", "max_tokens"),
+        ("deepseek-ai/DeepSeek-V4.1-Flash", "max_tokens", "max_completion_tokens"),
+    ],
+)
+async def test_gmicloud_cap_field_follows_model_family(
+    model: str, cap_field: str, other_field: str
+) -> None:
+    marker = f"gmicloud-{cap_field}"
+    with _server(marker) as server:
+        provider = _manager_provider("gmicloud", model=model, base_url=server.base_url)
+        await provider.complete(marker, max_completion_tokens=321)
+        await provider._client.close()
+
+        body = server.requests[0]["json"]
+        assert body[cap_field] == 321
+        assert other_field not in body
+
+
+@pytest.mark.asyncio
+async def test_gmicloud_cap_field_is_chosen_for_each_role_model() -> None:
+    roles = {
+        "utility": ("openai/gpt-5.5", "max_completion_tokens"),
+        "synthesis": ("deepseek-ai/DeepSeek-V4.1-Flash", "max_tokens"),
+        "map_hyde": ("openai/gpt-5.6-sol", "max_completion_tokens"),
+    }
+    scripts = [
+        ChatCompletionScript(name=role, marker=f"role-{role}", content="done")
+        for role in roles
+    ]
+    with OpenAICompatibleTestServer(scripts) as server:
+        config = LLMConfig(
+            provider="gmicloud",
+            api_key="sk-test",
+            base_url=server.base_url,
+            utility_model=roles["utility"][0],
+            synthesis_model=roles["synthesis"][0],
+            map_hyde_model=roles["map_hyde"][0],
+        )
+        manager = LLMManager(*config.get_provider_configs())
+        providers = {
+            "utility": manager.get_utility_provider(),
+            "synthesis": manager.get_synthesis_provider(),
+            "map_hyde": manager.create_provider_for_config(
+                config.get_provider_config_for_role("map_hyde")
+            ),
+        }
+        for role, provider in providers.items():
+            await provider.complete(f"role-{role}", max_completion_tokens=321)
+        server.assert_all_scripts_consumed()
+
+    sent = {
+        body["model"]: {
+            key: body[key]
+            for key in ("max_tokens", "max_completion_tokens")
+            if key in body
+        }
+        for body in (request["json"] for request in server.requests)
+    }
+    assert sent == {model: {field: 321} for model, field in roles.values()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("name", "cap_field"),
     [
         ("deepseek", "max_tokens"),
@@ -134,6 +201,7 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
         ("hopscotch", "max_tokens"),
         ("sidehop", "max_tokens"),
         ("flatkey", "max_tokens"),
+        ("gmicloud", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(

@@ -85,6 +85,12 @@
       "authUrl": ""
     },
     {
+      "id": "gmicloud",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.gmicloud.ai"
+    },
+    {
       "id": "grok",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
