@@ -471,10 +471,7 @@ def test_rust_const_with_type(parse_constants):
     """Test Rust const includes type annotation."""
     code = "const PI: f64 = 3.14159;"
     constants = parse_constants(code, Language.RUST)
-    assert len(constants) > 0
-    pi_const = next((c for c in constants if c["name"] == "PI"), None)
-    if pi_const and "type" in pi_const:
-        assert "f64" in pi_const["type"]
+    assert constants == [{"name": "PI", "value": "3.14159", "type": "f64"}]
 
 
 def test_rust_static_item(parse_constants):
@@ -489,19 +486,16 @@ def test_rust_mutable_static(parse_constants):
     """Test Rust mutable static has mutable flag."""
     code = "static mut COUNTER: i32 = 0;"
     constants = parse_constants(code, Language.RUST)
-    counter = next((c for c in constants if c["name"] == "COUNTER"), None)
-    if counter:
-        # Check if mutable flag is present
-        assert counter.get("mutable") == "true" or "mut" in str(counter)
+    assert constants == [
+        {"name": "COUNTER", "value": "0", "type": "i32", "mutable": "true"}
+    ]
 
 
 def test_rust_immutable_const_no_mutable_flag(parse_constants):
     """Test Rust immutable const does not have mutable flag."""
     code = "const MAX: i32 = 100;"
     constants = parse_constants(code, Language.RUST)
-    max_const = next((c for c in constants if c["name"] == "MAX"), None)
-    if max_const:
-        assert max_const.get("mutable") != "true"
+    assert constants == [{"name": "MAX", "value": "100", "type": "i32"}]
 
 
 def test_rust_immutable_let_binding(parse_constants):
@@ -526,8 +520,7 @@ def test_rust_immutable_let_with_type(parse_constants):
     constants = parse_constants(code, Language.RUST)
     pi_const = next((c for c in constants if c["name"] == "PI"), None)
     assert pi_const is not None, "Expected immutable let binding 'PI'"
-    if "type" in pi_const:
-        assert "f64" in pi_const["type"]
+    assert pi_const.get("type") == "f64"
 
 
 def test_rust_multiple_let_bindings(parse_constants):
@@ -681,33 +674,25 @@ class Test {
 
 def test_value_truncation_at_50_chars(parse_constants):
     """Test that values over 50 chars are truncated."""
-    # Create a value that's exactly 60 characters
-    long_value = "x" * 60
-    code = f'MAX_VALUE = "{long_value}"'
-    constants = parse_constants(code, Language.PYTHON)
-    if constants:
-        value = constants[0].get("value", "")
-        assert len(value) <= 50, f"Value should be truncated to 50 chars, got {len(value)}"
+    # 49 chars + 2 quotes = 51, one over the limit
+    literal = f'"{"x" * 49}"'
+    constants = parse_constants(f"MAX_VALUE = {literal}", Language.PYTHON)
+    assert constants == [{"name": "MAX_VALUE", "value": literal[:50]}]
 
 
 def test_value_exactly_50_chars_not_truncated(parse_constants):
     """Test that values of exactly 50 chars are not truncated."""
-    # Value inside quotes: 48 chars + 2 quotes = 50
-    exact_value = "x" * 46  # Plus quotes = 48, close to boundary
-    code = f'MAX_VALUE = "{exact_value}"'
-    constants = parse_constants(code, Language.PYTHON)
-    # Should extract without truncation marker
-    if constants:
-        value = constants[0].get("value", "")
-        assert "..." not in value or len(value) <= 50
+    # 48 chars + 2 quotes = 50, the quotes count towards the limit
+    literal = f'"{"x" * 48}"'
+    constants = parse_constants(f"MAX_VALUE = {literal}", Language.PYTHON)
+    assert constants == [{"name": "MAX_VALUE", "value": literal}]
 
 
 def test_empty_string_value(parse_constants):
     """Test empty string constant values."""
     code = 'EMPTY = ""'
     constants = parse_constants(code, Language.PYTHON)
-    if constants:
-        assert constants[0].get("value") == '""' or constants[0].get("value") == ""
+    assert constants == [{"name": "EMPTY", "value": '""'}]
 
 
 # =============================================================================
@@ -826,10 +811,7 @@ const C = 3;
 def test_type_annotation_extraction(parse_constants, language, code, expected_type):
     """Test type annotation extraction for languages that support it."""
     constants = parse_constants(code, language)
-    if constants:
-        const = constants[0]
-        if "type" in const:
-            assert expected_type in const["type"], f"Expected type '{expected_type}' in {const}"
+    assert [c.get("type") for c in constants] == [expected_type]
 
 
 # =============================================================================

@@ -1056,6 +1056,7 @@ class UniversalParser:
                 "function": ChunkType.FUNCTION,
                 "class": ChunkType.CLASS,
                 "method": ChunkType.METHOD,
+                "property": ChunkType.PROPERTY,
                 "block": ChunkType.BLOCK,
                 "comment": ChunkType.COMMENT,
                 "namespace": ChunkType.NAMESPACE,

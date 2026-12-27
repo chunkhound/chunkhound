@@ -154,14 +154,9 @@ class JsonMapping(BaseMapping):
         if not def_node:
             return ""
 
-        # Decode source
-        source = content.decode("utf-8")
-
         # Return ONLY this node's content, not the entire file
         # This allows cAST merging to work properly
-        node_content = source[def_node.start_byte : def_node.end_byte]
-
-        return node_content
+        return self.get_node_text(def_node, content)
 
     def extract_metadata(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes

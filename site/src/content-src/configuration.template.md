@@ -643,7 +643,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Atlas Cloud | `atlascloud` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-ai/deepseek-v4-flash`) | Must be set explicitly (configurator defaults to `deepseek-ai/deepseek-v4-flash`) | Atlas Cloud API. Registry providers require explicit `model`. |
 | Runcrate | `runcrate` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-ai/DeepSeek-V4.1-Flash`) | Must be set explicitly (configurator defaults to `deepseek-ai/DeepSeek-V4.1-Flash`) | Runcrate API. Registry providers require explicit `model`. |
 | cheapaimodel | `cheapaimodel` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v4-1-flash`) | Must be set explicitly (configurator defaults to `deepseek-v4-1-flash`) | cheapaimodel API. Registry providers require explicit `model`. |
-| UberLLM | `uberllm` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | UberLLM API. Registry providers require explicit `model`. |
+| MartLLM (formerly UberLLM) | `uberllm` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | MartLLM API. Registry providers require explicit `model`. |
 | AIGROW | `aigrow` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-haiku-5.5`) | Must be set explicitly (configurator defaults to `claude-haiku-5.5`) | AIGROW API. Registry providers require explicit `model`. |
 | TeamoRouter | `teamorouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly | Must be set explicitly | TeamoRouter API. Registry providers require explicit `model`. |
 | LLMTR | `llmtr` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-flash`) | LLMTR API. Registry providers require explicit `model`. |
@@ -655,6 +655,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | WorldRouter | `worldrouter` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | Must be set explicitly (configurator defaults to `claude-sonnet-4-6:value-lite`) | [WorldRouter API](https://www.worldrouter.ai/dashboard/api-keys). Registry providers require explicit `model`. |
 | Atlara | `atlara` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Atlara API. Registry providers require explicit `model`. |
 | Hopscotch | `hopscotch` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `google-aistudio/gemini-4-neon`) | Must be set explicitly (configurator defaults to `google-aistudio/gemini-4-neon`) | [Hopscotch](https://docs.hopscotchlabs.ai/integrations/overview) API; model IDs are `provider/model`. For embeddings, use `embedding.provider` `openai` with `base_url` `https://api.hopscotchlabs.ai/v1` and an embedding model such as `cohere/embed-english-v3.0` (1024 dims). Registry providers require explicit `model`. |
+| Sidehop | `sidehop` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `glm-5.3`) | Must be set explicitly (configurator defaults to `glm-5.3`) | [Sidehop](https://sidehop.com/) API; open and uncensored models, listed at `GET /v1/models`. Registry providers require explicit `model`. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
@@ -1012,7 +1013,7 @@ In the configurator, select **Retrieval → VoyageAI** and open **Customize rera
 
 ### LLM via proxy (Anthropic, OpenAI, and OpenAI-compatible providers)
 
-The Anthropic, OpenAI, Grok, DeepSeek, OpenRouter, OrcaRouter, Vercel, Requesty, API Route, Opper, Obscurify.ai, Atlas Cloud, Runcrate, cheapaimodel, and UberLLM LLM providers all forward `base_url` to their SDK. Point them at a gateway like [LiteLLM](https://github.com/BerriAI/litellm) or [OrcaRouter](https://www.orcarouter.ai) to centralize auth, logging, and rate limiting:
+The Anthropic, OpenAI, Grok, DeepSeek, OpenRouter, OrcaRouter, Vercel, Requesty, API Route, Opper, Obscurify.ai, Atlas Cloud, Runcrate, cheapaimodel, and MartLLM LLM providers all forward `base_url` to their SDK. Point them at a gateway like [LiteLLM](https://github.com/BerriAI/litellm) or [OrcaRouter](https://www.orcarouter.ai) to centralize auth, logging, and rate limiting:
 
 ```json
 {

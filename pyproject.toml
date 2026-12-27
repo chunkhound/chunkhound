@@ -96,6 +96,15 @@ dependencies = [
     "pandas>=2.3.0",
     "voyageai>=0.2.0",
     "httpx>=0.28.1",
+    # Cross-process lock for the auth token store (chunkhound/auth/token_store.py);
+    # previously only a transitive dependency. AsyncFileLock arrived in 3.15.0,
+    # but that release (and 3.15.2) was yanked as broken, and 3.15.1-3.20.x carry
+    # advisories: CVE-2025-68146 (fixed 3.20.1) and CVE-2026-22701 (fixed 3.20.3).
+    # Floor at 3.20.3: the first un-yanked release clear of both. Cap below 4:
+    # filelock 4.x is a major release whose AsyncFileLock/FileLock(timeout=...)
+    # behaviour has not been validated here, and it is only pulled transitively by
+    # other packages, so allow it to move up the 3.x line without a major jump.
+    "filelock>=3.20.3,<4",
     "pymupdf>=1.27.0",
     "rich>=13.0.0",
     "readchar>=4.2.1",

@@ -1121,3 +1121,53 @@ public class CompleteExample {
         # Should have captured multiple chunks
         assert len(chunks) >= 3, \
             f"Expected at least 3 chunks from realistic module, got {len(chunks)}"
+
+
+class TestCSharpMemberSymbols:
+    """Every member of a type is found under the name it has in the source."""
+
+    @pytest.mark.parametrize(
+        "member, symbol, chunk_type",
+        [
+            ("private const int MaxRetries = 3;", "MaxRetries", ChunkType.FIELD),
+            ("private int width, height;", "width, height", ChunkType.FIELD),
+            ("public event Handler Changed;", "Changed", ChunkType.FIELD),
+            (
+                "public event Handler Closed { add { } remove { } }",
+                "Closed",
+                ChunkType.PROPERTY,
+            ),
+            ("public int this[int i] => items[i];", "this[]", ChunkType.PROPERTY),
+            ("~Box() { Release(); }", "~Box", ChunkType.METHOD),
+            (
+                "public static Box operator +(Box a, Box b) => a;",
+                "operator +",
+                ChunkType.METHOD,
+            ),
+            (
+                "public static implicit operator int(Box b) => b.size;",
+                "implicit operator int",
+                ChunkType.METHOD,
+            ),
+            (
+                "public static explicit operator List<int>(Box b) => b.items;",
+                "explicit operator List<int>",
+                ChunkType.METHOD,
+            ),
+        ],
+    )
+    def test_member_has_its_own_name(self, member, symbol, chunk_type):
+        """Members are indexed by name, not as `field_line_N` or not at all."""
+        chunks = parse_csharp(f"public class Box\n{{\n    {member}\n}}\n")
+        assert member in find_chunk(chunks, chunk_type, symbol).code
+
+    def test_top_level_variable_has_its_own_name(self):
+        """A variable in a program without a Main method keeps its name."""
+        chunks = parse_csharp("var builder = WebApplication.CreateBuilder(args);\n")
+        assert "builder" in {c.symbol for c in chunks}
+
+    @pytest.mark.parametrize("keyword", ["record", "record class", "record struct"])
+    def test_records_are_classes(self, keyword):
+        """A record is a type, so a search for classes finds it."""
+        chunks = parse_csharp(f"public {keyword} Point(int X, int Y);\n")
+        find_chunk(chunks, ChunkType.CLASS, "Point")

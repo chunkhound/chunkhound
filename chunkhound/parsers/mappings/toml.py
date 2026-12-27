@@ -141,7 +141,7 @@ class TomlMapping(BaseMapping):
             return ""
 
         # Return only the matched node's text, not the entire file
-        return content.decode("utf-8")[def_node.start_byte : def_node.end_byte]
+        return self.get_node_text(def_node, content)
 
     def extract_metadata(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
