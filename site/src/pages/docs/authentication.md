@@ -81,7 +81,7 @@ chunkhound auth logout <provider>    # delete the stored credential
 ```
 
 - `login` exits `0` on success and `1` on failure or when the device authorization times out (five minutes).
-- `status` exits `0` when a signed-in, unexpired credential is present, and `1` when it is missing or expired. It reads only the file, so it never triggers a refresh.
+- `status` exits `0` when a signed-in, unexpired credential is present, and `1` when it is missing, expired, or carries no readable expiry — a credential whose lifetime is unknown is not reported as valid. It reads only the file, so it never triggers a refresh.
 - `logout` exits `0` whether or not there was a credential to remove. Removal is **local only**: the tokens are not revoked at the provider.
 
 `status` reports the signed-in identity by reading the unverified `sub`/`email` claim of the access token; it is display-only and shows `(unknown)` when the token carries neither.

@@ -310,6 +310,50 @@ async def test_status_expired_credential_exits_one(cred_path: Path, capsys) -> N
     assert "expired" in capsys.readouterr().out
 
 
+async def test_status_valid_credential_exits_zero(cred_path: Path, capsys) -> None:
+    """A credential with a future expiry returns normally, i.e. exits 0."""
+    TokenStore(cred_path).save(
+        {"access_token": "access", "expires_at": time.time() + 3600}
+    )
+    args = _args(auth_action="status", provider="truefoundry")
+
+    await auth_cmd.auth_command(args, _config())
+
+    assert "valid for" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param({"access_token": "access"}, id="absent"),
+        pytest.param(
+            {"access_token": "access", "expires_at": None}, id="null"
+        ),
+        pytest.param(
+            {"access_token": "access", "expires_at": "soon"}, id="string"
+        ),
+        pytest.param({"access_token": "access", "expires_at": True}, id="bool"),
+    ],
+)
+async def test_status_unknown_expiry_exits_one(
+    cred_path: Path, capsys, record: dict[str, Any]
+) -> None:
+    """An unreadable expiry is not a success.
+
+    The exit code is the contract (0 only for a signed-in, unexpired
+    credential), so a credential whose lifetime cannot be read must not report
+    success just because it carries an access token.
+    """
+    TokenStore(cred_path).save(record)
+    args = _args(auth_action="status", provider="truefoundry")
+
+    with pytest.raises(SystemExit) as excinfo:
+        await auth_cmd.auth_command(args, _config())
+
+    assert excinfo.value.code == 1
+    assert "unknown" in capsys.readouterr().out
+
+
 # --- logout -----------------------------------------------------------------
 
 

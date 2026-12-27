@@ -174,7 +174,11 @@ def _status(args: argparse.Namespace, config: Config) -> None:
     print(f"Signed in as:    {_identity(access) or '(unknown)'}")
     print(_expiry_line(record.get("expires_at")))
 
-    if _is_expired(record.get("expires_at")):
+    # Exit contract: 0 only for a credential that is signed in *and* known to be
+    # unexpired. An unreadable or missing expiry cannot be shown to be valid, so
+    # it is not a success either -- a script must not read "signed in" from a
+    # credential whose lifetime is unknown.
+    if not _is_unexpired(record.get("expires_at")):
         sys.exit(1)
 
 
@@ -258,11 +262,16 @@ def _identity(access_token: Any) -> str | None:
     return None
 
 
-def _is_expired(expires_at: Any) -> bool:
-    """Whether ``expires_at`` is a real timestamp already in the past."""
+def _is_unexpired(expires_at: Any) -> bool:
+    """Whether ``expires_at`` is a real timestamp still in the future.
+
+    A missing or malformed value is *not* unexpired: the credential's lifetime
+    is unknown, and ``status`` only exits 0 for a credential it can show is
+    still valid.
+    """
     if not isinstance(expires_at, (int, float)) or isinstance(expires_at, bool):
         return False
-    return datetime.now().timestamp() >= float(expires_at)
+    return datetime.now().timestamp() < float(expires_at)
 
 
 def _format_expiry(expires_at: Any) -> str | None:
