@@ -230,6 +230,11 @@ class LLMManager:
                 f"Set `llm.model` (or per-role model override) in your configuration."
             )
 
+        max_tokens_param_name = spec.max_tokens_param_name
+        prefix = spec.max_completion_tokens_model_prefix
+        if prefix and model_name.startswith(prefix):
+            max_tokens_param_name = "max_completion_tokens"
+
         base_url = config.get("base_url")
         if base_url is None and spec.requires_base_url:
             raise ValueError(
@@ -254,7 +259,7 @@ class LLMManager:
             "ssl_verify": config.get("ssl_verify", True),
             "timeout": config.get("timeout", DEFAULT_LLM_TIMEOUT),
             "max_retries": config.get("max_retries", 3),
-            "max_tokens_param_name": spec.max_tokens_param_name,
+            "max_tokens_param_name": max_tokens_param_name,
             "synthesis_concurrency": spec.synthesis_concurrency,
             "output_limit_omission": (
                 spec.output_limit_omission

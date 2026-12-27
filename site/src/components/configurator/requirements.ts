@@ -358,4 +358,10 @@ export const requirements = {
     provider: "flatkey",
     svg: FLATKEY_SVG,
   }),
+  gmicloudApiKey: apiKeyRequirement({
+    id: "gmicloud-api-key",
+    label: "GMI Cloud API key",
+    provider: "gmicloud",
+    svg: API_ROUTE_SVG,
+  }),
 } satisfies Record<string, ConfiguratorRequirement>;

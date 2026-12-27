@@ -44,6 +44,8 @@ class OpenAICompatibleSpec:
             is accepted
         max_tokens_param_name: API parameter name for output token limit
             (``"max_completion_tokens"`` for newer APIs, ``"max_tokens"`` for older)
+        max_completion_tokens_model_prefix: Models whose ID starts with this use
+            ``"max_completion_tokens"`` regardless of ``max_tokens_param_name``
         synthesis_concurrency: Recommended parallel synthesis operations count
         output_limit_omission: Whether the canonical endpoint authoritatively
             supports omitting its output-token cap
@@ -68,6 +70,7 @@ class OpenAICompatibleSpec:
     supports_structured_outputs: bool = True
     supports_reasoning_effort: bool = False
     max_tokens_param_name: str = "max_completion_tokens"
+    max_completion_tokens_model_prefix: str | None = None
     synthesis_concurrency: int = 3
     output_limit_omission: OutputLimitCapability = OutputLimitCapability.UNKNOWN
     docs_url: str = ""
@@ -344,6 +347,16 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         synthesis_concurrency=5,
         docs_url="https://docs.flatkey.ai",
         auth_url="https://console.flatkey.ai/keys",
+    ),
+    "gmicloud": OpenAICompatibleSpec(
+        name="gmicloud",
+        default_base_url="https://api.gmi-serving.com/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        max_completion_tokens_model_prefix="openai/",
+        synthesis_concurrency=5,
+        docs_url="https://docs.gmicloud.ai",
+        auth_url="https://console.gmicloud.ai",
     ),
 }
 

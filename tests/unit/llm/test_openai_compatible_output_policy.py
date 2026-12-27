@@ -27,10 +27,10 @@ def _server(marker: str) -> Iterator[OpenAICompatibleTestServer]:
 
 
 def _manager_provider(
-    name: str, *, base_url: str | None = None
+    name: str, *, base_url: str | None = None, model: str = "contract-test-model"
 ) -> OpenAICompatibleProvider:
     manager = object.__new__(LLMManager)
-    config = {"model": "contract-test-model", "api_key": "sk-test"}
+    config = {"model": model, "api_key": "sk-test"}
     if base_url is not None:
         config["base_url"] = base_url
     return manager._create_openai_compatible_provider(name, config)
@@ -65,6 +65,7 @@ def _manager_provider(
         ("hopscotch", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("sidehop", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("flatkey", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("gmicloud", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -106,6 +107,36 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("model", "cap_field", "other_field"),
+    [
+        ("openai/gpt-5.5", "max_completion_tokens", "max_tokens"),
+        ("deepseek-ai/DeepSeek-V4.1-Flash", "max_tokens", "max_completion_tokens"),
+    ],
+)
+async def test_gmicloud_cap_field_follows_model_family(
+    model: str, cap_field: str, other_field: str
+) -> None:
+    marker = f"gmicloud-{cap_field}"
+    with _server(marker) as server:
+        provider = _manager_provider("gmicloud", model=model)
+        await provider._client.close()
+        provider._client = AsyncOpenAI(
+            api_key="sk-test",
+            base_url=server.base_url,
+            max_retries=0,
+        )
+        try:
+            await provider.complete(marker, max_completion_tokens=321)
+        finally:
+            await provider._client.close()
+
+        body = server.requests[0]["json"]
+        assert body[cap_field] == 321
+        assert other_field not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("name", "cap_field"),
     [
         ("deepseek", "max_tokens"),
@@ -134,6 +165,7 @@ async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
         ("hopscotch", "max_tokens"),
         ("sidehop", "max_tokens"),
         ("flatkey", "max_tokens"),
+        ("gmicloud", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(

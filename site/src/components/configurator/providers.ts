@@ -568,6 +568,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
       "<strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-v4-1-flash-1214</code>) — the OpenAI-compatible route through Flatkey.",
   },
   {
+    id: "gmicloud",
+    name: "GMI Cloud",
+    svg: API_ROUTE_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "gmicloud", model: "deepseek-ai/DeepSeek-V4.1-Flash" },
+    apiKeyPlaceholder: "<YOUR_GMI_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.gmicloudApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-ai/DeepSeek-V4.1-Flash</code>) — 1M-context model through GMI Cloud's OpenAI-compatible API; research sends code to GMI Cloud and may incur charges.",
+  },
+  {
     id: "anthropic",
     name: "Anthropic",
     svg: ANTHROPIC_SVG,
