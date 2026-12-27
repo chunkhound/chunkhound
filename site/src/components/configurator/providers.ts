@@ -34,6 +34,7 @@ import {
   ATLARA_SVG,
   HOPSCOTCH_SVG,
   SIDEHOP_SVG,
+  FLATKEY_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -553,6 +554,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.sidehopApiKey],
     recommendation:
       "<strong>GLM 5.3</strong> (<code>glm-5.3</code>) — 1M-context model through Sidehop's OpenAI-compatible API; research sends code to Sidehop and may incur charges.",
+  },
+  {
+    id: "flatkey",
+    name: "Flatkey",
+    svg: FLATKEY_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "flatkey", model: "deepseek-v4-1-flash-1214" },
+    apiKeyPlaceholder: "<YOUR_FLATKEY_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.flatkeyApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-v4-1-flash-1214</code>) — the OpenAI-compatible route through Flatkey.",
   },
   {
     id: "anthropic",

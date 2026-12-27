@@ -400,6 +400,24 @@ SPECS = [
     ),
     pytest.param(
         {
+            # TrueFoundry has no baked-in gateway URL: llm.base_url is
+            # configuration, so the spec supplies one.
+            "provider": "truefoundry",
+            "model": "acct/gpt-5",
+            "base_url": "https://gw.example/api/llm",
+            "expected_name": "truefoundry",
+            "expected_base_url": "https://gw.example/api/llm",
+            "expected_sso": True,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'truefoundry'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="truefoundry",
+    ),
+    pytest.param(
+        {
             "provider": "sidehop",
             "model": "glm-5.3",
             "expected_name": "sidehop",
@@ -412,6 +430,21 @@ SPECS = [
             ),
         },
         id="sidehop",
+    ),
+    pytest.param(
+        {
+            "provider": "flatkey",
+            "model": "deepseek-v4-1-flash-1214",
+            "expected_name": "flatkey",
+            "expected_base_url": "https://router.flatkey.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'flatkey'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="flatkey",
     ),
     pytest.param(
         {
@@ -586,7 +619,9 @@ class TestFactoryPipeline:
             "worldrouter": 5,
             "atlara": 5,
             "hopscotch": 5,
+            "truefoundry": 5,
             "sidehop": 5,
+            "flatkey": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected
