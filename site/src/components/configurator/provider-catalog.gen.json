@@ -73,6 +73,12 @@
       "authUrl": "https://platform.deepseek.com/api_keys"
     },
     {
+      "id": "flatkey",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.flatkey.ai/keys"
+    },
+    {
       "id": "gemini",
       "requiresModel": true,
       "customEndpointRequiresModel": false,

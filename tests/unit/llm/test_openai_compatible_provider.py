@@ -433,6 +433,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "flatkey",
+            "model": "deepseek-v4-1-flash-1214",
+            "expected_name": "flatkey",
+            "expected_base_url": "https://router.flatkey.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'flatkey'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="flatkey",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -606,6 +621,7 @@ class TestFactoryPipeline:
             "hopscotch": 5,
             "truefoundry": 5,
             "sidehop": 5,
+            "flatkey": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected
