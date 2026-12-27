@@ -1928,7 +1928,7 @@ class RealtimePipelineMixin:
             file_path, skip_embeddings=True
         )
         normalized = normalize_file_path(file_path)
-        if result.get("status") in {"error", "skipped"}:
+        if result.get("status") == "error":
             async with self._file_condition:
                 self.failed_files.add(normalized)
                 self._file_condition.notify_all()
@@ -1937,33 +1937,42 @@ class RealtimePipelineMixin:
             await self.services.provider.flush()
         if result.get("chunks"):
             self.record_index_change()
-        self._unindexed_changes.discard(file_path)
-        if not self._index_reconciled:
-            self._watcher_indexed.add(file_path)
+        # A skipped file is up to date, but its rows keep the text it had before.
+        if result.get("status") != "skipped":
+            self._unindexed_changes.discard(file_path)
+            if not self._index_reconciled:
+                self._watcher_indexed.add(file_path)
         async with self._file_condition:
             self.failed_files.discard(normalized)
             self._indexed_files.add(normalized)
             self._file_condition.notify_all()
         await self.add_file(file_path, priority="embed")
 
-        self._debug(
-            f"processed {file_path} operation={mutation.operation} "
-            f"skip_embeddings=True chunks={result.get('chunks')} "
-            f"embeddings={result.get('embeddings_generated')}"
-        )
+        # Record processing summary into MCP debug log
+        try:
+            chunks = result.get("chunks", None) if isinstance(result, dict) else None
+            embeds = (
+                result.get("embeddings", None) if isinstance(result, dict) else None
+            )
+            self._debug(
+                f"processed {file_path} operation={mutation.operation} "
+                f"skip_embeddings=True chunks={chunks} embeddings={embeds}"
+            )
+        except Exception:
+            pass
         return True
 
     async def _process_loop(self) -> None:
         """Main processing loop - simple and robust."""
         logger.debug("Starting processing loop")
-        buffered_mutation: tuple[RealtimeMutation, bool] | None = None
+        buffered_mutation: RealtimeMutation | None = None
         mutation: RealtimeMutation | None = None
 
         while True:
             try:
+                self._deletes_in_progress.clear()
                 if buffered_mutation is None:
-                    self._deletes_in_progress.clear()
-                    if self._coverage_dirty and self.file_queue.empty():
+                    if self._coverage_check_due() and self.file_queue.empty():
                         await self._refresh_embedding_coverage()
                     # Keep queue.get in this task. On 3.10/3.11 wait_for can
                     # consume external cancellation when its child just finished.
