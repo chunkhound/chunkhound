@@ -248,7 +248,7 @@ class DatabaseProvider(Protocol):
         ...
 
     def insert_chunks_batch(self, chunks: list[Chunk]) -> list[int]:
-        """Insert multiple chunks in batch and return chunk IDs."""
+        """Insert multiple chunks in batch and return their IDs in input order."""
         ...
 
     def get_chunk_by_id(
@@ -550,13 +550,14 @@ class DatabaseProvider(Protocol):
         self,
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Store one parsed file and its chunks as one atomic operation.
 
         Upserts the file row, then calls ``plan_chunks(file_id, existing_chunks)``
         for ``(chunk_ids_to_delete, chunks_to_insert)`` and applies both, all in
         one database submission that commits or rolls back as a unit.
-        Returns ``(file_id, is_existing, inserted_chunk_ids)``.
+        Returns ``(file_id, is_existing, inserted_chunks)``, each inserted chunk
+        carrying its new id.
         """
         ...
 
