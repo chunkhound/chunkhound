@@ -59,6 +59,19 @@ def add_remote_config_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_update_check_argument(parser: argparse.ArgumentParser) -> None:
+    """Register --no-update-check on ``parser``.
+
+    Shared by the CLI and the direct MCP server parsers, like
+    ``add_remote_config_arguments``.
+    """
+    parser.add_argument(
+        "--no-update-check",
+        action="store_true",
+        help="Do not check PyPI for a newer ChunkHound release",
+    )
+
+
 def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     """Add arguments common to all commands.
 
@@ -77,6 +90,7 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
         help=("Path to a configuration file. Same as setting CHUNKHOUND_CONFIG_FILE"),
     )
     add_remote_config_arguments(parser)
+    add_update_check_argument(parser)
     parser.add_argument(
         "--debug",
         action="store_true",

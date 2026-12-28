@@ -78,6 +78,36 @@ def _ignore_user_global_config(tmp_path_factory):
 
 
 @pytest.fixture
+def released_install(monkeypatch, tmp_path_factory):
+    """A released 4.0.0 install with an empty cache directory, which it returns.
+
+    Without it, the new-version check is off in every test: a source checkout is
+    an editable install.
+    """
+    from chunkhound.utils import update_check
+    from tests.helpers.update_check import install
+
+    cache_dir = tmp_path_factory.mktemp("update-check")
+    for name in ("CI", "CHUNKHOUND_UPDATE_CHECK__ENABLED"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(update_check, "platform_cache_root", lambda: cache_dir)
+    monkeypatch.setattr(update_check, "_fetch_unrecorded_at", None)
+    install(monkeypatch)
+    yield cache_dir
+    monkeypatch.undo()
+    update_check.reset_install_cache()
+
+
+@pytest.fixture
+def fake_pypi(released_install, monkeypatch):
+    """A local server in the place of pypi.org, publishing 4.1.0."""
+    from tests.helpers.update_check import serve_pypi
+
+    with serve_pypi(monkeypatch) as pypi:
+        yield pypi
+
+
+@pytest.fixture
 def isolated_mcp_mode() -> Iterator[None]:
     """Restore CHUNKHOUND_MCP_MODE after tests that run an MCP entry point.
 

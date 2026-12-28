@@ -42,6 +42,7 @@ from chunkhound.services.directory_indexing_service import (
 )
 from chunkhound.services.realtime import RealtimeStartupStatusTracker
 from chunkhound.services.realtime.service import RealtimeIndexingService
+from chunkhound.utils import update_check
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.version import __version__
 from chunkhound.watchman_runtime.loader import (
@@ -55,12 +56,15 @@ _MCP_AVAILABLE = True
 try:  # runtime path
     import mcp.types as types  # noqa: F401
     from mcp.server import Server
+    from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 except ImportError:  # pragma: no cover - optional dependency path
     _MCP_AVAILABLE = False
 
 if TYPE_CHECKING:  # type-checkers only; avoid runtime hard deps on import
     import mcp.types as types  # noqa: F401
     from mcp.server import Server  # noqa: F401
+    from mcp.server.context import ServerRequestContext
+    from mcp.server.session import ServerSession
 
 # Imported at module level (not deferred) so tests can patch
 # ``chunkhound.mcp_server.base.handle_tool_call`` and have every transport's
@@ -74,6 +78,15 @@ from .common import (  # noqa: E402
 )
 
 _DATABASE_CLOSE_TIMEOUT_SECONDS = 10.0
+
+# New-version prompt: the key of the request in an InputRequiredResult, and a
+# form without fields, since accept, decline and cancel are the only answers.
+_NOTICE_KEY = "announce"
+_NOTICE_FORM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+}
 
 
 class MCPServerBase(ABC):
@@ -90,6 +103,11 @@ class MCPServerBase(ABC):
     # Waits before each retry of an initial scan that failed transiently (a
     # parse worker died). Two retries, three attempts in all.
     _INITIAL_SCAN_RETRY_DELAYS_SECONDS: tuple[float, ...] = (15.0, 60.0)
+
+    # Whether a new-version prompt may use this machine: a standalone prompt on
+    # handshake-era connections, and opening the release page on Accept. Only
+    # transports whose machine is the user's own set it (stdio, local daemon).
+    local_notice_transport = False
 
     def __init__(self, config: Config, debug_mode: bool = False, args: Any = None):
         """Initialize base MCP server.
@@ -158,6 +176,11 @@ class MCPServerBase(ABC):
             debug_sink=self._startup_log,
         )
         self._reset_warm_ready_tracking()
+
+        # New-version notification: running prompts and page openers, and the
+        # latest (version, monotonic issue time) prompted on a modern connection.
+        self._notice_tasks: set[asyncio.Task[Any]] = set()
+        self._notice_prompt: tuple[str, float] | None = None
 
         # Scan progress tracking
         self._scan_progress: dict[str, Any] = {
@@ -403,6 +426,9 @@ class MCPServerBase(ABC):
                 return
 
             self.debug_log("Starting service initialization")
+            update_check.start_background_fetch_if_stale(
+                update_check.is_enabled(self.config)
+            )
             self._startup_failure_message = None
             self._startup_tracker.reset(self._realtime_startup_mode())
             self._reset_warm_ready_tracking()
@@ -1323,6 +1349,12 @@ class MCPServerBase(ABC):
         cleanup calls reuse that same in-flight attempt instead of starting a
         second one.
         """
+        # First, so that a prompt nobody answered is recorded as not delivered.
+        notice_tasks = list(self._notice_tasks)
+        for notice_task in notice_tasks:
+            notice_task.cancel()
+        await asyncio.gather(*notice_tasks, return_exceptions=True)
+
         if (
             self._deferred_start_task is not None
             and not self._deferred_start_task.done()
@@ -1571,6 +1603,121 @@ class MCPServerBase(ABC):
             return e.message
         return None
 
+    def _update_notice_step(
+        self,
+        ctx: ServerRequestContext[Any, Any],
+        params: types.CallToolRequestParams,
+    ) -> types.InputRequiredResult | None:
+        """Tell the user about a newer release, if one is due. Never raises.
+
+        Form elicitation is the only channel. Eligibility depends on protocol
+        version, declared capability and transport, never on who the client is.
+
+        Returns:
+            On a modern (2026-07-28) connection with a due notice, the result to
+            return instead of running the tool; the client answers and retries.
+            Otherwise ``None``: run the tool now.
+        """
+        try:
+            enabled = update_check.is_enabled(self.config)
+            if update_check.is_check_disabled(enabled):
+                return None
+            update_check.start_background_fetch_if_stale(enabled)
+
+            if params.input_responses is not None:
+                # A retry never announces again, so it cannot loop.
+                self._handle_notice_answer(params.input_responses)
+                return None
+
+            session = ctx.session
+            if not update_check.declares_form_elicitation(session.client_capabilities):
+                return None
+            if ctx.protocol_version in MODERN_PROTOCOL_VERSIONS:
+                return self._modern_notice_prompt()
+            if self.local_notice_transport and self._standalone_channel_usable(session):
+                self._start_standalone_notice(session)
+        except Exception as e:
+            self.debug_log(f"Update notice failed: {e}")
+        return None
+
+    @staticmethod
+    def _standalone_channel_usable(session: ServerSession) -> bool:
+        """Whether the server can send a request outside of any client request.
+
+        ``ServerSession.can_send_request`` covers only the request-scoped
+        channel, and the SDK exposes the connection only as a private attribute.
+        """
+        return session._connection.has_standalone_channel
+
+    def _modern_notice_prompt(self) -> types.InputRequiredResult | None:
+        version = update_check.reserve()
+        message = update_check.prompt_text(version) if version else None
+        if version is None or message is None:
+            return None
+        self._notice_prompt = (version, time.monotonic())
+        return types.InputRequiredResult(
+            result_type="input_required",
+            input_requests={
+                _NOTICE_KEY: types.ElicitRequest(
+                    params=types.ElicitRequestFormParams(
+                        message=message, requested_schema=_NOTICE_FORM_SCHEMA
+                    )
+                )
+            },
+        )
+
+    def _handle_notice_answer(self, responses: types.InputResponses) -> None:
+        """Open the release page for an Accept of a prompt this process issued."""
+        answer = responses.get(_NOTICE_KEY)
+        if answer is None:
+            return
+        # Any answer uses up the prompt, so a replayed Accept opens nothing.
+        prompt, self._notice_prompt = self._notice_prompt, None
+        if prompt is None or not self.local_notice_transport:
+            return
+        if not isinstance(answer, types.ElicitResult) or answer.action != "accept":
+            return
+        version, issued_at = prompt
+        if time.monotonic() - issued_at >= update_check.ACCEPT_MAX_AGE_SECONDS:
+            return
+        if update_check.accept_allowed_2026(version):
+            self._open_release_page(version)
+
+    def _start_standalone_notice(self, session: ServerSession) -> None:
+        """Prompt in the background; the tool call does not wait for the answer."""
+        version = update_check.reserve()
+        message = update_check.prompt_text(version) if version else None
+        if version is None or message is None:
+            return
+
+        def on_done(prompt: asyncio.Task[types.ElicitResult]) -> None:
+            # A callback also runs for a task cancelled before its first step.
+            if prompt.cancelled() or prompt.exception() is not None:
+                update_check.mark_failure(version)
+            elif prompt.result().action == "accept":
+                self._open_release_page(version)
+
+        self._track_notice_task(
+            asyncio.create_task(
+                session.elicit_form(
+                    message, _NOTICE_FORM_SCHEMA, related_request_id=None
+                )
+            )
+        ).add_done_callback(on_done)
+
+    def _open_release_page(self, version: str) -> None:
+        self._track_notice_task(
+            asyncio.create_task(
+                asyncio.to_thread(update_check.open_release_page, version)
+            )
+        )
+
+    def _track_notice_task[T](self, task: asyncio.Task[T]) -> asyncio.Task[T]:
+        """Keep a strong reference until done; ``cleanup`` cancels the rest."""
+        self._notice_tasks.add(task)
+        task.add_done_callback(self._notice_tasks.discard)
+        return task
+
     def _register_common_tool_handlers(self) -> None:
         """Build the shared SDK Server with tool-call/list-tools callbacks.
 
@@ -1594,9 +1741,9 @@ class MCPServerBase(ABC):
             )
 
         async def on_call_tool(
-            ctx: Any,
+            ctx: ServerRequestContext[Any, Any],
             params: types.CallToolRequestParams,
-        ) -> types.CallToolResult:
+        ) -> types.CallToolResult | types.InputRequiredResult:
             """Universal tool handler that routes to the unified handler."""
             arguments = params.arguments or {}
             # Coerce first (e.g. ``page_size: "10"``) so validation sees the
@@ -1610,6 +1757,9 @@ class MCPServerBase(ABC):
             )
             if validation_error is not None:
                 return _validation_error_result(validation_error)
+            update_prompt = self._update_notice_step(ctx, params)
+            if update_prompt is not None:
+                return update_prompt
             text_contents = await handle_tool_call(
                 tool_name=params.name,
                 arguments=arguments,

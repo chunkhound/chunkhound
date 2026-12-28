@@ -38,6 +38,7 @@ from chunkhound.core.config.embedding_config import EmbeddingConfig
 from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.core.config.llm_config import REMOVED_PROVIDERS, LLMConfig
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.core.config.update_check_config import UpdateCheckConfig
 from chunkhound.core.config.websearch_config import WebSearchConfig
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -63,6 +64,7 @@ SECTIONS: dict[str, Section] = {
         Section("llm", LLMConfig),
         Section("research", ResearchConfig, env_prefix="CHUNKHOUND_RESEARCH_"),
         Section("websearch", WebSearchConfig, env_prefix="CHUNKHOUND_WEBSEARCH_"),
+        Section("update_check", UpdateCheckConfig),
     )
 }
 
