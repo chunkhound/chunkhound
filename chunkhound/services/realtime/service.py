@@ -173,8 +173,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._pending_mutations: dict[tuple[str, str], RealtimeMutation] = {}
         self._pending_path_counts: dict[str, int] = {}
         self.failed_files: set[str] = set()
+        self._warnings: dict[str | None, tuple[str, str]] = {}
         self._last_warning: str | None = None
         self._last_warning_at: str | None = None
+        self._unreadable_new_paths: list[Path] = []
         self._last_error: str | None = None
         self._last_error_at: str | None = None
         self._pending_debounce: dict[str, float] = {}
