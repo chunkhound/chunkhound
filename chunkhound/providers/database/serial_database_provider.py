@@ -242,6 +242,7 @@ class SerialDatabaseProvider(ABC):
         """Compose directly constructed providers locally, without reopening them."""
         if self._services_initialized:
             return
+        # Imported here: the registry and config modules import this interface.
         from chunkhound.core.config.config import Config
         from chunkhound.core.config.database_config import DatabaseConfig
         from chunkhound.registry import ProviderRegistry
@@ -725,11 +726,12 @@ class SerialDatabaseProvider(ABC):
 
             logger.info(f"Processing {len(unique_files)} files in {directory}")
 
+            # Compose once so a failure surfaces here, not as a per-file error
+            self._initialize_shared_instances()
+
             # Process each file
             for file_path in unique_files:
                 try:
-                    self._initialize_shared_instances()
-
                     # Delegate to IndexingCoordinator for file processing
                     result = await self._indexing_coordinator.process_file(
                         file_path, skip_embeddings=False

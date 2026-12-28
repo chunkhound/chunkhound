@@ -26,9 +26,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loguru import logger
 
-from chunkhound.core.config.config import Config
 from chunkhound.embeddings import EmbeddingManager
-from chunkhound.registry import ProviderRegistry, get_registry
+from chunkhound.registry import ProviderRegistry, as_config, get_registry
 
 if TYPE_CHECKING:
     from chunkhound.database import Database
@@ -122,12 +121,7 @@ def create_services(
         logger.debug(f"Config path normalization failed, using raw config: {exc}")
         effective_config = config
 
-    registry.configure(
-        Config(**effective_config)
-        if isinstance(effective_config, dict)
-        else effective_config,
-        embedding_manager=embedding_manager,
-    )
+    registry.configure(as_config(effective_config), embedding_manager=embedding_manager)
 
     return DatabaseServices(
         provider=registry.get_provider("database"),

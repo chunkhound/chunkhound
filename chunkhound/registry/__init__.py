@@ -179,6 +179,9 @@ class ProviderRegistry:
                 logger.opt(exception=True).warning(
                     "Provider registration failed: {}", exc
                 )
+        # TODO(#757): close a provider that this call replaces. Configuring the
+        # same registry twice (the run.py retry path) leaves the first provider
+        # open, holding its database file.
         self._setup_database_provider()
         self._setup_language_parsers()
         self._bind_service_graph()
@@ -191,7 +194,12 @@ class ProviderRegistry:
         config: Config,
         embedding_manager: EmbeddingManager | None = None,
     ) -> None:
-        """Compose services around a directly constructed provider, unopened."""
+        """Compose services around a directly constructed provider, unopened.
+
+        Unlike ``configure()``, an embedding provider that cannot be read from
+        ``embedding_manager`` raises instead of being logged and skipped,
+        because the caller supplied that manager explicitly.
+        """
         self._config = config
         self._embedding_manager = embedding_manager
         self.register_provider("database", provider)
@@ -399,11 +407,14 @@ class ProviderRegistry:
         """
         self._providers[name] = provider
         if name in ("database", "embedding"):
-            # Retained services hold the provider they were built around.
-            self._services = {}
+            self._drop_services()
 
         if not os.environ.get("CHUNKHOUND_MCP_MODE"):
             logger.debug(f"Registered {type(provider).__name__} as {name}")
+
+    def _drop_services(self) -> None:
+        """Forget retained services; they hold the provider they were built around."""
+        self._services = {}
 
     def register_language_parser(self, language: Language, parser_class: Any) -> None:
         """Register a language parser for a specific programming language."""
@@ -695,6 +706,11 @@ def get_registry() -> ProviderRegistry:
     return _registry
 
 
+def as_config(config: Config | dict[str, Any]) -> Config:
+    """Return ``config`` as a Config, building one from a plain dict."""
+    return Config(**config) if isinstance(config, dict) else config
+
+
 def configure_registry(
     config: Config | dict[str, Any],
     on_model_drift: ModelDriftDecision | None = None,
@@ -705,13 +721,7 @@ def configure_registry(
     configured embedding model disagrees with the indexed one. Callers that
     cannot prompt (MCP, daemons) omit it and keep the indexed model.
     """
-    if isinstance(config, dict):
-        from chunkhound.core.config.config import Config as ConfigClass
-
-        config_obj = ConfigClass(**config)
-        get_registry().configure(config_obj, on_model_drift)
-    else:
-        get_registry().configure(config, on_model_drift)
+    get_registry().configure(as_config(config), on_model_drift)
 
 
 # Convenience functions for common operations
@@ -739,6 +749,7 @@ def create_embedding_service() -> EmbeddingService:
 
 __all__ = [
     "ProviderRegistry",
+    "as_config",
     "get_registry",
     "configure_registry",
     "get_provider",
