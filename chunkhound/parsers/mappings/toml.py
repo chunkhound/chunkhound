@@ -54,7 +54,9 @@ class TomlMapping(BaseMapping):
             # Match TOML tables and key-value pairs as definitions
             return """
                 (table) @definition
-                
+
+                (table_array_element) @definition
+
                 (pair) @definition
             """
 
@@ -86,31 +88,18 @@ class TomlMapping(BaseMapping):
     ) -> str:
         """Extract name from captures for this concept."""
 
+        if concept == UniversalConcept.DEFINITION:
+            node = captures.get("definition")
+            path = self._key_path(node, content) if node is not None else ""
+            return path or "toml_definition"
+
         # Convert bytes to string for TOML parsing
         source = content.decode("utf-8")
 
         try:
             data = tomllib.loads(source)
 
-            if concept == UniversalConcept.DEFINITION:
-                # For TOML tables and key-value pairs
-                if isinstance(data, dict):
-                    # Look for common naming patterns at root level
-                    for key in ["name", "title", "package", "project"]:
-                        if key in data:
-                            if isinstance(data[key], dict) and "name" in data[key]:
-                                return f"definition_{data[key]['name']}"
-                            elif isinstance(data[key], str):
-                                return f"definition_{data[key]}"
-
-                    # Use first key as name
-                    first_key = next(iter(data.keys()), None)
-                    if first_key:
-                        return f"definition_{first_key}"
-
-                return "toml_definition"
-
-            elif concept == UniversalConcept.BLOCK:
+            if concept == UniversalConcept.BLOCK:
                 # Count nested tables
                 table_count = sum(1 for v in data.values() if isinstance(v, dict))
                 if table_count > 0:
@@ -125,6 +114,36 @@ class TomlMapping(BaseMapping):
             pass
 
         return "unnamed"
+
+    def _key_path(self, node: Node, content: bytes) -> str:
+        """Dotted path of a table or pair, such as ``tool.ruff.line-length``.
+
+        Quoted keys keep their quotes, because they can contain dots.
+        """
+        parts: list[str] = []
+        current: Node | None = node
+        while current is not None:
+            if current.type in ("table", "table_array_element", "pair"):
+                key = next(
+                    (
+                        child
+                        for child in current.children
+                        if child.type in ("bare_key", "quoted_key", "dotted_key")
+                    ),
+                    None,
+                )
+                if key is not None:
+                    parts.append(self._key_text(key, content))
+            current = current.parent
+        return ".".join(reversed(parts))
+
+    def _key_text(self, key: Node, content: bytes) -> str:
+        """Text of a key without the whitespace TOML allows around its dots."""
+        if key.type == "dotted_key":
+            return ".".join(
+                self._key_text(part, content) for part in key.named_children
+            )
+        return content[key.start_byte : key.end_byte].decode("utf-8", "replace")
 
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
@@ -158,7 +177,7 @@ class TomlMapping(BaseMapping):
             if def_node.type == "pair":
                 metadata["kind"] = "mapping_pair"
                 metadata["chunk_type_hint"] = "key_value"
-            elif def_node.type == "table":
+            elif def_node.type in ("table", "table_array_element"):
                 metadata["kind"] = "table"
                 metadata["chunk_type_hint"] = "table"
 
