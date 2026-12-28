@@ -175,7 +175,8 @@ def oauth_provider_for_gateway(gateway: str | None) -> str:
     if len(names) > 1:
         raise AuthConfigurationError(
             f"More than one registered OAuth provider serves provider "
-            f"{gateway!r}: {', '.join(names)}. Keep only one of them installed."
+            f"{gateway!r}: {', '.join(names)}. ChunkHound cannot choose between "
+            "them, so keep only one of them installed in this environment."
         )
     return names[0]
 
@@ -241,7 +242,8 @@ def _validate_oauth_endpoint(
 
     A custom provider issues tokens for a private gateway that is reached
     through a public ``provider`` value such as ``"openai"``. Without an explicit
-    ``base_url`` the token would go to that vendor instead.
+    ``base_url`` the token would go to that vendor instead, whichever it is.
+    Naming the vendor's own URL is the same mistake, so it is refused too.
     """
     from chunkhound.core.config.provider_registry import OPENAI_COMPATIBLE_PROVIDERS
     from chunkhound.core.utils.openai_utils import is_official_openai_endpoint
@@ -249,7 +251,11 @@ def _validate_oauth_endpoint(
     spec = OPENAI_COMPATIBLE_PROVIDERS.get(provider or "")
     if spec is not None and spec.oauth_provider is not None:
         return
-    if is_official_openai_endpoint(base_url):
+    vendor_url = spec.default_base_url.rstrip("/") if spec is not None else ""
+    if (
+        is_official_openai_endpoint(base_url)
+        or (base_url or "").rstrip("/") == vendor_url
+    ):
         raise AuthConfigurationError(
             f"Missing authentication settings for {section}: OAuth provider "
             f"{oauth_provider!r} needs base_url set to the gateway that accepts "

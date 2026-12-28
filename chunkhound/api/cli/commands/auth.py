@@ -13,7 +13,7 @@ import base64
 import json
 import sys
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -208,24 +208,23 @@ def _provider_name(args: argparse.Namespace, config: Config) -> str:
     if name:
         return name
     usage = f"`chunkhound auth {args.auth_action} <provider>`"
-    llm = getattr(config, "llm", None)
-    if llm is None:
-        _fail(f"No llm section configured. Pass a provider name: {usage}.")
     try:
-        return oauth_provider_for_gateway(llm.provider)
+        name = _configured_provider(config)
     except AuthConfigurationError as exc:
         _fail(f"{exc} To name a provider directly, run {usage}.")
+    if name is None:
+        _fail(f"No llm section configured. Pass a provider name: {usage}.")
+    return name
 
 
-def _is_configured_provider(config: Config, name: str) -> bool:
-    """Whether the ``llm`` section's gateway takes its tokens from ``name``."""
+def _configured_provider(config: Config) -> str | None:
+    """The provider the ``llm`` gateway takes tokens from; ``None`` without one.
+
+    Raises :class:`AuthConfigurationError` when the gateway has no provider or
+    more than one.
+    """
     llm = getattr(config, "llm", None)
-    if llm is None:
-        return False
-    try:
-        return oauth_provider_for_gateway(llm.provider) == name
-    except AuthConfigurationError:
-        return False
+    return None if llm is None else oauth_provider_for_gateway(llm.provider)
 
 
 def _build_provider(
@@ -242,8 +241,9 @@ def _build_provider(
     options: dict[str, Any] = {}
     llm = getattr(config, "llm", None)
     ssl_verify = getattr(llm, "ssl_verify", None) if llm is not None else None
-    if llm is not None and _is_configured_provider(config, name):
-        options.update(getattr(llm, "oauth_options", None) or {})
+    with suppress(AuthConfigurationError):
+        if _configured_provider(config) == name:
+            options.update(getattr(llm, "oauth_options", None) or {})
 
     raw = getattr(args, "auth_oauth_option", None)
     if raw:

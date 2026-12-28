@@ -159,7 +159,9 @@ class AcmeSSO(DeviceFlowOAuthProvider):
         return self._normalise(response.json())
 ```
 
-`gateway` is the `llm.provider` value whose gateway accepts the tokens. A private gateway that speaks the OpenAI protocol uses `"openai"`, with its address in `llm.base_url`. It must be an OpenAI-compatible provider, only one installed provider may claim it, and a gateway with a built-in identity provider (`truefoundry`) keeps it.
+`gateway` is the `llm.provider` value whose gateway accepts the tokens. A private gateway that speaks the OpenAI protocol uses `"openai"`, with its address in `llm.base_url`. It must be an OpenAI-compatible provider, and a gateway with a built-in identity provider (`truefoundry`) keeps it.
+
+Only one installed provider may claim a gateway. If two installed packages both declare `gateway = "openai"`, a configuration with `provider: "openai"` and `auth_method: "oauth"` is refused with an error that names both, because no setting chooses between them. Keep one per Python environment. Configurations that use an API key or another gateway are not affected.
 
 Register the provider so configuration can select it — **Route A**, at import time:
 

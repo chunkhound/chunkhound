@@ -254,6 +254,11 @@ class _OtherOAuth(_DummyOAuth):
     name = "other-oauth"
 
 
+class _DeepSeekOAuth(_DummyOAuth):
+    name = "deepseek-oauth"
+    gateway = "deepseek"
+
+
 class _ClaimsTrueFoundry(_DummyOAuth):
     name = "aaa-claims-truefoundry"
     gateway = "truefoundry"
@@ -294,23 +299,40 @@ def test_custom_provider_is_selected_through_its_gateway(register) -> None:
     assert isinstance(resolve_auth(_custom_gateway_config()), _DummyOAuth)
 
 
-@pytest.mark.parametrize("base_url", [None, "https://api.openai.com/v1"])
+@pytest.mark.parametrize(
+    ("provider_cls", "base_url"),
+    [
+        (_DummyOAuth, None),
+        (_DummyOAuth, "https://api.openai.com/v1"),
+        (_DeepSeekOAuth, None),
+        (_DeepSeekOAuth, "https://api.deepseek.com/"),
+    ],
+)
 def test_custom_provider_token_never_goes_to_the_vendor_endpoint(
-    register, base_url: str | None
+    register, provider_cls: type[DeviceFlowOAuthProvider], base_url: str | None
 ) -> None:
-    """Without the private gateway's base_url the token would reach OpenAI."""
-    register(_DummyOAuth)
+    """Without the private gateway's base_url the token would reach the vendor."""
+    register(provider_cls)
 
     with pytest.raises(ValidationError, match="needs base_url"):
-        _custom_gateway_config(base_url=base_url)
+        _custom_gateway_config(provider=provider_cls.gateway, base_url=base_url)
 
 
 def test_two_providers_claiming_one_gateway_are_refused(register) -> None:
-    """Which token to send is never guessed; the message names both providers."""
+    """Only the shared gateway is refused, and the message names both providers."""
     register(_DummyOAuth, _OtherOAuth)
 
     with pytest.raises(ValidationError, match="dummy-oauth, other-oauth"):
         _custom_gateway_config()
+
+    _custom_gateway_config(auth_method="api_key", api_key=SECRET)
+    _custom_gateway_config(
+        provider="truefoundry",
+        oauth_options={
+            "control_plane_url": "https://ctrl.example",
+            "tenant": "acme",
+        },
+    )
 
 
 def test_custom_provider_cannot_take_over_a_built_in_binding(register) -> None:
