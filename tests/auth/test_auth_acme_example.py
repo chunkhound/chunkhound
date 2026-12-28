@@ -123,7 +123,7 @@ async def test_example_login_through_the_cli(
     args = Namespace(
         command="auth",
         auth_action="login",
-        provider="acme",
+        auth_provider="acme",
         auth_oauth_option=None,
         verbose=False,
     )
