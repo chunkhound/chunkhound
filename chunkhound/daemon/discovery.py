@@ -28,6 +28,7 @@ from loguru import logger
 
 from chunkhound.utils.atomic_write import write_json_atomically
 from chunkhound.utils.python_command import python_module_command
+from chunkhound.utils.windows_constants import IS_WINDOWS
 
 from .process import pid_alive
 
@@ -64,6 +65,9 @@ _SOCKETS_DIR_NAME = "chunkhound-daemon-sockets"
 _WINDOWS_LOOPBACK_HOST = "127.0.0.1"
 _WINDOWS_PORT_BASE = 49_152
 _WINDOWS_PORT_SPAN = 16_384
+# How long to wait out another process that has our lock file open (200 ms)
+_WINDOWS_UNLINK_RETRIES = 20
+_WINDOWS_UNLINK_RETRY_DELAY = 0.01
 # Startup polling interval and timeout
 _STARTUP_POLL_INTERVAL = 0.1
 _STARTUP_TIMEOUT = float(os.environ.get("CHUNKHOUND_DAEMON_STARTUP_TIMEOUT", "60"))
@@ -525,17 +529,30 @@ class DaemonDiscovery:
         return None
 
     def remove_lock(self) -> None:
-        """Remove the lock file, ignoring errors if it does not exist."""
-        try:
-            self.get_lock_path().unlink()
-        except FileNotFoundError:
-            pass
+        """Remove the lock file, ignoring errors if it does not exist.
+
+        Windows refuses the delete while another process reads or deletes the
+        file, for example a second client starting on the same project. That
+        lasts moments, so it is retried; a lasting refusal is raised.
+        """
+        for attempt in range(_WINDOWS_UNLINK_RETRIES):
+            try:
+                self.get_lock_path().unlink(missing_ok=True)
+                return
+            except PermissionError:
+                if not IS_WINDOWS or attempt == _WINDOWS_UNLINK_RETRIES - 1:
+                    raise
+                time.sleep(_WINDOWS_UNLINK_RETRY_DELAY)
 
     def _remove_lock_file(self, lock_path: Path) -> None:
-        """Best-effort removal for stale or invalid runtime lock files."""
+        """Best-effort removal for stale or invalid runtime lock files.
+
+        These belong to other projects, and the caller ignores the entry either
+        way. On Windows the delete fails while another process has the file open.
+        """
         try:
             lock_path.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
 
     def _validated_lock_entry(self, lock_path: Path) -> dict[str, Any] | None:
