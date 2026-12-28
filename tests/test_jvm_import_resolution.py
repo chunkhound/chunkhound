@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.services.research.shared.import_resolver import ImportResolverService
@@ -41,6 +42,7 @@ def _touch(base_dir: Path, *files: str) -> None:
 async def test_nested_and_static_imports(tmp_path, language, imported):
     order = f"src/main/{language}/com/acme/model/Order.{language}"
     _touch(tmp_path, order)
+    (tmp_path / order).write_text("class Order {}\n")
 
     source = f"src/main/{language}/com/acme/app/App.{language}"
     assert await _resolve(tmp_path, source, imported) == [order]
@@ -290,3 +292,106 @@ async def test_project_is_listed_once_per_resolver(tmp_path, monkeypatch):
         tmp_path / clock
     ]
     assert len(walks) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "imported", ["com.acme.model.Order", "com.acme.model.Order.Status"]
+)
+async def test_kotlin_file_name_is_not_proof_of_a_declaration(tmp_path, imported):
+    other = "src/main/kotlin/com/acme/model/Order.kt"
+    models = "src/main/kotlin/com/acme/model/Models.kt"
+    _touch(tmp_path, other, models)
+    (tmp_path / other).write_text("class Other { class Status }\n")
+    (tmp_path / models).write_text("class Order { class Status }\n")
+
+    source = "src/main/kotlin/com/acme/app/App.kt"
+    assert await _resolve(tmp_path, source, imported) == [models]
+
+
+@pytest.mark.asyncio
+async def test_kotlin_top_level_function_resolves_by_file_name(tmp_path):
+    helpers = "src/main/kotlin/com/acme/util/format.kt"
+    _touch(tmp_path, helpers)
+    (tmp_path / helpers).write_text("fun format(value: Int) = value.toString()\n")
+
+    source = "src/main/kotlin/com/acme/app/App.kt"
+    assert await _resolve(tmp_path, source, "com.acme.util.format") == [helpers]
+
+
+@pytest.mark.asyncio
+async def test_annotation_on_the_line_of_a_kotlin_class(tmp_path):
+    order = "src/main/kotlin/com/acme/model/Order.kt"
+    _touch(tmp_path, order)
+    (tmp_path / order).write_text('@Table(name = "orders") class Order { class Id }\n')
+
+    source = "src/main/kotlin/com/acme/app/App.kt"
+    assert await _resolve(tmp_path, source, "com.acme.model.Order.Id") == [order]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "root", ["common/src/test/java", "common/src/integrationTest/java", "common/src"]
+)
+async def test_other_modules_have_the_same_source_roots(tmp_path, root):
+    clock = f"{root}/com/acme/Clock.java"
+    _touch(tmp_path, clock)
+
+    source = "app/src/main/java/com/acme/app/App.java"
+    assert await _resolve(tmp_path, source, "com.acme.Clock") == [clock]
+
+
+@pytest.mark.asyncio
+async def test_main_of_another_module_wins_over_its_tests(tmp_path):
+    main = "common/src/main/java/com/acme/Clock.java"
+    _touch(tmp_path, "common/src/androidTest/java/com/acme/Clock.java", main)
+
+    source = "app/src/main/java/com/acme/app/App.java"
+    assert await _resolve(tmp_path, source, "com.acme.Clock") == [main]
+
+
+@pytest.mark.asyncio
+async def test_upper_case_extension(tmp_path):
+    clock = "common/src/main/java/com/acme/Clock.JAVA"
+    _touch(tmp_path, clock)
+
+    source = "app/src/main/java/com/acme/app/App.java"
+    assert await _resolve(tmp_path, source, "com.acme.Clock") == [clock]
+
+
+@pytest.mark.asyncio
+async def test_files_excluded_in_the_config_are_not_targets(tmp_path):
+    kept = "kept/src/main/java/com/acme/Config.java"
+    _touch(tmp_path, "attic/src/main/java/com/acme/Config.java", kept)
+
+    resolver = ImportResolverService(
+        ParserFactory(), IndexingConfig(exclude=["**/attic/**"])
+    )
+    paths = await resolver.resolve_imports(
+        "app/src/main/java/com/acme/app/App.java",
+        "import com.acme.Config;\n",
+        tmp_path,
+    )
+
+    assert paths == [tmp_path / kept]
+
+
+@pytest.mark.asyncio
+async def test_declarations_are_read_once(tmp_path, monkeypatch):
+    models = "src/main/kotlin/com/acme/model/Models.kt"
+    _touch(tmp_path, models)
+    (tmp_path / models).write_text("class Item\n")
+    reads = []
+    read_text = Path.read_text
+
+    def counting_read(path, *args, **kwargs):
+        if path.suffix == ".kt":
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read)
+    source = "src/main/kotlin/com/acme/app/App.kt"
+    imports = ("com.acme.model.Order", "com.acme.model.Order as Purchase")
+
+    assert await _resolve(tmp_path, source, *imports) == []
+    assert len(reads) == 1

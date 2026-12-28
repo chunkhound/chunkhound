@@ -320,26 +320,9 @@ class IndexingCoordinator(BaseService):
         negations would cause every file to be excluded.
         """
         try:
-            from chunkhound.utils.ignore_engine import (
-                _collect_global_gitignore_patterns,
-            )
+            from chunkhound.utils.ignore_engine import global_gitignore_excludes
 
-            global_pats = _collect_global_gitignore_patterns()
-            if global_pats:
-                safe_pats = []
-                for pat in global_pats:
-                    # Skip negation patterns (flat exclude list can't invert)
-                    if pat.startswith("!"):
-                        continue
-                    # Skip overly broad wildcards that would match everything
-                    if pat in ("*", "**/*", "**/**", "**"):
-                        logger.debug(
-                            f"Skipping overly broad global gitignore pattern: {pat}"
-                        )
-                        continue
-                    safe_pats.append(pat)
-                if safe_pats:
-                    effective_excludes.extend(safe_pats)
+            effective_excludes.extend(global_gitignore_excludes())
         except Exception as e:
             logger.debug(f"Global gitignore not loaded: {e}")
 

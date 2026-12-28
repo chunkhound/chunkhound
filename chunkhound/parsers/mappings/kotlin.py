@@ -16,11 +16,15 @@ from tree_sitter import Node as TSNode
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.universal_engine import UniversalConcept
 
-from ._shared.jvm_imports import KOTLIN_EXTENSIONS, JvmImportResolver
+from ._shared.jvm_imports import (
+    KOTLIN_EXTENSIONS,
+    JvmImportMapping,
+    JvmImportResolver,
+)
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 
-class KotlinMapping(BaseMapping):
+class KotlinMapping(JvmImportMapping, BaseMapping):
     """Kotlin-specific tree-sitter mapping for semantic code extraction."""
 
     def __init__(self) -> None:

@@ -3,7 +3,12 @@
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from chunkhound.core.config.indexing_config import IndexingConfig
 
 _SOURCE_DIRS = ("java", "kotlin", "groovy")
 
@@ -13,18 +18,20 @@ KOTLIN_EXTENSIONS = (".kt", ".java", ".groovy")
 GROOVY_EXTENSIONS = (".groovy", ".java", ".kt")
 
 
+class _SourceFile(NamedTuple):
+    root: Path
+    module: Path
+    file: Path
+
+
 @dataclass
 class _ProjectSources:
-    """The files under every ``src/main/<language>`` root of a project."""
+    """The files under every source root of a project."""
 
-    # Path below the root, without extension -> (root, file)
-    classes: dict[tuple[str, ...], list[tuple[Path, Path]]] = field(
-        default_factory=dict
-    )
-    # Package -> (root, file) of its Kotlin files, which can declare any name
-    kotlin_files: dict[tuple[str, ...], list[tuple[Path, Path]]] = field(
-        default_factory=dict
-    )
+    # Path below the root, without extension -> files
+    classes: dict[tuple[str, ...], list[_SourceFile]] = field(default_factory=dict)
+    # Package -> its Kotlin files, which can declare any name
+    kotlin_files: dict[tuple[str, ...], list[_SourceFile]] = field(default_factory=dict)
 
 
 class JvmImportResolver:
@@ -32,11 +39,24 @@ class JvmImportResolver:
 
     The importing file's own roots are probed first. When that finds nothing,
     the project is listed once, with the file walker and ignore rules that
-    indexing uses, and the listing is kept for the life of this object.
+    indexing uses. The listing is kept until ``clear_cache``.
     """
 
     def __init__(self) -> None:
+        self._indexing: IndexingConfig | None = None
         self._projects: dict[Path, _ProjectSources] = {}
+        self._declared: dict[tuple[Path, str], bool] = {}
+
+    def configure(self, indexing: "IndexingConfig | None") -> None:
+        """Use the exclude rules that the project is indexed with."""
+        if indexing is not self._indexing:
+            self._indexing = indexing
+            self.clear_cache()
+
+    def clear_cache(self) -> None:
+        """Forget the project listing and what its files declare."""
+        self._projects.clear()
+        self._declared.clear()
 
     def resolve(
         self,
@@ -62,105 +82,161 @@ class JvmImportResolver:
         parts = class_path.split(".")
 
         roots = tuple(dict.fromkeys(_near_roots(base_dir, source_file)))
-        found = _probe(parts, extensions, roots)
-        if found is None:
-            if base_dir not in self._projects:
-                self._projects[base_dir] = _list_sources(base_dir)
-            found = _search(self._projects[base_dir], parts, extensions, source_file)
-        return [found] if found else []
+        named_alike = None
+        # _listed only lists the project if no probed file declares the name
+        for file, length in chain(
+            _probe(parts, extensions, roots),
+            self._listed(base_dir, parts, extensions, source_file),
+        ):
+            if self._holds(file, parts, length):
+                return [file]
+            if length == len(parts) and file.stem == parts[-1]:
+                named_alike = named_alike or file
+        # A top level function or a Groovy script declares no type of its name
+        return [named_alike] if named_alike else []
+
+    def _listed(
+        self,
+        base_dir: Path,
+        parts: Sequence[str],
+        extensions: Sequence[str],
+        source_file: Path,
+    ) -> Iterator[tuple[Path, int]]:
+        """Yield files of the whole project, with the length of path they match."""
+        if base_dir not in self._projects:
+            self._projects[base_dir] = _list_sources(base_dir, self._indexing)
+        sources = self._projects[base_dir]
+
+        def nearest(entry: _SourceFile) -> tuple[bool, int, bool, Path, int]:
+            # The importing file's module comes first, and main before test
+            return (
+                not source_file.is_relative_to(entry.module),
+                len(entry.root.parts),
+                entry.root.parent.name != "main",
+                entry.root,
+                extensions.index(entry.file.suffix.lower()),
+            )
+
+        for length in range(len(parts), 0, -1):
+            entries = sources.classes.get(tuple(parts[:length]), [])
+            for entry in sorted(entries, key=nearest):
+                yield entry.file, length
+
+        # Kotlin does not require a file to be named after its class
+        for length in range(len(parts) - 1, 0, -1):
+            entries = sources.kotlin_files.get(tuple(parts[:length]), [])
+            for entry in sorted(entries, key=nearest):
+                yield entry.file, length + 1
+
+    def _holds(self, file: Path, parts: Sequence[str], length: int) -> bool:
+        """Whether a file is where ``parts[length - 1]`` is declared."""
+        name = parts[length - 1]
+        # A Java file carries the name of its class; Kotlin and Groovy need not.
+        # A lower case Java name can also be a file that is named like a package.
+        if file.suffix.lower() == ".java":
+            if length == len(parts) or name[:1].isupper():
+                return True
+        if (file, name) not in self._declared:
+            self._declared[file, name] = _declares(file, name)
+        return self._declared[file, name]
+
+
+class JvmImportMapping:
+    """Import cache hooks of the mappings that use ``JvmImportResolver``."""
+
+    _jvm_imports: JvmImportResolver
+
+    def configure_import_resolution(self, indexing: "IndexingConfig | None") -> None:
+        self._jvm_imports.configure(indexing)
+
+    def clear_import_cache(self) -> None:
+        self._jvm_imports.clear_cache()
 
 
 def _probe(
     parts: Sequence[str], extensions: Sequence[str], roots: Sequence[Path]
-) -> Path | None:
+) -> Iterator[tuple[Path, int]]:
     for length in range(len(parts), 0, -1):
         # A nested class or a static member is declared in the file of the class
-        # around it. A lower case name is taken for a package here; _search
-        # handles classes that are named that way.
+        # around it. A lower case name is taken for a package here; the project
+        # listing handles classes that are named that way.
         if length < len(parts) and not parts[length - 1][:1].isupper():
             break
         for root in roots:
             for extension in extensions:
                 candidate = root.joinpath(*parts[:length]).with_suffix(extension)
                 if candidate.is_file():
-                    return candidate
-    return None
-
-
-def _search(
-    sources: _ProjectSources,
-    parts: Sequence[str],
-    extensions: Sequence[str],
-    source_file: Path,
-) -> Path | None:
-    def nearest(entry: tuple[Path, Path]) -> tuple[bool, int, Path, int]:
-        root, file = entry
-        # <module>/src/main/<language>: the importing file's module comes first
-        own = source_file.is_relative_to(root.parent.parent.parent)
-        return (not own, len(root.parts), root, extensions.index(file.suffix))
-
-    for length in range(len(parts), 0, -1):
-        name = parts[length - 1]
-        entries = sources.classes.get(tuple(parts[:length]), [])
-        for _, file in sorted(entries, key=nearest):
-            # A file named like a package is not the class around the import
-            if length == len(parts) or name[:1].isupper() or _declares(file, name):
-                return file
-
-    # Kotlin does not require a file to be named after its class
-    for length in range(len(parts) - 1, 0, -1):
-        entries = sources.kotlin_files.get(tuple(parts[:length]), [])
-        for _, file in sorted(entries, key=nearest):
-            if _declares(file, parts[length]):
-                return file
-
-    return None
+                    yield candidate, length
 
 
 def _declares(file: Path, name: str) -> bool:
+    modifier = r"(?:@[\w.]+(?:\([^)\n]*\))?|[\w@()]+)[ \t]+"
     declaration = (
-        r"^[ \t]*(?:[\w@()]+[ \t]+)*(?:class|@?interface|object|typealias|trait|enum"
+        rf"^[ \t]*(?:{modifier})*(?:class|@?interface|object|typealias|trait|enum"
         rf"|record)[ \t]+{re.escape(name)}(?![\w$])"
     )
     text = file.read_text(encoding="utf-8", errors="ignore")
     return re.search(declaration, text, re.MULTILINE) is not None
 
 
-def _list_sources(base_dir: Path) -> _ProjectSources:
+def _source_root(base_dir: Path, file: Path) -> tuple[Path, Path] | None:
+    """Return the source root and the module of a file in a standard layout."""
+    for directory in file.parents:
+        if directory == base_dir:
+            break
+        # <module>/src/<main, test, ...>/<language>
+        if directory.name in _SOURCE_DIRS and directory.parent.parent.name == "src":
+            return directory, directory.parent.parent.parent
+        if directory.name == "src":
+            return directory, directory.parent
+    return None
+
+
+def _project_files(base_dir: Path, indexing: "IndexingConfig | None") -> list[Path]:
     # Imported here: indexing config and the walker both depend on the parsers
     from chunkhound.core.config.indexing_config import IndexingConfig
     from chunkhound.utils.file_patterns import walk_directory_tree
-    from chunkhound.utils.ignore_engine import build_repo_aware_ignore_engine
+    from chunkhound.utils.ignore_engine import (
+        build_repo_aware_ignore_engine,
+        global_gitignore_excludes,
+    )
 
+    indexing = indexing or IndexingConfig()
+    excludes = indexing.get_effective_config_excludes() + global_gitignore_excludes()
     ignore_engine = build_repo_aware_ignore_engine(
         root=base_dir,
-        sources=["gitignore"],
-        config_exclude=IndexingConfig().get_effective_config_excludes(),
+        sources=indexing.resolve_ignore_sources(),
+        config_exclude=excludes,
     )
+    patterns = [f"**/*{extension}" for extension in JAVA_EXTENSIONS]
     files, _ = walk_directory_tree(
         base_dir,
         base_dir,
-        [f"**/*{extension}" for extension in JAVA_EXTENSIONS],
-        [],
+        patterns,
+        excludes,
         {base_dir: []},
         ignore_engine=ignore_engine,
     )
+    return files
 
+
+def _list_sources(base_dir: Path, indexing: "IndexingConfig | None") -> _ProjectSources:
     sources = _ProjectSources()
-    for file in files:
-        parts = file.relative_to(base_dir).parts
-        for index in range(len(parts) - 3):
-            if parts[index : index + 2] == ("src", "main") and (
-                parts[index + 2] in _SOURCE_DIRS
-            ):
-                root = base_dir.joinpath(*parts[: index + 3])
-                package = parts[index + 3 : -1]
-                entry = (root, file)
-                sources.classes.setdefault((*package, file.stem), []).append(entry)
-                if file.suffix == ".kt":
-                    sources.kotlin_files.setdefault(package, []).append(entry)
-                break
+    for file in _project_files(base_dir, indexing):
+        _add_source(sources, base_dir, file)
     return sources
+
+
+def _add_source(sources: _ProjectSources, base_dir: Path, file: Path) -> None:
+    found = _source_root(base_dir, file)
+    if found is None:
+        return
+    root, module = found
+    package = file.parent.relative_to(root).parts
+    entry = _SourceFile(root, module, file)
+    sources.classes.setdefault((*package, file.stem), []).append(entry)
+    if file.suffix.lower() == ".kt":
+        sources.kotlin_files.setdefault(package, []).append(entry)
 
 
 def _near_roots(base_dir: Path, source_file: Path) -> Iterator[Path]:
@@ -174,21 +250,19 @@ def _near_roots(base_dir: Path, source_file: Path) -> Iterator[Path]:
 
 def _own_roots(base_dir: Path, source_file: Path) -> Iterator[Path]:
     """Yield the source root of a file and the other roots of its module."""
-    ancestors = []
-    for directory in source_file.parents:
-        if directory == base_dir:
-            break
-        if directory.name in _SOURCE_DIRS and directory.parent.parent.name == "src":
-            # .../src/test/java also sees .../src/main/java and .../src/main/kotlin
+    found = _source_root(base_dir, source_file)
+    if found is None:
+        # No standard layout, so any directory above the file may be its root
+        for directory in source_file.parents:
+            if directory == base_dir:
+                return
             yield directory
-            yield from _module_roots(directory.parent.parent.parent)
-            return
-        if directory.name == "src":
-            yield directory
-            return
-        ancestors.append(directory)
-    # No standard layout, so any directory above the file may be its root
-    yield from ancestors
+        return
+    root, module = found
+    yield root
+    if root.name in _SOURCE_DIRS:
+        # .../src/test/java also sees .../src/main/java and .../src/main/kotlin
+        yield from _module_roots(module)
 
 
 def _module_roots(module_dir: Path) -> Iterator[Path]:
