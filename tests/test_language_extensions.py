@@ -69,7 +69,7 @@ class TestExtensionConsistency:
         for ext in EXTENSION_TO_LANGUAGE.keys():
             if ext.startswith("."):
                 test_file = Path(f"test{ext}")
-                if not handler._should_index(test_file):
+                if not handler._path_filter.should_index(test_file):
                     unsupported.append(ext)
 
         assert not unsupported, (
@@ -127,7 +127,7 @@ class TestExtensionConsistency:
         unsupported = []
         for filename in filename_patterns:
             test_file = Path(filename)
-            if not handler._should_index(test_file):
+            if not handler._path_filter.should_index(test_file):
                 unsupported.append(filename)
 
         assert not unsupported, (
@@ -151,15 +151,15 @@ class TestExtensionConsistency:
         failures = []
         for pattern in filename_patterns:
             # Test exact case
-            if not handler._should_index(Path(pattern)):
+            if not handler._path_filter.should_index(Path(pattern)):
                 failures.append(f"{pattern} (exact case)")
 
             # Test lowercase
-            if not handler._should_index(Path(pattern.lower())):
+            if not handler._path_filter.should_index(Path(pattern.lower())):
                 failures.append(f"{pattern.lower()} (lowercase)")
 
             # Test uppercase
-            if not handler._should_index(Path(pattern.upper())):
+            if not handler._path_filter.should_index(Path(pattern.upper())):
                 failures.append(f"{pattern.upper()} (uppercase)")
 
         assert not failures, (
@@ -186,7 +186,7 @@ class TestExtensionConsistency:
         failures = []
         for variant in makefile_variants:
             test_file = Path(f"some/path/{variant}")
-            if not handler._should_index(test_file):
+            if not handler._path_filter.should_index(test_file):
                 failures.append(variant)
 
         assert not failures, (
@@ -218,7 +218,7 @@ class TestExtensionConsistency:
         failures = []
         for ext, description in test_cases:
             test_file = Path(f"test{ext}")
-            if not handler._should_index(test_file):
+            if not handler._path_filter.should_index(test_file):
                 failures.append(f"{ext} ({description})")
 
         assert not failures, (
@@ -269,7 +269,7 @@ class TestExtensionConsistency:
         false_positives = []
         for ext in unsupported_extensions:
             test_file = Path(f"test{ext}")
-            if handler._should_index(test_file):
+            if handler._path_filter.should_index(test_file):
                 false_positives.append(ext)
 
         assert not false_positives, (
@@ -416,7 +416,7 @@ class TestIssue277UnknownExtensions:
     def test_realtime_service_indexes_newly_supported_files(self, filename, description):
         """Realtime service must index all newly supported file types."""
         handler = SimpleEventHandler(None, None, None)
-        assert handler._should_index(Path(filename)), (
+        assert handler._path_filter.should_index(Path(filename)), (
             f"Realtime service rejects {filename} ({description})"
         )
 

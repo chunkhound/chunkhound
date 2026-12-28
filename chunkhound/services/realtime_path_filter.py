@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -10,6 +9,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loguru import logger
 
 from chunkhound.core.config.config import Config
+from chunkhound.core.utils.path_utils import lexical_absolute_path
 
 if TYPE_CHECKING:
     from chunkhound.utils.rust_ignore_matcher import RustIgnoreMatcher
@@ -86,22 +86,20 @@ class RealtimePathFilter:
         self._pattern_cache: dict[str, Any] = {}
         self._settings = settings or RealtimePathFilterSettings.from_config(config)
         self._root = self._resolve_root(config=config, root_path=root_path)
-        # The root as given (normalized, links not resolved) and as the ignore
-        # engine sees it (resolved); see _engine_path.
-        self._in_tree_root = Path(os.path.abspath(self._root))
+        # The ignore engine sees the root resolved; see _engine_path.
         self._engine_root = self._root.resolve()
 
     @staticmethod
     def _resolve_root(*, config: Config | None, root_path: Path | None) -> Path:
+        """The root as given, links not resolved: events arrive spelled under it."""
         if root_path is not None:
-            return root_path.expanduser().absolute()
+            return lexical_absolute_path(root_path)
         try:
-            target_dir = (
+            return lexical_absolute_path(
                 config.target_dir if config and config.target_dir else Path.cwd()
             )
-            return target_dir.resolve()
         except Exception:
-            return Path.cwd().resolve()
+            return Path.cwd()
 
     @property
     def is_degraded(self) -> bool:
@@ -147,11 +145,9 @@ class RealtimePathFilter:
         degraded and warns once, whichever caller hit it, so ``is_degraded``
         reports it.
         """
-        if not self._ensure_engine() or self._ignore_engine_degraded:
+        if not self._ensure_engine() or self._engine is None:
             return None
         engine = self._engine
-        if engine is None:  # No engine and no failure: no ignore rule applies.
-            return False
         try:
             return engine.matches(self._engine_path(path), is_dir=is_dir) is not None
         except Exception as error:
@@ -170,7 +166,7 @@ class RealtimePathFilter:
         link further down is still matched where it sits, not at its target.
         """
         try:
-            relative = Path(os.path.abspath(path)).relative_to(self._in_tree_root)
+            relative = lexical_absolute_path(path).relative_to(self._root)
         except ValueError:
             return path
         return self._engine_root / relative

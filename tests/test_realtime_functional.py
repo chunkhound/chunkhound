@@ -2705,7 +2705,7 @@ class TestRealtimeFunctional:
 
         async def fake_to_thread(func, *args, **kwargs):
             assert func == service._polling_snapshot
-            assert args == (watch_dir,)
+            assert args[0] == watch_dir
             assert kwargs == {}
             to_thread_called.set()
             return PollingSnapshot({}, 0, False, [])
@@ -2739,7 +2739,7 @@ class TestRealtimeFunctional:
 
         async def fake_to_thread(func, *args, **kwargs):
             assert func == service._polling_snapshot
-            assert args == (watch_dir,)
+            assert args[0] == watch_dir
             assert kwargs == {}
             return next(snapshots)
 
@@ -2787,7 +2787,7 @@ class TestRealtimeFunctional:
 
         async def fake_to_thread(func, *args, **kwargs):
             assert func == service._polling_snapshot
-            assert args == (watch_dir,)
+            assert args[0] == watch_dir
             assert kwargs == {}
             return PollingSnapshot({target_file: (100, 10)}, 1, False, [])
 

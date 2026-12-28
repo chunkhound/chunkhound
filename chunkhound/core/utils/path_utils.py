@@ -201,7 +201,8 @@ def lexical_absolute_path(path: str | Path) -> Path:
     """Expand ``~`` and make absolute without resolving links.
 
     An absolute path keeps its spelling: collapsing ``..`` after a link would
-    name a different directory.
+    name a different directory. Letter case and Windows 8.3 short names are kept
+    too. Use ``normalize_realtime_path`` for the path a row is stored under.
     """
     expanded = Path(path).expanduser()
     return expanded if expanded.is_absolute() else Path(os.path.abspath(expanded))

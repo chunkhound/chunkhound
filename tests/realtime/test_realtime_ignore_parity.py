@@ -79,7 +79,7 @@ def test_realtime_nested_subrepo_boundary_respected(tmp_path: Path) -> None:
 
     # Path inside nested repo should be included despite parent ignore of folder name
     p = sub / "pkg" / "mod.py"
-    assert handler._should_index(p) is True
+    assert handler._path_filter.should_index(p) is True
     assert path_filter.should_index(p) is True
 
 
@@ -123,7 +123,7 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(
     path_filter = RealtimePathFilter(config=cfg, root_path=ws)
 
     # Repo file is admitted on every backend.
-    assert handler._should_index(tracked) is True
+    assert handler._path_filter.should_index(tracked) is True
     assert path_filter.should_index(tracked) is True
 
     # Non-repo datasets file must be excluded. libgit2 does not apply the
@@ -139,7 +139,7 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(
                 "returns None with empty repo_roots and no workspace overlay runs",
             )
         )
-    assert handler._should_index(nonrepo_file) is False
+    assert handler._path_filter.should_index(nonrepo_file) is False
     assert path_filter.should_index(nonrepo_file) is False
 
 
@@ -181,9 +181,9 @@ def test_realtime_path_filter_honors_libgit2_backend(tmp_path: Path) -> None:
 
     oracle = git_ignored(["foo/x.py", "bar/y.py"], repo)
     assert oracle == {"foo/x.py": True, "bar/y.py": False}
-    assert handler._should_index(ignored_file) is False
+    assert handler._path_filter.should_index(ignored_file) is False
     assert path_filter.should_index(ignored_file) is False
-    assert handler._should_index(included_file) is True
+    assert handler._path_filter.should_index(included_file) is True
     assert path_filter.should_index(included_file) is True
 
 
@@ -322,7 +322,6 @@ def test_realtime_path_filter_logs_include_failure_once(
     )
 
     path_filter = RealtimePathFilter(config=cfg, root_path=root)
-    path_filter._engine_initialized = True
 
     assert path_filter.should_index(target_file) is False
     assert path_filter.should_index(target_file) is False
