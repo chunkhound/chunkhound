@@ -76,6 +76,13 @@ struct FolderRequest {
     prefix: PathBuf,
     operation: Operation,
     requested_at: f64,
+    /// Earliest time the request may enter a batch. The arrival time for a
+    /// fresh request, `now + delay` for one requeued after a busy database.
+    ready_at: f64,
+    /// Failed database-busy attempts for this request. A batch carrying only
+    /// folder requests has no file entries, so the request carries its own
+    /// retry state and the budget is measured from it too.
+    retry_count: u32,
 }
 
 /// The batch currently being run, with the bookkeeping needed to requeue it.
@@ -251,7 +258,10 @@ impl RealtimeConsumerCore {
             .pending
             .values()
             .any(|entry| now - entry.first_queued_at >= self.config.max_wait_seconds);
-        let folder_trigger = !self.folder_requests.is_empty();
+        let folder_trigger = self
+            .folder_requests
+            .iter()
+            .any(|request| now >= request.ready_at);
 
         if !(count_trigger || age_trigger || folder_trigger) {
             return None;
@@ -275,7 +285,16 @@ impl RealtimeConsumerCore {
             }
         }
 
-        let folders = std::mem::take(&mut self.folder_requests);
+        // Take only the folder requests whose retry backoff has elapsed; the
+        // rest stay queued and are picked up by a later poll.
+        let folders: Vec<FolderRequest> = self
+            .folder_requests
+            .iter()
+            .filter(|request| now >= request.ready_at)
+            .cloned()
+            .collect();
+        self.folder_requests
+            .retain(|request| now < request.ready_at);
         let mut dirs_to_index = Vec::new();
         let mut dirs_to_delete = Vec::new();
         for folder in &folders {
@@ -342,10 +361,14 @@ impl RealtimeConsumerCore {
                 }
             }
             RunOutcome::DatabaseBusy => {
+                // The batch retry budget is shared by its file entries and its
+                // folder requests: a folder-only batch has no entries, so its
+                // attempts are measured on the requests themselves.
                 let retry_count = in_flight
                     .entries
                     .iter()
                     .map(|(_, entry)| entry.retry_count)
+                    .chain(in_flight.folders.iter().map(|folder| folder.retry_count))
                     .max()
                     .unwrap_or(0);
                 if retry_count >= self.config.max_retry_budget {
@@ -606,15 +629,20 @@ impl RealtimeConsumerCore {
 
     fn on_folder_request(&mut self, prefix: &Path, operation: Operation, at: f64) {
         if let Some(existing) = self.folder_requests.iter_mut().find(|r| r.prefix == prefix) {
-            // The latest request per prefix wins.
+            // The latest request per prefix wins, as a fresh unit of work: it
+            // starts its own retry budget and is ready as soon as it arrives.
             existing.operation = operation;
             existing.requested_at = at;
+            existing.ready_at = at;
+            existing.retry_count = 0;
             return;
         }
         self.folder_requests.push(FolderRequest {
             prefix: prefix.to_path_buf(),
             operation,
             requested_at: at,
+            ready_at: at,
+            retry_count: 0,
         });
     }
 
@@ -664,8 +692,20 @@ impl RealtimeConsumerCore {
         }
     }
 
+    /// Put a busy batch back into the queue behind its retry delay.
+    ///
+    /// A unit of work that arrived for the same path (or folder prefix) while
+    /// the batch was running is newer than the batch's own copy, so the newer
+    /// one is kept and the stale one is dropped — last operation wins — but the
+    /// newer one is not allowed to run before the retry delay has elapsed.
+    /// Everything else is re-queued with its retry state advanced, so a batch
+    /// that ends up empty of files still spends its attempts.
     fn requeue(&mut self, in_flight: InFlightBatch, ready_at: f64, retry_count: u32) {
         for (path, entry) in in_flight.entries {
+            if let Some(pending) = self.pending.get_mut(&path) {
+                pending.ready_at = pending.ready_at.max(ready_at);
+                continue;
+            }
             self.pending.insert(
                 path,
                 PendingEntry {
@@ -677,9 +717,24 @@ impl RealtimeConsumerCore {
                 },
             );
         }
-        // Folder requests are re-recorded so the next batch retries them.
+        // Folder requests are re-recorded so the next batch retries them, with
+        // their own retry state so a folder-only batch can exhaust the budget.
         for folder in in_flight.folders {
-            self.on_folder_request(&folder.prefix, folder.operation, folder.requested_at);
+            if let Some(existing) = self
+                .folder_requests
+                .iter_mut()
+                .find(|request| request.prefix == folder.prefix)
+            {
+                existing.ready_at = existing.ready_at.max(ready_at);
+                continue;
+            }
+            self.folder_requests.push(FolderRequest {
+                prefix: folder.prefix,
+                operation: folder.operation,
+                requested_at: folder.requested_at,
+                ready_at,
+                retry_count,
+            });
         }
     }
 

@@ -322,6 +322,58 @@ fn retry_budget_exhaustion_records_the_path_as_failed() {
     assert!(core.poll(now + 1.0).is_none());
 }
 
+// -- retry keeps newer work for the same path ------------------------------
+
+#[test]
+fn busy_requeue_keeps_a_newer_delete_for_the_same_path() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    let first = core.poll(0.5).expect("change batch");
+    assert_eq!(first.files_to_change, vec![path("a.py")]);
+
+    // The file is deleted while the change batch is running, and the event is
+    // drained into the queue before the run reports back.
+    core.on_event(EventKind::Deleted, path("a.py"), 0.6);
+    assert!(core.poll(0.6).is_none());
+
+    let finished = core.on_run_finished(first.id, RunOutcome::DatabaseBusy, 0.6);
+    let plan = finished.retry.expect("retry scheduled");
+
+    // The retry must wait for the backoff, and must carry the delete — the
+    // stale change must not come back.
+    assert!(core.poll(0.6).is_none());
+    let retry = core.poll(0.6 + plan.delay_seconds).expect("retry batch");
+    assert_eq!(retry.files_to_delete, vec![path("a.py")]);
+    assert!(retry.files_to_change.is_empty());
+
+    core.on_run_finished(retry.id, RunOutcome::Done, 1.0);
+    assert!(core.poll(1.0).is_none());
+    assert_eq!(core.failed_paths(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn busy_requeue_keeps_a_newer_write_for_the_same_path() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Deleted, path("a.py"), 0.0);
+
+    let first = core.poll(0.0).expect("delete batch");
+    assert_eq!(first.files_to_delete, vec![path("a.py")]);
+
+    // The path is written again while the delete batch is running.
+    core.on_event(EventKind::Modified, path("a.py"), 0.1);
+    assert!(core.poll(0.1).is_none());
+
+    let finished = core.on_run_finished(first.id, RunOutcome::DatabaseBusy, 0.1);
+    assert!(finished.retry.is_some());
+
+    // The retry must carry the newer write, not the stale delete, and must not
+    // run it before its quiet period (0.1s + the debounce) has elapsed.
+    let retry = core.poll(0.6).expect("retry batch");
+    assert_eq!(retry.files_to_change, vec![path("a.py")]);
+    assert!(retry.files_to_delete.is_empty());
+}
+
 #[test]
 fn a_failed_run_records_the_paths_as_failed() {
     let mut core = core_with(1);
@@ -367,6 +419,67 @@ fn a_rename_reconciles_both_prefixes() {
     let batch = core.poll(0.0).expect("rename batch");
     assert_eq!(batch.dirs_to_delete, vec![path("old")]);
     assert_eq!(batch.dirs_to_index, vec![path("new")]);
+}
+
+#[test]
+fn busy_requeue_keeps_the_latest_request_for_a_prefix() {
+    let mut core = core_with(100);
+    core.on_event(EventKind::DirCreated, path("src"), 0.0);
+
+    let first = core.poll(0.0).expect("folder batch");
+    assert_eq!(first.dirs_to_index, vec![path("src")]);
+
+    // The folder is deleted while its reconcile batch is running.
+    core.on_event(EventKind::DirDeleted, path("src"), 0.1);
+    assert!(core.poll(0.1).is_none());
+
+    let finished = core.on_run_finished(first.id, RunOutcome::DatabaseBusy, 0.1);
+    let plan = finished.retry.expect("retry scheduled");
+
+    // The retry reconciles the prefix again, with the newest operation.
+    let retry = core.poll(0.1 + plan.delay_seconds).expect("retry batch");
+    assert_eq!(retry.dirs_to_delete, vec![path("src")]);
+    assert!(retry.dirs_to_index.is_empty());
+}
+
+#[test]
+fn folder_only_retry_budget_exhausts_and_records_the_prefix() {
+    let mut core = core_with(100);
+    core.on_event(EventKind::DirCreated, path("src"), 0.0);
+
+    let mut now = 0.0;
+    let mut batch = core.poll(now).expect("folder batch");
+    let mut attempts = 0;
+    let mut exhausted = false;
+    for _ in 0..10 {
+        let finished = core.on_run_finished(batch.id, RunOutcome::DatabaseBusy, now);
+        if finished.exhausted {
+            exhausted = true;
+            break;
+        }
+        let plan = finished.retry.expect("retry scheduled");
+        attempts += 1;
+        // The retry waits for the backoff, even though the batch carries no
+        // file entries.
+        assert!(core.poll(now).is_none());
+        now += plan.delay_seconds;
+        match core.poll(now) {
+            Some(next) => {
+                assert_eq!(next.dirs_to_index, vec![path("src")]);
+                batch = next;
+            }
+            None => break,
+        }
+    }
+
+    assert!(
+        exhausted,
+        "a folder-only batch must exhaust the 5-attempt retry budget"
+    );
+    assert_eq!(attempts, 5);
+    assert_eq!(core.failed_paths(), vec![path("src")]);
+    assert_eq!(core.stats(now).retries, 5);
+    assert!(core.poll(now + 10.0).is_none());
 }
 
 // -- chunk planning -------------------------------------------------------
