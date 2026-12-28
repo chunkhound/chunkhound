@@ -190,7 +190,7 @@ class RealtimePathFilter:
         return self._engine_root / relative
 
     def _ensure_engine(self) -> bool:
-        """Build once, using language filtering alone for unconfigured paths."""
+        """Build once, with the default ignore settings if there is no config."""
         if not self._engine_initialized and not self._engine_initialization_failed:
             settings = self._settings or RealtimePathFilterSettings()
             try:

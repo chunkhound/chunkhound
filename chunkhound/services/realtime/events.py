@@ -232,7 +232,7 @@ class SimpleEventHandler:
         source_event_callback: Callable[[str, Path], None] | None = None,
         filtered_event_callback: Callable[[str, Path], None] | None = None,
         admission_callback: AdmissionCallback | None = None,
-        events_lost_callback: Callable[[], None] | None = None,
+        events_lost_callback: Callable[..., None] | None = None,
     ):
         self.event_queue = event_queue
         self.config = config
@@ -271,7 +271,7 @@ class SimpleEventHandler:
         self._handle_path(event_type, event.src_path)
 
     def _handle_path(self, event_type: str, reported: str) -> None:
-        """Handle one event. An error drops that event, not the observer thread."""
+        """Handle one event. An error drops and reports it; the thread goes on."""
         try:
             if event_type == "dir_deleted":
                 # This resolves the full directory path, while Watchman queues
@@ -283,6 +283,7 @@ class SimpleEventHandler:
                 self._admit_path(event_type, lexical_absolute_path(reported))
         except Exception as error:
             logger.warning(f"Dropped {event_type} event for {reported}: {error}")
+            self._report_events_lost(dropped=True)
 
     def _admit_path(self, event_type: str, in_tree: Path) -> None:
         """Record one event, then queue or filter it.
@@ -314,11 +315,15 @@ class SimpleEventHandler:
         else:
             self._queue_event(event_type, path)
 
-    def _report_events_lost(self) -> None:
+    def _report_events_lost(self, *, dropped: bool = False) -> None:
+        """Report lost events; ``dropped`` means the handler failed on one."""
         if self._events_lost_callback is None:
             return
         try:
-            self._events_lost_callback()
+            if dropped:
+                self._events_lost_callback(dropped=True)
+            else:
+                self._events_lost_callback()
         except Exception as error:
             logger.warning(f"lost filesystem events could not be reported: {error}")
 

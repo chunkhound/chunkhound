@@ -754,12 +754,14 @@ async def test_admission_error_drops_only_that_event(
         return allowed
 
     root = tmp_path.resolve()
+    lost: list[bool] = []
     event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
     handler = SimpleEventHandler(
         event_queue,
         loop=asyncio.get_running_loop(),
         root_path=root,
         admission_callback=admit,
+        events_lost_callback=lambda dropped=False: lost.append(dropped),
     )
     old, new = root / "old.py", root / "new.py"
     new.write_text("X = 1\n", encoding="utf-8")
@@ -769,6 +771,7 @@ async def test_admission_error_drops_only_that_event(
     await asyncio.sleep(0)
     assert event_queue.get_nowait() == ("created", new)
     assert event_queue.empty()
+    assert lost == [True, True]
 
 
 @pytest.mark.asyncio
@@ -801,6 +804,7 @@ def _linked_package_layout(tmp_path: Path) -> tuple[Path, Path, Config]:
     (vendored / "lib.py").write_text("def lib():\n    return 1\n", encoding="utf-8")
     (root / "vendor").mkdir()
     _link_directory(root / "vendor" / "pkg", vendored)
+    _link_directory(root / "node_modules" / "own", root / "src")
     config = Config(
         target_dir=root,
         database={"path": str(tmp_path / "linked.duckdb"), "provider": "duckdb"},
@@ -810,13 +814,19 @@ def _linked_package_layout(tmp_path: Path) -> tuple[Path, Path, Config]:
 
 
 @pytest.mark.parametrize(
-    "path", ["node_modules/@scope/pkg/build.py", "vendor/pkg/lib.py"]
+    "path",
+    [
+        "node_modules/@scope/pkg/build.py",
+        "vendor/pkg/lib.py",
+        "node_modules/own/app.py",
+    ],
 )
 @pytest.mark.asyncio
-async def test_file_event_behind_link_leaving_root_is_not_queued(
+async def test_file_event_behind_excluded_or_external_link_is_not_queued(
     tmp_path: Path, path: str
 ) -> None:
-    """Neither an excluded nor an included link can store an external target."""
+    """An excluded link is rejected by its name in the tree, even if its target
+    is an included file. An included link cannot store an external target."""
     root, _linked_pkg, config = _linked_package_layout(tmp_path)
     event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
     handler = SimpleEventHandler(
@@ -824,8 +834,11 @@ async def test_file_event_behind_link_leaving_root_is_not_queued(
     )
 
     handler.dispatch(FileCreatedEvent(str(root / path)))
+    direct = root / "src" / "app.py"
+    handler.dispatch(FileCreatedEvent(str(direct)))
     await asyncio.sleep(0)
 
+    assert event_queue.get_nowait() == ("created", direct.resolve())
     assert event_queue.empty()
 
 
@@ -1071,15 +1084,19 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restarted: bool
 ) -> None:
     """A row goes away within a few polls of its file even if no walk reaches
-    the file any more, or none did since a restart. Unchanged files keep their
-    rows and are not queued again when the walk is complete again."""
+    the file any more, or none did since a restart. When the walk is complete
+    again, a file that is not indexed is queued, however old it is. An unchanged
+    indexed file is not."""
     monkeypatch.setattr(pipeline_module, "_POLLING_FILE_LIMIT", 10)
     root = tmp_path / "repo"
     package = root / "package"
     package.mkdir(parents=True)
     kept, gone, excluded = (package / f"{n}.py" for n in ("kept", "gone", "ignored"))
-    for path in (kept, gone, excluded):
+    late = package / "late.py"
+    for path in (kept, gone, excluded, late):
         path.write_text("X = 1\n", encoding="utf-8")
+    ignore_file = root / ".gitignore"
+    ignore_file.write_text("late.py\n", encoding="utf-8")
     db = tmp_path / "cut.duckdb"
     config = _build_config(root, db, realtime_backend="polling")
     services = create_services(db, config)
@@ -1114,7 +1131,7 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
 
         # A rule change removes only files that polling had admitted before.
         removed = [gone] if restarted else [gone, excluded]
-        (root / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
+        ignore_file.write_text("late.py\nignored.py\n", encoding="utf-8")
         gone.unlink()
         # Counts polls at the one-second resolution of last_snapshot_at.
         polls: set[str] = set()
@@ -1124,10 +1141,11 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
             await asyncio.sleep(0.05)
         assert (await polling())["last_snapshot_truncated"]
 
-        for path in fillers:
+        for path in (ignore_file, *fillers):
             path.unlink()
-        await wait_for_walk(truncated=False)
-        assert not await service.wait_for_file_indexed(kept, timeout=2)
+        assert await service.wait_for_file_indexed(late)
+        assert not (await polling())["last_snapshot_truncated"]
+        assert not await service.wait_for_file_indexed(kept, timeout=1)
         assert services.provider.get_file_by_path(str(kept)) is not None
     finally:
         await service.stop()

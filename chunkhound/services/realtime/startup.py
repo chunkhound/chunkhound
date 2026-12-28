@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from loguru import logger
 
@@ -298,6 +298,14 @@ class RealtimeStartupStatusTracker:
 
 
 class RealtimeStartupMixin:
+    _warnings: dict[str | None, tuple[str, str]]
+    _last_warning: str | None
+    _last_warning_at: str | None
+
+    if TYPE_CHECKING:
+
+        def _record_dropped_watchdog_event(self) -> None: ...
+
     def _start_startup_phase(self, phase_name: str) -> None:
         self._startup_tracker.start_phase(phase_name)
         self._emit_status_update()
@@ -862,9 +870,13 @@ class RealtimeStartupMixin:
     ) -> WatchdogBootstrap | None:
         """Create and start a watchdog observer without mutating shared state."""
 
-        def on_overflow() -> None:
+        def on_events_lost(dropped: bool = False) -> None:
             # Called on the watchdog thread; the service state lives on the loop.
-            loop.call_soon_threadsafe(self._record_inotify_overflow)
+            loop.call_soon_threadsafe(
+                self._record_dropped_watchdog_event
+                if dropped
+                else self._record_inotify_overflow
+            )
 
         event_handler = SimpleEventHandler(
             self.event_queue,
@@ -875,7 +887,7 @@ class RealtimeStartupMixin:
             source_event_callback=forward_to_loop(loop, self._record_source_event),
             filtered_event_callback=forward_to_loop(loop, self._record_filtered_event),
             admission_callback=self._should_admit_realtime_event,
-            events_lost_callback=on_overflow,
+            events_lost_callback=on_events_lost,
         )
 
         observer = _create_watchdog_observer()

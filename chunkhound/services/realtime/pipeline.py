@@ -8,11 +8,12 @@ import time
 from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loguru import logger
 
 from chunkhound.core.utils.path_utils import normalize_realtime_path
+from chunkhound.pipeline_bridge import rust_mtime_epsilon
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConflictError
 from chunkhound.providers.database.serial_executor import (
@@ -29,6 +30,10 @@ from .events import (
     watchdog_event_filter,
 )
 
+if TYPE_CHECKING:
+    from chunkhound.core.config.config import Config
+    from chunkhound.database_factory import DatabaseServices
+
 # Caps the files one poll walks.
 _POLLING_FILE_LIMIT = 5_000
 # Caps the files one poll checks on disk because its walk did not return them.
@@ -38,8 +43,9 @@ _POLLING_RECHECK_LIMIT = 1_000
 class PollingSnapshot(NamedTuple):
     """One polling pass: ``(mtime_ns, size)`` by path, and how complete it is.
 
-    ``deleted`` holds the files this pass found gone. ``older`` holds the files
-    last changed before polling started.
+    ``deleted`` holds the files this pass found gone. ``indexed`` holds files new
+    to polling whose index row matches them. ``partial`` is true if files may
+    exist that this pass does not list.
     """
 
     files: dict[Path, tuple[int, int]]
@@ -47,18 +53,18 @@ class PollingSnapshot(NamedTuple):
     truncated: bool
     unreadable: list[Path]
     deleted: Sequence[Path] = ()
-    older: frozenset[Path] = frozenset()
+    indexed: frozenset[Path] = frozenset()
+    partial: bool = False
 
 
 @dataclass
 class PollingMemory:
     """What polling remembers between passes."""
 
-    started_ns: int
     # Every file a walk returned, as last seen, until it is found gone. No limit
     # drops an entry: a dropped file would lose its delete or look new again.
     known: dict[Path, tuple[int, int]] = field(default_factory=dict)
-    # True after a truncated walk: files may exist that ``known`` does not list.
+    # True if the last pass was: files may exist that ``known`` does not list.
     partial: bool = False
     # Files left to check in the current recheck round.
     recheck: list[Path] = field(default_factory=list)
@@ -67,6 +73,18 @@ class PollingMemory:
 
 
 class RealtimePipelineMixin:
+    services: DatabaseServices
+    config: Config
+    _service_state: str
+    _stopping: bool
+    _unreadable_new_paths: list[Path]
+
+    if TYPE_CHECKING:
+
+        def _set_warning(
+            self, message: str | None, *, source: str | None = None
+        ) -> None: ...
+
     def _emit_status_update(self) -> None:
         try:
             if self._status_callback:
@@ -793,6 +811,17 @@ class RealtimePipelineMixin:
                 "overflow_count": self._inotify_overflow_count,
             },
         )
+
+    def _record_dropped_watchdog_event(self) -> None:
+        """Resync after the watchdog handler dropped an event. Runs on the loop."""
+        if self._stopping or self._service_state in {"stopping", "stopped"}:
+            return
+        self._set_warning("a filesystem event could not be handled; resyncing")
+        self._schedule_loss_of_sync_resync(
+            "Watchdog",
+            {"backend": "watchdog", "loss_of_sync_reason": "event_handler_error"},
+        )
+
     def _complete_event_queue_overflow_burst(self, *, success: bool) -> None:
         if self._event_queue_overflow_state == "idle":
             return
@@ -970,7 +999,6 @@ class RealtimePipelineMixin:
         recovers after a filter failure.
         """
         current_files: dict[Path, tuple[int, int]] = {}
-        older: set[Path] = set()
         # A Watchman fallback passes the root as requested. The walk skips a
         # linked top, and new-directory indexing uses the same root spelling as
         # the backend, so only polling resolves it here.
@@ -987,8 +1015,6 @@ class RealtimePipelineMixin:
                 unreadable.append(file_path)
                 continue
             current_files[file_path] = (result.st_mtime_ns, result.st_size)
-            if max(result.st_mtime_ns, result.st_ctime_ns) < memory.started_ns:
-                older.add(file_path)
         failed = set(unreadable)
         deleted: list[Path] = []
         if not walk.truncated:
@@ -1007,14 +1033,56 @@ class RealtimePipelineMixin:
             current_files.keys() | set(deleted),
             failed,
         )
+        partial = walk.truncated
+        indexed: frozenset[Path] = frozenset()
+        if memory.partial:
+            unfamiliar = {
+                path: fingerprint
+                for path, fingerprint in current_files.items()
+                if path not in memory.known
+            }
+            try:
+                indexed = self._files_matching_index(root, unfamiliar)
+            except (DatabaseTemporarilyUnavailableError, TimeoutError):
+                # Leave them out, so a later poll decides whether to queue them.
+                for path in unfamiliar:
+                    del current_files[path]
+                partial = True
         return PollingSnapshot(
             current_files,
             walk.checked,
             walk.truncated,
             unreadable,
             deleted,
-            frozenset(older),
+            indexed,
+            partial,
         )
+
+    def _files_matching_index(
+        self, root: Path, files: dict[Path, tuple[int, int]]
+    ) -> frozenset[Path]:
+        """Return the files whose index row has their current mtime and size."""
+        if not files:
+            return frozenset()
+        by_row = {path.relative_to(root).as_posix(): path for path in files}
+        rows = self.services.provider.execute_query(
+            "SELECT path, size, "
+            "EXTRACT(EPOCH FROM modified_time::TIMESTAMPTZ) AS mtime "
+            "FROM files WHERE path IN (SELECT unnest(?::VARCHAR[]))",
+            [list(by_row)],
+        )
+        tolerance = rust_mtime_epsilon(self.config)
+        matching = set()
+        for row in rows:
+            path = by_row[row["path"]]
+            mtime_ns, size = files[path]
+            if (
+                row["mtime"] is not None
+                and row["size"] == size
+                and abs(float(row["mtime"]) - mtime_ns / 1e9) <= tolerance
+            ):
+                matching.add(path)
+        return frozenset(matching)
 
     def _recheck_unseen_files(
         self,
@@ -1041,11 +1109,13 @@ class RealtimePipelineMixin:
         memory.recheck_due = memory.recheck_due or truncated
         if not memory.recheck and memory.recheck_due:
             try:
-                rows = self.services.provider.get_scope_file_paths(None)
+                rows = self.services.provider.execute_query(
+                    "SELECT path FROM files"
+                )
             except (DatabaseTemporarilyUnavailableError, TimeoutError):
                 return []  # Still due, so the next poll tries again.
             memory.recheck = list(
-                dict.fromkeys([*(root / row for row in rows), *memory.known])
+                dict.fromkeys([*(root / r["path"] for r in rows), *memory.known])
             )
             memory.recheck_due = truncated
 
@@ -1109,7 +1179,7 @@ class RealtimePipelineMixin:
         self._debug(f"polling monitor active for {watch_path}")
         # Track both mtime and size so Windows polling catches overwrites that
         # fail to advance mtime reliably on CI filesystems.
-        memory = PollingMemory(started_ns=time.time_ns())
+        memory = PollingMemory()
         known_files = memory.known
 
         # Use a shorter interval during the first few seconds to ensure
@@ -1144,9 +1214,8 @@ class RealtimePipelineMixin:
 
                     for file_path, current_fingerprint in current_files.items():
                         if file_path not in known_files:
-                            # An earlier truncated walk may have left it out,
-                            # so queue it only if it changed since polling began.
-                            if memory.partial and file_path in snapshot.older:
+                            # Earlier truncated walks may have left it out.
+                            if file_path in snapshot.indexed:
                                 continue
                             logger.debug(f"Polling detected new file: {file_path}")
                             self._debug(f"polling detected new file: {file_path}")
@@ -1206,7 +1275,7 @@ class RealtimePipelineMixin:
                     known_files.update(current_files)
                     for file_path in snapshot.deleted:
                         known_files.pop(file_path, None)
-                    memory.partial = truncated
+                    memory.partial = snapshot.partial
 
                     # Adaptive poll interval: 0.5s for the first 60s, then 3s
                     # Extended fast polling window ensures reliable detection during
