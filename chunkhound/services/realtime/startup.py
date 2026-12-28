@@ -310,16 +310,24 @@ class RealtimeStartupMixin:
         self._startup_tracker.fail_phase(phase_name, error)
         self._emit_status_update()
 
-    def _set_warning(self, message: str) -> None:
-        self._last_warning = message
-        self._last_warning_at = self._utc_now()
-        self._emit_status_update()
+    def _set_warning(self, message: str | None, *, source: str | None = None) -> None:
+        """Set the warning of one source, or clear it with ``None``.
 
-    def _clear_warning(self, prefix: str) -> None:
-        """Clear the last warning if it starts with ``prefix``."""
-        if (self._last_warning or "").startswith(prefix):
-            self._last_warning = None
-            self._last_warning_at = None
+        A named source is an ongoing condition that callers report on every
+        pass, so an unchanged message is ignored. Without a source the message
+        is an event: it replaces the previous event and is always reported.
+        ``last_warning`` joins every source that has a warning, oldest first.
+        """
+        current = self._warnings.get(source)
+        if source is not None and message == (current[0] if current else None):
+            return
+        self._warnings.pop(source, None)
+        if message is not None:
+            self._warnings[source] = (message, self._utc_now())
+        active = list(self._warnings.values())
+        self._last_warning = "; ".join(text for text, _ in active) or None
+        self._last_warning_at = active[-1][1] if active else None
+        self._emit_status_update()
 
     def _set_error(self, message: str) -> None:
         self._last_error = message

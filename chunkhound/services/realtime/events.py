@@ -259,25 +259,28 @@ class SimpleEventHandler:
 
         if event.is_directory:
             if event_type == "created":
-                self._handle_path("dir_created", lexical_absolute_path(event.src_path))
+                self._handle_path("dir_created", event.src_path)
             elif event_type == "deleted":
-                path = Path(normalize_file_path(event.src_path))
-                self._record_source_event("dir_deleted", path)
-                self._queue_event("dir_deleted", path)
+                self._handle_path("dir_deleted", event.src_path)
             return
 
         if event_type == "moved" and hasattr(event, "dest_path"):
-            self._handle_path("deleted", lexical_absolute_path(event.src_path))
-            self._handle_path("created", lexical_absolute_path(event.dest_path))
+            self._handle_path("deleted", event.src_path)
+            self._handle_path("created", event.dest_path)
             return
-        self._handle_path(event_type, lexical_absolute_path(event.src_path))
+        self._handle_path(event_type, event.src_path)
 
-    def _handle_path(self, event_type: str, in_tree: Path) -> None:
+    def _handle_path(self, event_type: str, reported: str) -> None:
         """Handle one event. An error drops that event, not the observer thread."""
         try:
-            self._admit_path(event_type, in_tree)
+            if event_type == "dir_deleted":
+                path = Path(normalize_file_path(reported))
+                self._record_source_event(event_type, path)
+                self._queue_event(event_type, path)
+            else:
+                self._admit_path(event_type, lexical_absolute_path(reported))
         except Exception as error:
-            logger.warning(f"Dropped {event_type} event for {in_tree}: {error}")
+            logger.warning(f"Dropped {event_type} event for {reported}: {error}")
 
     def _admit_path(self, event_type: str, in_tree: Path) -> None:
         """Record one event, then queue or filter it.
@@ -292,7 +295,7 @@ class SimpleEventHandler:
         if event_type == "dir_created":
             admitted = self._path_filter.admits_new_directory(in_tree)
         else:
-            admitted = self._should_index(in_tree, check_target=False)
+            admitted = self._path_filter.should_index(in_tree, check_target=False)
 
         path = (
             self._path_filter.watchdog_path(in_tree, event_type) if admitted else None
@@ -308,9 +311,6 @@ class SimpleEventHandler:
             self._record_filtered_event(event_type, in_tree)
         else:
             self._queue_event(event_type, path)
-
-    def _should_index(self, file_path: Path, *, check_target: bool = True) -> bool:
-        return self._path_filter.should_index(file_path, check_target=check_target)
 
     def _report_events_lost(self) -> None:
         if self._events_lost_callback is None:
