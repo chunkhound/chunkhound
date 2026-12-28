@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -66,11 +67,23 @@ _WINDOWS_LOOPBACK_HOST = "127.0.0.1"
 _WINDOWS_PORT_BASE = 49_152
 _WINDOWS_PORT_SPAN = 16_384
 # How long to wait out another process that has our lock file open (200 ms)
-_WINDOWS_UNLINK_RETRIES = 20
-_WINDOWS_UNLINK_RETRY_DELAY = 0.01
+_WINDOWS_FILE_IN_USE_RETRIES = 20
+_WINDOWS_FILE_IN_USE_RETRY_DELAY = 0.01
 # Startup polling interval and timeout
 _STARTUP_POLL_INTERVAL = 0.1
 _STARTUP_TIMEOUT = float(os.environ.get("CHUNKHOUND_DAEMON_STARTUP_TIMEOUT", "60"))
+
+
+def _wait_while_in_use[T](operation: Callable[[], T]) -> T:
+    """Run a lock file operation, retrying while Windows reports the file in use."""
+    for _ in range(_WINDOWS_FILE_IN_USE_RETRIES - 1):
+        try:
+            return operation()
+        except PermissionError:
+            if not IS_WINDOWS:
+                raise
+            time.sleep(_WINDOWS_FILE_IN_USE_RETRY_DELAY)
+    return operation()
 
 
 def _canonical_project_dir(project_dir: Path) -> Path:
@@ -535,14 +548,7 @@ class DaemonDiscovery:
         file, for example a second client starting on the same project. That
         lasts moments, so it is retried; a lasting refusal is raised.
         """
-        for attempt in range(_WINDOWS_UNLINK_RETRIES):
-            try:
-                self.get_lock_path().unlink(missing_ok=True)
-                return
-            except PermissionError:
-                if not IS_WINDOWS or attempt == _WINDOWS_UNLINK_RETRIES - 1:
-                    raise
-                time.sleep(_WINDOWS_UNLINK_RETRY_DELAY)
+        _wait_while_in_use(lambda: self.get_lock_path().unlink(missing_ok=True))
 
     def _remove_lock_file(self, lock_path: Path) -> None:
         """Best-effort removal for stale or invalid runtime lock files.
@@ -908,7 +914,9 @@ class DaemonDiscovery:
 
         for attempt in range(2):
             try:
-                with open(lock_path, "x") as f:
+                # Windows refuses to create the file while the previous
+                # holder's lock is still being deleted.
+                with _wait_while_in_use(lambda: open(lock_path, "x")) as f:
                     json.dump({"pid": os.getpid()}, f)
                 return True
             except FileExistsError:
@@ -927,12 +935,16 @@ class DaemonDiscovery:
         return False
 
     def _release_pid_lock(self, lock_path: Path) -> None:
-        """Release a PID lock if this process owns it."""
+        """Release a PID lock if this process owns it.
+
+        A waiting process may be reading the lock, which makes Windows refuse the
+        delete. A lock left behind blocks startups until this process exits.
+        """
         try:
             with open(lock_path) as f:
                 holder = json.load(f)
             if holder.get("pid") == os.getpid():
-                lock_path.unlink(missing_ok=True)
+                _wait_while_in_use(lambda: lock_path.unlink(missing_ok=True))
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             pass
 

@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import socket
 import subprocess
+import sys
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -750,6 +751,49 @@ def test_cross_runtime_startup_lock_serializes_unrelated_roots_user_wide(
     # After the holder releases, the second proxy can finally acquire.
     assert disc_b._acquire_cross_runtime_startup_lock() is True
     disc_b._release_cross_runtime_startup_lock()
+
+
+def test_startup_lock_read_during_release_does_not_block_other_projects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A waiting client reads the lock to see who holds it. Windows refuses the
+    delete meanwhile, and a lock left behind blocks every other project."""
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    holder = DaemonDiscovery(tmp_path / "a")
+    other = DaemonDiscovery(tmp_path / "b")
+    assert holder._acquire_cross_runtime_startup_lock()
+
+    reader = open(holder.get_cross_runtime_startup_lock_path())
+    close_reader = threading.Timer(0.05, reader.close)
+    close_reader.start()
+    try:
+        holder._release_cross_runtime_startup_lock()
+    finally:
+        close_reader.join()
+
+    assert other._acquire_cross_runtime_startup_lock()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows delete semantics")
+def test_startup_lock_can_be_taken_while_the_old_one_is_being_deleted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A deleted file keeps its name until its last handle closes, and creating
+    the file again fails with PermissionError until then."""
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    discovery = DaemonDiscovery(tmp_path / "a")
+    lock_path = discovery.get_cross_runtime_startup_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+    deleter = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_TEMPORARY)
+    reader = os.open(lock_path, os.O_RDWR | os.O_TEMPORARY)
+    os.close(deleter)
+    close_reader = threading.Timer(0.05, os.close, [reader])
+    close_reader.start()
+    try:
+        assert discovery._acquire_cross_runtime_startup_lock()
+    finally:
+        close_reader.join()
 
 
 async def test_ensure_daemon_running_publishes_registry_entry_authoritatively(
