@@ -1,6 +1,6 @@
 import pytest
 
-from chunkhound.core.types.common import FileId, Language
+from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import ParserFactory
 
 _JS = [
@@ -48,12 +48,41 @@ def test_exported_declaration_is_named_after_what_it_declares(language, source):
     assert [c.symbol for c in chunks] == [expected]
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "class Store {\n  load() {\n    return 1;\n  }\n}\n",
+        "const save = () => [1];\n",
+        "const load = () => ({ a: 1 });\n",
+        "const list = [1];\n",
+        "const /* doc */ limit = 1;\n",
+        "const first = make(), second = [1];\n",
+        "const { a } = data, total = 1;\n",
+    ],
+)
 @pytest.mark.parametrize("language", [Language.TYPESCRIPT, Language.TSX])
-def test_exported_declaration_keeps_its_chunk_type(language):
+def test_export_keeps_the_name_and_type_of_the_declaration(language, source):
     parser = ParserFactory().create_parser(language)
-    source = "class Store {\n  load() {\n    return 1;\n  }\n}\n"
 
     plain = parser.parse_content(source, "test", FileId(1))
     exported = parser.parse_content(f"export {source}", "test", FileId(1))
 
-    assert [c.chunk_type for c in exported] == [c.chunk_type for c in plain]
+    assert plain
+    assert [(c.symbol, c.chunk_type) for c in exported] == [
+        (c.symbol, c.chunk_type) for c in plain
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "chunk_type"),
+    [
+        ("declare /* doc */ function open(): void;", "open", ChunkType.FUNCTION),
+        ("namespace Utils {}", "Utils", ChunkType.NAMESPACE),
+    ],
+)
+def test_export_only_forms_are_named_and_typed(source, name, chunk_type):
+    parser = ParserFactory().create_parser(Language.TYPESCRIPT)
+
+    chunks = parser.parse_content(f"export {source}\n", "test", FileId(1))
+
+    assert [(c.symbol, c.chunk_type) for c in chunks] == [(name, chunk_type)]

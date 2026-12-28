@@ -16,6 +16,13 @@ from tree_sitter import Node as TSNode
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH
 from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
 
+# Initializers that LEXICAL_DECLARATION_CONFIG and the function declarator
+# queries capture in unexported declarations
+_CAPTURED_VALUE_TYPES = frozenset(
+    "object array number string true false null undefined "
+    "arrow_function function_expression".split()
+)
+
 
 class JSFamilyExtraction:
     """Mixin: shared extraction helpers for JS-family mappings."""
@@ -75,17 +82,37 @@ class JSFamilyExtraction:
             return None
         declaration = node.child_by_field_name("declaration")
         if declaration is not None and declaration.type == "ambient_declaration":
-            declaration = declaration.named_child(0)  # export declare ...
+            # export declare ...
+            declaration = next(
+                (c for c in declaration.named_children if c.type != "comment"), None
+            )
         if declaration is not None and declaration.type in {
             "lexical_declaration",
             "variable_declaration",
         }:
-            declaration = declaration.named_child(0)  # first declarator
-        name = declaration.child_by_field_name("name") if declaration else None
-        # A destructuring pattern is not a name
-        if name is None or name.type.endswith("_pattern"):
+            declaration = self._main_declarator(declaration)
+        if declaration is None or declaration.child_by_field_name("name") is None:
             return None
         return declaration
+
+    def _main_declarator(self, declaration: TSNode) -> TSNode | None:
+        """The declarator that names ``const a = ..., b = ...``.
+
+        The first one with a literal or function value, which is what the
+        unexported queries capture; otherwise the first with a plain name.
+        """
+        named = [
+            child
+            for child in declaration.named_children
+            if child.type == "variable_declarator"
+            and (name := child.child_by_field_name("name")) is not None
+            and name.type == "identifier"
+        ]
+        for child in named:
+            value = child.child_by_field_name("value")
+            if value is not None and value.type in _CAPTURED_VALUE_TYPES:
+                return child
+        return named[0] if named else None
 
     def _call_statement_name(self, statement: TSNode, source: str) -> str:
         """Name a top-level call statement.
@@ -154,7 +181,8 @@ class JSFamilyExtraction:
             # An export is typed like the declaration it wraps
             if declaration := self._exported_declaration(node):
                 node = declaration
-                init = declaration.child_by_field_name("value")
+                if node.type in {"internal_module", "module"}:
+                    meta["kind"] = "namespace"
             meta["node_type"] = getattr(node, "type", "")
             target = init or node
             try:
