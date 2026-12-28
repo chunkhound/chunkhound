@@ -59,15 +59,19 @@ class PollingSnapshot(NamedTuple):
 
 @dataclass
 class PollingMemory:
-    """What polling remembers between passes."""
+    """What polling remembers between passes.
 
-    # Every file a walk returned, as last seen, until it is found gone. No limit
-    # drops an entry: a dropped file would lose its delete or look new again.
+    It never grows with the number of names seen: the index rows, read in pages,
+    stand for every file the last pass did not return.
+    """
+
+    # The files of the last pass, as last seen. After a complete walk also the
+    # earlier ones under paths it could not read.
     known: dict[Path, tuple[int, int]] = field(default_factory=dict)
     # True if the last pass was: files may exist that ``known`` does not list.
     partial: bool = False
-    # Files left to check in the current recheck round.
-    recheck: list[Path] = field(default_factory=list)
+    # The last index row checked in the current round, None between rounds.
+    recheck_after: str | None = None
     # True while another round must follow the current one.
     recheck_due: bool = False
 
@@ -1016,18 +1020,17 @@ class RealtimePipelineMixin:
                 continue
             current_files[file_path] = (result.st_mtime_ns, result.st_size)
         failed = set(unreadable)
-        deleted: list[Path] = []
-        if not walk.truncated:
-            deleted = [
-                path
-                for path in memory.known
-                if path not in current_files
-                and path not in failed
-                and failed.isdisjoint(path.parents)
-            ]
+        deleted = [
+            path
+            for path in memory.known
+            if path not in current_files
+            and path not in failed
+            and failed.isdisjoint(path.parents)
+        ]
+        if walk.truncated:
+            deleted = self._no_longer_admitted(path_filter, deleted)
         deleted += self._recheck_unseen_files(
             root,
-            path_filter,
             memory,
             walk.truncated,
             current_files.keys() | set(deleted),
@@ -1084,57 +1087,15 @@ class RealtimePipelineMixin:
                 matching.add(path)
         return frozenset(matching)
 
-    def _recheck_unseen_files(
-        self,
-        root: Path,
-        path_filter: RealtimePathFilter,
-        memory: PollingMemory,
-        truncated: bool,
-        settled: set[Path],
-        unreadable: set[Path],
+    def _no_longer_admitted(
+        self, path_filter: RealtimePathFilter, paths: list[Path]
     ) -> list[Path]:
-        """Return files found gone among those truncated walks did not return.
-
-        A truncated walk does not show whether a file it left out still exists.
-        So polling goes through all indexed and known files in rounds and checks
-        at most ``_POLLING_RECHECK_LIMIT`` of them on disk per poll, skipping
-        those in ``settled``. Rounds repeat while walks are truncated. One more
-        round starts after the first complete walk, because indexed files that
-        no walk ever returned are missing from ``memory.known``.
-
-        A missing file is gone. A known file is also gone if it was replaced, is
-        behind a link or is now excluded. Polling never admitted the other
-        indexed files, so it does not judge them by its own rules.
-        """
-        memory.recheck_due = memory.recheck_due or truncated
-        if not memory.recheck and memory.recheck_due:
-            try:
-                rows = self.services.provider.execute_query(
-                    "SELECT path FROM files"
-                )
-            except (DatabaseTemporarilyUnavailableError, TimeoutError):
-                return []  # Still due, so the next poll tries again.
-            memory.recheck = list(
-                dict.fromkeys([*(root / r["path"] for r in rows), *memory.known])
-            )
-            memory.recheck_due = truncated
-
-        batch: list[Path] = []
-        taken = 0
-        for path in memory.recheck:
-            if len(batch) == _POLLING_RECHECK_LIMIT:
-                break
-            taken += 1
-            if path not in settled:
-                batch.append(path)
-
-        gone: list[Path] = []
+        """Return the paths that even a walk without a limit would leave out."""
         # Resolved once per directory, not once per file.
-        parents = {path.parent for path in batch if path in memory.known}
+        parents = {path.parent for path in paths}
         real_parents = {parent for parent in parents if parent.resolve() == parent}
-        for path in batch:
-            if path in unreadable or not unreadable.isdisjoint(path.parents):
-                continue
+        gone: list[Path] = []
+        for path in paths:
             try:
                 mode = path.stat(follow_symlinks=False).st_mode
             except (FileNotFoundError, NotADirectoryError):
@@ -1142,7 +1103,7 @@ class RealtimePipelineMixin:
                 continue
             except OSError:
                 continue
-            if path in memory.known and not (
+            if not (
                 stat.S_ISREG(mode)
                 and path.parent in real_parents
                 and path_filter.should_index(path, check_target=False)
@@ -1150,7 +1111,64 @@ class RealtimePipelineMixin:
                 gone.append(path)
         if path_filter.is_degraded:
             raise RuntimeError("Realtime path filtering failed while polling")
-        del memory.recheck[:taken]
+        return gone
+
+    def _recheck_unseen_files(
+        self,
+        root: Path,
+        memory: PollingMemory,
+        truncated: bool,
+        settled: set[Path],
+        unreadable: set[Path],
+    ) -> list[Path]:
+        """Return indexed files found missing that truncated walks did not return.
+
+        A truncated walk does not show whether a file it left out still exists.
+        So polling pages through the index rows in rounds and checks at most
+        ``_POLLING_RECHECK_LIMIT`` of them on disk per poll, skipping those in
+        ``settled``. Rounds repeat while walks are truncated. One more round
+        starts after the first complete walk, because ``memory.known`` does not
+        list the files that earlier walks left out.
+
+        Only a missing file counts. The scan also indexes files that polling
+        rejects, such as tracked files that match .gitignore.
+        """
+        memory.recheck_due = memory.recheck_due or truncated
+        starting = memory.recheck_after is None
+        if starting and not memory.recheck_due:
+            return []
+        page_size = _POLLING_RECHECK_LIMIT + len(settled)
+        try:
+            page = self.services.provider.execute_query(
+                "SELECT path FROM files WHERE path > ? ORDER BY path LIMIT ?",
+                [memory.recheck_after or "", page_size],
+            )
+        except (DatabaseTemporarilyUnavailableError, TimeoutError):
+            return []  # The next poll tries this page again.
+
+        gone: list[Path] = []
+        checked = 0
+        last: str | None = None
+        for row in page:
+            if checked == _POLLING_RECHECK_LIMIT:
+                break
+            last = row["path"]
+            path = root / row["path"]
+            if path in settled:
+                continue
+            checked += 1
+            if path in unreadable or not unreadable.isdisjoint(path.parents):
+                continue
+            try:
+                path.stat(follow_symlinks=False)
+            except (FileNotFoundError, NotADirectoryError):
+                gone.append(path)
+            except OSError:
+                continue
+        if starting:
+            memory.recheck_due = truncated
+        at_end = not page or (len(page) < page_size and last == page[-1]["path"])
+        memory.recheck_after = None if at_end else last
         return gone
 
     def _collect_supported_files(self, dir_path: Path) -> WalkResult:
@@ -1180,7 +1198,6 @@ class RealtimePipelineMixin:
         # Track both mtime and size so Windows polling catches overwrites that
         # fail to advance mtime reliably on CI filesystems.
         memory = PollingMemory()
-        known_files = memory.known
 
         # Use a shorter interval during the first few seconds to ensure
         # freshly created files are detected quickly after startup/fallback.
@@ -1213,7 +1230,7 @@ class RealtimePipelineMixin:
                     )
 
                     for file_path, current_fingerprint in current_files.items():
-                        if file_path not in known_files:
+                        if file_path not in memory.known:
                             # Earlier truncated walks may have left it out.
                             if file_path in snapshot.indexed:
                                 continue
@@ -1235,7 +1252,7 @@ class RealtimePipelineMixin:
                                     file_path,
                                     source_generation,
                                 )
-                        elif known_files[file_path] != current_fingerprint:
+                        elif memory.known[file_path] != current_fingerprint:
                             logger.debug(f"Polling detected modified file: {file_path}")
                             self._debug(f"polling detected modified file: {file_path}")
                             self._record_source_event("modified", file_path)
@@ -1272,9 +1289,12 @@ class RealtimePipelineMixin:
                         )
                         self._debug(f"polling detected deleted file: {file_path}")
 
-                    known_files.update(current_files)
-                    for file_path in snapshot.deleted:
-                        known_files.pop(file_path, None)
+                    if truncated:
+                        memory.known = current_files
+                    else:
+                        memory.known.update(current_files)
+                        for file_path in snapshot.deleted:
+                            memory.known.pop(file_path, None)
                     memory.partial = snapshot.partial
 
                     # Adaptive poll interval: 0.5s for the first 60s, then 3s
