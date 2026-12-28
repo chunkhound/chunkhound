@@ -1,5 +1,8 @@
 """Shared tree-sitter query fragments for JS-family mappings (JS/TS/JSX)."""
 
+# The initializer types captured here and by the function declarator queries are
+# repeated in _CAPTURED_VALUE_TYPES (js_family_extraction.py): keep them in step.
+
 # const/let with any value type (any scope)
 LEXICAL_DECLARATION_CONFIG = """
 ; const/let with any value type (any scope)

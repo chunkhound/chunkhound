@@ -86,3 +86,13 @@ def test_export_only_forms_are_named_and_typed(source, name, chunk_type):
     chunks = parser.parse_content(f"export {source}\n", "test", FileId(1))
 
     assert [(c.symbol, c.chunk_type) for c in chunks] == [(name, chunk_type)]
+
+
+def test_exported_declarator_declares_the_variable_kind():
+    parser = ParserFactory().create_parser(Language.TYPESCRIPT)
+
+    chunks = parser.parse_content("export const x = make();\n", "test", FileId(1))
+
+    assert [(c.metadata.get("kind"), c.chunk_type) for c in chunks] == [
+        ("variable", ChunkType.VARIABLE)
+    ]
