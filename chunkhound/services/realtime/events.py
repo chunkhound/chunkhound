@@ -274,6 +274,8 @@ class SimpleEventHandler:
         """Handle one event. An error drops that event, not the observer thread."""
         try:
             if event_type == "dir_deleted":
+                # This resolves the full directory path, while Watchman queues
+                # the logical path. #740 tracks the difference.
                 path = Path(normalize_file_path(reported))
                 self._record_source_event(event_type, path)
                 self._queue_event(event_type, path)
