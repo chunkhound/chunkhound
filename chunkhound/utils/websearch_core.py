@@ -23,7 +23,9 @@ import urllib.parse
 import urllib.request
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from typing import IO, TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 import psutil
 from loguru import logger
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
     from http.client import HTTPMessage
 
     import zendriver as zd
+    from zendriver import cdp
 
 from chunkhound.utils.ssrf import validate_url, validate_url_sync
 from chunkhound.utils.websearch_verdict import (
@@ -1003,6 +1006,72 @@ async def _close_tab_quietly(tab: zd.Tab) -> None:
         pass
 
 
+@dataclass
+class _RequestGuard:
+    """Track Fetch initialization and refusals for active top-level frames."""
+
+    frames: dict[cdp.page.FrameId, Exception | None] = field(default_factory=dict)
+    enable_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    enabled: bool = False
+
+
+_request_guards: WeakKeyDictionary[zd.Browser, _RequestGuard] = WeakKeyDictionary()
+
+
+async def _block_private_requests(
+    browser: zd.Browser,
+) -> _RequestGuard:
+    """Hold intercepted Chrome requests until the URL passes ``validate_url``.
+
+    Returns the guard for the browser. Keeping the guard
+    on the browser connection covers related targets and lets it stay in
+    place for the browser's lifetime.
+    """
+    from zendriver import cdp
+
+    connection = browser.connection
+    if connection is None:
+        raise RuntimeError("Browser has no connection to intercept requests on")
+
+    guard = _request_guards.get(browser)
+    if guard is None:
+        # No await between finding the guard and registering its handler.
+        guard = _RequestGuard()
+        _request_guards[browser] = guard
+        frames = guard.frames
+
+        # ``async def`` for the reason given in ``_fetch_page``. An event that
+        # zendriver drops leaves its request held, so it is never sent.
+        async def on_request_paused(event: cdp.fetch.RequestPaused) -> None:
+            try:
+                await validate_url(event.request.url)
+            except Exception as exc:
+                if (
+                    event.resource_type is cdp.network.ResourceType.DOCUMENT
+                    and event.frame_id in frames
+                ):
+                    frames[event.frame_id] = exc
+                answer = cdp.fetch.fail_request(
+                    event.request_id, cdp.network.ErrorReason.BLOCKED_BY_CLIENT
+                )
+            else:
+                answer = cdp.fetch.continue_request(event.request_id)
+            try:
+                await connection.send(answer)
+            except Exception as exc:
+                # Usually the tab closed first and the request is gone.
+                logger.debug("Paused request not answered: {!r}", exc)
+
+        connection.add_handler(cdp.fetch.RequestPaused, on_request_paused)
+
+    async with guard.enable_lock:
+        if not guard.enabled:
+            # zendriver also enables the domain for the handler but hides failures.
+            await asyncio.wait_for(connection.send(cdp.fetch.enable()), timeout=10)
+            guard.enabled = True
+    return guard
+
+
 async def _fetch_page(
     browser: zd.Browser, url: str, *, validate_ssrf: bool = True
 ) -> tuple[str, bytes, str]:
@@ -1015,27 +1084,30 @@ async def _fetch_page(
     expose PDF bytes through the DOM.
 
     With ``validate_ssrf=True``, the initial URL is validated before
-    navigation and Chrome's final URL is validated before any content is
-    returned, so private-redirect content never enters the pipeline.
-    Chrome-path limitation: Chrome
-    performs the navigation itself, so final-URL validation discards
-    already-fetched internal content rather than preventing Chrome's
-    request. A side-effecting GET to an internal host or metadata
-    endpoint can still go out on the default Chrome path (blind SSRF);
-    only the urllib path (which validates every hop before fetching) is
-    fully preventive. Properly closing this needs CDP Fetch.requestPaused
-    interception, tracked in chunkhound issue #476
-    (https://github.com/chunkhound/chunkhound/issues/476) — until then,
-    users who need fully preventive validation should use the urllib
-    path (``browser=None``).
+    navigation, and each request Chrome reports (navigation, redirect hop,
+    subresource) is held until its URL is validated, so requests to
+    private hosts are refused before they are sent. The final URL is still
+    validated before any content is returned. Setting ``validate_ssrf=False``
+    skips per-fetch validation but leaves a previously installed browser guard active.
+
+    This check relies on Chrome's Fetch interception and does not replace
+    a network egress policy or bind Chrome's connections to the validated
+    DNS results.
     """
     from zendriver import cdp
+
+    if validate_ssrf:
+        guard = await _block_private_requests(browser)
+    else:
+        guard = _request_guards.get(browser)
 
     # ``new_tab=True`` is mandatory. Plain ``browser.get("about:blank")``
     # reuses the active tab, so concurrent fetches under the 5-way semaphore
     # would clobber each other's handlers and navigation state.
     tab = await browser.get("about:blank", new_tab=True)
     tab_closed = False
+    guarded_frame = None
+    frames = guard.frames if guard else {}
     try:
         # Buffer full ``ResponseReceived`` events (not ``event.response``):
         # ``loader_id`` lives on the event, not on ``Response``. We need it
@@ -1085,6 +1157,12 @@ async def _fetch_page(
         if validate_ssrf:
             # Reject direct private URLs before Chrome navigates anywhere.
             await validate_url(url)
+        if guard is not None:
+            frame_tree = await asyncio.wait_for(
+                tab.send(cdp.page.get_frame_tree()), timeout=10
+            )
+            guarded_frame = frame_tree.frame.id_
+            frames[guarded_frame] = None
 
         # Non-blocking navigate — does NOT wait for load. Bound the send
         # itself so a stalled websocket cannot hang here indefinitely.
@@ -1097,7 +1175,10 @@ async def _fetch_page(
         # on some platforms); other failure modes leave it None and fall
         # through to the response-wait timeout below. This branch is the
         # only failure surface for the former class — do not remove.
+        frame_id = nav_result[0]
         if nav_result[2]:
+            if blocked := frames.get(frame_id):
+                raise blocked
             raise ValueError(f"Navigation failed: {nav_result[2]}")
         nav_loader_id = nav_result[1]
         # Drain anything that arrived before nav_loader_id was set. Match
@@ -1121,9 +1202,8 @@ async def _fetch_page(
         if declared_size is not None:
             _raise_if_page_too_large(declared_size)
         if validate_ssrf:
-            # Chrome already followed any redirects to reach this final
-            # URL; validating it here still keeps internal content out
-            # of the pipeline (see the docstring limitation).
+            # Every hop was validated before it was sent; this also keeps
+            # out content whose host resolves to a private address by now.
             await validate_url(response.url or url)
         ct = _normalize_ct(
             response.headers.get("content-type") or response.headers.get("Content-Type")
@@ -1211,13 +1291,27 @@ async def _fetch_page(
         await asyncio.wait_for(
             _await_with_page_limit(tab.wait(), oversized), timeout=30
         )
-        snapshot = await tab.evaluate(
-            f"""(() => {{
+        # Bounded because a synchronous XHR that is held blocks the page's
+        # scripts until it is answered.
+        try:
+            snapshot = await asyncio.wait_for(
+                tab.evaluate(
+                    f"""(() => {{
                 const html = document.documentElement.outerHTML;
                 const size = new TextEncoder().encode(html).length;
                 return size > {_MAX_PAGE_BYTES} ? {{oversized: true}} : {{html}};
             }})()"""
-        )
+                ),
+                timeout=30,
+            )
+        except Exception as exc:
+            if blocked := frames.get(frame_id):
+                raise blocked from exc
+            raise
+        if blocked := frames.get(frame_id):
+            # The page navigated itself to a private host; its document is
+            # gone or replaced by Chrome's error page.
+            raise blocked
         if not isinstance(snapshot, dict):
             raise ValueError("Unable to snapshot rendered page")
         if snapshot.get("oversized") is True:
@@ -1227,6 +1321,8 @@ async def _fetch_page(
             raise ValueError("Unable to snapshot rendered page")
         return ct, _check_page_size(html_str.encode("utf-8")), "utf-8"
     finally:
+        if guarded_frame is not None:
+            frames.pop(guarded_frame, None)
         if not tab_closed:
             await _close_tab_quietly(tab)
 
@@ -1245,6 +1341,9 @@ async def fetch_url_to_content(
     Shared between fetch_pages (websearch, which discards
     source_metadata) and `_fetch_with_retry` in `chunkhound.utils.fetchurl`
     (which threads it into `_derive_page_title`, §4.1a).
+
+    With ``validate_ssrf=False``, this call skips its own URL validation.
+    A guard already installed on the supplied Chrome instance remains active.
 
     Raises ValueError on unsupported Content-Type or empty rendered body.
     """
