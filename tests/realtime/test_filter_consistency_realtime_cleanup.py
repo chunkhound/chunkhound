@@ -4,6 +4,7 @@ import asyncio
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1084,16 +1085,19 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restarted: bool
 ) -> None:
     """A row goes away within a few polls of its file even if no walk reaches
-    the file any more, or none did since a restart. When the walk is complete
-    again, a file that is not indexed is queued, however old it is. An unchanged
-    indexed file is not."""
+    the file any more, or none did since a restart. A row whose file exists
+    stays, even if polling would reject the file: the scan indexes tracked files
+    that match .gitignore. When the walk is complete again, a file that is not
+    indexed is queued, however old it is. An unchanged indexed file is not."""
     monkeypatch.setattr(pipeline_module, "_POLLING_FILE_LIMIT", 10)
+    # Small enough that one round takes several polls.
+    monkeypatch.setattr(pipeline_module, "_POLLING_RECHECK_LIMIT", 2)
     root = tmp_path / "repo"
     package = root / "package"
     package.mkdir(parents=True)
-    kept, gone, excluded = (package / f"{n}.py" for n in ("kept", "gone", "ignored"))
+    kept, gone, ignored = (package / f"{n}.py" for n in ("kept", "gone", "ignored"))
     late = package / "late.py"
-    for path in (kept, gone, excluded, late):
+    for path in (kept, gone, ignored, late):
         path.write_text("X = 1\n", encoding="utf-8")
     ignore_file = root / ".gitignore"
     ignore_file.write_text("late.py\n", encoding="utf-8")
@@ -1102,6 +1106,9 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
     services = create_services(db, config)
     services.provider.connect()
     service = RealtimeIndexingService(services, config)
+
+    def has_row(path: Path) -> bool:
+        return services.provider.get_file_by_path(str(path)) is not None
 
     async def polling() -> dict:
         return (await service.get_health())["polling"]
@@ -1113,7 +1120,7 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
 
     try:
         await service.start(root)
-        for path in (kept, gone, excluded):
+        for path in (kept, gone, ignored):
             assert await service.wait_for_file_indexed(path)
 
         # The walk lists the files of a directory before its subdirectories, so
@@ -1128,16 +1135,20 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
             await service.start(root)
             await wait_for_walk(truncated=True)
         service.reset_file_tracking(kept)
+        async with asyncio.timeout(10):
+            while not (seen := [p for p in fillers if has_row(p)]):
+                await asyncio.sleep(0.05)
 
-        # A rule change removes only files that polling had admitted before.
-        removed = [gone] if restarted else [gone, excluded]
-        ignore_file.write_text("late.py\nignored.py\n", encoding="utf-8")
+        # The walk returns seen[0], so this rule change removes its row.
+        rules = f"late.py\nignored.py\n{seen[0].name}\n"
+        ignore_file.write_text(rules, encoding="utf-8")
         gone.unlink()
         # Counts polls at the one-second resolution of last_snapshot_at.
         polls: set[str] = set()
-        while any(services.provider.get_file_by_path(str(p)) for p in removed):
+        while has_row(gone) or has_row(seen[0]):
             polls.add((await polling())["last_snapshot_at"])
-            assert len(polls) <= 8, "a deleted file kept its row"
+            assert len(polls) <= 8, "a deleted or excluded file kept its row"
+            assert has_row(ignored)
             await asyncio.sleep(0.05)
         assert (await polling())["last_snapshot_truncated"]
 
@@ -1146,7 +1157,49 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
         assert await service.wait_for_file_indexed(late)
         assert not (await polling())["last_snapshot_truncated"]
         assert not await service.wait_for_file_indexed(kept, timeout=1)
-        assert services.provider.get_file_by_path(str(kept)) is not None
+        assert has_row(kept)
+    finally:
+        await service.stop()
+        services.provider.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_truncated_polls_do_not_remember_every_renamed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Renaming a folder between polls makes every name new, but the tree does
+    not grow, so what polling remembers must not grow either."""
+    monkeypatch.setattr(pipeline_module, "_POLLING_FILE_LIMIT", 10)
+    monkeypatch.setattr(pipeline_module, "_POLLING_RECHECK_LIMIT", 2)
+    root = tmp_path / "repo"
+    folder = root / "name0"
+    folder.mkdir(parents=True)
+    for number in range(12):
+        (folder / f"f{number:02}.py").write_text("X = 1\n", encoding="utf-8")
+    db = tmp_path / "turnover.duckdb"
+    config = _build_config(root, db, realtime_backend="polling")
+    services = create_services(db, config)
+    services.provider.connect()
+    service = RealtimeIndexingService(services, config)
+    take_snapshot = service._polling_snapshot
+    remembered: list[int] = []
+    done = threading.Event()
+
+    def rename_then_poll(watch_path: Path, memory: object):
+        nonlocal folder
+        held = [v for v in vars(memory).values() if isinstance(v, dict | list | set)]
+        remembered.append(sum(map(len, held)))
+        if len(remembered) == 8:
+            done.set()
+        folder = folder.rename(root / f"name{len(remembered)}")
+        return take_snapshot(watch_path, memory)
+
+    monkeypatch.setattr(service, "_polling_snapshot", rename_then_poll)
+    try:
+        await service.start(root)
+        assert await asyncio.to_thread(done.wait, 15)
+        assert (await service.get_health())["polling"]["last_snapshot_truncated"]
+        assert max(remembered) <= 10, remembered
     finally:
         await service.stop()
         services.provider.disconnect()
