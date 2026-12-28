@@ -196,7 +196,7 @@ fn delete_then_create_supersedes_the_delete() {
     assert!(batch.files_to_delete.is_empty());
 }
 
-// -- generation and follow-up tracking ------------------------------------
+// -- in-flight changes and follow-ups --------------------------------------
 
 #[test]
 fn write_during_a_running_batch_lands_in_the_next_batch() {
@@ -217,6 +217,64 @@ fn write_during_a_running_batch_lands_in_the_next_batch() {
     let second = core.poll(0.7).expect("follow-up batch");
     assert_eq!(second.files_to_change, vec![path("a.py")]);
     assert_ne!(second.id, first.id);
+}
+
+#[test]
+fn many_distinct_paths_do_not_accumulate_per_path_bookkeeping() {
+    let mut core = core_with(8);
+    let mut now = 0.0;
+
+    for round in 0..200 {
+        for index in 0..8 {
+            core.on_event(
+                EventKind::Modified,
+                path(&format!("bulk/r{round}/f{index}.py")),
+                now,
+            );
+        }
+        now += 0.6;
+
+        let batch = core.poll(now).expect("batch for the round");
+        assert_eq!(batch.files_to_change.len(), 8);
+        // While a batch runs, the paths it tracks outside the queue are just
+        // its own change entries.
+        assert_eq!(core.tracking_counts(), (8, 0));
+
+        core.on_run_finished(batch.id, RunOutcome::Done, now);
+        // Nothing per path outlives the batch, so 1600 distinct paths leave no
+        // growing bookkeeping behind.
+        assert_eq!(core.tracking_counts(), (0, 0));
+        assert!(core.pending_files().is_empty());
+    }
+}
+
+#[test]
+fn reserved_follow_ups_stay_bounded_while_a_batch_runs() {
+    let mut core = core_with(2);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("b.py"), 0.0);
+
+    let first = core.poll(0.6).expect("first batch");
+    assert_eq!(first.files_to_change, vec![path("a.py"), path("b.py")]);
+
+    // Repeated saves of both running files reserve at most one follow-up each,
+    // however many writes arrive, and other changed paths go to the queue.
+    for step in 0..50 {
+        let at = 0.6 + step as f64 * 0.001;
+        core.on_event(EventKind::Modified, path("a.py"), at);
+        core.on_event(EventKind::Modified, path("b.py"), at);
+        core.on_event(EventKind::Modified, path(&format!("other{step}.py")), at);
+    }
+    assert!(core.poll(0.65).is_none());
+
+    // The poll moved the reserved follow-ups into pending: only the two
+    // in-flight change paths are tracked, and no per-path history is kept.
+    assert_eq!(core.tracking_counts(), (2, 0));
+    assert_eq!(core.failed_paths(), Vec::<PathBuf>::new());
+
+    core.on_run_finished(first.id, RunOutcome::Done, 0.65);
+    let follow_up = core.poll(0.65).expect("follow-up batch");
+    assert_eq!(follow_up.files_to_change, vec![path("a.py"), path("b.py")]);
 }
 
 // -- flush triggers -------------------------------------------------------

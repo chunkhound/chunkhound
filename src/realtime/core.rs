@@ -59,7 +59,6 @@ struct BufferedEvent {
 #[derive(Clone, Debug)]
 struct PendingEntry {
     operation: Operation,
-    source_generation: Option<u64>,
     /// When the path first entered the queue; the age trigger is measured from
     /// here.
     first_queued_at: f64,
@@ -75,7 +74,6 @@ struct PendingEntry {
 struct FolderRequest {
     prefix: PathBuf,
     operation: Operation,
-    requested_at: f64,
     /// Earliest time the request may enter a batch. The arrival time for a
     /// fresh request, `now + delay` for one requeued after a busy database.
     ready_at: f64,
@@ -120,9 +118,14 @@ impl Jitter {
 
 /// The realtime consumer core.
 ///
-/// Owns the bounded event buffer, per-path debounce and generation tracking, the
-/// batch accumulator and the retry bookkeeping. It performs no I/O: every
-/// decision is a function of the events and timestamps it is given.
+/// Owns the bounded event buffer, per-path debounce, the batch accumulator and
+/// the retry bookkeeping. It performs no I/O: every decision is a function of
+/// the events and timestamps it is given.
+///
+/// Which paths belong to the running batch is read straight from `in_flight`,
+/// and paths that need a follow-up write are held in `reserved_follow_ups`
+/// until the next poll moves them into `pending`. Neither outlives the work it
+/// describes, so no per-path history accumulates.
 pub struct RealtimeConsumerCore {
     config: RealtimeConsumerConfig,
     jitter: Jitter,
@@ -133,11 +136,7 @@ pub struct RealtimeConsumerCore {
     pending: BTreeMap<PathBuf, PendingEntry>,
     folder_requests: Vec<FolderRequest>,
     in_flight: Option<InFlightBatch>,
-
-    next_source_generation: u64,
-    latest_generation: HashMap<PathBuf, u64>,
-    active_change_generations: HashMap<PathBuf, Option<u64>>,
-    reserved_follow_ups: HashMap<PathBuf, u64>,
+    reserved_follow_ups: BTreeSet<PathBuf>,
 
     overflow_state: OverflowState,
     overflow_burst_count: u64,
@@ -170,10 +169,7 @@ impl RealtimeConsumerCore {
             pending: BTreeMap::new(),
             folder_requests: Vec::new(),
             in_flight: None,
-            next_source_generation: 0,
-            latest_generation: HashMap::new(),
-            active_change_generations: HashMap::new(),
-            reserved_follow_ups: HashMap::new(),
+            reserved_follow_ups: BTreeSet::new(),
             overflow_state: OverflowState::Idle,
             overflow_burst_count: 0,
             overflow_current_burst_dropped: 0,
@@ -275,11 +271,7 @@ impl RealtimeConsumerCore {
         for (path, entry) in &chosen {
             self.pending.remove(path);
             match entry.operation {
-                Operation::Change => {
-                    self.active_change_generations
-                        .insert(path.clone(), entry.source_generation);
-                    files_to_change.push(path.clone());
-                }
+                Operation::Change => files_to_change.push(path.clone()),
                 Operation::Delete => files_to_delete.push(path.clone()),
                 Operation::DirIndex | Operation::DirDelete => {}
             }
@@ -343,10 +335,8 @@ impl RealtimeConsumerCore {
             return RunFinished::settled();
         }
 
-        for path in &in_flight.batch.files_to_change {
-            self.active_change_generations.remove(path);
-        }
-
+        // The batch is no longer running, so its change paths stop counting as
+        // in-flight from here on.
         match outcome {
             RunOutcome::Done => {
                 self.last_batch_outcome = Some(RunOutcome::Done);
@@ -495,6 +485,17 @@ impl RealtimeConsumerCore {
         }
     }
 
+    /// Test-only view of the paths the core tracks outside the pending queue:
+    /// `(change paths in the running batch, reserved follow-ups)`.
+    #[cfg(test)]
+    pub(crate) fn tracking_counts(&self) -> (usize, usize) {
+        let in_flight_changes = self
+            .in_flight
+            .as_ref()
+            .map_or(0, |in_flight| in_flight.batch.files_to_change.len());
+        (in_flight_changes, self.reserved_follow_ups.len())
+    }
+
     // -- internals ---------------------------------------------------------
 
     fn record_overflow(&mut self, kind: EventKind, path: &Path, now: f64) {
@@ -528,7 +529,7 @@ impl RealtimeConsumerCore {
 
         if let Some((last_kind, last_at)) = self.recent_events.get(&path).copied() {
             let being_processed = matches!(event.kind, EventKind::Created | EventKind::Modified)
-                && self.active_change_generations.contains_key(&path);
+                && self.change_is_in_flight(&path);
             let duplicate = last_kind == event.kind
                 && (event.at - last_at) < self.config.dedup_window_seconds
                 && !being_processed;
@@ -569,12 +570,10 @@ impl RealtimeConsumerCore {
     }
 
     fn on_write(&mut self, path: &Path, at: f64) {
-        let generation = self.advance_generation(path);
-
         // A write while the path is inside a running batch reserves a follow-up
         // so the newer content is indexed in the next batch.
-        if self.active_change_generations.contains_key(path) && !self.pending.contains_key(path) {
-            self.reserve_follow_up(path, generation);
+        if self.change_is_in_flight(path) && !self.pending.contains_key(path) {
+            self.reserve_follow_up(path);
             return;
         }
 
@@ -583,7 +582,6 @@ impl RealtimeConsumerCore {
             // duplicate write refreshes the quiet period.
             entry.operation = Operation::Change;
             entry.ready_at = at + self.config.debounce_seconds;
-            entry.source_generation = Some(generation);
             entry.retry_count = 0;
             return;
         }
@@ -592,7 +590,6 @@ impl RealtimeConsumerCore {
             path.to_path_buf(),
             PendingEntry {
                 operation: Operation::Change,
-                source_generation: Some(generation),
                 first_queued_at: at,
                 ready_at: at + self.config.debounce_seconds,
                 retry_count: 0,
@@ -601,14 +598,11 @@ impl RealtimeConsumerCore {
     }
 
     fn on_delete(&mut self, path: &Path, at: f64) {
-        let generation = self.current_generation(path);
-
         if let Some(entry) = self.pending.get_mut(path) {
             // A delete cancels a queued change; an existing delete request is
             // kept as-is.
             if entry.operation == Operation::Change {
                 entry.operation = Operation::Delete;
-                entry.source_generation = generation;
                 entry.ready_at = at;
                 entry.retry_count = 0;
             }
@@ -619,7 +613,6 @@ impl RealtimeConsumerCore {
             path.to_path_buf(),
             PendingEntry {
                 operation: Operation::Delete,
-                source_generation: generation,
                 first_queued_at: at,
                 ready_at: at,
                 retry_count: 0,
@@ -632,7 +625,6 @@ impl RealtimeConsumerCore {
             // The latest request per prefix wins, as a fresh unit of work: it
             // starts its own retry budget and is ready as soon as it arrives.
             existing.operation = operation;
-            existing.requested_at = at;
             existing.ready_at = at;
             existing.retry_count = 0;
             return;
@@ -640,31 +632,25 @@ impl RealtimeConsumerCore {
         self.folder_requests.push(FolderRequest {
             prefix: prefix.to_path_buf(),
             operation,
-            requested_at: at,
             ready_at: at,
             retry_count: 0,
         });
     }
 
-    fn advance_generation(&mut self, path: &Path) -> u64 {
-        self.next_source_generation += 1;
-        self.latest_generation
-            .insert(path.to_path_buf(), self.next_source_generation);
-        self.next_source_generation
+    /// Whether `path` is one of the change entries in the batch currently being
+    /// run.
+    fn change_is_in_flight(&self, path: &Path) -> bool {
+        self.in_flight.as_ref().is_some_and(|in_flight| {
+            in_flight
+                .batch
+                .files_to_change
+                .iter()
+                .any(|active| active.as_path() == path)
+        })
     }
 
-    fn current_generation(&self, path: &Path) -> Option<u64> {
-        self.latest_generation.get(path).copied()
-    }
-
-    fn reserve_follow_up(&mut self, path: &Path, generation: u64) {
-        match self.reserved_follow_ups.get(path).copied() {
-            Some(existing) if existing >= generation => {}
-            _ => {
-                self.reserved_follow_ups
-                    .insert(path.to_path_buf(), generation);
-            }
-        }
+    fn reserve_follow_up(&mut self, path: &Path) {
+        self.reserved_follow_ups.insert(path.to_path_buf());
     }
 
     fn drain_reserved_follow_ups(&mut self, now: f64) {
@@ -672,18 +658,16 @@ impl RealtimeConsumerCore {
             return;
         }
         let reserved = std::mem::take(&mut self.reserved_follow_ups);
-        for (path, generation) in reserved {
-            if let Some(entry) = self.pending.get_mut(&path) {
-                if entry.operation == Operation::Change {
-                    entry.source_generation = Some(generation);
-                }
+        for path in reserved {
+            // An entry already queued for the path stays as it is; the run's
+            // follow-up only needs to land when nothing is queued yet.
+            if self.pending.contains_key(&path) {
                 continue;
             }
             self.pending.insert(
                 path,
                 PendingEntry {
                     operation: Operation::Change,
-                    source_generation: Some(generation),
                     first_queued_at: now,
                     ready_at: now,
                     retry_count: 0,
@@ -710,7 +694,6 @@ impl RealtimeConsumerCore {
                 path,
                 PendingEntry {
                     operation: entry.operation,
-                    source_generation: entry.source_generation,
                     first_queued_at: entry.first_queued_at,
                     ready_at,
                     retry_count,
@@ -731,7 +714,6 @@ impl RealtimeConsumerCore {
             self.folder_requests.push(FolderRequest {
                 prefix: folder.prefix,
                 operation: folder.operation,
-                requested_at: folder.requested_at,
                 ready_at,
                 retry_count,
             });
