@@ -1068,7 +1068,8 @@ async def test_truncated_polls_stay_bounded_when_the_walk_order_varies(
 ) -> None:
     """A walk beyond the limit may return a different subset each time. That
     alone queues nothing, and a poll checks only a bounded number of the files
-    it did not return. A file that did change is still queued."""
+    it did not return. A file that did change is queued once per change, even if
+    later walks leave it out and return it again."""
     root = tmp_path.resolve() / "repo"
     root.mkdir()
     files = [root / f"f{number:02}.py" for number in range(40)]
@@ -1084,7 +1085,9 @@ async def test_truncated_polls_stay_bounded_when_the_walk_order_varies(
     def walk(_matcher: object, _top: Path, limit: int) -> tuple[list[Path], list[Path]]:
         shift = polls * 10 % len(files)
         order = files[shift:] + files[:shift]
-        return ([created] if created.exists() else []) + order[:limit], []
+        # From poll 8 on, every other walk leaves the new file out.
+        new = [created] if created.exists() and polls % 2 == 0 else []
+        return (new + order)[:limit], []
 
     def counting_stat(path: Path, *, follow_symlinks: bool = True):
         if not follow_symlinks and path in files:
@@ -1104,7 +1107,9 @@ async def test_truncated_polls_stay_bounded_when_the_walk_order_varies(
         polls += 1
         if polls == 8:
             created.write_text("X = 2\n", encoding="utf-8")
-        if polls == 10:
+        if polls == 13:
+            created.write_text("X = 2\nY = 3\n", encoding="utf-8")
+        if polls == 17:
             done.set()
             await asyncio.Event().wait()
 
@@ -1128,7 +1133,10 @@ async def test_truncated_polls_stay_bounded_when_the_walk_order_varies(
     assert service._last_poll_snapshot_truncated
     first = [entry for entry in queued if entry[0] == 0]
     assert len(first) == 10
-    assert [entry for entry in queued if entry[0] > 0] == [(8, "change", created)]
+    assert [entry for entry in queued if entry[0] > 0] == [
+        (8, "change", created),
+        (14, "change", created),
+    ]
     assert checked and max(checked.values()) <= 3
 
 
