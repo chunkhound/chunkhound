@@ -217,17 +217,17 @@ async def test_json_data_file_excludes(tmp_path):
     # Check each file against exclude patterns
     from fnmatch import fnmatch
     
-    test_files = [
-        "package-lock.json",  # Should be excluded
-        "yarn.lock",  # Should be excluded
-        "composer.lock",  # Should be excluded  
-        "assets.json",  # Should be excluded
-        "bundle.map.json",  # Should be excluded
-        "data.min.json",  # Should be excluded
-        "config.json",  # Should NOT be excluded
-    ]
-    
-    for filename in test_files:
+    expected_excluded = {
+        "package-lock.json": True,
+        "yarn.lock": True,
+        "composer.lock": True,
+        "assets.json": True,
+        "bundle.map.json": True,
+        "data.min.json": True,
+        "config.json": False,
+    }
+
+    for filename, expected in expected_excluded.items():
         is_excluded = False
         for pattern in config.exclude:
             # Simple pattern matching - remove **/ prefix for filename matching
@@ -236,10 +236,9 @@ async def test_json_data_file_excludes(tmp_path):
                 is_excluded = True
                 break
         
-        if filename == "config.json":
-            assert not is_excluded, "config.json should NOT be excluded"
-        else:
-            assert is_excluded, f"{filename} should be excluded"
+        assert is_excluded is expected, (
+            f"{filename} excluded={is_excluded}, expected {expected}"
+        )
 
 
 @pytest.mark.asyncio

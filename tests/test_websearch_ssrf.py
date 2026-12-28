@@ -37,6 +37,7 @@ else:
 
 from chunkhound.utils.ssrf import SsrfBlockedError, validate_url_sync
 from chunkhound.utils.websearch_core import (
+    _block_private_requests,
     _fetch_content,
     _fetch_page,
     _fetch_url,
@@ -402,6 +403,54 @@ async def test_fetch_content_treats_blocked_url_as_per_page_failure() -> None:
 # These tests exercise _fetch_page's SSRF checks, not real CDP behaviour:
 # the fake tab records whether navigation was attempted and, for the
 # final-URL case, reports a private final URL through the response handler.
+# Real-browser interception is covered in
+# tests/integration/test_websearch_fetch_page.py.
+
+
+class _FakeConnection:
+    """Browser connection double that holds requests like Chrome's Fetch domain."""
+
+    def __init__(self, enable_error: Exception | None = None) -> None:
+        self.enable_error = enable_error
+        self.intercepting = False
+        self.handler: Any = None
+        self.answer: str | None = None
+        self.sent: list[str] = []
+        self.enable_calls = 0
+
+    def add_handler(self, _event_type: object, handler: Any) -> None:
+        self.handler = handler
+
+    async def send(self, cmd: Any) -> None:
+        method = next(cmd)["method"]
+        if method != "Fetch.enable":
+            self.answer = method
+        else:
+            self.enable_calls += 1
+            await asyncio.sleep(0)
+            if self.enable_error is not None:
+                raise self.enable_error
+            self.intercepting = True
+
+    async def request(self, url: str, resource_type: str) -> bool:
+        """Issue one browser request; True if it went out to the network."""
+        if self.intercepting:
+            from zendriver import cdp
+
+            self.answer = None
+            await self.handler(
+                SimpleNamespace(
+                    request_id=cdp.fetch.RequestId("paused"),
+                    request=SimpleNamespace(url=url),
+                    frame_id="frame1",
+                    resource_type=cdp.network.ResourceType(resource_type),
+                )
+            )
+            assert self.answer is not None, f"{url} was never answered"
+            if self.answer != "Fetch.continueRequest":
+                return False
+        self.sent.append(url)
+        return True
 
 
 class _FakeTab:
@@ -412,8 +461,17 @@ class _FakeTab:
     the same enable-before-navigate order ``_fetch_page`` itself uses.
     """
 
-    def __init__(self, final_url: str | None) -> None:
+    def __init__(
+        self,
+        final_url: str | None,
+        hops: tuple[str, ...] = (),
+        subresources: tuple[str, ...] = (),
+        connection: _FakeConnection | None = None,
+    ) -> None:
         self.final_url = final_url
+        self.hops = hops
+        self.subresources = subresources
+        self.connection = connection or _FakeConnection()
         self.handler: Any = None
         self.enabled = False
         self.navigated: list[str] = []
@@ -423,10 +481,15 @@ class _FakeTab:
         if self.handler is None:  # first: ResponseReceived; ignore DataReceived
             self.handler = handler
 
-    async def send(self, _cmd: object) -> Any:
+    async def send(self, cmd: Any) -> Any:
+        if next(cmd)["method"] == "Page.getFrameTree":
+            return SimpleNamespace(frame=SimpleNamespace(id_="frame1"))
         if not self.enabled:
             self.enabled = True
             return None  # cdp.network.enable()
+        for hop in self.hops:
+            if not await self.connection.request(hop, "Document"):
+                return ("frame1", "loader1", "net::ERR_BLOCKED_BY_CLIENT")
         # cdp.page.navigate(): report the final URL through the handler
         # (buffered, since nav_loader_id is not set yet) and return it.
         assert self.final_url is not None
@@ -443,10 +506,11 @@ class _FakeTab:
         return ("frame1", "loader1", None)
 
     async def wait(self) -> None:
-        return None
+        for url in self.subresources:
+            await self.connection.request(url, "Image")
 
-    async def get_content(self) -> str:
-        return "<html></html>"
+    async def evaluate(self, _expression: str) -> dict[str, str]:
+        return {"html": "<html></html>"}
 
     async def close(self) -> None:
         self.closed = True
@@ -455,9 +519,22 @@ class _FakeTab:
 class _FakeBrowser:
     def __init__(self, tab: _FakeTab) -> None:
         self.tab = tab
+        self.connection = tab.connection
 
     async def get(self, _url: str, new_tab: bool = True) -> _FakeTab:
         return self.tab
+
+
+@pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
+async def test_concurrent_fetches_share_one_chrome_guard() -> None:
+    """Concurrent setup waits for one successful Fetch enable on a browser."""
+    tab = _FakeTab(final_url=None)
+    browser: Any = _FakeBrowser(tab)
+    first, second = await asyncio.gather(
+        _block_private_requests(browser), _block_private_requests(browser)
+    )
+    assert first is second
+    assert tab.connection.enable_calls == 1
 
 
 @pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
@@ -481,6 +558,71 @@ async def test_fetch_page_rejects_private_final_url_after_redirect() -> None:
             validate_ssrf=True,
         )
     # Outcome only: the private final URL was rejected before any
-    # content was returned. (Navigation itself happened - Chrome
-    # follows redirects itself - but this test must not lock in the
-    # redirect-gap behaviour; see issue #476 for the interception fix.)
+    # content was returned, even though no request was intercepted.
+
+
+_PUBLIC_URL = "http://93.184.216.34/start"
+_PRIVATE_URL = "http://127.0.0.1:9/secret"
+
+
+@pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
+async def test_fetch_page_never_sends_private_redirect_hop() -> None:
+    tab = _FakeTab(final_url=_PRIVATE_URL, hops=(_PUBLIC_URL, _PRIVATE_URL))
+    browser: Any = _FakeBrowser(tab)
+    guard = await _block_private_requests(browser)
+    with pytest.raises(SsrfBlockedError):
+        await _fetch_page(browser, _PUBLIC_URL)
+    assert tab.connection.sent == [_PUBLIC_URL]
+    assert not guard.frames
+
+
+@pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
+async def test_fetch_page_drops_private_subresource_and_returns_page() -> None:
+    image = "http://93.184.216.34/logo.png"
+    tab = _FakeTab(
+        final_url=_PUBLIC_URL,
+        hops=(_PUBLIC_URL,),
+        subresources=(_PRIVATE_URL, image),
+    )
+    ct, body, _ = await _fetch_page(_FakeBrowser(tab), _PUBLIC_URL)  # type: ignore[arg-type]
+    assert (ct, body) == ("text/html", b"<html></html>")
+    assert tab.connection.sent == [_PUBLIC_URL, image]
+
+
+@pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
+async def test_fetch_page_refuses_request_when_validation_crashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unexpected validator error refuses the request instead of holding it."""
+    image = "http://93.184.216.34/logo.png"
+
+    async def _validate(url: str) -> None:
+        if url == image:
+            raise RuntimeError("resolver crashed")
+
+    monkeypatch.setattr("chunkhound.utils.websearch_core.validate_url", _validate)
+    tab = _FakeTab(final_url=_PUBLIC_URL, hops=(_PUBLIC_URL,), subresources=(image,))
+    await _fetch_page(_FakeBrowser(tab), _PUBLIC_URL)  # type: ignore[arg-type]
+    assert tab.connection.sent == [_PUBLIC_URL]
+
+
+@pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
+async def test_fetch_page_does_not_navigate_when_interception_fails() -> None:
+    tab = _FakeTab(
+        final_url=_PUBLIC_URL,
+        hops=(_PUBLIC_URL,),
+        connection=_FakeConnection(enable_error=RuntimeError("no Fetch domain")),
+    )
+    with pytest.raises(RuntimeError, match="no Fetch domain"):
+        await _fetch_page(_FakeBrowser(tab), _PUBLIC_URL)  # type: ignore[arg-type]
+    assert tab.connection.sent == []
+
+
+@pytest.mark.skipif(not _HAS_ZENDRIVER, reason="zendriver not installed")
+async def test_fetch_page_does_not_intercept_when_validation_is_off() -> None:
+    tab = _FakeTab(final_url=_PRIVATE_URL, hops=(_PRIVATE_URL,))
+    await _fetch_page(  # type: ignore[arg-type]
+        _FakeBrowser(tab), _PRIVATE_URL, validate_ssrf=False
+    )
+    assert not tab.connection.intercepting
+    assert tab.connection.sent == [_PRIVATE_URL]

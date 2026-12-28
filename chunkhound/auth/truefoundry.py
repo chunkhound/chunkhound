@@ -359,6 +359,7 @@ class TrueFoundryAuth(DeviceFlowOAuthProvider):
             {
                 "grantType": "device_code",
                 "deviceCode": device_code,
+                "tenantName": self._tenant,
                 "returnJWT": True,
             },
         )
@@ -374,6 +375,7 @@ class TrueFoundryAuth(DeviceFlowOAuthProvider):
             {
                 "grantType": "refresh_token",
                 "refreshToken": refresh_token.get_secret_value(),
+                "tenantName": self._tenant,
                 "returnJWT": True,
             },
         )

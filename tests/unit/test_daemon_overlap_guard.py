@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import socket
 import subprocess
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -281,6 +282,37 @@ def test_registry_validation_removes_dead_entry(
     other = DaemonDiscovery(tmp_path / "other")
     assert other.find_conflicting_daemon() is None
     assert not discovery.get_registry_entry_path().exists()
+
+
+def test_stale_lock_in_use_elsewhere_does_not_stop_startup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another project's stale lock may be open in, or being deleted by, another
+    starting process. Windows then refuses the delete."""
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    stale = DaemonDiscovery(tmp_path / "repo")
+    stale.write_lock(999_999_999, "tcp:127.0.0.1:54321", auth_token="token")
+
+    with open(stale.get_lock_path()):
+        assert DaemonDiscovery(tmp_path / "other").find_conflicting_daemon() is None
+
+
+def test_own_stale_lock_is_removed_once_no_longer_in_use(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two clients that open the same project together both remove its stale lock."""
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    discovery = DaemonDiscovery(tmp_path / "repo")
+    discovery.write_lock(999_999_999, "tcp:127.0.0.1:54321", auth_token="token")
+
+    reader = open(discovery.get_lock_path())
+    release = threading.Timer(0.05, reader.close)
+    release.start()
+    try:
+        discovery.remove_lock()
+    finally:
+        release.join()
+    assert not discovery.get_lock_path().exists()
 
 
 def test_registry_validation_removes_entry_without_lock(

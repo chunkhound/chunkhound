@@ -400,6 +400,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "fluence",
+            "model": "deepseek/deepseek-v4.1-flash",
+            "expected_name": "fluence",
+            "expected_base_url": "https://api.fluence.cloud/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'fluence'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="fluence",
+    ),
+    pytest.param(
+        {
             # TrueFoundry has no baked-in gateway URL: llm.base_url is
             # configuration, so the spec supplies one.
             "provider": "truefoundry",
@@ -475,6 +490,21 @@ SPECS = [
             ),
         },
         id="xindu",
+    ),
+    pytest.param(
+        {
+            "provider": "haryai",
+            "model": "deepseek-flash",
+            "expected_name": "haryai",
+            "expected_base_url": "https://api.haryai.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'haryai'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="haryai",
     ),
     pytest.param(
         {
@@ -654,6 +684,8 @@ class TestFactoryPipeline:
             "flatkey": 5,
             "gmicloud": 5,
             "xindu": 5,
+            "fluence": 5,
+            "haryai": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

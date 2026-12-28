@@ -559,6 +559,8 @@ def test_vllm_generated_config_passes_research_validation(
         ("flatkey", "flatkey", "deepseek-v4-1-flash-1214"),
         ("gmicloud", "gmicloud", "deepseek-ai/DeepSeek-V4.1-Flash"),
         ("xindu", "xindu", "deepseek-v3.2"),
+        ("fluence", "fluence", "deepseek/deepseek-v4.1-flash"),
+        ("haryai", "haryai", "deepseek-flash"),
     ],
 )
 def test_every_supported_llm_preset_parses_through_backend_config(
@@ -747,6 +749,8 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "flatkey": "deepseek-v4-1-flash-1214",
         "gmicloud": "deepseek-ai/DeepSeek-V4.1-Flash",
         "xindu": "deepseek-v3.2",
+        "fluence": "deepseek/deepseek-v4.1-flash",
+        "haryai": "deepseek-flash",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",

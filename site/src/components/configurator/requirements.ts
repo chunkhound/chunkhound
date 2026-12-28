@@ -15,6 +15,8 @@ import {
   SIDEHOP_SVG,
   FLATKEY_SVG,
   XINDU_SVG,
+  FLUENCE_SVG,
+  HARYAI_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -347,6 +349,12 @@ export const requirements = {
     provider: "hopscotch",
     svg: HOPSCOTCH_SVG,
   }),
+  fluenceApiKey: apiKeyRequirement({
+    id: "fluence-api-key",
+    label: "Fluence API key",
+    provider: "fluence",
+    svg: FLUENCE_SVG,
+  }),
   sidehopApiKey: apiKeyRequirement({
     id: "sidehop-api-key",
     label: "Sidehop API key",
@@ -370,5 +378,11 @@ export const requirements = {
     label: "Xindu API key",
     provider: "xindu",
     svg: XINDU_SVG,
+  }),
+  haryaiApiKey: apiKeyRequirement({
+    id: "haryai-api-key",
+    label: "HaryAI API key",
+    provider: "haryai",
+    svg: HARYAI_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;

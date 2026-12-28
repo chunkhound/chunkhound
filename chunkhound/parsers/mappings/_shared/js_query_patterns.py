@@ -22,6 +22,14 @@ VAR_DECLARATION_CONFIG = """
 ) @definition
 """
 
+# function* name() {} (any scope, like function_declaration)
+GENERATOR_FUNCTION_DECLARATION = """
+; Generator functions, sync and async
+(generator_function_declaration
+    name: (identifier) @name
+) @definition
+"""
+
 # Top-level imports (UniversalConcept.IMPORT): ES imports, re-exports from
 # another module and CommonJS require
 TOP_LEVEL_IMPORTS = """
