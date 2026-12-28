@@ -29,7 +29,7 @@ from .events import (
     watchdog_event_filter,
 )
 
-# Caps the files one poll walks and the files polling remembers.
+# Caps the files one poll walks and each set of files polling remembers.
 _POLLING_FILE_LIMIT = 5_000
 # Caps the remembered files a truncated poll did not reach and checks on disk.
 _POLLING_RECHECK_LIMIT = 1_000
@@ -1067,9 +1067,12 @@ class RealtimePipelineMixin:
         # fail to advance mtime reliably on CI filesystems.
         known_files: dict[Path, tuple[int, int]] = {}
         # True when files may exist that known_files does not list. A file it
-        # lacks is then new only if it changed since polling started; otherwise
-        # the walk just reached it for the first time.
+        # lacks is then queued only if it changed since polling started and
+        # `recent` does not hold that same change.
         known_partial = False
+        # Files changed since polling started, as last seen, newest last. They
+        # outlive known_files, which a truncated walk can push them out of.
+        recent: dict[Path, tuple[int, int]] = {}
         started_ns = time.time_ns()
 
         # Use a shorter interval during the first few seconds to ensure
@@ -1104,7 +1107,10 @@ class RealtimePipelineMixin:
 
                     for file_path, current_fingerprint in current_files.items():
                         if file_path not in known_files:
-                            if known_partial and file_path in snapshot.older:
+                            if known_partial and (
+                                file_path in snapshot.older
+                                or recent.get(file_path) == current_fingerprint
+                            ):
                                 continue
                             logger.debug(f"Polling detected new file: {file_path}")
                             self._debug(f"polling detected new file: {file_path}")
@@ -1160,6 +1166,15 @@ class RealtimePipelineMixin:
                             )
                         )
                         self._debug(f"polling detected deleted file: {file_path}")
+
+                    for file_path in snapshot.deleted:
+                        recent.pop(file_path, None)
+                    for file_path, current_fingerprint in current_files.items():
+                        if file_path not in snapshot.older:
+                            recent.pop(file_path, None)
+                            recent[file_path] = current_fingerprint
+                    while len(recent) > _POLLING_FILE_LIMIT:
+                        del recent[next(iter(recent))]
 
                     room = max(_POLLING_FILE_LIMIT - len(current_files), 0)
                     known_partial = truncated or len(snapshot.kept) > room
