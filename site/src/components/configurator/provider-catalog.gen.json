@@ -40,7 +40,7 @@
       "id": "atlascloud",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://console.atlascloud.ai/api-keys"
+      "authUrl": "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=chunkhound"
     },
     {
       "id": "bf16",
@@ -73,10 +73,22 @@
       "authUrl": "https://platform.deepseek.com/api_keys"
     },
     {
+      "id": "flatkey",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.flatkey.ai/keys"
+    },
+    {
       "id": "gemini",
       "requiresModel": true,
       "customEndpointRequiresModel": false,
       "authUrl": ""
+    },
+    {
+      "id": "gmicloud",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.gmicloud.ai"
     },
     {
       "id": "grok",
@@ -85,10 +97,16 @@
       "authUrl": "https://console.x.ai/team/default/api-keys"
     },
     {
+      "id": "haryai",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://haryai.com/en/dashboard"
+    },
+    {
       "id": "hopscotch",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://hopscotchlabs.ai"
+      "authUrl": "https://platform.hopscotchlabs.ai/keys"
     },
     {
       "id": "infer",
@@ -175,6 +193,12 @@
       "authUrl": "https://teamorouter.com/dashboard?tab=api-keys"
     },
     {
+      "id": "truefoundry",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": ""
+    },
+    {
       "id": "uberllm",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
@@ -191,6 +215,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://www.worldrouter.ai/dashboard/api-keys"
+    },
+    {
+      "id": "xindu",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://xindu.xyz"
     }
   ],
   "embedding": [

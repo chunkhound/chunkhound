@@ -61,6 +61,9 @@ impl StopToken {
             .unwrap_or_else(|e| e.into_inner());
         self.check()
     }
+    pub(crate) fn cleanup_complete(&self) -> bool {
+        self.0.cleanup_complete.load(Ordering::Acquire)
+    }
     pub(crate) fn finish(&self, success: bool) {
         self.0.cleanup_complete.store(success, Ordering::Release);
     }
@@ -82,11 +85,15 @@ impl PipelineCancellationToken {
     fn is_cancelled(&self) -> bool {
         self.stop.is_cancelled()
     }
+    /// Whether the run released its resources cleanly. Only valid after
+    /// `run()` has returned; until then it reads `False`.
     #[getter]
     fn cleanup_complete(&self) -> bool {
-        self.stop.0.cleanup_complete.load(Ordering::Acquire)
+        self.stop.cleanup_complete()
     }
 }
+/// Wait for the next value on `rx`. Returns `None` both when `stop` is
+/// cancelled and when the channel is disconnected.
 pub(crate) fn receive<T>(rx: &Receiver<T>, stop: &StopToken) -> Option<T> {
     loop {
         if stop.is_cancelled() {

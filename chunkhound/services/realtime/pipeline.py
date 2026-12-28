@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import os
 import random
 import stat
 import time
 from collections.abc import Awaitable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from loguru import logger
 
@@ -19,7 +18,10 @@ from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConfl
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
-from chunkhound.services.realtime_path_filter import RealtimePathFilter
+from chunkhound.services.realtime_path_filter import (
+    RealtimePathFilter,
+    WalkResult,
+)
 
 from .events import (
     RealtimeMutation,
@@ -29,6 +31,16 @@ from .events import (
 
 _POLLING_FILE_LIMIT = 5_000
 _POLLING_UNREADABLE_WARNING = "Polling could not read "
+_NEW_DIRECTORY_UNREADABLE_WARNING = "Could not read "
+
+
+class PollingSnapshot(NamedTuple):
+    """One polling pass: ``(mtime_ns, size)`` by path, and how complete it is."""
+
+    files: dict[Path, tuple[int, int]]
+    checked: int
+    truncated: bool
+    unreadable: list[Path]
 
 
 class RealtimePipelineMixin:
@@ -178,12 +190,7 @@ class RealtimePipelineMixin:
         path_obj = Path(file_path)
         base_dir = self.watch_path or getattr(self.config, "target_dir", None)
         if keep_in_tree_spelling and isinstance(base_dir, Path):
-            path_str = str(path_obj)
-            if (
-                path_obj.is_absolute()
-                and path_str.startswith(str(base_dir) + os.sep)
-                and os.path.normpath(path_str) == path_str
-            ):
+            if path_obj.is_relative_to(base_dir) and ".." not in path_obj.parts:
                 return path_obj
         return normalize_realtime_path(
             path_obj, base_dir if isinstance(base_dir, Path) else None
@@ -933,17 +940,14 @@ class RealtimePipelineMixin:
         """Start each walk with current rules and a fresh filter after any failure."""
         return RealtimePathFilter(config=self.config, root_path=root)
 
-    def _polling_snapshot(
-        self, watch_path: Path
-    ) -> tuple[dict[Path, tuple[int, int]], int, bool, list[Path]]:
+    def _polling_snapshot(self, watch_path: Path) -> PollingSnapshot:
         """Collect a filesystem snapshot off the event loop for polling mode."""
         current_files: dict[Path, tuple[int, int]] = {}
         root = watch_path.resolve()
         path_filter = self._walk_filter(root)
-        files, files_checked, truncated, unreadable = path_filter.walk_files(
-            root, limit=_POLLING_FILE_LIMIT
-        )
-        for file_path in files:
+        walk = path_filter.walk_files(root, limit=_POLLING_FILE_LIMIT)
+        unreadable = list(walk.unreadable)
+        for file_path in walk.files:
             try:
                 result = file_path.stat()
             except (FileNotFoundError, NotADirectoryError):
@@ -952,7 +956,9 @@ class RealtimePipelineMixin:
                 unreadable.append(file_path)
                 continue
             current_files[file_path] = (result.st_mtime_ns, result.st_size)
-        return current_files, files_checked, truncated, unreadable
+        return PollingSnapshot(
+            current_files, walk.checked, walk.truncated, unreadable
+        )
 
     def _retained_unseen_files(
         self,
@@ -992,11 +998,10 @@ class RealtimePipelineMixin:
             )
         return retained
 
-    def _collect_supported_files(self, dir_path: Path) -> tuple[list[Path], list[Path]]:
+    def _collect_supported_files(self, dir_path: Path) -> WalkResult:
         """Collect supported files in a directory off the event loop."""
         path_filter = self._walk_filter(self._path_filter_root(dir_path))
-        files, _, _, unreadable = path_filter.walk_files(dir_path)
-        return files, unreadable
+        return path_filter.walk_files(dir_path)
 
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
         """Return the logical workspace root for realtime scope decisions."""
@@ -1029,7 +1034,9 @@ class RealtimePipelineMixin:
                     snapshot = await asyncio.to_thread(
                         self._polling_snapshot, watch_path
                     )
-                    current_files, files_checked, truncated, unreadable = snapshot
+                    current_files = snapshot.files
+                    truncated = snapshot.truncated
+                    unreadable = snapshot.unreadable
                     deleted = known_files.keys() - current_files.keys()
                     if unreadable:
                         self._set_warning(
@@ -1049,7 +1056,7 @@ class RealtimePipelineMixin:
                         current_files.update((p, known_files[p]) for p in retained)
 
                     self._last_poll_snapshot_at = self._utc_now()
-                    self._last_poll_files_checked = files_checked
+                    self._last_poll_files_checked = snapshot.checked
                     self._last_poll_snapshot_truncated = truncated
                     if truncated:
                         self._set_warning(
@@ -1634,21 +1641,23 @@ class RealtimePipelineMixin:
         self._record_processing_started(dir_path)
         completed = False
         try:
-            supported_files, unreadable = await asyncio.to_thread(
-                self._collect_supported_files, dir_path
-            )
+            walk = await asyncio.to_thread(self._collect_supported_files, dir_path)
 
             # Add files to processing queue
-            for file_path in supported_files:
+            for file_path in walk.files:
                 await self.add_file(file_path, priority="change")
-            if unreadable:
-                self._set_warning(f"Could not read {unreadable[0]}")
+            if walk.unreadable:
+                self._set_warning(
+                    f"{_NEW_DIRECTORY_UNREADABLE_WARNING}{walk.unreadable[0]}"
+                )
+            else:
+                self._clear_warning(_NEW_DIRECTORY_UNREADABLE_WARNING)
 
             logger.debug(
-                f"Queued {len(supported_files)} files from new directory: {dir_path}"
+                f"Queued {len(walk.files)} files from new directory: {dir_path}"
             )
             self._debug(
-                f"queued {len(supported_files)} files from new directory: {dir_path}"
+                f"queued {len(walk.files)} files from new directory: {dir_path}"
             )
             completed = True
 

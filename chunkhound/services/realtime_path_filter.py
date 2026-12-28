@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loguru import logger
 
@@ -53,6 +53,15 @@ class RealtimePathFilterSettings:
             ),
             index_unknown_files=bool(getattr(indexing, "index_unknown_files", False)),
         )
+
+
+class WalkResult(NamedTuple):
+    """What one realtime walk found."""
+
+    files: list[Path]
+    checked: int
+    truncated: bool
+    unreadable: list[Path]
 
 
 class RealtimePathFilter:
@@ -123,6 +132,17 @@ class RealtimePathFilter:
         warns once, as it does for a file.
         """
         return bool(self._ignore_rule_matches(dir_path, is_dir=True))
+
+    def admits_new_directory(self, dir_path: Path) -> bool:
+        """Return whether a created directory may start an indexing walk.
+
+        Ask before resolving the path: a walk skips links, but it cannot tell
+        that its starting directory was reached through one. This is separate
+        from ``excludes_directory`` because a link is not excluded by a rule.
+        """
+        if dir_path.is_symlink() or dir_path.is_junction():
+            return False
+        return not self.excludes_directory(dir_path)
 
     def _ignore_rule_matches(self, path: Path, *, is_dir: bool) -> bool | None:
         """Whether an ignore rule matches ``path`` where it sits in the tree.
@@ -264,9 +284,7 @@ class RealtimePathFilter:
             self._warn_ignore_engine_degraded_once(error)
             return None
 
-    def walk_files(
-        self, top: Path, *, limit: int | None = None
-    ) -> tuple[list[Path], int, bool, list[Path]]:
+    def walk_files(self, top: Path, *, limit: int | None = None) -> WalkResult:
         """Return admitted files, candidate count, truncation and unreadable paths.
 
         Raise on filter failure so callers cannot treat a partial walk as complete.
@@ -284,7 +302,7 @@ class RealtimePathFilter:
         ]
         if self.is_degraded:
             raise RuntimeError(f"Realtime path filtering failed while walking {top}")
-        return files, len(candidates), truncated, unreadable
+        return WalkResult(files, len(candidates), truncated, unreadable)
 
     def _includes(self, file_path: Path) -> bool:
         settings = self._settings

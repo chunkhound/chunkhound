@@ -3,7 +3,7 @@
 import pytest
 from pathlib import Path
 
-from chunkhound.core.types.common import FileId, Language
+from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
 from chunkhound.parsers.mappings.lua import LuaMapping
 
@@ -265,3 +265,69 @@ class TestLuaImportResolution:
 
         resolved = mapping.resolve_import_paths(import_text, tmp_path, source_file)
         assert resolved == []
+
+
+def _big_function_body(tag: str) -> str:
+    """Return enough statements that a function gets chunks of its own."""
+    return "\n".join(
+        f'    vim.notify("{tag} step {i}", vim.log.levels.INFO, opts.window_{i})'
+        for i in range(15)
+    )
+
+
+class TestLuaAssignedFunctions:
+    """`M.setup = function() ... end` defines a function like `function M.setup()`."""
+
+    @pytest.mark.parametrize(
+        ("header", "name"),
+        [
+            ("M.setup = function(opts)", "M.setup"),
+            ("M.config.on_attach = function(client, opts)", "M.config.on_attach"),
+            ('handlers["textDocument/hover"] = function(opts)', 'handlers["textDocument/hover"]'),
+            ("on_exit = function(opts)", "on_exit"),
+            ("local on_exit = function(opts)", "on_exit"),
+        ],
+    )
+    def test_assigned_function_is_a_function_chunk(self, header, name):
+        """The function is found by its name, and nothing of it is a loose block."""
+        code = f"local before = 1\n\n{header}\n{_big_function_body('run')}\nend\n"
+        chunks = get_parser_factory().create_parser(Language.LUA).parse_content(
+            code, "plugin.lua", FileId(1)
+        )
+
+        parts = [c for c in chunks if c.symbol.startswith(name)]
+        assert parts, [c.symbol for c in chunks]
+        assert {c.chunk_type for c in parts} == {ChunkType.FUNCTION}
+        assert parts[0].code.lstrip().startswith(header)
+        assert not [c.symbol for c in chunks if c.chunk_type == ChunkType.BLOCK]
+
+    def test_function_assigned_inside_a_function_is_found(self):
+        """Constructors often attach methods to the object they build."""
+        code = (
+            "function Dog.new(opts)\n"
+            "    local self = {}\n"
+            f"    self.bark = function(opts)\n{_big_function_body('bark')}\n    end\n"
+            f"{_big_function_body('new')}\n"
+            "    return self\n"
+            "end\n"
+        )
+        chunks = get_parser_factory().create_parser(Language.LUA).parse_content(
+            code, "dog.lua", FileId(1)
+        )
+
+        assert any(c.symbol.startswith("self.bark") for c in chunks), [
+            c.symbol for c in chunks
+        ]
+
+    def test_other_assignments_are_not_definitions(self):
+        """Settings and counters would only add noise to symbol search."""
+        code = "count = count + 1\nvim.opt.number = true\nM.callback = other.callback\n"
+        chunks = get_parser_factory().create_parser(Language.LUA).parse_content(
+            code, "init.lua", FileId(1)
+        )
+
+        assert not [
+            c.symbol
+            for c in chunks
+            if c.chunk_type in (ChunkType.FUNCTION, ChunkType.VARIABLE)
+        ]

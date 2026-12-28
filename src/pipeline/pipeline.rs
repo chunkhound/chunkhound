@@ -136,8 +136,7 @@ impl IndexingPipeline {
     /// about to be rebuilt and as ``(1, 1)`` when the run changed no rows
     /// and they were left in place.
     #[pyo3(signature = (files, parse_batch_callback, embed_batch_callback=None, progress_callback=None, incremental=false, analytics_recorder=None, analytics_handle=0, cancellation_token=None))]
-    // Existing Python API plus an optional cancellation token.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Existing Python API plus a cancellation token.
     fn run(
         &mut self,
         py: Python<'_>,
@@ -228,13 +227,14 @@ impl IndexingPipeline {
             // ── Incremental diff (Phase 3) ─────────────────────────
             let delete_paths: Vec<String>;
             // Content hash for every scanned file the diff already had a DB row
-            // for (see `differ::compute_diff`) — freshly computed for files that
-            // must be reprocessed, or the DB's existing hash carried forward
-            // unchanged otherwise. Covers files that never reach `batch_paths`
-            // too (mtime-unchanged, or hash-confirmed unchanged despite a
-            // differing mtime) so a force-reindex caller — which reprocesses
-            // every file regardless — still writes back the correct hash for
-            // one it didn't need to change, instead of nulling it out.
+            // for (see `differ::compute_diff_cancellable`) — freshly computed
+            // for files that must be reprocessed, or the DB's existing hash
+            // carried forward unchanged otherwise. Covers files that never
+            // reach `batch_paths` too (mtime-unchanged, or hash-confirmed
+            // unchanged despite a differing mtime) so a force-reindex caller
+            // — which reprocesses every file regardless — still writes back
+            // the correct hash for one it didn't need to change, instead of
+            // nulling it out.
             let new_hashes: std::collections::HashMap<PathBuf, String>;
             let existing_ids: std::collections::HashMap<PathBuf, i64>;
             // (size_bytes, mtime) per scanned file — produced once by the diff
@@ -407,8 +407,7 @@ impl IndexingPipeline {
     /// DuckDB snapshot, `stat`, and xxh3 hashing run under `py.allow_threads`
     /// so the GIL is not held across that IO/CPU. Progress ticks re-acquire
     /// it via `emit_progress_gil`, same as parse/embed/store workers.
-    // Diff also borrows run control and cleanup state.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Diff also borrows run control and cleanup state.
     fn compute_diff_blocking(
         &self,
         py: Python<'_>,
@@ -477,9 +476,10 @@ impl IndexingPipeline {
             };
             stop.check()?;
 
-            // Read mtime AND size in a single pass so that compute_diff (which
-            // needs mtime for change detection) and parse_one_batch (which needs
-            // mtime + size for ParsedFile) can both reuse these values instead of
+            // Read mtime AND size in a single pass so that
+            // compute_diff_cancellable (which needs mtime for change
+            // detection) and parse_one_batch (which needs mtime + size for
+            // ParsedFile) can both reuse these values instead of
             // calling stat() again — collapsing two stat passes into one.
             //
             // `db_entries`' mtime already reverses the write-side local-timezone
@@ -548,15 +548,7 @@ impl IndexingPipeline {
     ///
     /// **Caller must release the GIL** before entering this method.
     /// Each thread re-acquires the GIL independently via ``Python::with_gil()``.
-    // Each parameter is moved or borrowed into a different one of the three
-    // spawned threads (parse/embed/store) with its own ownership needs
-    // (owned `Py<PyAny>` callbacks moved into one specific thread each,
-    // borrowed `&str`, owned collections consumed once) -- already collapsed
-    // where possible (`parse_config` bundles five scalars into one typed
-    // object, see `ParseCallConfig`'s doc comment). Grouping the rest into a
-    // struct would just move the same fields behind one more layer without
-    // reducing what each thread actually needs to take ownership of.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Each stage thread owns or borrows its own inputs.
     fn pipeline_parse_embed_store(
         &self,
         files: &[PathBuf],
@@ -1023,8 +1015,7 @@ impl IndexingPipeline {
     /// Own the store stage's backend through setup, prepared writes, index
     /// restoration and close. Called by the production store thread; accepting
     /// the database boundary here also lets contracts inject storage failures.
-    // The store stage takes its channel, progress, limits and run control.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Store stage: channel, progress, limits and run control.
     fn store_batches(
         mut backend: Box<dyn DbBackend>,
         db_path: String,
@@ -1262,8 +1253,8 @@ impl IndexingPipeline {
     /// `get_relative_path_safe()` and carried through parsing on
     /// `ParsedFile` — this function no longer re-derives it, which used to
     /// diverge from Python's DB-write path for symlinked files (see
-    /// `differ::compute_diff`'s doc comment for the full history). Shared by
-    /// the single-shot write path and the 3-stage streaming path, which
+    /// `differ::compute_diff_cancellable`'s doc comment for the full history).
+    /// Shared by the single-shot write path and the 3-stage streaming path, which
     /// calls this once per batch.
     fn build_db_batch(
         parsed: &[super::types::ParsedFile],
@@ -1322,13 +1313,7 @@ impl IndexingPipeline {
     }
 
     /// Call the Python batch callback and extract ParsedFile results.
-    // `rel_keys` pushed this to 8 args — each is a distinct read-only lookup
-    // map produced once by the diff phase (new_hashes/disk_stats/rel_keys)
-    // or a borrowed callback/path slice; bundling them into a struct would
-    // just move the same fields behind one more layer without reducing what
-    // this function actually needs, matching the same tradeoff already made
-    // for `pipeline_parse_embed_store` and `embed_batch_parallel` below.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Distinct read-only lookups and borrows.
     fn parse_one_batch(
         py: Python<'_>,
         cb: &Py<PyAny>,
@@ -1533,10 +1518,7 @@ impl IndexingPipeline {
     /// **Caller must release the GIL** before entering this method (via
     /// ``py.allow_threads()``).  Each rayon thread re-acquires the GIL
     /// independently via ``Python::with_gil()``.
-    // `pool`/`embed_batch_size` were split out of `&self` so this fn can be
-    // called from a thread that doesn't hold `&IndexingPipeline` — that's
-    // the 8th argument; splitting further would obscure the parameter list.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // No `&self` here, so pool and batch size are arguments.
     fn embed_batch_parallel(
         pool: &rayon::ThreadPool,
         embed_batch_size: usize,

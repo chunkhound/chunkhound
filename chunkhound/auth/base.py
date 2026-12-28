@@ -8,8 +8,14 @@ subclass :class:`chunkhound.auth.oauth.DeviceFlowOAuthProvider`.
 """
 
 from abc import ABC, abstractmethod
+from typing import Any, Protocol, runtime_checkable
 
-__all__ = ["AuthRequiredError", "AuthProvider", "login_hint"]
+__all__ = [
+    "AuthRequiredError",
+    "AuthProvider",
+    "DeviceFlowProvider",
+    "login_hint",
+]
 
 #: Provider name used when a hint is rendered for an unknown provider.
 _PLACEHOLDER_PROVIDER = "<provider>"
@@ -54,3 +60,31 @@ class AuthProvider(ABC):
         May refresh silently; must not prompt. Raises
         :class:`AuthRequiredError` when only an interactive login can help.
         """
+
+
+@runtime_checkable
+class DeviceFlowProvider(Protocol):
+    """The surface the ``chunkhound auth login`` command drives.
+
+    A structural type rather than a base class: :func:`build_oauth_provider`
+    is typed as returning :class:`AuthProvider`, and only a provider that
+    actually implements a device flow can be logged in interactively. A
+    ``runtime_checkable`` Protocol lets the CLI narrow the returned provider with
+    ``isinstance`` and then call these members without a ``getattr`` probe that
+    ``mypy`` cannot see through. Every :class:`AuthProvider` that supports
+    interactive login already implements it.
+    """
+
+    store: Any
+
+    async def request_device_code(self) -> Any:
+        """Start the device flow and return the value passed to the poll step."""
+
+    async def complete_device_login(self, device: Any) -> Any:
+        """Poll until the user approves, then return the token payload."""
+
+    def open_verification_url(self, url: str) -> bool:
+        """Open an allow-listed verification URL in the default browser."""
+
+    def save_login(self, payload: Any) -> None:
+        """Persist the token payload the interactive login produced."""

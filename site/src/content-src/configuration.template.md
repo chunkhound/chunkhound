@@ -656,6 +656,10 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Atlara | `atlara` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Must be set explicitly (configurator defaults to `DeepSeek-V4.1-Flash`) | Atlara API. Registry providers require explicit `model`. |
 | Hopscotch | `hopscotch` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `google-aistudio/gemini-4-neon`) | Must be set explicitly (configurator defaults to `google-aistudio/gemini-4-neon`) | [Hopscotch](https://docs.hopscotchlabs.ai/integrations/overview) API; model IDs are `provider/model`. For embeddings, use `embedding.provider` `openai` with `base_url` `https://api.hopscotchlabs.ai/v1` and an embedding model such as `cohere/embed-english-v3.0` (1024 dims). Registry providers require explicit `model`. |
 | Sidehop | `sidehop` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `glm-5.3`) | Must be set explicitly (configurator defaults to `glm-5.3`) | [Sidehop](https://sidehop.com/) API; open and uncensored models, listed at `GET /v1/models`. Registry providers require explicit `model`. |
+| Flatkey | `flatkey` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v4-1-flash-1214`) | Must be set explicitly (configurator defaults to `deepseek-v4-1-flash-1214`) | [Flatkey](https://docs.flatkey.ai) API; model IDs are listed at `GET /v1/models`. Registry providers require explicit `model`. |
+| GMI Cloud | `gmicloud` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-ai/DeepSeek-V4.1-Flash`) | Must be set explicitly (configurator defaults to `deepseek-ai/DeepSeek-V4.1-Flash`) | [GMI Cloud](https://docs.gmicloud.ai) API; model IDs are `organization/model`, listed at `GET /v1/models`. `openai/*` models are sent `max_completion_tokens`, others `max_tokens`. GMI Cloud's [DeepSeek V4.1 Flash page](https://docs.gmicloud.ai/model-quickstarts/text/deepseek-ai-deepseek-v4-1-flash) lists a maximum of 16,384 output tokens (not verified against the live API); if a request is rejected, set `CHUNKHOUND_LLM_OUTPUT_LIMIT_FALLBACK=16384`. Registry providers require explicit `model`. |
+| Xindu | `xindu` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v3.2`) | Must be set explicitly (configurator defaults to `deepseek-v3.2`) | [Xindu](https://xindu.xyz) OpenAI-compatible API; chat models for your key are listed at `GET /v1/models`. Registry providers require explicit `model`. |
+| HaryAI | `haryai` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-flash`) | Must be set explicitly (configurator defaults to `deepseek-flash`) | [HaryAI](https://haryai.com/en/docs/api) OpenAI-compatible API; models for your key are listed at `GET /v1/models` (chat models have `model_type` `text`). Registry providers require explicit `model`. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
@@ -706,6 +710,10 @@ The environment variables are `CHUNKHOUND_LLM_CLAUDE_APPEND_SYSTEM_PROMPT` and `
 ### LLM Options
 
 {{CONFIG_TABLE:llm}}
+
+### OAuth 2 authentication
+
+An `llm` section can authenticate through an OAuth 2 device flow instead of a static API key: set `llm.auth_method` to `oauth` and `llm.oauth_provider` to a registered provider (for example `truefoundry`), then sign in once with `chunkhound auth login <provider>`. `index` and `mcp` refresh the token silently afterwards. See [Authentication](/docs/authentication/).
 
 ### Research Synthesis Output Limits
 
