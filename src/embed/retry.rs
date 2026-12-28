@@ -30,12 +30,11 @@ pub(crate) fn should_retry(error: &PipelineError) -> bool {
         || matches!(error, PipelineError::IoError(_))
 }
 
-/// Sleep for exactly `base` plus a small positive jitter (0–10 % of `base`, ≤5 s).
+/// Wait for `base` plus a random jitter of 0 to 10% of `base` (at most 5 s).
 ///
-/// The sleep is never shorter than `base`.  This matches the Python providers'
-/// `total_delay = retry_after + random.uniform(0, min(retry_after * 0.1, 5.0))`
-/// pattern, which guarantees the Retry-After contract is honoured: the client
-/// always waits at least as long as the server requested.
+/// Unless cancelled, the wait is never shorter than `base`, so a server's
+/// Retry-After is respected. Cancelling `stop` ends the wait early with
+/// `PipelineError::Cancelled`.
 pub(crate) fn sleep_with_jitter(base: Duration, stop: &StopToken) -> Result<(), PipelineError> {
     let jitter = rand::thread_rng().gen_range(0.0..=(base.as_secs_f64() * 0.1).min(5.0));
     stop.wait(base + Duration::from_secs_f64(jitter))
