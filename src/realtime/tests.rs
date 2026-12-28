@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use super::core::{RealtimeConsumerConfig, RealtimeConsumerCore};
+use super::state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
 use super::types::*;
 
 fn path(name: &str) -> PathBuf {
@@ -304,6 +304,31 @@ fn write_during_a_running_batch_lands_in_the_next_batch() {
 }
 
 #[test]
+fn repeated_writes_during_a_running_batch_do_not_debounce_the_follow_up() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    let first = core.poll(0.5).expect("first batch");
+    assert_eq!(first.files_to_change, vec![path("a.py")]);
+
+    // The first write during the run reserves a follow-up and the poll moves
+    // it into the pending queue ready immediately. A second write before the
+    // run ends must not push it behind a fresh quiet period: Python never
+    // debounces a follow-up.
+    core.on_event(EventKind::Modified, path("a.py"), 0.6);
+    assert!(core.poll(0.6).is_none());
+    core.on_event(EventKind::Modified, path("a.py"), 0.7);
+    assert!(core.poll(0.7).is_none());
+
+    core.on_run_finished(first.id, RunOutcome::Done, 0.7);
+    let second = core
+        .poll(0.7)
+        .expect("follow-up batch is ready without another quiet period");
+    assert_eq!(second.files_to_change, vec![path("a.py")]);
+    assert_ne!(second.id, first.id);
+}
+
+#[test]
 fn many_distinct_paths_do_not_accumulate_per_path_bookkeeping() {
     let mut core = core_with(8);
     let mut now = 0.0;
@@ -540,6 +565,24 @@ fn a_failed_run_records_the_paths_as_failed() {
     assert!(finished.exhausted);
     assert!(finished.retry.is_none());
     assert_eq!(core.failed_paths(), vec![path("a.py")]);
+}
+
+#[test]
+fn failed_count_stays_cumulative_after_a_later_success() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    let batch = core.poll(0.6).expect("batch");
+    core.on_run_finished(batch.id, RunOutcome::Failed, 0.6);
+    assert_eq!(core.stats(0.6).failed, 1);
+
+    // A later successful run for the same path does not clear the entry;
+    // Python's failed_files set only clears when the service starts.
+    core.on_event(EventKind::Created, path("a.py"), 1.0);
+    let later = core.poll(1.5).expect("later batch");
+    core.on_run_finished(later.id, RunOutcome::Done, 1.6);
+
+    assert_eq!(core.failed_paths(), vec![path("a.py")]);
+    assert_eq!(core.stats(1.6).failed, 1);
 }
 
 // -- folder events --------------------------------------------------------

@@ -66,6 +66,10 @@ struct PendingEntry {
     /// changed file, the arrival time for a delete or a folder request, and
     /// `now + delay` for a retried batch.
     ready_at: f64,
+    /// Whether later writes refresh `ready_at` with the debounce delay. True
+    /// for a normal debounced write; false for a follow-up drained from a
+    /// reservation, because Python never debounces a follow-up.
+    debounce_pending: bool,
     retry_count: u32,
 }
 
@@ -151,6 +155,10 @@ pub struct RealtimeConsumerCore {
     dropped_events: u64,
     suppressed_duplicates: u64,
     retries: u64,
+    /// Paths whose batch failed. Cumulative for the life of the consumer: a
+    /// later success does not clear an entry, matching Python's `failed_files`
+    /// set (service.py:175), which is cleared only when the service starts
+    /// (startup.py:559). `Stats.failed` counts these distinct paths.
     failed: BTreeSet<PathBuf>,
     next_batch_id: u64,
     last_batch_size: usize,
@@ -222,6 +230,10 @@ impl RealtimeConsumerCore {
 
     /// Drain the event buffer and, when a flush trigger has fired and no batch
     /// is running, return the next batch.
+    ///
+    /// Each call rebuilds the ready view by cloning and sorting the eligible
+    /// pending entries. That is fine for Milestone 1; revisit it before
+    /// Milestone 2 runs this hot.
     pub fn poll(&mut self, now: f64) -> Option<Batch> {
         self.drain_events();
         self.drain_reserved_follow_ups(now);
@@ -382,9 +394,7 @@ impl RealtimeConsumerCore {
                     };
                 }
 
-                let delay = self.config.retry_base_delay_seconds
-                    * 2f64.powi(retry_count as i32)
-                    * self.jitter.factor();
+                let delay = self.backoff_delay(retry_count);
                 self.retries += 1;
                 self.last_batch_outcome = Some(RunOutcome::DatabaseBusy);
                 self.requeue(in_flight, now + delay, retry_count + 1);
@@ -510,6 +520,13 @@ impl RealtimeConsumerCore {
 
     // -- internals ---------------------------------------------------------
 
+    /// Retry delay for a database-busy run: base × 2^n × jitter, matching the
+    /// Python `_RETRY_BASE_DELAY_SECONDS` / `random.uniform(0.75, 1.25)`
+    /// formula. Kept in one place so Milestone 2 does not repeat it.
+    fn backoff_delay(&mut self, retry_count: u32) -> f64 {
+        self.config.retry_base_delay_seconds * 2f64.powi(retry_count as i32) * self.jitter.factor()
+    }
+
     fn record_overflow(&mut self, kind: EventKind, path: &Path, now: f64) {
         match self.overflow_state {
             OverflowState::Idle => {
@@ -551,7 +568,7 @@ impl RealtimeConsumerCore {
                 // fresh, so a burst of saves is indexed once, after the last.
                 if matches!(event.kind, EventKind::Created | EventKind::Modified) {
                     if let Some(entry) = self.pending.get_mut(&path) {
-                        if entry.operation == Operation::Change {
+                        if entry.operation == Operation::Change && entry.debounce_pending {
                             entry.ready_at = event.at + self.config.debounce_seconds;
                         }
                     }
@@ -593,10 +610,16 @@ impl RealtimeConsumerCore {
         }
 
         if let Some(entry) = self.pending.get_mut(path) {
-            // Last operation wins: a create supersedes a queued delete. A
-            // duplicate write refreshes the quiet period.
+            // Last operation wins: a create supersedes a queued delete and
+            // restarts its quiet period. A write during a run updates the
+            // promoted follow-up without debouncing it, as in Python.
+            if entry.operation != Operation::Change {
+                entry.debounce_pending = true;
+            }
             entry.operation = Operation::Change;
-            entry.ready_at = at + self.config.debounce_seconds;
+            if entry.debounce_pending {
+                entry.ready_at = at + self.config.debounce_seconds;
+            }
             entry.retry_count = 0;
             return;
         }
@@ -607,6 +630,7 @@ impl RealtimeConsumerCore {
                 operation: Operation::Change,
                 first_queued_at: at,
                 ready_at: at + self.config.debounce_seconds,
+                debounce_pending: true,
                 retry_count: 0,
             },
         );
@@ -630,6 +654,7 @@ impl RealtimeConsumerCore {
                 operation: Operation::Delete,
                 first_queued_at: at,
                 ready_at: at,
+                debounce_pending: false,
                 retry_count: 0,
             },
         );
@@ -668,6 +693,16 @@ impl RealtimeConsumerCore {
         self.reserved_follow_ups.insert(path.to_path_buf());
     }
 
+    /// Move reserved follow-ups into the pending queue, ready immediately.
+    ///
+    /// A reserved follow-up deliberately skips the quiet period. Python's
+    /// `_drain_reserved_follow_up_change` (pipeline.py:650-680) queues it
+    /// through `_queue_follow_up_change` -> `_enqueue_mutation`
+    /// (pipeline.py:633-649), not through the debounced `add_file` path
+    /// (pipeline.py:1112-1136), so a write during a run is picked up by the
+    /// next batch as soon as that run ends. Running this before the `in_flight`
+    /// check is safe: `poll` still returns no batch until `on_run_finished`
+    /// clears it.
     fn drain_reserved_follow_ups(&mut self, now: f64) {
         if self.reserved_follow_ups.is_empty() {
             return;
@@ -685,6 +720,7 @@ impl RealtimeConsumerCore {
                     operation: Operation::Change,
                     first_queued_at: now,
                     ready_at: now,
+                    debounce_pending: false,
                     retry_count: 0,
                 },
             );
@@ -711,6 +747,7 @@ impl RealtimeConsumerCore {
                     operation: entry.operation,
                     first_queued_at: entry.first_queued_at,
                     ready_at,
+                    debounce_pending: entry.debounce_pending,
                     retry_count,
                 },
             );

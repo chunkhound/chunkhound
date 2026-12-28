@@ -18,15 +18,20 @@
 //! The clock is injected: every entry point takes `now` in seconds, so tests
 //! drive time directly instead of sleeping.
 
-mod core;
+mod state_machine;
 mod types;
 
-pub use core::{RealtimeConsumerConfig, RealtimeConsumerCore};
+// The module is private until Milestone 2 wires it to Python, so these
+// re-exports are only reachable inside the crate; the allows keep the M1
+// surface intact until then. Remove with the module-level dead_code allow.
+#[allow(unused_imports)]
+pub use state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
+#[allow(unused_imports)]
 pub use types::{
-    Batch, ChangeChunk, EventKind, MutationKind, Operation, OverflowSnapshot, OverflowState,
-    ResyncRequest, RetryPlan, RunFinished, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason,
-    DEBOUNCE_SECONDS, DEFAULT_MAX_FILES, DEFAULT_MAX_WAIT_SECONDS, EVENT_BUFFER_CAPACITY,
-    EVENT_DEDUP_WINDOW_SECONDS, MAX_RETRY_BUDGET, RETRY_BASE_DELAY_SECONDS,
+    Batch, ChangeChunk, EventKind, Operation, OverflowSnapshot, OverflowState, ResyncRequest,
+    RetryPlan, RunFinished, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason, DEBOUNCE_SECONDS,
+    DEFAULT_MAX_FILES, DEFAULT_MAX_WAIT_SECONDS, EVENT_BUFFER_CAPACITY, EVENT_DEDUP_WINDOW_SECONDS,
+    MAX_RETRY_BUDGET, RETRY_BASE_DELAY_SECONDS,
 };
 
 #[cfg(test)]

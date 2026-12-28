@@ -1,24 +1,34 @@
 //! Shared types for the realtime consumer core.
+//!
+//! The timing and capacity constants are copied by hand from the Python
+//! realtime service (`chunkhound/services/realtime/service.py` and
+//! `pipeline.py`); the doc comment on each names its Python source so the two
+//! sides can be checked against each other when either changes.
 
 use std::path::PathBuf;
 
-/// Bounded event buffer capacity. Matches the Python `event_queue` maxsize so
-/// overflow behavior is unchanged.
+/// Bounded event buffer capacity. Matches the Python `_EVENT_QUEUE_MAXSIZE`
+/// (service.py:82) so overflow behavior is unchanged.
 pub const EVENT_BUFFER_CAPACITY: usize = 1000;
 /// An identical event type for the same path inside this window is a duplicate.
+/// Mirrors the Python `_EVENT_DEDUP_WINDOW_SECONDS` (service.py:80).
 pub const EVENT_DEDUP_WINDOW_SECONDS: f64 = 2.0;
 /// A changed file becomes ready only after this long without new events.
+/// Matches the Python `_debounce_delay` (service.py:181).
 pub const DEBOUNCE_SECONDS: f64 = 0.5;
 /// Base delay for the database-busy retry backoff (Python
-/// `_RETRY_BASE_DELAY_SECONDS`).
+/// `_RETRY_BASE_DELAY_SECONDS`, service.py:110).
 pub const RETRY_BASE_DELAY_SECONDS: f64 = 0.1;
-/// Retry budget shared by database-busy retries (Python `_MAX_RETRY_BUDGET`).
+/// Retry budget shared by database-busy retries (Python `_MAX_RETRY_BUDGET`,
+/// service.py:109).
 pub const MAX_RETRY_BUDGET: u32 = 5;
 /// Default flush trigger: number of ready files.
 pub const DEFAULT_MAX_FILES: usize = 100;
 /// Default flush trigger: age of the oldest pending file, in seconds.
 pub const DEFAULT_MAX_WAIT_SECONDS: f64 = 10.0;
-/// Upper bound on the dedup history, mirroring the Python cleanup threshold.
+/// Upper bound on the dedup history, mirroring the Python `len == 1000` cleanup
+/// threshold and `_EVENT_HISTORY_RETENTION_SECONDS` = 10 s retention window
+/// (pipeline.py:1249-1250).
 pub const EVENT_HISTORY_CAPACITY: usize = 1000;
 
 /// A filesystem event kind accepted by [`super::RealtimeConsumerCore::on_event`].
@@ -195,6 +205,9 @@ pub struct Stats {
     pub in_flight: usize,
     pub suppressed_duplicates: u64,
     pub retries: u64,
+    /// Distinct paths recorded as failed since the consumer started. Never
+    /// cleared on a later success; matches Python's `failed_files` count
+    /// (service.py:566).
     pub failed: usize,
     pub last_batch_size: usize,
     pub last_batch_age_seconds: Option<f64>,
@@ -216,6 +229,3 @@ pub struct ChangeChunk {
     pub files: Vec<PathBuf>,
     pub release_database_after: bool,
 }
-
-/// Alias kept for readability at call sites that name the mutation kind.
-pub type MutationKind = Operation;
