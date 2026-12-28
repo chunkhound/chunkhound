@@ -34,8 +34,6 @@ import {
   ATLARA_SVG,
   HOPSCOTCH_SVG,
   FLUENCE_SVG,
-  },
-  {
   SIDEHOP_SVG,
   FLATKEY_SVG,
   XINDU_SVG,
