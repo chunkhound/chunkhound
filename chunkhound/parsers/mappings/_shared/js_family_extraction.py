@@ -36,6 +36,10 @@ class JSFamilyExtraction:
                 return name_text or "definition"
             if "definition" in captures:
                 node = captures["definition"]
+                if declaration := self._exported_declaration(node):
+                    name_node = declaration.child_by_field_name("name")
+                    name: str = self.get_node_text(name_node, source)  # type: ignore[attr-defined]
+                    return name.strip()
                 text = self.get_node_text(node, source).strip()  # type: ignore[attr-defined]
                 if text.startswith("export default"):
                     return "export_default"
@@ -59,6 +63,29 @@ class JSFamilyExtraction:
             return f"comment_line_{node.start_point[0] + 1}"
 
         return f"unnamed_{concept.value}"
+
+    def _exported_declaration(self, node: TSNode) -> TSNode | None:
+        """The named declaration inside ``export <declaration>``.
+
+        ``export default`` returns None: it keeps the name ``export_default``.
+        """
+        if node.type != "export_statement":
+            return None
+        if any(child.type == "default" for child in node.children):
+            return None
+        declaration = node.child_by_field_name("declaration")
+        if declaration is not None and declaration.type == "ambient_declaration":
+            declaration = declaration.named_child(0)  # export declare ...
+        if declaration is not None and declaration.type in {
+            "lexical_declaration",
+            "variable_declaration",
+        }:
+            declaration = declaration.named_child(0)  # first declarator
+        name = declaration.child_by_field_name("name") if declaration else None
+        # A destructuring pattern is not a name
+        if name is None or name.type.endswith("_pattern"):
+            return None
+        return declaration
 
     def _call_statement_name(self, statement: TSNode, source: str) -> str:
         """Name a top-level call statement.
@@ -123,8 +150,12 @@ class JSFamilyExtraction:
 
         if concept == UniversalConcept.DEFINITION and "definition" in captures:
             node = captures["definition"]
-            meta["node_type"] = getattr(node, "type", "")
             init = captures.get("init")
+            # An export is typed like the declaration it wraps
+            if declaration := self._exported_declaration(node):
+                node = declaration
+                init = declaration.child_by_field_name("value")
+            meta["node_type"] = getattr(node, "type", "")
             target = init or node
             try:
                 node_type = getattr(target, "type", "")
