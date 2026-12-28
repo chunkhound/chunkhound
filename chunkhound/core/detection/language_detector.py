@@ -15,15 +15,18 @@ RATIONALE:
 - Single point of maintenance and testing
 """
 
+import re
 from pathlib import Path
 
 from loguru import logger
 
 from chunkhound.core.types.common import Language
 
-# Content detection byte limit (performance optimization)
-# Only read first 1KB for language markers
-CONTENT_DETECTION_READ_BYTES = 1024
+# An Objective-C directive starts its line and is followed by a name. A bare word
+# match would also hit MATLAB function handles such as cellfun(@class, x).
+_OBJC_DIRECTIVE = re.compile(
+    r"\s*(?:@(?:interface|implementation|protocol|class)\s+[A-Za-z_]|#\s*import\b)"
+)
 
 
 def detect_language(file_path: Path) -> Language:
@@ -92,9 +95,12 @@ def _detect_from_content(file_path: Path) -> Language | None:
 def _detect_objc_vs_matlab(file_path: Path) -> Language:
     """Disambiguate .m files between Objective-C and MATLAB.
 
-    Objective-C markers:
-    - @interface, @implementation, @protocol, @class (unique to ObjC)
+    Objective-C markers, at the start of a line:
+    - @interface, @implementation, @protocol, @class
     - #import (ObjC convention; MATLAB uses %)
+
+    Reads up to the first marker, however far down it is: a license header alone
+    is often longer than 1KB.
 
     Default: MATLAB (more common in wild, predates ObjC .m usage)
 
@@ -105,28 +111,20 @@ def _detect_objc_vs_matlab(file_path: Path) -> Language:
         Language.OBJC or Language.MATLAB
     """
     try:
-        with open(file_path, "rb") as f:
-            header = f.read(CONTENT_DETECTION_READ_BYTES).decode(
-                "utf-8", errors="ignore"
-            )
-
-        # Objective-C markers (highly distinctive)
-        # These directives are unique to Objective-C and never appear in MATLAB
-        objc_markers = ["@interface", "@implementation", "@protocol", "@class"]
-        if any(marker in header for marker in objc_markers):
-            logger.debug(f"Detected Objective-C in {file_path.name} via @-directive")
-            return Language.OBJC
-
-        # #import is Objective-C convention (MATLAB uses % for imports)
-        if "#import" in header:
-            logger.debug(f"Detected Objective-C in {file_path.name} via #import")
-            return Language.OBJC
+        # utf-8-sig drops a BOM, which would hide a marker on the first line
+        with open(file_path, encoding="utf-8-sig", errors="ignore") as f:
+            for line in f:
+                if _OBJC_DIRECTIVE.match(line):
+                    logger.debug(
+                        f"Detected Objective-C in {file_path.name} via {line.strip()!r}"
+                    )
+                    return Language.OBJC
 
         # Default to MATLAB for .m files without Objective-C markers
         # Rationale: MATLAB predates Objective-C's .m extension usage
         return Language.MATLAB
 
-    except (OSError, UnicodeDecodeError) as e:
+    except OSError as e:
         # If file can't be read, default to MATLAB (backward compatibility)
         logger.debug(
             f"Failed to read {file_path.name} for language detection "

@@ -43,9 +43,6 @@ class File:
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
-    # Class constant for content detection
-    CONTENT_DETECTION_READ_BYTES = 1024
-
     def __post_init__(self) -> None:
         """Validate file model after initialization."""
         self._validate()
