@@ -2,9 +2,9 @@
 
 ``chunkhound auth`` manages the interactive OAuth 2.0 logins the ``llm`` config
 section can use: ``login`` (device flow, stores tokens), ``status`` (read-only
-view of the stored credential) and ``logout`` (remove it). ``login`` and
-``logout`` take the registered provider name; ``status`` takes an optional one
-and falls back to the configured ``llm.oauth_provider``.
+view of the stored credential) and ``logout`` (remove it). Each takes an
+optional registered provider name and falls back to the one the configured
+``llm.provider`` gateway uses.
 """
 
 import argparse
@@ -34,9 +34,9 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
     set_command_docs(
         auth_parser,
         examples=(
-            "chunkhound auth login truefoundry",
+            "chunkhound auth login",
             "chunkhound auth status",
-            "chunkhound auth logout truefoundry",
+            "chunkhound auth logout",
         ),
     )
     # Shared flags live on the group parser too, so `chunkhound auth --verbose
@@ -59,21 +59,27 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
     set_command_docs(
         login_parser,
         examples=(
-            "chunkhound auth login truefoundry",
+            "chunkhound auth login",
             "chunkhound auth login truefoundry "
             "--llm-oauth-option control_plane_url=https://ctrl.example.com "
             "--llm-oauth-option tenant=acme",
         ),
         notes=(
-            "Provider options come from the llm section's `oauth_options` when "
-            "its `oauth_provider` names the same provider; otherwise pass them "
-            "with `--llm-oauth-option KEY=VALUE`.",
+            "The provider defaults to the one the configured `llm.provider` "
+            "gateway uses. Its options come from the llm section's "
+            "`oauth_options`. To sign in without a configured gateway, name the "
+            "provider and pass options with `--llm-oauth-option KEY=VALUE`.",
         ),
     )
     login_parser.add_argument(
         "auth_provider",
         metavar="provider",
-        help="Registered provider name, for example truefoundry",
+        nargs="?",
+        default=None,
+        help=(
+            "Registered provider name, for example truefoundry (default: the "
+            "one the configured llm.provider uses)"
+        ),
     )
     login_parser.add_argument(
         "--llm-oauth-option",
@@ -104,7 +110,8 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
         ),
         notes=(
             "Reads only the credential file, so it never triggers a refresh. "
-            "The provider defaults to the llm section's `oauth_provider`.",
+            "The provider defaults to the one the configured `llm.provider` "
+            "gateway uses.",
         ),
     )
     status_parser.add_argument(
@@ -113,8 +120,8 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
         nargs="?",
         default=None,
         help=(
-            "Registered provider name to report on (default: the configured "
-            "llm.oauth_provider)"
+            "Registered provider name, for example truefoundry (default: the "
+            "one the configured llm.provider uses)"
         ),
     )
     add_common_arguments(status_parser)
@@ -129,8 +136,13 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
     )
     set_command_docs(
         logout_parser,
-        examples=("chunkhound auth logout truefoundry",),
+        examples=(
+            "chunkhound auth logout",
+            "chunkhound auth logout truefoundry",
+        ),
         notes=(
+            "The provider defaults to the one the configured `llm.provider` "
+            "gateway uses.",
             "Removal is local only: the access and refresh tokens are not "
             "revoked at the provider. A second logout is harmless.",
         ),
@@ -138,7 +150,12 @@ def add_auth_subparser(subparsers: Any) -> argparse.ArgumentParser:
     logout_parser.add_argument(
         "auth_provider",
         metavar="provider",
-        help="Registered provider name, for example truefoundry",
+        nargs="?",
+        default=None,
+        help=(
+            "Registered provider name, for example truefoundry (default: the "
+            "one the configured llm.provider uses)"
+        ),
     )
     add_common_arguments(logout_parser)
 

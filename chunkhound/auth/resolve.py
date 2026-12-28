@@ -1,10 +1,12 @@
 """Turn a config section's auth settings into a concrete :class:`AuthProvider`.
 
 One helper, :func:`validate_auth_settings`, decides whether a section's
-``auth_method`` / ``api_key`` / ``oauth_provider`` / ``oauth_options`` agree,
+``auth_method`` / ``api_key`` / ``oauth_options`` / ``provider`` agree,
 and one helper, :func:`resolve_auth`, builds the provider a consumer should use.
 Both run the same validation, so a config assembled outside the normal loader
 (where the pydantic ``model_validator`` never fired) still cannot bypass it.
+The identity provider is never configured: :func:`oauth_provider_for_gateway`
+derives it from the section's ``provider``.
 
 The provider contract is uniform and small: a provider class is constructed as
 ``provider_cls(store, **oauth_options)``, where ``store`` is a
@@ -27,7 +29,6 @@ from pydantic import SecretStr
 
 from chunkhound.auth.base import AuthProvider
 from chunkhound.auth.registry import (
-    UnknownAuthProviderError,
     discover_entry_point_providers,
     get_auth_provider,
     registered_auth_providers,
@@ -45,6 +46,7 @@ __all__ = [
     "AuthConfigurationError",
     "api_key_env_var",
     "build_oauth_provider",
+    "oauth_provider_for_gateway",
     "resolve_auth",
     "token_store_path",
     "validate_auth_settings",
@@ -132,22 +134,68 @@ def _accepts_keyword(provider_cls: Any, name: str) -> bool:
     )
 
 
+def _oauth_bindings() -> dict[str, list[str]]:
+    """Map each OAuth-capable gateway to the identity providers that serve it.
+
+    A gateway is bound either by its own :class:`OpenAICompatibleSpec` or by a
+    registered provider class that declares it as ``gateway``. The spec wins, so
+    an installed plugin cannot take over a built-in binding. Only
+    OpenAI-compatible gateways count: no other client can carry a per-request
+    bearer token.
+    """
+    from chunkhound.core.config.llm_config import OPENAI_COMPATIBLE_LLM_PROVIDERS
+    from chunkhound.core.config.provider_registry import OPENAI_COMPATIBLE_PROVIDERS
+
+    _ensure_providers_discovered()
+    bindings: dict[str, list[str]] = {}
+    for name in registered_auth_providers():
+        gateway = get_auth_provider(name).gateway
+        if gateway in OPENAI_COMPATIBLE_LLM_PROVIDERS:
+            bindings.setdefault(gateway, []).append(name)
+    for gateway, spec in OPENAI_COMPATIBLE_PROVIDERS.items():
+        if spec.oauth_provider is not None:
+            bindings[gateway] = [spec.oauth_provider]
+    return bindings
+
+
+def oauth_provider_for_gateway(gateway: str | None) -> str:
+    """Return the identity provider whose OAuth tokens ``gateway`` accepts.
+
+    Raises :class:`AuthConfigurationError` when the gateway has no binding,
+    naming the gateways that do, or when several registered providers claim it.
+    """
+    bindings = _oauth_bindings()
+    names = bindings.get(gateway, []) if gateway is not None else []
+    if not names:
+        raise AuthConfigurationError(
+            f"auth_method 'oauth' is not supported for provider {gateway!r}. "
+            f"Providers that support it: {', '.join(sorted(bindings))}. Use one "
+            "of them, or set auth_method to 'api_key'."
+        )
+    if len(names) > 1:
+        raise AuthConfigurationError(
+            f"More than one registered OAuth provider serves provider "
+            f"{gateway!r}: {', '.join(names)}. Keep only one of them installed."
+        )
+    return names[0]
+
+
 def validate_auth_settings(
     *,
     section: str,
     auth_method: str | None,
     api_key: Any = None,
-    oauth_provider: str | None = None,
     oauth_options: Any = None,
     api_key_source: str | None = None,
     provider: str | None = None,
+    base_url: str | None = None,
 ) -> None:
     """Raise :class:`AuthConfigurationError` on contradictory auth settings.
 
     The message names the fields, the source when known, and the fix; it never
-    prints a key value. When ``provider`` is given, the gateway's declared
-    identity provider (if any) must match ``oauth_provider``: an OAuth token is
-    only ever sent to the gateway that issued it.
+    prints a key value. In OAuth mode ``provider`` must be a gateway bound to an
+    identity provider: an OAuth token is only ever sent to a gateway that
+    accepts it.
     """
     method = (auth_method or API_KEY_METHOD).strip().lower()
     if method not in AUTH_METHODS:
@@ -157,91 +205,68 @@ def validate_auth_settings(
             f"{method!r}; use one of {allowed}."
         )
 
-    has_key = _secret_value(api_key) is not None
-    has_provider = bool(oauth_provider)
-    has_options = bool(oauth_options)
-
     if method == OAUTH_METHOD:
-        if has_key:
+        if _secret_value(api_key) is not None:
             source = f" (from {api_key_source})" if api_key_source else ""
             raise AuthConfigurationError(
                 f'Conflicting authentication settings for {section}: auth_method '
                 f'is "oauth" but an api_key is also set{source}. Use one: remove '
                 f'the api_key, or set auth_method to "api_key".'
             )
-        if not has_provider:
-            raise AuthConfigurationError(
-                f'Missing authentication settings for {section}: auth_method is '
-                f'"oauth" but oauth_provider is not set. Set oauth_provider to a '
-                f"registered provider name."
-            )
-        _ensure_providers_discovered()
-        try:
-            get_auth_provider(str(oauth_provider))
-        except UnknownAuthProviderError:
-            raise AuthConfigurationError(
-                f'Unknown OAuth provider for {section}: {oauth_provider!r}. '
-                f"Registered providers: "
-                f"{', '.join(registered_auth_providers()) or '(none)'}."
-            ) from None
-        _validate_oauth_gateway(
-            section=section, provider=provider, oauth_provider=str(oauth_provider)
+        _validate_oauth_endpoint(
+            section=section,
+            provider=provider,
+            oauth_provider=oauth_provider_for_gateway(provider),
+            base_url=base_url,
         )
         return
 
     # api_key mode (the default): OAuth settings here are contradictory.
-    if has_provider or has_options:
-        offender = "oauth_provider" if has_provider else "oauth_options"
+    if oauth_options:
         raise AuthConfigurationError(
             f'Conflicting authentication settings for {section}: auth_method is '
-            f'"api_key" but {offender} is set. Use one: set auth_method to '
+            f'"api_key" but oauth_options is set. Use one: set auth_method to '
             f'"oauth", or remove the OAuth settings.'
         )
 
 
-def _validate_oauth_gateway(
-    *, section: str, provider: str | None, oauth_provider: str
+def _validate_oauth_endpoint(
+    *,
+    section: str,
+    provider: str | None,
+    oauth_provider: str,
+    base_url: str | None,
 ) -> None:
-    """Refuse an OAuth token that would be sent to a gateway that did not issue it.
+    """Refuse to send a custom provider's token to a vendor's default endpoint.
 
-    A gateway must declare (via its :class:`OpenAICompatibleSpec`) which OAuth
-    identity provider it accepts; the configured ``oauth_provider`` must match
-    that name. Otherwise ``provider: "openai"`` + ``oauth_provider:
-    "truefoundry"`` would attach a TrueFoundry bearer token to requests going to
-    ``api.openai.com``. A gateway that declares no binding (including the native
-    SDK providers) does not support OAuth at all.
+    A custom provider issues tokens for a private gateway that is reached
+    through a public ``provider`` value such as ``"openai"``. Without an explicit
+    ``base_url`` the token would go to that vendor instead.
     """
-    if provider is None:
-        return
-    from chunkhound.core.config.provider_registry import oauth_identity_provider
+    from chunkhound.core.config.provider_registry import OPENAI_COMPATIBLE_PROVIDERS
+    from chunkhound.core.utils.openai_utils import is_official_openai_endpoint
 
-    declared = oauth_identity_provider(provider)
-    if declared is None:
+    spec = OPENAI_COMPATIBLE_PROVIDERS.get(provider or "")
+    if spec is not None and spec.oauth_provider is not None:
+        return
+    if is_official_openai_endpoint(base_url):
         raise AuthConfigurationError(
-            f"auth_method 'oauth' is not supported for provider {provider!r} in "
-            "this phase: it does not declare an OAuth identity provider. Use "
-            "auth_method 'api_key', or an OAuth-capable gateway such as "
-            "'truefoundry'."
-        )
-    if declared != oauth_provider:
-        raise AuthConfigurationError(
-            f"Conflicting authentication settings for {section}: provider "
-            f"{provider!r} takes its OAuth tokens from {declared!r}, not "
-            f"{oauth_provider!r}; the token would be sent to the wrong host. Set "
-            f"oauth_provider to {declared!r}."
+            f"Missing authentication settings for {section}: OAuth provider "
+            f"{oauth_provider!r} needs base_url set to the gateway that accepts "
+            f"its tokens; without it they would be sent to {provider!r}'s own "
+            "endpoint."
         )
 
 
 def resolve_auth(config: "LLMConfig", *, section: str = "llm") -> AuthProvider:
     """Return the :class:`AuthProvider` the config selects.
 
-    Reads ``auth_method``, ``api_key``, ``oauth_provider`` and ``oauth_options``
-    off ``config`` (duck-typed, so no import cycle) and repeats the
+    Reads ``auth_method``, ``api_key``, ``oauth_options``, ``provider`` and
+    ``base_url`` off ``config`` (duck-typed, so no import cycle) and repeats the
     mutual-exclusion check before building anything.
     """
     auth_method = getattr(config, "auth_method", API_KEY_METHOD) or API_KEY_METHOD
     api_key = getattr(config, "api_key", None)
-    oauth_provider = getattr(config, "oauth_provider", None)
     oauth_options = getattr(config, "oauth_options", None) or {}
     provider = getattr(config, "provider", None)
 
@@ -249,12 +274,12 @@ def resolve_auth(config: "LLMConfig", *, section: str = "llm") -> AuthProvider:
         section=section,
         auth_method=auth_method,
         api_key=api_key,
-        oauth_provider=oauth_provider,
         oauth_options=oauth_options,
         api_key_source=(
             api_key_env_var(section) if os.getenv(api_key_env_var(section)) else None
         ),
         provider=provider,
+        base_url=getattr(config, "base_url", None),
     )
 
     if (auth_method or API_KEY_METHOD).strip().lower() != OAUTH_METHOD:
@@ -267,7 +292,7 @@ def resolve_auth(config: "LLMConfig", *, section: str = "llm") -> AuthProvider:
         return ApiKeyAuth(key)
 
     return build_oauth_provider(
-        str(oauth_provider),
+        oauth_provider_for_gateway(provider),
         oauth_options,
         section=section,
         ssl_verify=getattr(config, "ssl_verify", None),
