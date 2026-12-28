@@ -237,7 +237,20 @@ impl RealtimeConsumerCore {
             .map(|(path, entry)| (path.clone(), entry.clone()))
             .collect();
 
-        if ready.is_empty() && self.folder_requests.is_empty() {
+        // Take only the folder requests whose retry backoff has elapsed; the
+        // rest stay queued and are picked up by a later poll.
+        let folders: Vec<FolderRequest> = self
+            .folder_requests
+            .iter()
+            .filter(|request| now >= request.ready_at)
+            .cloned()
+            .collect();
+
+        // Nothing can enter a batch in this poll. Returning early here also
+        // keeps the triggers below from queuing an empty batch: an entry still
+        // in its quiet period or retry backoff is not eligible, whatever its
+        // age.
+        if ready.is_empty() && folders.is_empty() {
             return None;
         }
 
@@ -250,14 +263,14 @@ impl RealtimeConsumerCore {
         });
 
         let count_trigger = ready.len() >= self.config.max_files;
-        let age_trigger = self
-            .pending
-            .values()
-            .any(|entry| now - entry.first_queued_at >= self.config.max_wait_seconds);
-        let folder_trigger = self
-            .folder_requests
+        // The age trigger is measured only over entries that are ready now. A
+        // requeued entry keeps its old `first_queued_at`, so an entry still in
+        // retry backoff can be past `max_wait_seconds` without being eligible,
+        // and counting it would flush an empty batch.
+        let age_trigger = ready
             .iter()
-            .any(|request| now >= request.ready_at);
+            .any(|(_, entry)| now - entry.first_queued_at >= self.config.max_wait_seconds);
+        let folder_trigger = !folders.is_empty();
 
         if !(count_trigger || age_trigger || folder_trigger) {
             return None;
@@ -265,6 +278,11 @@ impl RealtimeConsumerCore {
 
         let take = ready.len().min(self.config.max_files);
         let chosen: Vec<(PathBuf, PendingEntry)> = ready.into_iter().take(take).collect();
+        // Never start an empty batch: it would consume an id and set
+        // `in_flight` with nothing to run.
+        if chosen.is_empty() && folders.is_empty() {
+            return None;
+        }
 
         let mut files_to_change = Vec::new();
         let mut files_to_delete = Vec::new();
@@ -277,14 +295,8 @@ impl RealtimeConsumerCore {
             }
         }
 
-        // Take only the folder requests whose retry backoff has elapsed; the
-        // rest stay queued and are picked up by a later poll.
-        let folders: Vec<FolderRequest> = self
-            .folder_requests
-            .iter()
-            .filter(|request| now >= request.ready_at)
-            .cloned()
-            .collect();
+        // The folder requests in the batch were selected above; the rest stay
+        // queued and are picked up by a later poll.
         self.folder_requests
             .retain(|request| now < request.ready_at);
         let mut dirs_to_index = Vec::new();

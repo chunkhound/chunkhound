@@ -316,6 +316,19 @@ fn flush_by_age() {
 }
 
 #[test]
+fn age_trigger_fires_for_a_ready_entry_past_max_wait() {
+    let mut core = core_with(100);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    // A newer write is still inside its quiet period when the poll runs.
+    core.on_event(EventKind::Modified, path("b.py"), 9.9);
+
+    // a.py is ready and past max_wait_seconds; b.py is not ready yet.
+    let batch = core.poll(10.0).expect("batch by age");
+    assert_eq!(batch.files_to_change, vec![path("a.py")]);
+    assert_eq!(core.pending_files(), vec![path("b.py")]);
+}
+
+#[test]
 fn quiet_files_stay_behind_for_the_next_batch() {
     let mut core = core_with(2);
     core.on_event(EventKind::Modified, path("a.py"), 0.0);
@@ -538,6 +551,45 @@ fn folder_only_retry_budget_exhausts_and_records_the_prefix() {
     assert_eq!(core.failed_paths(), vec![path("src")]);
     assert_eq!(core.stats(now).retries, 5);
     assert!(core.poll(now + 10.0).is_none());
+}
+
+// -- empty batch regression ------------------------------------------------
+#[test]
+fn poll_returns_none_when_only_backoff_work_is_past_max_wait() {
+    let mut core = core_with(100);
+    // A file queued at t=0 and a folder request arriving much later. The
+    // folder request makes the batch fire immediately.
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::DirCreated, path("src"), 10.5);
+
+    let first = core.poll(10.5).expect("batch with the file and folder");
+    assert_eq!(first.id, 1);
+    assert_eq!(first.files_to_change, vec![path("a.py")]);
+    assert_eq!(first.dirs_to_index, vec![path("src")]);
+
+    // The database is busy, so both the file entry and the folder request
+    // are requeued behind a retry backoff. The requeued file keeps its old
+    // first_queued_at (0.0), so it is already past max_wait_seconds (10.0)
+    // even though it cannot run until the backoff elapses.
+    let finished = core.on_run_finished(first.id, RunOutcome::DatabaseBusy, 10.5);
+    let plan = finished.retry.expect("retry scheduled");
+    assert!(plan.delay_seconds > 0.0);
+
+    // Nothing is eligible: the file and the folder request are both in
+    // backoff. Their age must not emit an empty batch or consume a batch id.
+    assert!(core.poll(10.5).is_none());
+    let stats = core.stats(10.5);
+    assert_eq!(stats.in_flight, 0);
+    assert_eq!(stats.pending, 1);
+    assert_eq!(core.folder_requests(), vec![path("src")]);
+    assert_eq!(core.tracking_counts(), (0, 0));
+
+    // The retry after the backoff runs both under the next id, proving the
+    // refused poll did not consume one.
+    let retry = core.poll(10.5 + plan.delay_seconds).expect("retry batch");
+    assert_eq!(retry.id, 2);
+    assert_eq!(retry.files_to_change, vec![path("a.py")]);
+    assert_eq!(retry.dirs_to_index, vec![path("src")]);
 }
 
 // -- chunk planning -------------------------------------------------------
