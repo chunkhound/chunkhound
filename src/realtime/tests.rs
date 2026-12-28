@@ -1,0 +1,414 @@
+//! Scenario tests for the realtime consumer core.
+//!
+//! These replay event bursts with a fake clock, modeled on the Python
+//! `tests/test_debounce.py` and the realtime functional tests. No sleeping, no
+//! filesystem, no database.
+
+use std::path::PathBuf;
+
+use super::core::{RealtimeConsumerConfig, RealtimeConsumerCore};
+use super::types::*;
+
+fn path(name: &str) -> PathBuf {
+    PathBuf::from("/repo").join(name)
+}
+
+/// A core with a single-file flush trigger so a batch starts as soon as one
+/// file is ready, plus a large age trigger unless a test overrides it.
+fn core_with(max_files: usize) -> RealtimeConsumerCore {
+    RealtimeConsumerCore::new(RealtimeConsumerConfig {
+        max_files,
+        max_wait_seconds: 10.0,
+        ..RealtimeConsumerConfig::default()
+    })
+}
+
+fn core_with_config(config: RealtimeConsumerConfig) -> RealtimeConsumerCore {
+    RealtimeConsumerCore::new(config)
+}
+
+// -- event buffer and overflow --------------------------------------------
+
+#[test]
+fn event_buffer_accepts_until_capacity_then_refuses() {
+    let mut core = core_with_config(RealtimeConsumerConfig {
+        event_buffer_capacity: 2,
+        ..RealtimeConsumerConfig::default()
+    });
+
+    assert!(
+        core.on_event(EventKind::Modified, path("a.py"), 0.0)
+            .accepted
+    );
+    assert!(
+        core.on_event(EventKind::Modified, path("b.py"), 0.0)
+            .accepted
+    );
+
+    let refused = core.on_event(EventKind::Modified, path("c.py"), 0.0);
+    assert!(!refused.accepted);
+    assert_eq!(refused.reason, Some(SubmitRejectReason::QueueFull));
+}
+
+#[test]
+fn overflow_records_a_burst_and_requests_a_resync() {
+    let mut core = core_with_config(RealtimeConsumerConfig {
+        event_buffer_capacity: 1,
+        ..RealtimeConsumerConfig::default()
+    });
+
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("b.py"), 1.0);
+    core.on_event(EventKind::Created, path("c.py"), 2.0);
+
+    let snapshot = core.overflow_snapshot();
+    assert_eq!(snapshot.state, OverflowState::Reconciling);
+    assert_eq!(snapshot.burst_count, 1);
+    assert_eq!(snapshot.current_burst_dropped, 2);
+    assert_eq!(snapshot.sample_event, Some(EventKind::Modified));
+    assert_eq!(snapshot.sample_path, Some(path("b.py")));
+    assert_eq!(snapshot.last_started_at, Some(1.0));
+
+    let requests = core.take_resync_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].reason, "event_queue_overflow");
+    assert_eq!(requests[0].overflow_burst, 1);
+    assert_eq!(requests[0].dropped_events, 1);
+}
+
+#[test]
+fn overflow_burst_completes_and_clears() {
+    let mut core = core_with_config(RealtimeConsumerConfig {
+        event_buffer_capacity: 1,
+        ..RealtimeConsumerConfig::default()
+    });
+
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("b.py"), 1.0);
+    core.on_event(EventKind::Modified, path("c.py"), 2.0);
+
+    core.complete_overflow_burst(true, 3.0);
+    let snapshot = core.overflow_snapshot();
+    assert_eq!(snapshot.state, OverflowState::Idle);
+    assert_eq!(snapshot.last_burst_dropped, 2);
+    assert_eq!(snapshot.current_burst_dropped, 0);
+    assert_eq!(snapshot.last_cleared_at, Some(3.0));
+}
+
+// -- dedup ----------------------------------------------------------------
+
+#[test]
+fn identical_event_within_window_is_dropped() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("a.py"), 1.0);
+
+    // Drain the buffer without starting a batch (the file is still quiet).
+    assert!(core.poll(0.4).is_none());
+    assert_eq!(core.stats(0.4).suppressed_duplicates, 1);
+    assert_eq!(core.pending_files(), vec![path("a.py")]);
+}
+
+#[test]
+fn different_event_type_is_not_dropped() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Created, path("a.py"), 0.5);
+
+    assert!(core.poll(0.4).is_none());
+    assert_eq!(core.stats(0.4).suppressed_duplicates, 0);
+}
+
+#[test]
+fn duplicate_write_is_not_dropped_while_the_path_is_processing() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    let batch = core.poll(0.5).expect("first batch");
+    assert_eq!(batch.files_to_change, vec![path("a.py")]);
+
+    // A same-type write inside the dedup window, but while the path is inside a
+    // running batch, must not be suppressed: the run may already have read the
+    // file.
+    core.on_event(EventKind::Modified, path("a.py"), 0.6);
+    // Draining the buffer while the batch is in flight returns nothing, but the
+    // event is still processed.
+    assert!(core.poll(0.6).is_none());
+
+    assert_eq!(core.stats(0.6).suppressed_duplicates, 0);
+}
+
+// -- debounce -------------------------------------------------------------
+
+#[test]
+fn rapid_saves_produce_one_batch_entry() {
+    let mut core = core_with(1);
+    for step in 0..10 {
+        core.on_event(EventKind::Modified, path("a.py"), step as f64 * 0.01);
+    }
+
+    // The quiet period has not elapsed from the last write yet.
+    assert!(core.poll(0.5).is_none());
+
+    let batch = core.poll(0.6).expect("batch after the quiet period");
+    assert_eq!(batch.files_to_change, vec![path("a.py")]);
+    assert_eq!(core.stats(0.6).pending, 0);
+}
+
+#[test]
+fn duplicate_write_refreshes_the_quiet_period() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("a.py"), 0.3);
+
+    // 0.5s after the first write, but only 0.2s after the second.
+    assert!(core.poll(0.5).is_none());
+    assert!(core.poll(0.7).is_none());
+
+    let batch = core.poll(0.81).expect("batch once quiet");
+    assert_eq!(batch.files_to_change, vec![path("a.py")]);
+}
+
+// -- last operation wins --------------------------------------------------
+
+#[test]
+fn create_then_delete_queues_a_delete() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Created, path("a.py"), 0.0);
+    core.on_event(EventKind::Deleted, path("a.py"), 0.1);
+
+    let batch = core.poll(0.1).expect("delete batch");
+    assert_eq!(batch.files_to_delete, vec![path("a.py")]);
+    assert!(batch.files_to_change.is_empty());
+}
+
+#[test]
+fn delete_then_create_supersedes_the_delete() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Deleted, path("a.py"), 0.0);
+    core.on_event(EventKind::Created, path("a.py"), 0.1);
+
+    // The later create restarts the quiet period.
+    assert!(core.poll(0.1).is_none());
+
+    let batch = core.poll(0.7).expect("change batch");
+    assert_eq!(batch.files_to_change, vec![path("a.py")]);
+    assert!(batch.files_to_delete.is_empty());
+}
+
+// -- generation and follow-up tracking ------------------------------------
+
+#[test]
+fn write_during_a_running_batch_lands_in_the_next_batch() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    let first = core.poll(0.5).expect("first batch");
+    assert_eq!(first.files_to_change, vec![path("a.py")]);
+
+    // The file changes while it is inside the running batch.
+    core.on_event(EventKind::Modified, path("a.py"), 0.6);
+
+    // Only one batch runs at a time.
+    assert!(core.poll(0.6).is_none());
+
+    core.on_run_finished(first.id, RunOutcome::Done, 0.7);
+
+    let second = core.poll(0.7).expect("follow-up batch");
+    assert_eq!(second.files_to_change, vec![path("a.py")]);
+    assert_ne!(second.id, first.id);
+}
+
+// -- flush triggers -------------------------------------------------------
+
+#[test]
+fn flush_by_count() {
+    let mut core = core_with(3);
+    for name in ["a.py", "b.py", "c.py"] {
+        core.on_event(EventKind::Modified, name, 0.0);
+    }
+
+    // Two ready files are not enough.
+    core.on_event(EventKind::Modified, path("d.py"), 5.0);
+    let batch = core.poll(0.6).expect("batch by count");
+    assert_eq!(batch.files_to_change.len(), 3);
+    assert_eq!(core.stats(0.6).in_flight, 3);
+}
+
+#[test]
+fn only_one_batch_runs_at_a_time() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("b.py"), 0.0);
+
+    assert!(core.poll(0.6).is_some());
+    assert!(core.poll(0.6).is_none());
+}
+
+#[test]
+fn flush_by_age() {
+    let mut core = core_with(100);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    // Ready, but neither the count nor the age trigger has fired.
+    assert!(core.poll(0.6).is_none());
+
+    let batch = core.poll(10.0).expect("batch by age");
+    assert_eq!(batch.files_to_change, vec![path("a.py")]);
+}
+
+#[test]
+fn quiet_files_stay_behind_for_the_next_batch() {
+    let mut core = core_with(2);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("b.py"), 0.0);
+    core.on_event(EventKind::Modified, path("c.py"), 0.4);
+
+    // a and b are ready; c is still inside its quiet period.
+    let batch = core.poll(0.6).expect("batch");
+    assert_eq!(batch.files_to_change, vec![path("a.py"), path("b.py")]);
+    assert_eq!(core.pending_files(), vec![path("c.py")]);
+}
+
+// -- retry ----------------------------------------------------------------
+
+#[test]
+fn database_busy_requeues_then_succeeds() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    let first = core.poll(0.6).expect("first batch");
+    let finished = core.on_run_finished(first.id, RunOutcome::DatabaseBusy, 0.6);
+    let plan = finished.retry.expect("retry scheduled");
+    assert_eq!(plan.attempt, 1);
+    assert!((0.075..=0.125).contains(&plan.delay_seconds));
+
+    // Not ready until the backoff has elapsed.
+    assert!(core.poll(0.6).is_none());
+
+    let retry = core.poll(0.6 + plan.delay_seconds).expect("retry batch");
+    assert_eq!(retry.files_to_change, vec![path("a.py")]);
+    core.on_run_finished(retry.id, RunOutcome::Done, 0.7);
+
+    let stats = core.stats(0.7);
+    assert_eq!(stats.retries, 1);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(stats.last_batch_outcome, Some(RunOutcome::Done));
+}
+
+#[test]
+fn retry_budget_exhaustion_records_the_path_as_failed() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    let mut now = 0.6;
+    let mut batch = core.poll(now).expect("first batch");
+    let mut attempts = 0;
+    loop {
+        let finished = core.on_run_finished(batch.id, RunOutcome::DatabaseBusy, now);
+        if finished.exhausted {
+            break;
+        }
+        let plan = finished.retry.expect("retry scheduled");
+        attempts += 1;
+        now += plan.delay_seconds;
+        batch = core.poll(now).expect("retry batch");
+    }
+
+    // The retry budget is 5, so five retries precede the exhausted attempt.
+    assert_eq!(attempts, 5);
+    assert_eq!(core.failed_paths(), vec![path("a.py")]);
+    assert_eq!(core.stats(now).retries, 5);
+    assert!(core.poll(now + 1.0).is_none());
+}
+
+#[test]
+fn a_failed_run_records_the_paths_as_failed() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+
+    let batch = core.poll(0.6).expect("batch");
+    let finished = core.on_run_finished(batch.id, RunOutcome::Failed, 0.6);
+
+    assert!(finished.exhausted);
+    assert!(finished.retry.is_none());
+    assert_eq!(core.failed_paths(), vec![path("a.py")]);
+}
+
+// -- folder events --------------------------------------------------------
+
+#[test]
+fn folder_events_are_recorded_as_reconcile_requests() {
+    let mut core = core_with(100);
+    core.on_event(EventKind::DirCreated, path("src"), 0.0);
+
+    let batch = core.poll(0.0).expect("folder batch");
+    assert_eq!(batch.dirs_to_index, vec![path("src")]);
+    assert!(batch.dirs_to_delete.is_empty());
+}
+
+#[test]
+fn latest_folder_request_per_prefix_wins() {
+    let mut core = core_with(100);
+    core.on_event(EventKind::DirCreated, path("src"), 0.0);
+    core.on_event(EventKind::DirDeleted, path("src"), 0.1);
+
+    let batch = core.poll(0.1).expect("folder batch");
+    assert_eq!(batch.dirs_to_delete, vec![path("src")]);
+    assert!(batch.dirs_to_index.is_empty());
+}
+
+#[test]
+fn a_rename_reconciles_both_prefixes() {
+    let mut core = core_with(100);
+    core.on_event(EventKind::DirDeleted, path("old"), 0.0);
+    core.on_event(EventKind::DirCreated, path("new"), 0.0);
+
+    let batch = core.poll(0.0).expect("rename batch");
+    assert_eq!(batch.dirs_to_delete, vec![path("old")]);
+    assert_eq!(batch.dirs_to_index, vec![path("new")]);
+}
+
+// -- chunk planning -------------------------------------------------------
+
+#[test]
+fn chunk_plan_cuts_the_change_list_and_appends_pending_files() {
+    let expanded: Vec<PathBuf> = (0..5).map(|i| path(&format!("e{i}.py"))).collect();
+    let pending: Vec<PathBuf> = (0..2).map(|i| path(&format!("p{i}.py"))).collect();
+
+    let chunks = RealtimeConsumerCore::plan_chunks(&expanded, &pending, 3);
+
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].files.len(), 3);
+    assert_eq!(chunks[1].files.len(), 3);
+    assert_eq!(chunks[2].files.len(), 1);
+    // Pending files land in the later chunks.
+    assert_eq!(chunks[1].files[0], path("e3.py"));
+    assert_eq!(chunks[2].files[0], path("p1.py"));
+    // The database is released between chunks, not after the last one.
+    assert!(chunks[0].release_database_after);
+    assert!(chunks[1].release_database_after);
+    assert!(!chunks[2].release_database_after);
+}
+
+// -- stats ----------------------------------------------------------------
+
+#[test]
+fn stats_track_pending_in_flight_and_last_batch() {
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Modified, path("b.py"), 0.0);
+
+    let batch = core.poll(0.6).expect("batch");
+    let stats = core.stats(0.6);
+    assert_eq!(stats.pending, 1);
+    assert_eq!(stats.in_flight, 1);
+    assert_eq!(stats.last_batch_size, 1);
+    assert_eq!(stats.last_batch_age_seconds, Some(0.0));
+
+    core.on_run_finished(batch.id, RunOutcome::Done, 1.0);
+    let stats = core.stats(1.0);
+    assert_eq!(stats.in_flight, 0);
+    assert_eq!(stats.last_batch_age_seconds, Some(0.4));
+    assert_eq!(stats.last_batch_outcome, Some(RunOutcome::Done));
+}

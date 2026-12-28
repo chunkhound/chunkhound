@@ -13,6 +13,7 @@ mod types;
 
 mod ignore_matcher;
 mod pipeline;
+pub mod realtime;
 
 use crate::error::ScanError;
 use crate::ignore_matcher::matcher::{Backend, IgnoreMatcher, RepoPresence};
