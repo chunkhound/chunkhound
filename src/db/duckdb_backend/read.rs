@@ -6,7 +6,8 @@ use super::DuckDbHnswBackend;
 use crate::error::DbError;
 use crate::types::DbFileEntry;
 
-/// Columns read by the pipeline's diff phase (`pipeline::differ::compute_diff`).
+/// Columns read by the pipeline's diff phase
+/// (`pipeline::differ::compute_diff_cancellable`).
 /// Keep in sync with `DuckDbHnswBackend::FILES_COLUMNS_DDL` in `schema.rs` — if
 /// `modified_time`, `size`, or `content_hash` are renamed there, update this too.
 ///

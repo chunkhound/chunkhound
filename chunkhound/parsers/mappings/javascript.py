@@ -21,6 +21,7 @@ from chunkhound.parsers.mappings._shared.js_query_patterns import (
     COMMONJS_EXPORTS_SHORTHAND,
     COMMONJS_MODULE_EXPORTS,
     COMMONJS_NESTED_EXPORTS,
+    GENERATOR_FUNCTION_DECLARATION,
     LEXICAL_DECLARATION_CONFIG,
     TOP_LEVEL_CALL_STATEMENTS,
     TOP_LEVEL_IMPORTS,
@@ -173,6 +174,7 @@ class JavaScriptMapping(BaseMapping, JSFamilyExtraction):
                         ; Top-level export (default or named), not a re-export
                         (export_statement !source) @definition
                         """,
+                    GENERATOR_FUNCTION_DECLARATION,
                     LEXICAL_DECLARATION_CONFIG,
                     VAR_DECLARATION_CONFIG,
                     # Function/arrow declarators at top level
@@ -244,8 +246,10 @@ class JavaScriptMapping(BaseMapping, JSFamilyExtraction):
             Tree-sitter query string for finding JSDoc comments
         """
         return """
-        (comment) @jsdoc
-        (#match? @jsdoc "^/\\*\\*")
+        (
+            (comment) @jsdoc
+            (#match? @jsdoc "^/[*][*]")
+        )
         """
 
     def extract_function_name(self, node: TSNode | None, source: str) -> str:
