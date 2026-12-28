@@ -1046,6 +1046,8 @@ async def test_unreadable_and_truncated_poll_warnings_do_not_hide_each_other(
     config = _build_config(tmp_path, db)
     service = RealtimeIndexingService(create_services(db, config), config)
     monkeypatch.setattr(service, "_polling_snapshot", snapshot)
+    # A one-time warning gives way to a condition that polling reports.
+    service._set_warning("kernel inotify queue overflowed; resyncing")
     with monkeypatch.context() as patch:
         patch.setattr(pipeline_module.asyncio, "sleep", next_poll)
         monitor = asyncio.create_task(service._polling_monitor(tmp_path))
@@ -1056,6 +1058,7 @@ async def test_unreadable_and_truncated_poll_warnings_do_not_hide_each_other(
 
     both, repeated, unreadable_only, clean = seen
     assert both[0] and str(locked) in both[0] and "snapshot truncated" in both[0]
+    assert "inotify" not in both[0]
     assert repeated == both
     assert unreadable_only[0] and str(locked) in unreadable_only[0]
     assert "snapshot truncated" not in unreadable_only[0]
@@ -1063,92 +1066,18 @@ async def test_unreadable_and_truncated_poll_warnings_do_not_hide_each_other(
 
 
 @pytest.mark.asyncio
-async def test_truncated_polls_stay_bounded_when_the_walk_order_varies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restarted: bool
 ) -> None:
-    """A walk beyond the limit may return a different subset each time. That
-    alone queues nothing, and a poll checks only a bounded number of the files
-    it did not return. A file that did change is queued once per change, even if
-    later walks leave it out and return it again."""
-    root = tmp_path.resolve() / "repo"
-    root.mkdir()
-    files = [root / f"f{number:02}.py" for number in range(40)]
-    for path in files:
-        path.write_text("X = 1\n", encoding="utf-8")
-    created = root / "new.py"
-    polls = 0
-    checked: dict[int, int] = {}
-    queued: list[tuple[int, str, Path]] = []
-    done = asyncio.Event()
-    real_stat = Path.stat
-
-    def walk(_matcher: object, _top: Path, limit: int) -> tuple[list[Path], list[Path]]:
-        shift = polls * 10 % len(files)
-        order = files[shift:] + files[:shift]
-        # From poll 8 on, every other walk leaves the new file out.
-        new = [created] if created.exists() and polls % 2 == 0 else []
-        return (new + order)[:limit], []
-
-    def counting_stat(path: Path, *, follow_symlinks: bool = True):
-        if not follow_symlinks and path in files:
-            checked[polls] = checked.get(polls, 0) + 1
-        return real_stat(path, follow_symlinks=follow_symlinks)
-
-    async def add_file(path: Path, priority: str = "change") -> bool:
-        queued.append((polls, "change", path))
-        return True
-
-    async def enqueue(mutation) -> bool:
-        queued.append((polls, mutation.operation, mutation.path))
-        return True
-
-    async def next_poll(_delay: float) -> None:
-        nonlocal polls
-        polls += 1
-        if polls == 8:
-            created.write_text("X = 2\n", encoding="utf-8")
-        if polls == 13:
-            created.write_text("X = 2\nY = 3\n", encoding="utf-8")
-        if polls == 17:
-            done.set()
-            await asyncio.Event().wait()
-
-    db = tmp_path / "bounded.duckdb"
-    config = _build_config(root, db, realtime_backend="polling")
-    service = RealtimeIndexingService(create_services(db, config), config)
+    """A row goes away within a few polls of its file even if no walk reaches
+    the file any more, or none did since a restart. Unchanged files keep their
+    rows and are not queued again when the walk is complete again."""
     monkeypatch.setattr(pipeline_module, "_POLLING_FILE_LIMIT", 10)
-    monkeypatch.setattr(pipeline_module, "_POLLING_RECHECK_LIMIT", 3, raising=False)
-    monkeypatch.setattr(RustIgnoreMatcher, "walk_files", walk)
-    monkeypatch.setattr(service, "add_file", add_file)
-    monkeypatch.setattr(service, "_enqueue_mutation", enqueue)
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "stat", counting_stat)
-        patch.setattr(pipeline_module.asyncio, "sleep", next_poll)
-        monitor = asyncio.create_task(service._polling_monitor(root))
-        await asyncio.wait_for(done.wait(), timeout=10)
-        monitor.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await monitor
-
-    assert service._last_poll_snapshot_truncated
-    first = [entry for entry in queued if entry[0] == 0]
-    assert len(first) == 10
-    assert [entry for entry in queued if entry[0] > 0] == [
-        (8, "change", created),
-        (14, "change", created),
-    ]
-    assert checked and max(checked.values()) <= 3
-
-
-@pytest.mark.asyncio
-async def test_truncated_poll_keeps_unseen_files_unless_missing_or_excluded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tests.helpers.watchman_realtime import wait_for_removed
-
     root = tmp_path / "repo"
-    root.mkdir()
-    kept, gone, excluded = root / "kept.py", root / "gone.py", root / "ignored.py"
+    package = root / "package"
+    package.mkdir(parents=True)
+    kept, gone, excluded = (package / f"{n}.py" for n in ("kept", "gone", "ignored"))
     for path in (kept, gone, excluded):
         path.write_text("X = 1\n", encoding="utf-8")
     db = tmp_path / "cut.duckdb"
@@ -1156,18 +1085,50 @@ async def test_truncated_poll_keeps_unseen_files_unless_missing_or_excluded(
     services = create_services(db, config)
     services.provider.connect()
     service = RealtimeIndexingService(services, config)
+
+    async def polling() -> dict:
+        return (await service.get_health())["polling"]
+
+    async def wait_for_walk(*, truncated: bool) -> None:
+        async with asyncio.timeout(10):
+            while (await polling())["last_snapshot_truncated"] is not truncated:
+                await asyncio.sleep(0.05)
+
     try:
         await service.start(root)
         for path in (kept, gone, excluded):
             assert await service.wait_for_file_indexed(path)
 
-        gone.unlink()
+        # The walk lists the files of a directory before its subdirectories, so
+        # these fill the limit and hide the package.
+        fillers = [root / f"filler{number:02}.py" for number in range(12)]
+        for path in fillers:
+            path.write_text("X = 1\n", encoding="utf-8")
+        await wait_for_walk(truncated=True)
+        if restarted:
+            await service.stop()
+            service = RealtimeIndexingService(services, config)
+            await service.start(root)
+            await wait_for_walk(truncated=True)
+        service.reset_file_tracking(kept)
+
+        # A rule change removes only files that polling had admitted before.
+        removed = [gone] if restarted else [gone, excluded]
         (root / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
-        monkeypatch.setattr(pipeline_module, "_POLLING_FILE_LIMIT", 2)
-        assert await wait_for_removed(services.provider, gone)
-        assert await wait_for_removed(services.provider, excluded)
-        assert (await service.get_health())["polling"]["last_snapshot_truncated"]
-        assert services.provider.get_file_by_path("kept.py") is not None
+        gone.unlink()
+        # Counts polls at the one-second resolution of last_snapshot_at.
+        polls: set[str] = set()
+        while any(services.provider.get_file_by_path(str(p)) for p in removed):
+            polls.add((await polling())["last_snapshot_at"])
+            assert len(polls) <= 8, "a deleted file kept its row"
+            await asyncio.sleep(0.05)
+        assert (await polling())["last_snapshot_truncated"]
+
+        for path in fillers:
+            path.unlink()
+        await wait_for_walk(truncated=False)
+        assert not await service.wait_for_file_indexed(kept, timeout=2)
+        assert services.provider.get_file_by_path(str(kept)) is not None
     finally:
         await service.stop()
         services.provider.disconnect()

@@ -315,12 +315,15 @@ class RealtimeStartupMixin:
 
         A named source is an ongoing condition that callers report on every
         pass, so an unchanged message is ignored. Without a source the message
-        is an event: it replaces the previous event and is always reported.
+        is an event: it replaces the previous event and is always reported, and
+        the next report of an ongoing condition drops it.
         ``last_warning`` joins every source that has a warning, oldest first.
         """
-        current = self._warnings.get(source)
-        if source is not None and message == (current[0] if current else None):
-            return
+        if source is not None:
+            event = self._warnings.pop(None, None) if message is not None else None
+            current = self._warnings.get(source)
+            if event is None and message == (current[0] if current else None):
+                return
         self._warnings.pop(source, None)
         if message is not None:
             self._warnings[source] = (message, self._utc_now())
