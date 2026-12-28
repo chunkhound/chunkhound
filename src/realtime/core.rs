@@ -575,8 +575,11 @@ impl RealtimeConsumerCore {
     }
 
     fn prune_recent_events(&mut self, now: f64) {
-        // Mirror the Python retention window: drop entries older than the
-        // dedup history retention (10s), then fall back to clearing the map.
+        // Mirrors Python's retention window: prune runs once the dedup history
+        // exceeds EVENT_HISTORY_CAPACITY and drops entries older than the 10 s
+        // dedup retention. There is no fallback that clears the map: if every
+        // entry in a burst is under 10 s old nothing is dropped, so the map
+        // can grow without bound.
         let cutoff = now - 10.0;
         self.recent_events.retain(|_, (_, at)| *at > cutoff);
     }

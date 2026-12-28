@@ -95,6 +95,90 @@ fn overflow_burst_completes_and_clears() {
     assert_eq!(snapshot.last_cleared_at, Some(3.0));
 }
 
+#[test]
+fn overflow_burst_failure_records_the_failed_state_and_keeps_queued_work() {
+    let mut core = core_with_config(RealtimeConsumerConfig {
+        max_files: 1,
+        event_buffer_capacity: 1,
+        ..RealtimeConsumerConfig::default()
+    });
+
+    // Start a batch so the overflow happens while a run is in flight.
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    let batch = core.poll(0.5).expect("first batch");
+    assert_eq!(batch.id, 1);
+    assert_eq!(batch.files_to_change, vec![path("a.py")]);
+
+    // One event fills the buffer; the next two are dropped into an overflow
+    // burst.
+    core.on_event(EventKind::Modified, path("b.py"), 0.6);
+    core.on_event(EventKind::Modified, path("c.py"), 0.7);
+    core.on_event(EventKind::Modified, path("d.py"), 0.8);
+    assert_eq!(core.overflow_snapshot().state, OverflowState::Reconciling);
+    let requests = core.take_resync_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].reason, "event_queue_overflow");
+
+    // Reconciling the burst fails: the state becomes Failed, the drop count is
+    // published and kept for the burst, and nothing is marked cleared.
+    core.complete_overflow_burst(false, 0.9);
+    let snapshot = core.overflow_snapshot();
+    assert_eq!(snapshot.state, OverflowState::Failed);
+    assert_eq!(snapshot.burst_count, 1);
+    assert_eq!(snapshot.current_burst_dropped, 2);
+    assert_eq!(snapshot.last_burst_dropped, 2);
+    assert_eq!(snapshot.last_started_at, Some(0.7));
+    assert_eq!(snapshot.last_cleared_at, None);
+    assert_eq!(snapshot.sample_event, Some(EventKind::Modified));
+    assert_eq!(snapshot.sample_path, Some(path("c.py")));
+
+    // The overflow failure is tracked in the overflow state, not as failed
+    // paths, and the running batch and its id stay intact.
+    assert_eq!(core.failed_paths(), Vec::<PathBuf>::new());
+    assert_eq!(core.tracking_counts(), (1, 0));
+    assert_eq!(core.pending_files(), Vec::<PathBuf>::new());
+    let stats = core.stats(0.9);
+    assert_eq!(stats.failed, 0);
+    assert_eq!(stats.in_flight, 1);
+    assert_eq!(stats.pending, 0);
+    assert_eq!(stats.accepted_events, 2);
+    assert_eq!(stats.dropped_events, 2);
+    assert_eq!(stats.overflow_bursts, 1);
+    assert_eq!(stats.overflow_state, OverflowState::Failed);
+
+    // A further drop while Failed stays in the same burst: the current burst
+    // count grows, but no second burst or resync request is started.
+    core.on_event(EventKind::Modified, path("e.py"), 1.0);
+    let snapshot = core.overflow_snapshot();
+    assert_eq!(snapshot.state, OverflowState::Failed);
+    assert_eq!(snapshot.burst_count, 1);
+    assert_eq!(snapshot.current_burst_dropped, 3);
+    assert_eq!(snapshot.last_burst_dropped, 2);
+    assert_eq!(snapshot.last_cleared_at, None);
+    assert!(core.take_resync_requests().is_empty());
+    assert_eq!(core.stats(1.0).dropped_events, 3);
+    assert_eq!(core.tracking_counts(), (1, 0));
+
+    // The running batch still finishes normally and the queued event runs
+    // under the next id: the overflow failure leaked neither the in-flight
+    // batch nor a batch id.
+    let finished = core.on_run_finished(batch.id, RunOutcome::Done, 1.1);
+    assert!(finished.retry.is_none());
+    assert!(!finished.exhausted);
+
+    let queued_batch = core.poll(1.1).expect("queued event batch");
+    assert_eq!(queued_batch.id, 2);
+    assert_eq!(queued_batch.files_to_change, vec![path("b.py")]);
+    assert_eq!(core.failed_paths(), Vec::<PathBuf>::new());
+    assert_eq!(core.pending_files(), Vec::<PathBuf>::new());
+    assert_eq!(core.tracking_counts(), (1, 0));
+    assert_eq!(
+        core.stats(1.1).overflow_state,
+        OverflowState::Failed,
+        "the overflow burst stays failed until a later completion settles it"
+    );
+}
+
 // -- dedup ----------------------------------------------------------------
 
 #[test]
