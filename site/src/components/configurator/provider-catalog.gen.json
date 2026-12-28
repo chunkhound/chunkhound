@@ -103,6 +103,12 @@
       "authUrl": "https://console.x.ai/team/default/api-keys"
     },
     {
+      "id": "haryai",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://haryai.com/en/dashboard"
+    },
+    {
       "id": "hopscotch",
       "requiresModel": true,
       "customEndpointRequiresModel": true,

@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **GMI Cloud LLM provider** — OpenAI-compatible provider at `https://api.gmi-serving.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=gmicloud` and choose a model ID.
 - **Flatkey LLM provider** — OpenAI-compatible provider at `https://router.flatkey.ai/v1`; set `CHUNKHOUND_LLM_PROVIDER=flatkey` and choose a model ID.
 - **Xindu LLM provider** — OpenAI-compatible provider at `https://xindu.xyz/v1`; set `CHUNKHOUND_LLM_PROVIDER=xindu` and choose a model ID.
+- **HaryAI LLM provider** — OpenAI-compatible provider at `https://api.haryai.com/v1`; set `CHUNKHOUND_LLM_PROVIDER=haryai` and choose a model ID.
 
 ### Changed
 
@@ -22,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **Two clients starting at the same moment no longer crash on Windows.** If an earlier daemon had left its lock file behind, for example after a crash or a restart of the computer, both clients tried to delete it, and one could stop with `PermissionError: [WinError 5] Access is denied`.
 - **Vue, JSON and TOML chunks have the right text in files with non-ASCII characters.** Byte offsets were used to cut a string, so every accent, CJK character or emoji shifted the text of everything after it. A Vue file with Chinese text in its template could lose its script chunks. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **Merged and split chunks match the source lines they point at.** Merging two chunks joined their texts, which repeated the lines their ranges share and dropped the lines between them, so a search hit could show a comment block twice. `start_byte`/`end_byte` also counted characters instead of bytes, parts of a split chunk had estimated line numbers, and leading blank lines shifted every line number in a file. YAML files have their own parser and are unchanged. Re-index to refresh stored chunks. (#715)
 - **C, C++ and Metal functions that return a pointer or reference are indexed as functions.** `list *listCreate(void) {...}` got no function chunk: only its body was indexed, as an anonymous `block_line_N` without the name and signature. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
@@ -32,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **YAML key paths are right in files with `---` markers.** The first key of a document was put in front of the other top-level keys, so `metadata.name` was indexed as `kind.metadata.name`. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **One non-ASCII file name no longer hides a Git repository's other files on Windows.** Git's output was decoded with the system code page instead of UTF-8. On cp950, for example, one committed file with a Chinese name could leave only the untracked files in the index, or drop a whole repository from a multi-repo workspace, without a warning. On Linux, a name that is not valid UTF-8 made the listing fail.
 - **PDF chunks after a page with only short paragraphs point at the right lines.** The lines of such a page, for example a title page, were counted twice, so its chunk ended too late and every later chunk was shifted down. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
+- **Config excludes that end in `/**` skip the directory itself, and more nested repositories are indexed.** A config exclude such as `**/dist/**` now skips the directory itself unless a config pattern starts with `!`. Repositories below a directory ignored by its own repository's rules are now indexed, however deep they are: with `gitignore_backend` set to `libgit2` for `.gitignore` rules, and with the default `python` backend for a config exclude that matches only relative to that repository. With the `python` backend, a directory ignored by `.gitignore` is still skipped with everything in it. A file that a config `!` pattern re-includes below an excluded directory, such as `!cache/keep.py` with `cache/`, is now found as well. (#794)
 
 ### Security
 - **Creating an embedding provider no longer logs model names.** The debug message for a new OpenAI, Azure OpenAI or VoyageAI provider printed the model, rerank model, Azure deployment and API version as configured, and those strings can hold credentials or internal names. It now only says whether the optional ones are set. (#749)

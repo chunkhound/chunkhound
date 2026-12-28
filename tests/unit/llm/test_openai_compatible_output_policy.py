@@ -69,6 +69,7 @@ def _manager_provider(
         ("gmicloud", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("xindu", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("fluence", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("haryai", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -206,6 +207,7 @@ async def test_gmicloud_cap_field_is_chosen_for_each_role_model() -> None:
         ("gmicloud", "max_tokens"),
         ("xindu", "max_tokens"),
         ("fluence", "max_tokens"),
+        ("haryai", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(
