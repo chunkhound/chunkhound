@@ -93,10 +93,20 @@ async def test_poll_token_raises_pending_until_approved(tmp_path) -> None:
 
     assert tokens["access_token"]
     assert tokens["refresh_token"] == "refresh-1"
-    # The token endpoint saw the device-code grant with returnJWT set.
+    # The token endpoint saw device_code with tenantName and returnJWT set.
     assert server.token_requests() == [
-        {"grantType": "device_code", "deviceCode": "device-1", "returnJWT": True},
-        {"grantType": "device_code", "deviceCode": "device-1", "returnJWT": True},
+        {
+            "grantType": "device_code",
+            "deviceCode": "device-1",
+            "tenantName": "acme",
+            "returnJWT": True,
+        },
+        {
+            "grantType": "device_code",
+            "deviceCode": "device-1",
+            "tenantName": "acme",
+            "returnJWT": True,
+        },
     ]
 
 
@@ -148,8 +158,38 @@ async def test_refresh_rotates_the_refresh_token(tmp_path) -> None:
     assert server.token_requests()[-1] == {
         "grantType": "refresh_token",
         "refreshToken": "refresh-1",
+        "tenantName": "acme",
         "returnJWT": True,
     }
+
+
+async def test_poll_token_rejects_mismatched_tenant(tmp_path) -> None:
+    """The token endpoint rejects device-code polls for the wrong tenant."""
+    server = FakeTrueFoundry(tenant="other")
+    provider = _provider(tmp_path, server, tenant="acme")
+
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        await provider.poll_token({"device_code": "device-1"})
+
+    assert excinfo.value.response.status_code == 400
+
+
+async def test_refresh_rejects_mismatched_tenant(tmp_path) -> None:
+    """The token endpoint rejects refresh calls for the wrong tenant."""
+    server = FakeTrueFoundry(tenant="other")
+    provider = _provider(tmp_path, server, tenant="acme")
+    provider.store.save(
+        {
+            "access_token": "expired",
+            "refresh_token": "refresh-1",
+            "expires_at": time.time() - 1,
+        }
+    )
+
+    with pytest.raises(AuthRequiredError) as excinfo:
+        await provider.get_token()
+
+    assert "chunkhound auth login truefoundry" in str(excinfo.value)
 
 
 async def test_rejected_refresh_raises_auth_required(tmp_path) -> None:

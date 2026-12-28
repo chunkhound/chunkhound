@@ -36,6 +36,7 @@ import {
   SIDEHOP_SVG,
   FLATKEY_SVG,
   XINDU_SVG,
+  HARYAI_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -591,6 +592,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.xinduApiKey],
     recommendation:
       "<strong>DeepSeek V3.2</strong> (<code>deepseek-v3.2</code>) — example Chat Completions model through Xindu's OpenAI-compatible API; choose any chat model listed by <code>GET /v1/models</code> for your key. Research sends code to Xindu and may incur charges.",
+  },
+  {
+    id: "haryai",
+    name: "HaryAI",
+    svg: HARYAI_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "haryai", model: "deepseek-flash" },
+    apiKeyPlaceholder: "<YOUR_HARYAI_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.haryaiApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-flash</code>) — 1M-context model through HaryAI, a third-party OpenAI-compatible gateway. Research sends code to HaryAI and may incur charges.",
   },
   {
     id: "anthropic",
