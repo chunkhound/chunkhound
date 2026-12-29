@@ -6,15 +6,19 @@ for mapping MATLAB AST nodes to semantic chunks.
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
+from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
 
-if TYPE_CHECKING:
-    from chunkhound.parsers.universal_engine import UniversalConcept
+# MATLAB convention for the names of constants
+_CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+# Children of the file that have chunks of their own; the rest are statements
+_NOT_STATEMENT_TYPES = {"comment", "function_definition", "class_definition"}
 
 
 class MatlabMapping(BaseMapping):
@@ -415,7 +419,8 @@ class MatlabMapping(BaseMapping):
         """Get tree-sitter query for universal concept in MATLAB.
 
         Extends default DEFINITION query to include properties blocks and
-        top-level assignments for constant extraction.
+        top-level assignments for constant extraction. BLOCK covers the
+        statements of a script, which are outside any function.
 
         Args:
             concept: The universal concept to query
@@ -423,11 +428,6 @@ class MatlabMapping(BaseMapping):
         Returns:
             Tree-sitter query string or None if concept not supported
         """
-        try:
-            from chunkhound.parsers.universal_engine import UniversalConcept
-        except ImportError:
-            return None
-
         if concept == UniversalConcept.DEFINITION:
             # Combine function, class, properties, and top-level assignment queries
             # Note: Only capture top-level assignments (children of source_file),
@@ -448,10 +448,18 @@ class MatlabMapping(BaseMapping):
 
                 (source_file
                     (assignment
-                        (identifier) @assignment_name
+                        left: (identifier) @assignment_name
                     ) @definition
                 )
             """
+
+        if concept == UniversalConcept.BLOCK:
+            # ERROR: code the grammar cannot parse is still searchable
+            return "(source_file [(_) (ERROR)] @definition)"
+
+        if concept == UniversalConcept.COMMENT:
+            # Comments inside a function, class or statement are in its chunk
+            return "(source_file (comment) @definition)"
 
         return None
 
@@ -470,19 +478,18 @@ class MatlabMapping(BaseMapping):
         Returns:
             Extracted name string
         """
-        try:
-            from chunkhound.parsers.universal_engine import UniversalConcept
-        except ImportError:
+        def_node = captures.get("definition")
+        if not def_node:
             return "unnamed"
 
+        if concept == UniversalConcept.COMMENT:
+            return f"comment_line_{def_node.start_point[0] + 1}"
+        if concept == UniversalConcept.BLOCK:
+            return self._extract_statement_name(def_node, content)
         if concept != UniversalConcept.DEFINITION:
             return "unnamed"
 
         source = content.decode("utf-8")
-
-        def_node = captures.get("definition")
-        if not def_node:
-            return "unnamed"
 
         # Handle top-level assignments (check node type)
         if def_node.type == "assignment":
@@ -491,7 +498,7 @@ class MatlabMapping(BaseMapping):
             if assignment_name:
                 name = self.get_node_text(assignment_name, source).strip()
                 # Only include UPPER_CASE assignments
-                if re.match(r"^[A-Z][A-Z0-9_]*$", name):
+                if _CONSTANT_NAME.match(name):
                     return name
             # If not UPPER_CASE, skip by returning a dummy name
             return f"_skip_assignment_{def_node.start_point[0] + 1}"
@@ -515,7 +522,8 @@ class MatlabMapping(BaseMapping):
     ) -> str:
         """Extract content from captures for MATLAB nodes.
 
-        Filters out non-UPPER_CASE assignments to avoid creating unnecessary chunks.
+        A top-level assignment is a definition if its name is UPPER_CASE and a
+        statement otherwise.
 
         Args:
             concept: The universal concept being extracted
@@ -523,24 +531,20 @@ class MatlabMapping(BaseMapping):
             content: Source code as bytes
 
         Returns:
-            Extracted content string, or empty string for filtered assignments
+            Extracted content string, or empty string for filtered nodes
         """
         def_node = captures.get("definition")
         if not def_node:
             return ""
 
-        source = content.decode("utf-8")
-
-        # Filter out non-UPPER_CASE assignments by returning empty content
-        if def_node.type == "assignment":
-            assignment_name = captures.get("assignment_name")
-            if assignment_name:
-                name = self.get_node_text(assignment_name, source).strip()
-                # Only include UPPER_CASE assignments
-                if not re.match(r"^[A-Z][A-Z0-9_]*$", name):
-                    return ""  # Empty content will filter out this chunk
-
-        return self.get_node_text(def_node, source)
+        is_constant = self._is_constant_assignment(def_node, content)
+        if concept == UniversalConcept.DEFINITION:
+            skipped = def_node.type == "assignment" and not is_constant
+        elif concept == UniversalConcept.BLOCK:
+            skipped = def_node.type in _NOT_STATEMENT_TYPES or is_constant
+        else:
+            skipped = False
+        return "" if skipped else self.get_node_text(def_node, content)
 
     def extract_metadata(
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
@@ -555,6 +559,11 @@ class MatlabMapping(BaseMapping):
         Returns:
             Dictionary of metadata
         """
+        if concept == UniversalConcept.BLOCK:
+            return {TOP_LEVEL_STATEMENT: True}
+        if concept != UniversalConcept.DEFINITION:
+            return {}
+
         def_node = captures.get("definition")
         if def_node is None:
             return {}
@@ -571,6 +580,26 @@ class MatlabMapping(BaseMapping):
         ):
             kind = "method"
         return {"kind": kind}
+
+    def _is_constant_assignment(self, node: TSNode, content: bytes) -> bool:
+        """Check for a top-level assignment that is chunked as a definition."""
+        target = node.child_by_field_name("left") if node.type == "assignment" else None
+        return target is not None and bool(
+            _CONSTANT_NAME.match(self.get_node_text(target, content).strip())
+        )
+
+    def _extract_statement_name(self, node: TSNode, content: bytes) -> str:
+        """Name a top-level statement by its assignment target or callee."""
+        name_node = None
+        if node.type == "assignment":
+            name_node = node.child_by_field_name("left")
+        elif node.type == "function_call":
+            name_node = node.child_by_field_name("name")
+        elif node.type == "command":
+            name_node = self.find_child_by_type(node, "command_name")
+        if name_node:
+            return self.get_node_text(name_node, content).strip()
+        return f"statement_line_{node.start_point[0] + 1}"
 
     def should_include_node(self, node: TSNode | None, source: str) -> bool:
         """Determine if a MATLAB node should be included as a chunk.
@@ -629,11 +658,6 @@ class MatlabMapping(BaseMapping):
         Returns:
             List of constant dictionaries with 'name' and 'value' keys, or None
         """
-        try:
-            from chunkhound.parsers.universal_engine import UniversalConcept
-        except ImportError:
-            return None
-
         if concept != UniversalConcept.DEFINITION:
             return None
 
@@ -653,7 +677,7 @@ class MatlabMapping(BaseMapping):
             var_name = self.get_node_text(assignment_name, source).strip()
 
             # Check UPPER_CASE convention
-            if not re.match(r"^[A-Z][A-Z0-9_]*$", var_name):
+            if not _CONSTANT_NAME.match(var_name):
                 return None
 
             # Extract value from assignment
@@ -723,7 +747,7 @@ class MatlabMapping(BaseMapping):
                 var_name = self.get_node_text(identifier_node, source).strip()
 
                 # Check if it matches UPPER_CASE convention
-                if not re.match(r"^[A-Z][A-Z0-9_]*$", var_name):
+                if not _CONSTANT_NAME.match(var_name):
                     continue
 
                 # Extract the full assignment text to get the value
