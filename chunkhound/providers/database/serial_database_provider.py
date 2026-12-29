@@ -124,11 +124,12 @@ class SerialDatabaseProvider(ABC):
     def connect(self) -> None:
         """Establish database connection and initialize schema."""
         try:
+            # A directly built provider composes its own services. Compose before
+            # opening, so a composition failure leaves no connection or file lock.
+            self._initialize_shared_instances()
+
             # Execute connection in DB thread to ensure proper initialization
             self._execute_in_db_thread_sync("connect")
-
-            # A directly built provider composes its own services
-            self._initialize_shared_instances()
 
             logger.info(f"{self.__class__.__name__} initialization complete")
 
@@ -242,6 +243,8 @@ class SerialDatabaseProvider(ABC):
         """Compose directly constructed providers locally, without reopening them."""
         if self._services_initialized:
             return
+        # TODO(#757): delete once every provider is bound by the registry that owns
+        # it; until then a directly built provider needs this standalone graph.
         # Imported here: the registry and config modules import this interface.
         from chunkhound.core.config.config import Config
         from chunkhound.core.config.database_config import DatabaseConfig

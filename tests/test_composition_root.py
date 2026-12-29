@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from chunkhound.core.config.config import Config
+from chunkhound.core.config.database_config import DatabaseConfig
+from chunkhound.database import Database
 from chunkhound.database_factory import create_services
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.registry import ProviderRegistry, get_registry
@@ -74,6 +76,74 @@ async def test_directory_processing_reports_composition_failure_once(
     assert result["status"] == "error"
     assert "cannot compose services" in result["error"]
     assert "errors" not in result
+
+
+def test_provider_that_cannot_compose_does_not_open_its_database(tmp_path, monkeypatch):
+    def refuse(self, provider, config, embedding_manager=None):
+        raise RuntimeError("cannot compose services")
+
+    monkeypatch.setattr(ProviderRegistry, "configure_existing", refuse)
+    db_file = tmp_path / "db.duckdb"
+    provider = DuckDBProvider(db_file, tmp_path)
+
+    with pytest.raises(RuntimeError, match="cannot compose services"):
+        provider.connect()
+
+    assert not db_file.exists()
+
+
+def test_failed_connect_leaves_no_database_provider_registered(tmp_path, monkeypatch):
+    def fail(self):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(DuckDBProvider, "connect", fail)
+    registry = ProviderRegistry()
+
+    with pytest.raises(RuntimeError, match="database is locked"):
+        registry.configure(_config(tmp_path))
+
+    with pytest.raises(ValueError):
+        registry.get_provider("database")
+
+
+def test_factory_services_are_the_graph_their_provider_is_bound_to(tmp_path):
+    services = create_services(
+        tmp_path / "db", _config(tmp_path), registry=ProviderRegistry()
+    )
+    try:
+        # Rebinding the bound graph is a no-op; any other graph would raise.
+        services.provider.bind_services(
+            services.indexing_coordinator,
+            services.search_service,
+            services.embedding_service,
+        )
+    finally:
+        services.provider.close()
+
+
+def test_legacy_database_binds_the_global_provider_to_its_services(
+    tmp_path, monkeypatch
+):
+    registry = ProviderRegistry()
+    monkeypatch.setattr("chunkhound.registry._registry", registry)
+    provider = DuckDBProvider(tmp_path / "db.duckdb", tmp_path)
+    registry.register_provider("database", provider)
+
+    def refuse(self, provider, config, embedding_manager=None):
+        raise AssertionError("connect() composed a second service graph")
+
+    monkeypatch.setattr(ProviderRegistry, "configure_existing", refuse)
+    database = Database(tmp_path / "db.duckdb", config=DatabaseConfig())
+
+    database.connect()
+    try:
+        provider.bind_services(
+            registry.create_indexing_coordinator(),
+            registry.create_search_service(),
+            registry.create_embedding_service(),
+        )
+    finally:
+        database.close()
 
 
 def test_services_share_the_callers_embedding_provider(tmp_path):

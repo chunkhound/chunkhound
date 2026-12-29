@@ -166,26 +166,16 @@ class ProviderRegistry:
         registered before the services are built, so they share that instance.
         """
         self._config = config
-        self._embedding_manager = embedding_manager
-
+        self._register_embedding_from(embedding_manager, strict=False)
         if embedding_manager is None:
             self._setup_embedding_provider()
-        else:
-            try:
-                embedding = embedding_manager.get_default_provider()
-                if embedding is not None:
-                    self.register_provider("embedding", embedding, singleton=True)
-            except Exception as exc:
-                logger.opt(exception=True).warning(
-                    "Provider registration failed: {}", exc
-                )
         # TODO(#757): close a provider that this call replaces. Configuring the
-        # same registry twice (the run.py retry path) leaves the first provider
-        # open, holding its database file.
+        # same registry twice after a successful connect leaves the first
+        # provider open, holding its database file.
         self._setup_database_provider()
         self._setup_language_parsers()
         self._bind_service_graph()
-        self.get_provider("database").connect()
+        self._connect_database_provider()
         self._resolve_embedding_model_drift(on_model_drift)
 
     def configure_existing(
@@ -201,14 +191,49 @@ class ProviderRegistry:
         because the caller supplied that manager explicitly.
         """
         self._config = config
-        self._embedding_manager = embedding_manager
         self.register_provider("database", provider)
-        if embedding_manager is not None:
-            embedding = embedding_manager.get_default_provider()
-            if embedding is not None:
-                self.register_provider("embedding", embedding)
+        self._register_embedding_from(embedding_manager, strict=True)
         self._setup_language_parsers()
         self._bind_service_graph()
+
+    def _register_embedding_from(
+        self, embedding_manager: EmbeddingManager | None, *, strict: bool
+    ) -> None:
+        """Register the manager's default provider as ``embedding``.
+
+        A caller that passed the manager explicitly (``strict``) gets the error
+        when it cannot be read; otherwise the failure is logged and skipped.
+        """
+        self._embedding_manager = embedding_manager
+        if embedding_manager is None:
+            return
+        try:
+            embedding = embedding_manager.get_default_provider()
+        except Exception as exc:
+            if strict:
+                raise
+            logger.opt(exception=True).warning("Provider registration failed: {}", exc)
+            return
+        if embedding is not None:
+            self.register_provider("embedding", embedding)
+
+    def _connect_database_provider(self) -> None:
+        """Connect the registered provider, unregistering it if that fails.
+
+        A provider left registered after a failed connect would be replaced by a
+        retry (the run.py lock-error path) while its executor kept running.
+        """
+        provider = self.get_provider("database")
+        try:
+            provider.connect()
+        except Exception:
+            del self._providers["database"]
+            self._drop_services()
+            try:
+                provider.disconnect()
+            except Exception as exc:
+                logger.debug(f"Closing the unconnected database provider failed: {exc}")
+            raise
 
     def _bind_service_graph(self) -> None:
         self.get_provider("database").bind_services(
