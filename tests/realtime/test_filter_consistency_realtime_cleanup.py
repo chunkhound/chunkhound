@@ -682,6 +682,31 @@ def test_file_link_to_an_ignored_file_is_not_indexed(tmp_path: Path) -> None:
     assert not path_filter.should_index(root / "src" / "a.py")
 
 
+def test_filter_without_a_config_applies_only_language_filtering(
+    tmp_path: Path,
+) -> None:
+    """Without a config there are no ignore rules, not even the default excludes.
+    A file and the target of a link must still be in a supported language."""
+    root = tmp_path / "repo"
+    _git_init(root)
+    (root / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
+    (root / "node_modules").mkdir()
+    for name in ("app.py", "ignored.py", "node_modules/module.py", "data.xyzunk"):
+        (root / name).write_text("X = 1\n", encoding="utf-8")
+    path_filter = RealtimePathFilter(config=None, root_path=root)
+
+    assert path_filter.should_index(root / "app.py")
+    assert path_filter.should_index(root / "ignored.py")
+    assert path_filter.should_index(root / "node_modules" / "module.py")
+    assert not path_filter.should_index(root / "data.xyzunk")
+
+    try:
+        (root / "alias.py").symlink_to(root / "data.xyzunk")
+    except OSError:
+        pytest.skip("this system does not allow creating a file symlink")
+    assert not path_filter.should_index(root / "alias.py")
+
+
 def test_ignore_engine_error_on_a_new_directory_marks_the_filter_degraded(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

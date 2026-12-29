@@ -190,7 +190,7 @@ class RealtimePathFilter:
         return self._engine_root / relative
 
     def _ensure_engine(self) -> bool:
-        """Build once, with the default ignore settings if there is no config."""
+        """Build once; without a config the engine has no ignore rules."""
         if not self._engine_initialized and not self._engine_initialization_failed:
             settings = self._settings or RealtimePathFilterSettings()
             try:
