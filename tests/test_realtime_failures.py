@@ -124,7 +124,7 @@ class TestRealtimeFailures:
     @pytest.mark.asyncio
     async def test_file_debouncing_cleans_up_state(self, realtime_setup):
         """Test that rapid changes to one file leave no stale debounce state."""
-        service, watch_dir, _, _ = realtime_setup
+        service, watch_dir, _, services = realtime_setup
         await service.start(watch_dir)
 
         # Wait for initial scan to complete
