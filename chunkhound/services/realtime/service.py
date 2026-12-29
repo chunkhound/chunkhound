@@ -268,6 +268,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         # Opt-in Rust consumer (Milestone 2). None unless the flag is "rust".
         self.rust_consumer: Any | None = None
         self._rust_consumer_lock = threading.Lock()
+        # Event loop captured by start(), used to schedule resync requests the
+        # native consumer worker raises from its own thread.
+        self._realtime_loop: asyncio.AbstractEventLoop | None = None
 
     def _create_watchman_sidecar(
         self,
@@ -382,6 +385,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 config=self.config,
                 project_root=provider.get_base_directory(),
                 folder_discovery=self._collect_supported_files,
+                resync_callback=self._schedule_rust_resync_request,
             )
             consumer.start()
             with self._rust_consumer_lock:
@@ -419,6 +423,59 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         accepted, reason = submit(str(event_type), file_path)
         self._handle_queue_result(event_type, file_path, bool(accepted), reason)
         return bool(accepted)
+
+    async def _enqueue_rust_resync(
+        self, reason: str, details: dict[str, Any] | None
+    ) -> None:
+        """Record and dispatch a resync request raised by the Rust consumer.
+
+        Runs on the service event loop, so the existing trailing-edge
+        coalescing (1 s) and retry backoff (5/15/45 s) in ``_dispatch_resync``
+        apply unchanged to overflow and loss-of-sync requests from Rust.
+        """
+        if reason == "event_queue_overflow":
+            message = (
+                "Realtime event queue overflow detected; entering reconciliation mode."
+            )
+            logger.warning(message)
+            self._set_warning(message)
+        await self.request_resync(reason, details)
+
+    def _schedule_rust_resync_request(
+        self, reason: str, details: dict[str, Any] | None = None
+    ) -> None:
+        """Thread-safe bridge from the native worker to ``request_resync``."""
+        loop = self._realtime_loop
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+        if loop is None or loop.is_closed():
+            message = "Realtime resync requested before service event loop started"
+            logger.warning(message)
+            self._set_error(message)
+            return
+        future = asyncio.run_coroutine_threadsafe(
+            self._enqueue_rust_resync(reason, details), loop
+        )
+
+        def _report_error(done: Any) -> None:
+            try:
+                done.result()
+            except Exception as error:
+                message = f"Realtime resync request failed: {error}"
+                logger.warning(message)
+
+                def _record() -> None:
+                    self._set_error(message)
+
+                try:
+                    loop.call_soon_threadsafe(_record)
+                except RuntimeError:
+                    self._set_error(message)
+
+        future.add_done_callback(_report_error)
 
     @staticmethod
     def _utc_now() -> str:
@@ -735,8 +792,30 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         status["startup"] = self._startup_tracker.snapshot()
         # Opt-in Rust consumer status (Milestone 2). Absent (None) unless the
         # flag is on and the consumer has been built.
-        if self.rust_consumer is not None:
-            status["rust_consumer"] = self.rust_consumer.status()
+        rust_snapshot = (
+            self.rust_consumer.status() if self.rust_consumer is not None else None
+        )
+        if rust_snapshot is not None:
+            status["rust_consumer"] = rust_snapshot
+            # The Rust buffer and overflow burst are the source of truth while
+            # the flag is on; mirror them into the common status shape.
+            if "event_buffer_len" in rust_snapshot:
+                status["event_queue"]["size"] = int(
+                    rust_snapshot.get("event_buffer_len") or 0
+                )
+            if "accepted_events" in rust_snapshot:
+                status["event_queue"]["accepted"] = int(
+                    rust_snapshot.get("accepted_events") or 0
+                )
+            if "dropped_events" in rust_snapshot:
+                status["event_queue"]["dropped"] = int(
+                    rust_snapshot.get("dropped_events") or 0
+                )
+            overflow = rust_snapshot.get("overflow")
+            if isinstance(overflow, dict):
+                status["event_queue"]["overflow"].update(overflow)
+            if rust_snapshot.get("last_error") and not status["last_error"]:
+                status["last_error"] = rust_snapshot["last_error"]
         # Read once, so the state and its hint cannot disagree within one read.
         live_indexing_state, rust_hold_stall = self._derive_live_indexing_state(
             pipeline
@@ -986,9 +1065,14 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         The database provider is read only once the service is neither
         degraded nor uninitialized, so those states never touch it.
         """
+        rust_snapshot = self._rust_consumer_snapshot()
+        rust_error = (
+            rust_snapshot.get("last_error") if isinstance(rust_snapshot, dict) else None
+        )
         if (
             self._service_state == "degraded"
             or self._last_error is not None
+            or rust_error is not None
             or self._last_resync_error is not None
             or self._needs_resync
         ):
@@ -1072,18 +1156,28 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         return progress if idle_seconds > ceiling else None
 
+    def _effective_overflow_state(self) -> str:
+        """Overflow state from the Rust snapshot when opted in, else Python's."""
+        snapshot = self._rust_consumer_snapshot()
+        if isinstance(snapshot, dict):
+            overflow = snapshot.get("overflow")
+            if isinstance(overflow, dict) and overflow.get("state"):
+                return str(overflow["state"])
+        return self._event_queue_overflow_state
+
     def _derive_live_indexing_hint(
         self,
         live_indexing_state: str,
         rust_hold_stall: tuple[float, str | None] | None,
     ) -> str:
         if live_indexing_state == "degraded":
-            if self._event_queue_overflow_state == "reconciling":
+            overflow_state = self._effective_overflow_state()
+            if overflow_state == "reconciling":
                 return (
                     "Live indexing is reconciling after internal event queue "
                     "overflow; inspect event_queue.overflow and resync.last_reason."
                 )
-            if self._event_queue_overflow_state == "failed":
+            if overflow_state == "failed":
                 return (
                     "Live indexing remains degraded after internal event queue "
                     "overflow; inspect event_queue.overflow and resync.last_error."

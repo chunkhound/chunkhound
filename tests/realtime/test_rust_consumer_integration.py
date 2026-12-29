@@ -1,0 +1,503 @@
+"""Real-database integration tests for the opt-in Rust realtime consumer (M2).
+
+Unlike ``test_rust_consumer.py`` (surface and wiring unit tests with stubs),
+these stand up the real DuckDB provider, the shared Rust pipeline run core and
+the database handover. They cover the Milestone 2 acceptance scenarios:
+
+- create / modify / delete files and see them appear or disappear in search
+- flush by count and by age
+- a file edited during a running batch lands in the next batch
+- the database fast-fails while a batch holds it and recovers afterwards
+- a failed batch leaves the database connected and retains ``last_error``
+- bulk ``run_rust_pipeline`` regression for the shared run-core extraction
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from chunkhound.core.config.config import Config
+from chunkhound.database_factory import create_services
+from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
+from chunkhound.services.indexing_coordinator import IndexingCoordinator
+from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
+from chunkhound.services.realtime.service import RealtimeIndexingService
+
+
+def _make_config(tmp_path: Path) -> tuple[Path, Path, Config]:
+    root = tmp_path / "project"
+    root.mkdir()
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    config = Config(
+        target_dir=root,
+        database={"path": str(db_dir), "provider": "duckdb"},
+        indexing={
+            "include": ["*.py"],
+            "exclude": ["*.log"],
+            "realtime_backend": "watchdog",
+            "realtime_consumer": "rust",
+        },
+        embeddings_disabled=True,
+    )
+    return root, db_dir, config
+
+
+@pytest.fixture
+def real_env(tmp_path: Path):
+    root, db_dir, config = _make_config(tmp_path)
+    services = create_services(config.database.path, config)
+    provider = services.provider
+    provider.connect()
+    consumers: list[RustRealtimeConsumer] = []
+
+    def start_consumer(**kwargs: Any) -> RustRealtimeConsumer:
+        options: dict[str, Any] = {
+            "poll_interval_seconds": 0.02,
+            "max_files": 100,
+            "max_wait_seconds": 10.0,
+        }
+        options.update(kwargs)
+        consumer = RustRealtimeConsumer(
+            services=services,
+            config=config,
+            project_root=root,
+            **options,
+        )
+        consumer.start()
+        consumers.append(consumer)
+        return consumer
+
+    try:
+        yield root, db_dir, config, services, provider, start_consumer
+    finally:
+        for consumer in consumers:
+            try:
+                consumer.stop()
+            except Exception:
+                pass
+        try:
+            provider.disconnect()
+        except Exception:
+            pass
+
+
+def _wait_until(
+    predicate: Callable[[], bool],
+    *,
+    timeout: float = 10.0,
+    interval: float = 0.05,
+    message: str = "condition",
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return
+        except DatabaseTemporarilyUnavailableError:
+            pass
+        time.sleep(interval)
+    raise AssertionError(f"timed out waiting for {message}")
+
+
+async def _wait_until_async(
+    predicate: Callable[[], Any],
+    *,
+    timeout: float = 10.0,
+    interval: float = 0.05,
+    message: str = "condition",
+) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            result = predicate()
+            if asyncio.iscoroutine(result):
+                result = await result
+            if result:
+                return result
+        except DatabaseTemporarilyUnavailableError:
+            pass
+        await asyncio.sleep(interval)
+    raise AssertionError(f"timed out waiting for {message}")
+
+
+def _write(path: Path, content: str, *, advance_mtime: float = 2.0) -> None:
+    path.write_text(content)
+    # Force a distinct mtime so incremental diff never mistakes a rewrite for
+    # the unchanged file when two writes land in the same timestamp tick.
+    now = time.time() + advance_mtime
+    os.utime(path, (now, now))
+
+
+def _file_row(provider: Any, path: Path) -> dict[str, Any] | None:
+    return provider.get_file_by_path(str(path))
+
+
+def _text_hits(provider: Any, needle: str) -> list[dict[str, Any]]:
+    try:
+        return provider.search_text(needle)
+    except DatabaseTemporarilyUnavailableError:
+        return []
+
+
+def test_real_consumer_create_modify_delete_roundtrip(real_env):
+    root, _db_dir, _config, _services, provider, start_consumer = real_env
+    consumer = start_consumer(max_files=100, max_wait_seconds=0.5)
+    target = root / "alpha.py"
+    _write(target, "def alpha_marker():\n    return 1\n")
+
+    consumer.submit_event("created", str(target))
+    _wait_until(
+        lambda: _file_row(provider, target) is not None,
+        message="created file row",
+    )
+    first = _file_row(provider, target)
+    assert first is not None
+    assert first["content_hash"]
+    assert _text_hits(provider, "alpha_marker")
+
+    _write(target, "def beta_marker_with_more_text():\n    return 2\n")
+    consumer.submit_event("modified", str(target))
+    _wait_until(
+        lambda: (
+            (row := _file_row(provider, target)) is not None
+            and row["content_hash"] != first["content_hash"]
+        ),
+        message="modified file row",
+    )
+    assert _text_hits(provider, "beta_marker_with_more_text")
+    assert not _text_hits(provider, "alpha_marker")
+
+    target.unlink()
+    consumer.submit_event("deleted", str(target))
+    _wait_until(
+        lambda: _file_row(provider, target) is None,
+        message="deleted file row",
+    )
+    assert not _text_hits(provider, "beta_marker_with_more_text")
+
+
+def test_real_consumer_directory_delete_removes_subtree(real_env):
+    root, _db_dir, _config, _services, provider, start_consumer = real_env
+    consumer = start_consumer(max_files=100, max_wait_seconds=0.5)
+    sub = root / "sub"
+    nested = sub / "nested"
+    nested.mkdir(parents=True)
+    inside = sub / "a.py"
+    deeper = nested / "b.py"
+    keep = root / "keep.py"
+    _write(inside, "def inside_marker():\n    return 1\n")
+    _write(deeper, "def deeper_marker():\n    return 2\n")
+    _write(keep, "def keep_marker():\n    return 3\n")
+
+    for path in (inside, deeper, keep):
+        consumer.submit_event("created", str(path))
+    _wait_until(
+        lambda: all(
+            _file_row(provider, path) is not None for path in (inside, deeper, keep)
+        ),
+        message="files before directory delete",
+    )
+
+    shutil.rmtree(sub)
+    consumer.submit_event("dir_deleted", str(sub))
+    _wait_until(
+        lambda: (
+            _file_row(provider, inside) is None and _file_row(provider, deeper) is None
+        ),
+        message="directory subtree deletion",
+    )
+    assert _file_row(provider, keep) is not None
+    assert _text_hits(provider, "keep_marker")
+    assert not _text_hits(provider, "inside_marker")
+    assert not _text_hits(provider, "deeper_marker")
+
+
+def test_real_consumer_flushes_by_count(real_env):
+    root, _db_dir, _config, _services, provider, start_consumer = real_env
+    consumer = start_consumer(max_files=2, max_wait_seconds=1000.0)
+    first = root / "one.py"
+    second = root / "two.py"
+    _write(first, "def one_marker():\n    return 1\n")
+    _write(second, "def two_marker():\n    return 2\n")
+
+    started = time.monotonic()
+    consumer.submit_event("created", str(first))
+    consumer.submit_event("created", str(second))
+
+    def count_flushed() -> bool:
+        if _file_row(provider, first) is None or _file_row(provider, second) is None:
+            return False
+        status = consumer.status()
+        return status["batches_run"] >= 1 and status["last_batch_size"] == 2
+
+    _wait_until(count_flushed, message="count-triggered batch")
+    assert time.monotonic() - started < 5.0
+
+
+def test_real_consumer_flushes_by_age(real_env):
+    root, _db_dir, _config, _services, provider, start_consumer = real_env
+    consumer = start_consumer(max_files=100, max_wait_seconds=0.1)
+    target = root / "aged.py"
+    _write(target, "def aged_marker():\n    return 1\n")
+
+    consumer.submit_event("created", str(target))
+    _wait_until(
+        lambda: (
+            _file_row(provider, target) is not None
+            and consumer.status()["last_batch_size"] == 1
+        ),
+        message="age-triggered batch",
+    )
+
+
+def test_real_consumer_edit_during_run_lands_next_batch_and_db_recovers(
+    real_env, monkeypatch
+):
+    root, _db_dir, _config, _services, provider, start_consumer = real_env
+    consumer = start_consumer(max_files=1, max_wait_seconds=1000.0)
+    target = root / "during.py"
+    _write(target, "def first_version():\n    return 1\n")
+
+    original_note = provider.note_rust_pipeline_progress
+    entered = threading.Event()
+    release = threading.Event()
+    blocked = {"done": False}
+    lock = threading.Lock()
+
+    def blocking_note(phase: str) -> None:
+        should_block = False
+        if phase == "write-data":
+            with lock:
+                if not blocked["done"]:
+                    blocked["done"] = True
+                    should_block = True
+        if should_block:
+            entered.set()
+            assert release.wait(timeout=10.0), "test never released the store phase"
+        original_note(phase)
+
+    monkeypatch.setattr(provider, "note_rust_pipeline_progress", blocking_note)
+
+    consumer.submit_event("created", str(target))
+    assert entered.wait(timeout=10.0), "first batch never reached the store phase"
+
+    # While the first batch owns the database, Python DB calls must fast-fail.
+    assert provider.is_rust_pipeline_in_progress()
+    assert consumer.status()["state"] == "releasing"
+    with pytest.raises(DatabaseTemporarilyUnavailableError):
+        provider.get_file_by_path(str(target))
+
+    # Edit the file while the first batch is still running; the event is a
+    # follow-up that must be indexed by the next batch.
+    _write(target, "def second_version():\n    return 2\n")
+    consumer.submit_event("modified", str(target))
+    release.set()
+
+    _wait_until(
+        lambda: (
+            provider.is_connected
+            and not provider.is_rust_pipeline_in_progress()
+            and consumer.status()["batches_run"] >= 2
+            and bool(_text_hits(provider, "second_version"))
+        ),
+        message="follow-up batch after edit during run",
+    )
+    # Search works again after the handover, and the stale first version is gone.
+    assert _file_row(provider, target) is not None
+    assert not _text_hits(provider, "first_version")
+
+
+@pytest.mark.asyncio
+async def test_failed_batch_retains_error_and_reconnects_database(
+    real_env, monkeypatch
+):
+    root, _db_dir, config, services, provider, start_consumer = real_env
+    from chunkhound.services.realtime import rust_consumer as rc
+
+    def failing_run(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("simulated pipeline failure")
+
+    monkeypatch.setattr(rc, "run_rust_pipeline_sync", failing_run)
+
+    service = RealtimeIndexingService(services, config)
+    service._realtime_loop = asyncio.get_running_loop()
+    service._service_state = "running"
+    service._effective_backend = "watchdog"
+    service.monitoring_ready.set()
+    consumer = start_consumer(max_files=1, max_wait_seconds=0.05)
+    service.rust_consumer = consumer
+
+    target = root / "failing.py"
+    _write(target, "def will_fail():\n    return 1\n")
+    accepted = service.submit_producer_event("created", target)
+    assert accepted is True
+
+    def failed_health() -> dict[str, Any] | None:
+        health = service.health_snapshot()
+        snapshot = health.get("rust_consumer") or {}
+        if snapshot.get("last_batch_outcome") == "failed":
+            return health
+        return None
+
+    health = await _wait_until_async(
+        failed_health, message="failed batch reflected in service status"
+    )
+    assert "simulated pipeline failure" in (health["last_error"] or "")
+    assert "simulated pipeline failure" in (
+        health["rust_consumer"]["last_error"] or ""
+    )
+    assert health["rust_consumer"]["failed"] == 1
+    assert str(target) in health["rust_consumer"]["failed_paths"]
+
+    # The handover reconnects even after a failed run, leaving the provider
+    # connected and usable (not holding the database).
+    assert provider.is_connected
+    assert not provider.is_rust_pipeline_in_progress()
+    assert _file_row(provider, target) is None
+
+
+@pytest.mark.asyncio
+async def test_rust_overflow_reaches_service_resync_callback(real_env, monkeypatch):
+    root, _db_dir, config, services, _provider, start_consumer = real_env
+    service = RealtimeIndexingService(services, config)
+    service._realtime_loop = asyncio.get_running_loop()
+    service._service_state = "running"
+    service._effective_backend = "watchdog"
+    service.monitoring_ready.set()
+    monkeypatch.setattr(service, "_RESYNC_DEBOUNCE_SECONDS", 0.02)
+    monkeypatch.setattr(service, "_RESYNC_RETRY_DELAYS_SECONDS", (0.02, 0.02, 0.02))
+    called = asyncio.Event()
+    calls: list[tuple[str, dict | None]] = []
+
+    async def resync_callback(reason, details):
+        calls.append((reason, details))
+        called.set()
+
+    service._resync_callback = resync_callback
+    consumer = start_consumer(
+        max_files=100,
+        max_wait_seconds=100.0,
+        event_buffer_capacity=2,
+        resync_callback=service._schedule_rust_resync_request,
+    )
+    service.rust_consumer = consumer
+
+    assert consumer.submit_event("modified", str(root / "a.py"))[0] is True
+    assert consumer.submit_event("modified", str(root / "b.py"))[0] is True
+    assert consumer.submit_event("modified", str(root / "overflow.py")) == (
+        False,
+        "queue_full",
+    )
+    assert consumer.submit_event("modified", str(root / "overflow2.py")) == (
+        False,
+        "queue_full",
+    )
+
+    await asyncio.wait_for(called.wait(), timeout=5.0)
+    assert calls[0][0] == "event_queue_overflow"
+    assert calls[0][1] is not None
+    assert calls[0][1]["file_path"] == str(root / "overflow.py")
+    assert calls[0][1]["event_type"] == "modified"
+    assert calls[0][1]["drop_reason"] == "queue_full"
+
+    def synced_health() -> dict[str, Any] | None:
+        health = service.health_snapshot()
+        if (
+            health["resync"]["performed_count"] == 1
+            and health["event_queue"]["overflow"]["state"] == "idle"
+        ):
+            return health
+        return None
+
+    health = await _wait_until_async(
+        synced_health, message="overflow resync completion in service status"
+    )
+    assert health["event_queue"]["dropped"] == 2
+    assert health["event_queue"]["overflow"]["last_burst_dropped"] == 2
+    assert health["resync"]["last_reason"] == "event_queue_overflow"
+
+
+@pytest.mark.asyncio
+async def test_bulk_run_core_regression_matches_python_chunking(tmp_path: Path):
+    from chunkhound.pipeline_bridge import run_rust_pipeline
+
+    root, db_dir, config = _make_config(tmp_path)
+    source = root / "bulk_mod.py"
+    _write(
+        source,
+        "def bulk_alpha():\n    return 1\n\ndef bulk_beta():\n    return 2\n",
+    )
+    db_path = db_dir / "chunks.db"
+
+    first = await run_rust_pipeline(
+        [(source, None)],
+        db_path=db_path,
+        project_root=root,
+        cleanup_scope=None,
+        force_reindex=False,
+        skip_embeddings=True,
+        config=config,
+    )
+    assert first["errors"] == []
+    assert first["total_files"] == 1
+    assert first["total_chunks"] > 0
+
+    # Inspect the bulk result through the Python provider and compare its chunk
+    # set to the Python realtime indexing path on a separate DB.
+    bulk_services = create_services(db_dir, config)
+    bulk_provider = bulk_services.provider
+    bulk_provider.connect()
+    try:
+        row = bulk_provider.get_file_by_path(str(source))
+        assert row is not None
+        bulk_chunks = bulk_provider.get_chunks_by_file_id(row["id"], as_model=False)
+        assert len(bulk_chunks) == first["total_chunks"]
+        assert bulk_provider.search_text("bulk_alpha")
+    finally:
+        bulk_provider.disconnect()
+
+    python_db_dir = tmp_path / "python_db"
+    python_db_dir.mkdir()
+    python_db = python_db_dir / "chunks.db"
+    python_provider = DuckDBProvider(db_path=python_db, base_directory=root)
+    python_provider.connect()
+    try:
+        coordinator = IndexingCoordinator(python_provider, root)
+        processed = await coordinator.process_file(source, skip_embeddings=True)
+        python_chunks = python_provider.get_chunks_by_file_id(
+            processed["file_id"], as_model=False
+        )
+        assert len(python_chunks) == len(bulk_chunks)
+        assert sorted(c["code"] for c in python_chunks) == sorted(
+            c["code"] for c in bulk_chunks
+        )
+    finally:
+        python_provider.disconnect()
+
+    # A no-change incremental rerun is a no-op on the shared run core.
+    second = await run_rust_pipeline(
+        [(source, None)],
+        db_path=db_path,
+        project_root=root,
+        cleanup_scope=None,
+        force_reindex=False,
+        skip_embeddings=True,
+        config=config,
+    )
+    assert second["errors"] == []
+    assert second["total_files"] == 0
+    assert second["total_chunks"] == 0
+    assert second["files_removed"] == 0

@@ -548,6 +548,45 @@ impl DuckDbHnswBackend {
     }
 }
 
+/// Delete every file row at or under each POSIX-relative directory prefix.
+///
+/// Resolves the prefix to the current matching file keys, then delegates the
+/// actual row/chunk/embedding removal to `delete_paths` so the FK-safe sequence
+/// lives in one place.
+pub(super) fn delete_path_prefixes(
+    backend: &mut DuckDbHnswBackend,
+    prefixes: &[String],
+) -> Result<(), DbError> {
+    if prefixes.is_empty() {
+        return Ok(());
+    }
+    let matching: Vec<String> = {
+        let conn = backend.conn_or_err()?;
+        let mut paths = std::collections::BTreeSet::new();
+        for prefix in prefixes {
+            let escaped = prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let like = format!("{escaped}/%");
+            let mut stmt =
+                conn.prepare(r"SELECT path FROM files WHERE path = ? OR path LIKE ? ESCAPE '\'")?;
+            let rows =
+                stmt.query_map(duckdb::params![prefix, like], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                paths.insert(row?);
+            }
+        }
+        paths.into_iter().collect()
+    };
+    if matching.is_empty() {
+        return Ok(());
+    }
+    let known_dims = backend.known_dims.clone();
+    let conn = backend.conn_or_err()?;
+    DuckDbHnswBackend::delete_paths(conn, &matching, &known_dims)
+}
+
 pub(super) fn prepare_write(
     backend: &mut DuckDbHnswBackend,
     batch: &DbWriterBatch,

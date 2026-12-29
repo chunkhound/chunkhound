@@ -577,6 +577,7 @@ class RealtimeStartupMixin:
             self._emit_status_update()
 
             loop = asyncio.get_event_loop()
+            self._realtime_loop = loop
 
             # Start all necessary tasks
             self.event_consumer_task = asyncio.create_task(self._consume_events())

@@ -27,7 +27,8 @@ pub mod consumer;
 
 #[allow(unused_imports)]
 pub use consumer::{
-    Clock, ConsumerRuntime, ConsumerStatus, FolderExpander, RustRealtimeConsumer, SystemClock,
+    BatchRunResult, BatchRunner, Clock, ConsumerRuntime, ConsumerStatus, FolderExpander,
+    RustRealtimeConsumer, SystemClock,
 };
 #[allow(unused_imports)]
 pub use state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};

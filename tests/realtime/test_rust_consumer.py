@@ -8,6 +8,7 @@ real daemon or running a real indexing batch.
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -101,6 +102,198 @@ def test_native_consumer_start_stop_roundtrip():
     assert consumer.status()["stopped"] is True
 
 
+# ── overflow resync dispatch and retry behavior ─────────────────────
+
+
+def test_native_consumer_overflow_dispatches_resync_and_completes_burst():
+    native_mod = pytest.importorskip("chunkhound_native")
+    requests: list[dict] = []
+    consumer = native_mod.RustRealtimeConsumer(
+        lambda batch: "done",
+        resync_callback=requests.append,
+        event_buffer_capacity=2,
+    )
+    assert consumer.submit_event("modified", "/tmp/a.py")[0] is True
+    assert consumer.submit_event("modified", "/tmp/b.py")[0] is True
+    assert consumer.submit_event("modified", "/tmp/c.py") == (False, "queue_full")
+    assert consumer.submit_event("modified", "/tmp/d.py") == (False, "queue_full")
+
+    assert consumer.run_pending() is False
+    assert requests == [
+        {
+            "reason": "event_queue_overflow",
+            "dropped_events": 1,
+            "overflow_burst": 1,
+            "sample_event": "modified",
+            "sample_path": "/tmp/c.py",
+        }
+    ]
+    status = consumer.status()
+    assert status["overflow"]["state"] == "reconciling"
+    assert status["overflow"]["burst_count"] == 1
+    assert status["overflow"]["current_burst_dropped"] == 2
+    assert status["dropped_events"] == 2
+
+    consumer.complete_overflow_burst(True)
+    status = consumer.status()
+    assert status["overflow"]["state"] == "idle"
+    assert status["overflow"]["last_burst_dropped"] == 2
+    assert status["overflow"]["last_cleared_at"] is not None
+
+
+def test_native_consumer_take_resync_requests_drains_without_callback():
+    native_mod = pytest.importorskip("chunkhound_native")
+    consumer = native_mod.RustRealtimeConsumer(
+        lambda batch: "done", event_buffer_capacity=1
+    )
+    assert consumer.submit_event("modified", "/tmp/a.py")[0] is True
+    assert consumer.submit_event("modified", "/tmp/b.py") == (False, "queue_full")
+
+    drained = consumer.take_resync_requests()
+    assert len(drained) == 1
+    assert drained[0]["reason"] == "event_queue_overflow"
+    assert drained[0]["sample_path"] == "/tmp/b.py"
+    assert consumer.take_resync_requests() == []
+
+
+def test_native_consumer_runner_exception_is_retained_in_last_error():
+    native_mod = pytest.importorskip("chunkhound_native")
+
+    def runner(batch):
+        raise RuntimeError("runner exploded")
+
+    consumer = native_mod.RustRealtimeConsumer(
+        runner, max_files=1, max_wait_seconds=0.0
+    )
+    accepted, _reason = consumer.submit_event("deleted", "/tmp/gone.py")
+    assert accepted is True
+    assert consumer.run_pending() is True
+    status = consumer.status()
+    assert status["last_batch_outcome"] == "failed"
+    assert "runner exploded" in (status["last_error"] or "")
+
+
+@pytest.mark.asyncio
+async def test_rust_resync_requests_coalesce_and_retry_through_dispatcher(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    class _Provider:
+        def rust_pipeline_store_phase(self):
+            return None
+
+        def rust_pipeline_progress(self):
+            return None
+
+        def is_rust_pipeline_in_progress(self):
+            return False
+
+        def is_compaction_in_progress(self):
+            return False
+
+    class _OverflowRustConsumer:
+        def __init__(self) -> None:
+            self.completions: list[bool] = []
+            self.state = "reconciling"
+            self.dropped = 2
+            self.last_burst_dropped = 0
+
+        def status(self) -> dict:
+            return {
+                "state": "running",
+                "started": True,
+                "stopped": False,
+                "pending": 0,
+                "in_flight": 0,
+                "overflow": {
+                    "state": self.state,
+                    "burst_count": 1,
+                    "current_burst_dropped": self.dropped,
+                    "last_burst_dropped": self.last_burst_dropped,
+                },
+            }
+
+        def complete_overflow_burst(self, success: bool) -> None:
+            self.completions.append(bool(success))
+            self.last_burst_dropped = self.dropped
+            self.state = "idle" if success else "failed"
+            if success:
+                self.dropped = 0
+
+    config = Config(
+        target_dir=tmp_path,
+        indexing={"realtime_backend": "watchdog", "realtime_consumer": "rust"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=_Provider())), config
+    )
+    service._realtime_loop = asyncio.get_running_loop()
+    service._service_state = "running"
+    service._effective_backend = "watchdog"
+    service.monitoring_ready.set()
+    rust_consumer = _OverflowRustConsumer()
+    service.rust_consumer = rust_consumer
+
+    monkeypatch.setattr(service, "_RESYNC_DEBOUNCE_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_RESYNC_RETRY_DELAYS_SECONDS", (0.02, 0.03, 0.04))
+    calls: list[tuple[str, dict | None]] = []
+
+    async def resync_callback(reason, details):
+        calls.append((reason, details))
+        if len(calls) < 3:
+            raise RuntimeError(f"scan failed {len(calls)}")
+
+    service._resync_callback = resync_callback
+
+    first_details = {
+        "event_type": "modified",
+        "file_path": "/tmp/a.py",
+        "drop_reason": "queue_full",
+        "overflow_burst": 1,
+        "dropped_events": 1,
+    }
+    latest_details = {
+        "event_type": "modified",
+        "file_path": "/tmp/b.py",
+        "drop_reason": "queue_full",
+        "overflow_burst": 1,
+        "dropped_events": 3,
+    }
+    service._schedule_rust_resync_request("event_queue_overflow", first_details)
+    await asyncio.sleep(0.02)
+    service._schedule_rust_resync_request("event_queue_overflow", latest_details)
+
+    async def wait_for_completed():
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            health = service.health_snapshot()
+            if health["resync"]["performed_count"] == 1:
+                return health
+            await asyncio.sleep(0.02)
+        raise AssertionError("timed out waiting for the resync callback to succeed")
+
+    health = await asyncio.wait_for(wait_for_completed(), timeout=5.0)
+    # Trailing debounce coalesced both requests into the latest one; the first
+    # two failed scans were retried on the 5/15/45-second (patched) delays.
+    assert len(calls) == 3
+    assert calls[0] == ("event_queue_overflow", latest_details)
+    assert calls[1][0] == "event_queue_overflow"
+    assert calls[2][0] == "event_queue_overflow"
+    assert rust_consumer.completions == [False, False, True]
+    assert health["resync"]["last_reason"] == "event_queue_overflow"
+    assert health["resync"]["last_details"] == latest_details
+    assert health["resync"]["last_error"] is None
+    assert health["resync"]["request_count"] == 2
+    assert health["resync"]["performed_count"] == 1
+    assert health["resync"]["needs_resync"] is False
+    assert health["event_queue"]["overflow"]["state"] == "idle"
+    assert health["event_queue"]["overflow"]["last_burst_dropped"] == 2
+
+
 # ── producer hookup ─────────────────────────────────────────────────
 
 
@@ -178,6 +371,8 @@ def test_adapter_folder_reconcile_reports_deletes(tmp_path):
     assert result["files"] == [str(keep)]
     # The row still in the database but gone from disk is a delete.
     assert result["deletes"] == ["sub/gone.rs"]
+    # Reconciliation deletes are already database keys and must pass through.
+    assert consumer._relative_key("sub/gone.rs") == "sub/gone.rs"
 
 
 # ── Milestone 2 follow-up: every producer routes through Rust when opted in ──
@@ -362,6 +557,29 @@ def test_run_batch_feeds_progress_phases_to_the_provider(monkeypatch, tmp_path):
 
     assert consumer._run_batch({"files_to_change": [str(target)]}) == "done"
     assert provider.phases == ["parse"]
+
+
+def test_run_batch_returns_error_dict_on_pipeline_failure(monkeypatch, tmp_path):
+    from chunkhound.services.realtime import rust_consumer as rc
+
+    provider = _HandoverProvider()
+
+    def fake_run(files, **kwargs):
+        raise RuntimeError("pipeline exploded")
+
+    monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
+
+    consumer = rc.RustRealtimeConsumer(
+        services=_FakeServices(provider), config=None, project_root=tmp_path
+    )
+    target = tmp_path / "failing.rs"
+    target.write_text("x")
+
+    result = consumer._run_batch({"files_to_change": [str(target)]})
+
+    assert result == {"outcome": "failed", "error": "pipeline exploded"}
+    assert consumer._holding is False
+    assert provider.flag is False
 
 
 class _FakeNativeStatus:

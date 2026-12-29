@@ -78,6 +78,58 @@ pub(crate) fn requested_db_file(db_path: &Path) -> PathBuf {
     }
 }
 
+/// Delete file rows (and their chunks/embeddings) by relative database key.
+///
+/// Milestone 2's small delete entry point on top of `write.rs::delete_paths`.
+/// The opt-in realtime consumer runs batches inside the database handover
+/// window, where Python's connection is released; this opens the database under
+/// the native lease, deletes the paths, and closes/checkpoints again.
+#[pyfunction]
+#[pyo3(signature = (db_path, paths, directory_prefixes=None))]
+pub(crate) fn delete_paths(
+    py: Python<'_>,
+    db_path: String,
+    paths: Vec<String>,
+    directory_prefixes: Option<Vec<String>>,
+) -> PyResult<u64> {
+    let prefixes = directory_prefixes.unwrap_or_default();
+    if paths.is_empty() && prefixes.is_empty() {
+        return Ok(0);
+    }
+    let requested = requested_db_file(Path::new(&db_path));
+    let db_config = DbConfig {
+        db_path: requested.to_string_lossy().into_owned(),
+        compaction_threshold: None,
+        compaction_min_size_bytes: 0,
+        insert_batch_size: 1,
+    };
+    let count = py.allow_threads(move || -> Result<u64, DbError> {
+        let mut backend = create_backend(db_config);
+        backend.open()?;
+        let result = (|| -> Result<u64, DbError> {
+            let mut removed = 0u64;
+            for chunk in paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
+                backend.prepare_write(&DbWriterBatch {
+                    files: Vec::new(),
+                    delete_paths: chunk.to_vec(),
+                })?;
+                removed += chunk.len() as u64;
+            }
+            if !prefixes.is_empty() {
+                backend.delete_path_prefixes(&prefixes)?;
+            }
+            Ok(removed)
+        })();
+        let close_result = backend.close();
+        match (result, close_result) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Ok(removed), Ok(())) => Ok(removed),
+        }
+    })?;
+    Ok(count)
+}
+
 /// Result of the store thread in the 3-stage streaming pipeline.
 struct StoreOutcome {
     chunks_written: u64,

@@ -59,6 +59,14 @@ pub trait DbBackend: Send {
     fn read_file_states(&self) -> Result<Vec<DbFileEntry>, DbError> {
         Ok(Vec::new())
     }
+
+    /// Delete every file row at or under each POSIX-relative directory prefix.
+    fn delete_path_prefixes(&mut self, prefixes: &[String]) -> Result<(), DbError> {
+        let _ = prefixes;
+        Err(DbError::Other(
+            "delete_path_prefixes is not supported by this backend".into(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]

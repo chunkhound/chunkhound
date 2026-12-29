@@ -20,8 +20,10 @@ Default behavior is unchanged: nothing constructs this class unless the flag is
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from loguru import logger
 
@@ -50,6 +52,20 @@ def _is_cancelled(error: Exception) -> bool:
     return type(error).__name__ == "PipelineCancelledError"
 
 
+def _iso_from_epoch(seconds: Any) -> str | None:
+    """Convert a Rust epoch-seconds timestamp to the status ISO8601 form."""
+    if seconds is None:
+        return None
+    try:
+        return (
+            datetime.fromtimestamp(float(seconds), tz=UTC)
+            .replace(microsecond=0)
+            .isoformat()
+        )
+    except (TypeError, ValueError, OSError):
+        return None
+
+
 class RustRealtimeConsumer:
     """Thread-safe facade over the native consumer for the realtime service."""
 
@@ -60,15 +76,21 @@ class RustRealtimeConsumer:
         config: Any,
         project_root: Path,
         folder_discovery: Callable[[Path], list[Path]] | None = None,
+        resync_callback: Callable[[str, dict[str, Any] | None], None] | None = None,
         max_files: int = 100,
         max_wait_seconds: float = 10.0,
+        poll_interval_seconds: float = 0.1,
+        event_buffer_capacity: int | None = None,
     ) -> None:
         self._services = services
         self._config = config
         self._project_root = Path(project_root).resolve()
         self._folder_discovery = folder_discovery
+        self._resync_callback = resync_callback
         self._max_files = max_files
         self._max_wait_seconds = max_wait_seconds
+        self._poll_interval_seconds = poll_interval_seconds
+        self._event_buffer_capacity = event_buffer_capacity
         self._native: Any | None = None
         self._lock = threading.Lock()
         # True while a batch holds the database for the Rust run; surfaced in
@@ -90,7 +112,9 @@ class RustRealtimeConsumer:
             if self._native is not None:
                 self._native.stop()
 
-    def submit_event(self, event_type: str, path: Path | str) -> tuple[bool, str | None]:
+    def submit_event(
+        self, event_type: str, path: Path | str
+    ) -> tuple[bool, str | None]:
         """Hand one producer event to the native buffer (thread-safe)."""
         with self._lock:
             native = self._native
@@ -112,9 +136,26 @@ class RustRealtimeConsumer:
         if native is None:
             return {"state": "uninitialized"}
         snapshot = dict(native.status())
+        overflow = snapshot.get("overflow")
+        if isinstance(overflow, dict):
+            overflow = dict(overflow)
+            overflow["last_started_at"] = _iso_from_epoch(
+                overflow.get("last_started_at")
+            )
+            overflow["last_cleared_at"] = _iso_from_epoch(
+                overflow.get("last_cleared_at")
+            )
+            snapshot["overflow"] = overflow
         if self._holding:
             snapshot["state"] = "releasing"
         return snapshot
+
+    def complete_overflow_burst(self, success: bool) -> None:
+        """Complete the native overflow burst after a resync finishes."""
+        with self._lock:
+            native = self._native
+        if native is not None:
+            native.complete_overflow_burst(bool(success))
 
     def _build_native(self) -> Any:
         from chunkhound_native import RustRealtimeConsumer as _NativeConsumer
@@ -124,13 +165,38 @@ class RustRealtimeConsumer:
             folder_discovery=(
                 self._discover_folder if self._folder_discovery is not None else None
             ),
+            resync_callback=(
+                self._on_native_resync if self._resync_callback is not None else None
+            ),
             max_files=self._max_files,
             max_wait_seconds=self._max_wait_seconds,
+            poll_interval_seconds=self._poll_interval_seconds,
+            event_buffer_capacity=self._event_buffer_capacity,
         )
 
     # ── callbacks ───────────────────────────────────────────────────
 
-    def _run_batch(self, batch: dict[str, Any]) -> str:
+    def _on_native_resync(self, request: dict[str, Any]) -> None:
+        """Forward one native resync request to the service callback.
+
+        Native overflow details use the same shape the Python consumer puts on
+        a resync request, so the daemon's existing coalescing, retries and
+        status fields work unchanged for the Rust consumer.
+        """
+        callback = self._resync_callback
+        if callback is None:
+            return
+        reason = str(request.get("reason") or "event_queue_overflow")
+        details = {
+            "event_type": request.get("sample_event"),
+            "file_path": request.get("sample_path"),
+            "drop_reason": "queue_full",
+            "overflow_burst": request.get("overflow_burst"),
+            "dropped_events": request.get("dropped_events"),
+        }
+        callback(reason, details)
+
+    def _run_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
         """Run one batch and report ``"done"`` / ``"database_busy"`` /
         ``"failed"`` / ``"cancelled"``.
 
@@ -139,14 +205,25 @@ class RustRealtimeConsumer:
         the daemon. While the batch holds the database the consumer reports
         ``releasing``, and each pipeline phase is fed to the provider so a long
         healthy run still shows a database-hold heartbeat (Milestone 2).
+
+        A pipeline exception is returned as ``{"outcome": ..., "error": ...}``
+        so the native runtime retains the underlying failure in its status
+        ``last_error`` instead of reporting a bare ``failed``.
         """
         provider = self._services.provider
         files_to_change = [Path(p) for p in batch.get("files_to_change", [])]
         # Delete paths may arrive either as absolute event paths or as relative
         # database keys (folder reconciliation); normalize to the relative key
-        # the database stores.
+        # the database stores. Directory deletes are prefixes, not exact rows.
         files_to_delete = [
-            key for p in batch.get("files_to_delete", []) if (key := self._relative_key(p))
+            key
+            for p in batch.get("files_to_delete", [])
+            if (key := self._relative_key(p))
+        ]
+        dir_prefixes = [
+            key
+            for p in batch.get("dirs_to_delete", [])
+            if (key := self._relative_key(p))
         ]
         # The native runtime hands in one single-use cancellation token per run
         # so a daemon `stop()` aborts this run mid-flight instead of blocking
@@ -155,8 +232,17 @@ class RustRealtimeConsumer:
         self._holding = True
         try:
             with rust_database_handover(provider):
-                if files_to_delete:
-                    provider.delete_files_batch(files_to_delete)
+                if files_to_delete or dir_prefixes:
+                    # A native delete entry point: Python's DB is released for
+                    # the whole handover window, so the provider cannot delete
+                    # paths here. Runs under the same native lease as the run.
+                    from chunkhound_native import delete_paths as _delete_paths
+
+                    _delete_paths(
+                        str(provider.db_path),
+                        files_to_delete,
+                        dir_prefixes,
+                    )
                 if files_to_change:
                     run_rust_pipeline_sync(
                         [(path, None) for path in files_to_change],
@@ -178,7 +264,9 @@ class RustRealtimeConsumer:
                 # core drops the batch without requeueing.
                 return "cancelled"
             logger.debug(f"realtime rust consumer batch failed: {error}")
-            return "database_busy" if _is_busy(error) else "failed"
+            outcome = "database_busy" if _is_busy(error) else "failed"
+            message = str(error) or type(error).__name__
+            return {"outcome": outcome, "error": message}
         finally:
             self._holding = False
         return "done"
@@ -242,9 +330,20 @@ class RustRealtimeConsumer:
         return {"files": files, "deletes": deletes}
 
     def _relative_key(self, path: Path | str) -> str | None:
-        """Return the database-relative key for a path, or None outside the root."""
+        """Return the database-relative key for a path, or None outside the root.
+
+        Absolute paths (producer events) are made relative with the symlink-
+        aware helper. Already-relative keys (folder reconciliation results) are
+        accepted as-is after rejecting parent traversal.
+        """
+        path_obj = Path(path)
+        if not path_obj.is_absolute():
+            if ".." in path_obj.parts:
+                return None
+            key = path_obj.as_posix()
+            return key if key not in ("", ".") else None
         try:
-            return get_relative_path_safe(Path(path), self._project_root).as_posix()
+            return get_relative_path_safe(path_obj, self._project_root).as_posix()
         except ValueError:
             return None
 

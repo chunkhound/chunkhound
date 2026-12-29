@@ -34,7 +34,8 @@ use pyo3::types::{PyDict, PyList};
 
 use super::state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
 use super::types::{
-    Batch, EventKind, ResyncRequest, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason,
+    Batch, EventKind, OverflowSnapshot, OverflowState, ResyncRequest, RunOutcome, Stats,
+    SubmitOutcome, SubmitRejectReason,
 };
 use crate::cancellation::PipelineCancellationToken;
 
@@ -64,6 +65,38 @@ impl Clock for SystemClock {
 
 // ── Callback traits ─────────────────────────────────────────────────
 
+/// Outcome of one pipeline run plus the underlying failure text, when any.
+///
+/// Keeping the failure message beside the outcome is what lets the runtime
+/// retain the cause in its status snapshot (`last_error`) instead of reducing
+/// every failure to a bare `failed` enum.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchRunResult {
+    pub outcome: RunOutcome,
+    pub error: Option<String>,
+}
+
+impl BatchRunResult {
+    pub fn new(outcome: RunOutcome) -> Self {
+        BatchRunResult {
+            outcome,
+            error: None,
+        }
+    }
+
+    pub fn with_error(outcome: RunOutcome, error: impl Into<String>) -> Self {
+        let error = error.into();
+        BatchRunResult {
+            outcome,
+            error: (!error.is_empty()).then_some(error),
+        }
+    }
+
+    pub fn failed(error: impl Into<String>) -> Self {
+        BatchRunResult::with_error(RunOutcome::Failed, error)
+    }
+}
+
 /// Runs one batch and reports its outcome. The production adapter performs the
 /// database handover around the shared pipeline run core; tests use a fake.
 ///
@@ -72,7 +105,7 @@ impl Clock for SystemClock {
 /// long run aborts it instead of blocking the join. A token is single-use: the
 /// runtime creates a fresh one per `run` call.
 pub trait BatchRunner: Send + Sync {
-    fn run(&self, batch: &Batch, cancel: &PipelineCancellationToken) -> RunOutcome;
+    fn run(&self, batch: &Batch, cancel: &PipelineCancellationToken) -> BatchRunResult;
 }
 
 /// Expands a folder reconcile request into `(files_to_change,
@@ -119,6 +152,9 @@ pub struct ConsumerStatus {
     pub started: bool,
     pub stopped: bool,
     pub last_error: Option<String>,
+    /// Overflow-burst bookkeeping from the core (status reads it when the flag
+    /// is on so `event_queue.overflow` reflects the Rust buffer).
+    pub overflow: OverflowSnapshot,
 }
 
 // ── Runtime ─────────────────────────────────────────────────────────
@@ -222,9 +258,12 @@ impl ConsumerRuntime {
         if self.is_stopping() {
             token.stop.cancel();
         }
-        let outcome = self.runner.run(batch, &token);
+        let result = self.runner.run(batch, &token);
+        if let Some(error) = result.error {
+            self.set_error(error);
+        }
         self.current_cancel.lock().unwrap().take();
-        outcome
+        result.outcome
     }
 
     /// Run a batch: expand its folders, execute deletes once, then run the
@@ -248,20 +287,17 @@ impl ConsumerRuntime {
                 }
             }
         }
-        // A dir_delete removes the whole subtree by prefix.
-        for dir in &batch.dirs_to_delete {
-            deletes.push(dir.clone());
-        }
-
-        // Deletes run once, before the changes, so cleanup cannot fight the
-        // chunked writes.
-        if !deletes.is_empty() {
+        // A dir_delete removes the whole subtree by prefix. Deletes run once,
+        // before the changes, so cleanup cannot fight the chunked writes; both
+        // exact file paths and directory prefixes travel on the delete batch.
+        let dir_deletes = batch.dirs_to_delete.clone();
+        if !deletes.is_empty() || !dir_deletes.is_empty() {
             let delete_batch = Batch {
                 id: batch.id,
                 files_to_change: Vec::new(),
                 files_to_delete: deletes,
                 dirs_to_index: Vec::new(),
-                dirs_to_delete: Vec::new(),
+                dirs_to_delete: dir_deletes,
             };
             let outcome = self.run_with_cancel(&delete_batch);
             if outcome != RunOutcome::Done {
@@ -329,9 +365,13 @@ impl ConsumerRuntime {
 
     /// Current status snapshot.
     pub fn status(&self) -> ConsumerStatus {
-        let (stats, failed_paths): (Stats, Vec<PathBuf>) = {
+        let (stats, failed_paths, overflow): (Stats, Vec<PathBuf>, OverflowSnapshot) = {
             let core = self.core.lock().unwrap();
-            (core.stats(self.now()), core.failed_paths())
+            (
+                core.stats(self.now()),
+                core.failed_paths(),
+                core.overflow_snapshot(),
+            )
         };
         let stopped = self.is_stopping();
         let state = if stopped {
@@ -369,6 +409,7 @@ impl ConsumerRuntime {
             started: self.started.load(Ordering::SeqCst),
             stopped,
             last_error: self.last_error.lock().unwrap().clone(),
+            overflow,
         }
     }
 }
@@ -405,6 +446,25 @@ fn outcome_name(outcome: RunOutcome) -> &'static str {
     }
 }
 
+/// Producer-facing event name, matching Python's event types.
+fn event_kind_name(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::Created => "created",
+        EventKind::Modified => "modified",
+        EventKind::Deleted => "deleted",
+        EventKind::DirCreated => "dir_created",
+        EventKind::DirDeleted => "dir_deleted",
+    }
+}
+
+fn overflow_state_name(state: OverflowState) -> &'static str {
+    match state {
+        OverflowState::Idle => "idle",
+        OverflowState::Reconciling => "reconciling",
+        OverflowState::Failed => "failed",
+    }
+}
+
 // ── PyO3 surface ────────────────────────────────────────────────────
 
 /// Python-facing worker-thread wrapper around [`ConsumerRuntime`].
@@ -417,27 +477,40 @@ pub struct RustRealtimeConsumer {
     inner: Arc<ConsumerRuntime>,
     worker: Mutex<Option<JoinHandle<()>>>,
     poll_interval_seconds: f64,
+    /// Python callback invoked with one resync request dict whenever the core
+    /// records one (overflow or loss of sync). Drained by the worker thread so
+    /// a full event buffer reaches the existing Python rescan callback.
+    resync_callback: Option<Arc<Py<PyAny>>>,
 }
 
 #[pymethods]
 impl RustRealtimeConsumer {
     /// Build the consumer.
     ///
-    /// * `runner` — a Python callable `runner(batch: dict) -> str` returning
-    ///   `"done"`, `"database_busy"` or `"failed"`. It owns the database
-    ///   handover around one pipeline run.
+    /// * `runner` — a Python callable `runner(batch: dict) -> str | dict`
+    ///   returning `"done"`, `"database_busy"`, `"failed"` or `"cancelled"`, or
+    ///   a dict `{"outcome": ..., "error": ...}` that preserves the underlying
+    ///   failure text in the status snapshot.
     /// * `folder_discovery` — a Python callable `folder_discovery(dir: str) ->
     ///   list[str]` returning the files under `dir` that need indexing (Python's
     ///   existing folder discovery). May be `None`.
+    /// * `resync_callback` — a Python callable `resync_callback(request: dict)`
+    ///   fed every resync request the core raises (overflow / loss of sync).
+    ///   May be `None`; callers can drain manually with `take_resync_requests`.
     /// * `max_files` / `max_wait_seconds` — flush triggers.
+    /// * `poll_interval_seconds` — worker poll cadence.
+    /// * `event_buffer_capacity` — override the bounded event buffer size
+    ///   (defaults to the 1,000-event contract; tests use a small value).
     #[new]
-    #[pyo3(signature = (runner, folder_discovery=None, max_files=None, max_wait_seconds=None, poll_interval_seconds=0.1))]
+    #[pyo3(signature = (runner, folder_discovery=None, resync_callback=None, max_files=None, max_wait_seconds=None, poll_interval_seconds=0.1, event_buffer_capacity=None))]
     fn new(
         runner: Py<PyAny>,
         folder_discovery: Option<Py<PyAny>>,
+        resync_callback: Option<Py<PyAny>>,
         max_files: Option<usize>,
         max_wait_seconds: Option<f64>,
         poll_interval_seconds: f64,
+        event_buffer_capacity: Option<usize>,
     ) -> PyResult<Self> {
         let mut config = RealtimeConsumerConfig::default();
         if let Some(max_files) = max_files {
@@ -445,6 +518,9 @@ impl RustRealtimeConsumer {
         }
         if let Some(max_wait) = max_wait_seconds {
             config.max_wait_seconds = max_wait;
+        }
+        if let Some(capacity) = event_buffer_capacity {
+            config.event_buffer_capacity = capacity.max(1);
         }
         let runner: Arc<dyn BatchRunner> = Arc::new(PyBatchRunner { callback: runner });
         let folder: Box<dyn FolderExpander> = match folder_discovery {
@@ -461,6 +537,7 @@ impl RustRealtimeConsumer {
             inner: runtime,
             worker: Mutex::new(None),
             poll_interval_seconds: poll_interval_seconds.max(0.001),
+            resync_callback: resync_callback.map(Arc::new),
         })
     }
 
@@ -486,6 +563,7 @@ impl RustRealtimeConsumer {
         }
         self.inner.mark_started();
         let inner = Arc::clone(&self.inner);
+        let resync_callback = self.resync_callback.clone();
         let interval = Duration::from_secs_f64(self.poll_interval_seconds);
         let handle = thread::Builder::new()
             .name("rust-realtime-consumer".to_string())
@@ -494,6 +572,9 @@ impl RustRealtimeConsumer {
                     break;
                 }
                 inner.step();
+                if let Some(callback) = &resync_callback {
+                    dispatch_resync_requests(&inner, callback);
+                }
                 thread::sleep(interval);
             })
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
@@ -517,9 +598,31 @@ impl RustRealtimeConsumer {
     }
 
     /// Run one poll/run cycle synchronously on the caller's thread. Used by
-    /// tests and by callers that drive the loop themselves.
+    /// tests and by callers that drive the loop themselves. Any resync request
+    /// the core raised is delivered to the resync callback before returning.
     fn run_pending(&self) -> PyResult<bool> {
-        Ok(self.inner.step())
+        let ran = self.inner.step();
+        if let Some(callback) = &self.resync_callback {
+            dispatch_resync_requests(&self.inner, callback);
+        }
+        Ok(ran)
+    }
+
+    /// Drain and return any resync requests the core recorded but has not yet
+    /// delivered. Each dict carries `reason`, `dropped_events`,
+    /// `overflow_burst`, `sample_event` and `sample_path`.
+    fn take_resync_requests(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
+        let requests = self.inner.take_resync_requests();
+        let items: Vec<Py<PyAny>> = requests
+            .iter()
+            .map(|request| Ok(resync_request_to_dict(py, request)?.into_any().unbind()))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyList::new_bound(py, items).unbind())
+    }
+
+    /// Mark the active overflow burst as reconciled (`success`) or failed.
+    fn complete_overflow_burst(&self, success: bool) {
+        self.inner.complete_overflow_burst(success);
     }
 
     /// Compact status snapshot as a dict.
@@ -544,8 +647,85 @@ impl RustRealtimeConsumer {
         dict.set_item("started", status.started)?;
         dict.set_item("stopped", status.stopped)?;
         dict.set_item("last_error", status.last_error)?;
+        dict.set_item("overflow", overflow_snapshot_to_dict(py, &status.overflow)?)?;
         Ok(dict.into())
     }
+}
+
+/// Deliver every pending resync request to the Python callback. Requests are
+/// drained first so a callback error cannot leave them queued forever.
+fn dispatch_resync_requests(runtime: &ConsumerRuntime, callback: &Py<PyAny>) {
+    let requests = runtime.take_resync_requests();
+    if requests.is_empty() {
+        return;
+    }
+    Python::with_gil(|py| {
+        for request in requests {
+            let dict = match resync_request_to_dict(py, &request) {
+                Ok(dict) => dict,
+                Err(err) => {
+                    log::warn!("realtime consumer: resync request dict build failed: {err}");
+                    continue;
+                }
+            };
+            if let Err(err) = callback.bind(py).call1((dict,)) {
+                log::warn!("realtime consumer: resync callback raised: {err}");
+            }
+        }
+    });
+}
+
+fn resync_request_to_dict<'py>(
+    py: Python<'py>,
+    request: &ResyncRequest,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new_bound(py);
+    dict.set_item("reason", &request.reason)?;
+    dict.set_item("dropped_events", request.dropped_events)?;
+    dict.set_item("overflow_burst", request.overflow_burst)?;
+    dict.set_item(
+        "sample_event",
+        request
+            .sample_event
+            .map(event_kind_name)
+            .map(str::to_string),
+    )?;
+    dict.set_item(
+        "sample_path",
+        request
+            .sample_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().to_string()),
+    )?;
+    Ok(dict)
+}
+
+fn overflow_snapshot_to_dict<'py>(
+    py: Python<'py>,
+    overflow: &OverflowSnapshot,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new_bound(py);
+    dict.set_item("state", overflow_state_name(overflow.state))?;
+    dict.set_item("burst_count", overflow.burst_count)?;
+    dict.set_item("current_burst_dropped", overflow.current_burst_dropped)?;
+    dict.set_item("last_burst_dropped", overflow.last_burst_dropped)?;
+    dict.set_item("last_started_at", overflow.last_started_at)?;
+    dict.set_item("last_cleared_at", overflow.last_cleared_at)?;
+    dict.set_item(
+        "sample_event_type",
+        overflow
+            .sample_event
+            .map(event_kind_name)
+            .map(str::to_string),
+    )?;
+    dict.set_item(
+        "sample_file_path",
+        overflow
+            .sample_path
+            .as_ref()
+            .map(|path| path.to_string_lossy().to_string()),
+    )?;
+    Ok(dict)
 }
 
 /// Adapter turning a Python callable into a [`BatchRunner`].
@@ -554,27 +734,29 @@ struct PyBatchRunner {
 }
 
 impl BatchRunner for PyBatchRunner {
-    fn run(&self, batch: &Batch, cancel: &PipelineCancellationToken) -> RunOutcome {
+    fn run(&self, batch: &Batch, cancel: &PipelineCancellationToken) -> BatchRunResult {
         Python::with_gil(|py| {
             let cancel_obj = match Py::new(py, cancel.clone()) {
                 Ok(obj) => obj,
                 Err(err) => {
                     log::warn!("realtime consumer: cancellation token build failed: {err}");
-                    return RunOutcome::Failed;
+                    return BatchRunResult::failed(format!(
+                        "cancellation token build failed: {err}"
+                    ));
                 }
             };
             let dict = match batch_to_dict(py, batch, &cancel_obj) {
                 Ok(dict) => dict,
                 Err(err) => {
                     log::warn!("realtime consumer: batch dict build failed: {err}");
-                    return RunOutcome::Failed;
+                    return BatchRunResult::failed(format!("batch dict build failed: {err}"));
                 }
             };
             match self.callback.bind(py).call1((dict,)) {
-                Ok(result) => parse_outcome(&result),
+                Ok(result) => parse_runner_result(&result),
                 Err(err) => {
                     log::warn!("realtime consumer: batch runner raised: {err}");
-                    RunOutcome::Failed
+                    BatchRunResult::failed(err.to_string())
                 }
             }
         })
@@ -659,12 +841,35 @@ fn paths_to_list<'py>(py: Python<'py>, paths: &[PathBuf]) -> PyResult<Bound<'py,
     Ok(PyList::new_bound(py, items))
 }
 
-fn parse_outcome(value: &Bound<'_, PyAny>) -> RunOutcome {
-    let text: String = value.extract().unwrap_or_default();
-    match text.as_str() {
+fn parse_outcome(text: &str) -> RunOutcome {
+    match text {
         "database_busy" | "busy" => RunOutcome::DatabaseBusy,
         "failed" | "error" => RunOutcome::Failed,
         "cancelled" => RunOutcome::Cancelled,
         _ => RunOutcome::Done,
     }
+}
+
+/// Parse a runner result: either a bare outcome string or a dict carrying
+/// `{"outcome": ..., "error": ...}` (used when the Python adapter catches a
+/// pipeline exception and wants its message retained in `last_error`).
+fn parse_runner_result(value: &Bound<'_, PyAny>) -> BatchRunResult {
+    if let Ok(dict) = value.downcast::<PyDict>() {
+        let outcome_text: String = dict
+            .get_item("outcome")
+            .ok()
+            .flatten()
+            .and_then(|item| item.extract::<String>().ok())
+            .unwrap_or_else(|| "failed".to_string());
+        let outcome = parse_outcome(&outcome_text);
+        let error = dict
+            .get_item("error")
+            .ok()
+            .flatten()
+            .and_then(|item| item.extract::<String>().ok())
+            .filter(|message| !message.is_empty());
+        return BatchRunResult { outcome, error };
+    }
+    let text: String = value.extract().unwrap_or_default();
+    BatchRunResult::new(parse_outcome(&text))
 }

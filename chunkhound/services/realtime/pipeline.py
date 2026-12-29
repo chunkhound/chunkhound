@@ -738,6 +738,42 @@ class RealtimePipelineMixin:
             },
         )
     def _complete_event_queue_overflow_burst(self, *, success: bool) -> None:
+        # With the Rust consumer opted in, the core owns the overflow burst
+        # state. Complete it here when the resync finishes so its snapshot
+        # leaves `reconciling`/`failed` and reports the dropped count.
+        rust_consumer = self.rust_consumer
+        if rust_consumer is not None:
+            snapshot = self._rust_consumer_snapshot() or {}
+            overflow = snapshot.get("overflow")
+            if isinstance(overflow, dict) and overflow.get("state") not in (
+                None,
+                "idle",
+            ):
+                drop_count = max(
+                    int(overflow.get("current_burst_dropped", 0) or 0), 1
+                )
+                try:
+                    rust_consumer.complete_overflow_burst(success)
+                except Exception as error:  # pragma: no cover - defensive
+                    logger.warning(
+                        f"Realtime Rust consumer overflow completion failed: {error}"
+                    )
+                if success:
+                    message = (
+                        "Realtime event queue overflow recovered after dropping "
+                        f"{drop_count} {self._overflow_drop_label(drop_count)}."
+                    )
+                    logger.info(message)
+                    self._set_warning(message)
+                else:
+                    message = (
+                        "Realtime event queue overflow reconciliation failed after "
+                        f"dropping {drop_count} "
+                        f"{self._overflow_drop_label(drop_count)}."
+                    )
+                    logger.warning(message)
+                    self._set_warning(message)
+
         if self._event_queue_overflow_state == "idle":
             return
 
@@ -784,11 +820,19 @@ class RealtimePipelineMixin:
                 scope="included",
             )
             if reason == "queue_full":
-                self._record_event_queue_overflow(
-                    event_type,
-                    file_path,
-                    timestamp=timestamp,
-                )
+                if self._rust_realtime_consumer_enabled():
+                    # The Rust consumer core records the overflow burst and
+                    # raises the resync request; the native worker drains it
+                    # through the service's resync dispatcher (Milestone 2).
+                    # Starting a second Python resync request here would race
+                    # the Rust one and, from a producer thread, is not loop-safe.
+                    pass
+                else:
+                    self._record_event_queue_overflow(
+                        event_type,
+                        file_path,
+                        timestamp=timestamp,
+                    )
             else:
                 self._set_warning(
                     f"realtime event dropped ({reason or 'unknown_reason'})"

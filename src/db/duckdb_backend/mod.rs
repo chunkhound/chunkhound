@@ -223,6 +223,10 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
         database_path_string(lease.target())?;
         read::read_file_states(lease.target())
     }
+
+    fn delete_path_prefixes(&mut self, prefixes: &[String]) -> Result<(), DbError> {
+        write::delete_path_prefixes(self, prefixes)
+    }
 }
 
 /// Shared test fixtures used by the test modules in this crate's sibling

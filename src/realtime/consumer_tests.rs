@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::consumer::{BatchRunner, Clock, ConsumerRuntime, FolderExpander, NoopFolderExpander};
+use super::consumer::{
+    BatchRunResult, BatchRunner, Clock, ConsumerRuntime, FolderExpander, NoopFolderExpander,
+};
 use super::state_machine::RealtimeConsumerConfig;
-use super::types::{Batch, EventKind, RunOutcome};
+use super::types::{Batch, EventKind, OverflowState, RunOutcome};
 use crate::cancellation::PipelineCancellationToken;
 
 /// A clock tests advance by hand.
@@ -42,6 +44,7 @@ impl Clock for FakeClock {
 struct RecordingRunner {
     batches: Mutex<Vec<Batch>>,
     outcome: Mutex<RunOutcome>,
+    error: Mutex<Option<String>>,
     calls: AtomicU64,
 }
 
@@ -50,12 +53,17 @@ impl RecordingRunner {
         Arc::new(RecordingRunner {
             batches: Mutex::new(Vec::new()),
             outcome: Mutex::new(RunOutcome::Done),
+            error: Mutex::new(None),
             calls: AtomicU64::new(0),
         })
     }
 
     fn set_outcome(&self, outcome: RunOutcome) {
         *self.outcome.lock().unwrap() = outcome;
+    }
+
+    fn set_error(&self, error: Option<&str>) {
+        *self.error.lock().unwrap() = error.map(str::to_string);
     }
 
     fn batches(&self) -> Vec<Batch> {
@@ -68,10 +76,13 @@ impl RecordingRunner {
 }
 
 impl BatchRunner for RecordingRunner {
-    fn run(&self, batch: &Batch, _cancel: &PipelineCancellationToken) -> RunOutcome {
+    fn run(&self, batch: &Batch, _cancel: &PipelineCancellationToken) -> BatchRunResult {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.batches.lock().unwrap().push(batch.clone());
-        *self.outcome.lock().unwrap()
+        BatchRunResult {
+            outcome: *self.outcome.lock().unwrap(),
+            error: self.error.lock().unwrap().clone(),
+        }
     }
 }
 
@@ -274,7 +285,7 @@ impl BlockingRunner {
 }
 
 impl BatchRunner for BlockingRunner {
-    fn run(&self, _batch: &Batch, cancel: &PipelineCancellationToken) -> RunOutcome {
+    fn run(&self, _batch: &Batch, cancel: &PipelineCancellationToken) -> BatchRunResult {
         self.started.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !cancel.stop.is_cancelled() && Instant::now() < deadline {
@@ -282,11 +293,11 @@ impl BatchRunner for BlockingRunner {
         }
         let was_cancelled = cancel.stop.is_cancelled();
         self.cancelled.store(was_cancelled, Ordering::SeqCst);
-        if was_cancelled {
+        BatchRunResult::new(if was_cancelled {
             RunOutcome::Cancelled
         } else {
             RunOutcome::Done
-        }
+        })
     }
 }
 
@@ -326,4 +337,76 @@ fn stop_cancels_an_in_flight_run() {
     // A cancelled run is not a failure and is not retried.
     assert_eq!(runtime.status().failed, 0);
     assert_eq!(runtime.status().retries, 0);
+}
+
+#[test]
+fn failed_run_retains_the_underlying_error() {
+    let clock = FakeClock::new(0.0);
+    let runner = RecordingRunner::new();
+    runner.set_outcome(RunOutcome::Failed);
+    runner.set_error(Some("embed provider rejected the batch"));
+    let runtime = make_runtime(clock.clone(), runner.clone(), cfg(1));
+
+    runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
+    clock.advance(1.0);
+    assert!(runtime.step());
+    let status = runtime.status();
+    assert_eq!(status.last_batch_outcome.as_deref(), Some("failed"));
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some("embed provider rejected the batch")
+    );
+}
+
+#[test]
+fn overflow_exposes_resync_request_and_completes_the_burst() {
+    let clock = FakeClock::new(0.0);
+    let runner = RecordingRunner::new();
+    let config = RealtimeConsumerConfig {
+        event_buffer_capacity: 2,
+        max_wait_seconds: 1000.0,
+        ..Default::default()
+    };
+    let runtime = make_runtime(clock, runner, config);
+
+    assert!(
+        runtime
+            .submit_event(EventKind::Modified, "/tmp/a.rs")
+            .accepted
+    );
+    assert!(
+        runtime
+            .submit_event(EventKind::Modified, "/tmp/b.rs")
+            .accepted
+    );
+    // Two more pushes overflow the same burst; only the first records a request.
+    let refused = runtime.submit_event(EventKind::Modified, "/tmp/c.rs");
+    assert!(!refused.accepted);
+    let refused = runtime.submit_event(EventKind::Modified, "/tmp/d.rs");
+    assert!(!refused.accepted);
+
+    let requests = runtime.take_resync_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].reason, "event_queue_overflow");
+    assert_eq!(requests[0].overflow_burst, 1);
+    assert_eq!(requests[0].sample_event, Some(EventKind::Modified));
+    assert_eq!(
+        requests[0].sample_path.as_deref(),
+        Some(Path::new("/tmp/c.rs"))
+    );
+    // Draining is not destructive: the pending request list is now empty.
+    assert!(runtime.take_resync_requests().is_empty());
+
+    let status = runtime.status();
+    assert_eq!(status.overflow.state, OverflowState::Reconciling);
+    assert_eq!(status.overflow.burst_count, 1);
+    assert_eq!(status.overflow.current_burst_dropped, 2);
+    assert_eq!(status.dropped_events, 2);
+
+    runtime.complete_overflow_burst(true);
+    let status = runtime.status();
+    assert_eq!(status.overflow.state, OverflowState::Idle);
+    assert_eq!(status.overflow.last_burst_dropped, 2);
+    assert_eq!(status.overflow.current_burst_dropped, 0);
+    assert!(status.overflow.last_cleared_at.is_some());
 }

@@ -78,6 +78,7 @@ except ImportError as e:
 
 scan_files_with_errors = _native_module.scan_files_with_errors
 IndexingPipeline = _native_module.IndexingPipeline
+delete_paths = _native_module.delete_paths
 PipelineReport = _native_module.PipelineReport
 ParseCallConfig = _native_module.ParseCallConfig
 AnalyticsRecorder = _native_module.AnalyticsRecorder
