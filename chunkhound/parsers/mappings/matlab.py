@@ -14,6 +14,9 @@ from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
 
+# MATLAB convention for the names of constants
+_CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
 # Children of the file that have chunks of their own; the rest are statements
 _NOT_STATEMENT_TYPES = {"comment", "function_definition", "class_definition"}
 
@@ -455,7 +458,8 @@ class MatlabMapping(BaseMapping):
             return "(source_file [(_) (ERROR)] @definition)"
 
         if concept == UniversalConcept.COMMENT:
-            return "(comment) @definition"
+            # Comments inside a function, class or statement are in its chunk
+            return "(source_file (comment) @definition)"
 
         return None
 
@@ -494,7 +498,7 @@ class MatlabMapping(BaseMapping):
             if assignment_name:
                 name = self.get_node_text(assignment_name, source).strip()
                 # Only include UPPER_CASE assignments
-                if re.match(r"^[A-Z][A-Z0-9_]*$", name):
+                if _CONSTANT_NAME.match(name):
                     return name
             # If not UPPER_CASE, skip by returning a dummy name
             return f"_skip_assignment_{def_node.start_point[0] + 1}"
@@ -533,26 +537,14 @@ class MatlabMapping(BaseMapping):
         if not def_node:
             return ""
 
-        if concept == UniversalConcept.BLOCK and (
-            def_node.type in _NOT_STATEMENT_TYPES
-            or self._is_constant_assignment(def_node, content)
-        ):
-            return ""
-        if concept != UniversalConcept.DEFINITION:
-            return self.get_node_text(def_node, content)
-
-        source = content.decode("utf-8")
-
-        # Filter out non-UPPER_CASE assignments by returning empty content
-        if def_node.type == "assignment":
-            assignment_name = captures.get("assignment_name")
-            if assignment_name:
-                name = self.get_node_text(assignment_name, source).strip()
-                # Only include UPPER_CASE assignments
-                if not re.match(r"^[A-Z][A-Z0-9_]*$", name):
-                    return ""  # Empty content will filter out this chunk
-
-        return self.get_node_text(def_node, source)
+        is_constant = self._is_constant_assignment(def_node, content)
+        if concept == UniversalConcept.DEFINITION:
+            skipped = def_node.type == "assignment" and not is_constant
+        elif concept == UniversalConcept.BLOCK:
+            skipped = def_node.type in _NOT_STATEMENT_TYPES or is_constant
+        else:
+            skipped = False
+        return "" if skipped else self.get_node_text(def_node, content)
 
     def extract_metadata(
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
@@ -593,7 +585,7 @@ class MatlabMapping(BaseMapping):
         """Check for a top-level assignment that is chunked as a definition."""
         target = node.child_by_field_name("left") if node.type == "assignment" else None
         return target is not None and bool(
-            re.match(r"^[A-Z][A-Z0-9_]*$", self.get_node_text(target, content).strip())
+            _CONSTANT_NAME.match(self.get_node_text(target, content).strip())
         )
 
     def _extract_statement_name(self, node: TSNode, content: bytes) -> str:
@@ -685,7 +677,7 @@ class MatlabMapping(BaseMapping):
             var_name = self.get_node_text(assignment_name, source).strip()
 
             # Check UPPER_CASE convention
-            if not re.match(r"^[A-Z][A-Z0-9_]*$", var_name):
+            if not _CONSTANT_NAME.match(var_name):
                 return None
 
             # Extract value from assignment
@@ -755,7 +747,7 @@ class MatlabMapping(BaseMapping):
                 var_name = self.get_node_text(identifier_node, source).strip()
 
                 # Check if it matches UPPER_CASE convention
-                if not re.match(r"^[A-Z][A-Z0-9_]*$", var_name):
+                if not _CONSTANT_NAME.match(var_name):
                     continue
 
                 # Extract the full assignment text to get the value

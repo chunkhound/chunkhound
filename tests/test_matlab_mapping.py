@@ -83,10 +83,39 @@ end
 def test_script_code_is_indexed_once() -> None:
     indexed = "\n".join(chunk.code for chunk in _parse(SCRIPT))
     # A statement's node does not include its semicolon
-    lines = [line.strip(" ;") for line in SCRIPT.splitlines() if line]
-    assert [line for line in lines if line not in indexed] == []
-    for text in ("load('measurements.mat')", "WINDOW = 25", "out = in * 2"):
-        assert indexed.count(text) == 1, text
+    lines = {line.strip(" ;") for line in SCRIPT.splitlines() if line}
+    for line in lines:
+        assert indexed.count(line) == SCRIPT.count(line), line
+
+
+def test_comments_inside_a_definition_have_no_chunk_of_their_own() -> None:
+    code = """% PEAKS Find the peaks of a signal
+function out = peaks(in)
+    % drop the noise first
+    in = in(in > 1);
+    out = findpeaks(in); % trailing note
+end
+
+classdef Filter
+    properties
+        % cutoff in Hz
+        Cutoff = 5
+    end
+    methods
+        function obj = Filter(cutoff)
+            % validated by the caller
+            obj.Cutoff = cutoff;
+        end
+    end
+end
+"""
+    chunks = _parse(code)
+    assert [(c.symbol, c.start_line, c.end_line) for c in chunks] == [
+        ("peaks", 1, 6),
+        ("Filter", 8, 19),
+        ("properties_line_9", 9, 12),
+        ("Filter", 14, 17),
+    ]
 
 
 @pytest.mark.parametrize(
