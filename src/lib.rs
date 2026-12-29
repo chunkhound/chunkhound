@@ -13,6 +13,11 @@ mod types;
 
 mod ignore_matcher;
 mod pipeline;
+// Milestone 1 of the Rust realtime consumer has no callers yet; Milestone 2
+// wires it to Python and removes this allow. Scoped to the module so genuinely
+// dead code elsewhere still warns.
+#[allow(dead_code)]
+mod realtime;
 
 use crate::error::ScanError;
 use crate::ignore_matcher::matcher::{Backend, IgnoreMatcher, RepoPresence};

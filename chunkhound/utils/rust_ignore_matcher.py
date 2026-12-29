@@ -24,15 +24,26 @@ _REALTIME_NATIVE_METHODS = (
 )
 
 
+class RealtimeNativeError(RuntimeError):
+    """The installed chunkhound-native cannot serve realtime indexing."""
+
+
 def require_realtime_native() -> None:
-    """Raise if the installed chunkhound-native cannot serve realtime indexing."""
+    """Raise if the installed chunkhound-native cannot serve realtime indexing.
+
+    The initial scan and search do not need these methods, so the MCP server
+    checks this before it starts realtime and keeps serving without it.
+
+    Raises:
+        RealtimeNativeError: Names the installed version and the missing methods.
+    """
     missing = [
         name
         for name in _REALTIME_NATIVE_METHODS
         if not hasattr(_NativeIgnoreMatcher, name)
     ]
     if missing:
-        raise RuntimeError(
+        raise RealtimeNativeError(
             "Realtime indexing requires a newer chunkhound-native: installed "
             f"version {version('chunkhound-native')} lacks "
             + ", ".join(f"IgnoreMatcher.{name}" for name in missing)
