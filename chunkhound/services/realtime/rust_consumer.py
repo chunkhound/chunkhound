@@ -41,6 +41,15 @@ def _is_busy(error: Exception) -> bool:
     return type(error).__name__ in _BUSY_EXCEPTION_NAMES
 
 
+def _is_cancelled(error: Exception) -> bool:
+    """True when the error is a shutdown cancellation, not a run failure.
+
+    Matched by name so this module does not import the native extension at
+    import time (the native consumer is built lazily in ``_build_native``).
+    """
+    return type(error).__name__ == "PipelineCancelledError"
+
+
 class RustRealtimeConsumer:
     """Thread-safe facade over the native consumer for the realtime service."""
 
@@ -62,6 +71,9 @@ class RustRealtimeConsumer:
         self._max_wait_seconds = max_wait_seconds
         self._native: Any | None = None
         self._lock = threading.Lock()
+        # True while a batch holds the database for the Rust run; surfaced in
+        # the status snapshot as the `releasing` state (Milestone 2).
+        self._holding = False
 
     # ── lifecycle ───────────────────────────────────────────────────
 
@@ -88,13 +100,20 @@ class RustRealtimeConsumer:
         return (bool(accepted), reason)
 
     def status(self) -> dict[str, Any]:
-        """Compact status snapshot for ``daemon_status``."""
+        """Compact status snapshot for ``daemon_status``.
+
+        The native snapshot carries the derived activity state
+        (``idle``/``collecting``/``running``/``stopped``); while this batch holds
+        the database for a Rust run the state is reported as ``releasing`` so the
+        daemon shows the run rather than a bare queue size (Milestone 2).
+        """
         with self._lock:
             native = self._native
         if native is None:
             return {"state": "uninitialized"}
         snapshot = dict(native.status())
-        snapshot["state"] = "stopped" if snapshot.get("stopped") else "running"
+        if self._holding:
+            snapshot["state"] = "releasing"
         return snapshot
 
     def _build_native(self) -> Any:
@@ -112,11 +131,14 @@ class RustRealtimeConsumer:
     # ── callbacks ───────────────────────────────────────────────────
 
     def _run_batch(self, batch: dict[str, Any]) -> str:
-        """Run one batch and report ``"done"`` / ``"database_busy"`` / ``"failed"``.
+        """Run one batch and report ``"done"`` / ``"database_busy"`` /
+        ``"failed"`` / ``"cancelled"``.
 
         The caller is the native worker thread; it holds the GIL, and the shared
         pipeline run core releases it internally, so a long run does not block
-        the daemon.
+        the daemon. While the batch holds the database the consumer reports
+        ``releasing``, and each pipeline phase is fed to the provider so a long
+        healthy run still shows a database-hold heartbeat (Milestone 2).
         """
         provider = self._services.provider
         files_to_change = [Path(p) for p in batch.get("files_to_change", [])]
@@ -126,6 +148,11 @@ class RustRealtimeConsumer:
         files_to_delete = [
             key for p in batch.get("files_to_delete", []) if (key := self._relative_key(p))
         ]
+        # The native runtime hands in one single-use cancellation token per run
+        # so a daemon `stop()` aborts this run mid-flight instead of blocking
+        # the worker join (Milestone 2 shutdown).
+        cancellation_token = batch.get("cancellation_token")
+        self._holding = True
         try:
             with rust_database_handover(provider):
                 if files_to_delete:
@@ -142,11 +169,36 @@ class RustRealtimeConsumer:
                         # above; per-chunk cleanup must not fight that.
                         do_cleanup=False,
                         config=self._config,
+                        progress_callback=self._record_progress,
+                        cancellation_token=cancellation_token,
                     )
         except Exception as error:  # noqa: BLE001 - mapped to a core outcome
+            if _is_cancelled(error):
+                # A shutdown cancellation is a clean stop, not a failure: the
+                # core drops the batch without requeueing.
+                return "cancelled"
             logger.debug(f"realtime rust consumer batch failed: {error}")
             return "database_busy" if _is_busy(error) else "failed"
+        finally:
+            self._holding = False
         return "done"
+
+    def _record_progress(
+        self, phase: str, _current: int = 0, _total: int = 0, *_args: Any
+    ) -> None:
+        """Feed a pipeline phase to the provider's database-hold heartbeat.
+
+        The service reads it back via ``rust_pipeline_progress`` to tell a long
+        healthy run apart from a stalled database hold (Milestone 2 status).
+        """
+        provider = self._services.provider
+        note = getattr(provider, "note_rust_pipeline_progress", None)
+        if note is None:
+            return
+        try:
+            note(phase)
+        except Exception:  # pragma: no cover - defensive; never fail a batch
+            pass
 
     def _discover_folder(self, directory: str) -> dict[str, list[str]]:
         """Reconcile one folder: on-disk files to index, plus rows to delete.

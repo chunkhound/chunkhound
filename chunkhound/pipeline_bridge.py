@@ -949,6 +949,7 @@ async def run_rust_pipeline(
     do_cleanup: bool = True,
     config: Any = None,
     progress_callback: Any = None,
+    cancellation_token: Any = None,
 ) -> dict[str, Any]:
     """Run the Rust indexing pipeline and return coordinator-compatible stats.
 
@@ -975,6 +976,7 @@ async def run_rust_pipeline(
         do_cleanup=do_cleanup,
         config=config,
         progress_callback=progress_callback,
+        cancellation_token=cancellation_token,
         analytics_current=analytics_current,
     )
 
@@ -990,6 +992,7 @@ def run_rust_pipeline_sync(
     do_cleanup: bool = True,
     config: Any = None,
     progress_callback: Any = None,
+    cancellation_token: Any = None,
     analytics_current: Any = None,
 ) -> dict[str, Any]:
     """Blocking Rust pipeline run. See :func:`run_rust_pipeline` for the model.
@@ -1010,6 +1013,10 @@ def run_rust_pipeline_sync(
         config: Coordinator config object (for extracting indexing/embedding settings).
         progress_callback: Optional callable(phase: str, current: int, total: int)
             for streaming progress updates to the coordinator's Rich bars.
+        cancellation_token: Optional native ``PipelineCancellationToken``. When
+            given, the run aborts (``PipelineCancelledError``) if it is cancelled
+            mid-flight; the realtime consumer uses this to end an in-flight
+            batch on daemon shutdown. Bulk callers pass ``None``.
         analytics_current: The analytics contextvar resolved on the caller's
             thread (see :func:`run_rust_pipeline`).
 
@@ -1156,6 +1163,14 @@ def run_rust_pipeline_sync(
     # concurrent run's broken pool does not mark this one.
     pool_breaks: list[BrokenProcessPool] = []
 
+    # The opt-in realtime consumer hands in a single-use cancellation token so a
+    # daemon `stop()` can abort this run mid-flight (Milestone 2 shutdown). Bulk
+    # callers pass None, and the keyword is then omitted entirely so the native
+    # `run` call shape — and any test double standing in for it — is unchanged.
+    run_kwargs: dict[str, Any] = {}
+    if cancellation_token is not None:
+        run_kwargs["cancellation_token"] = cancellation_token
+
     # Both the pipeline construction and pipeline.run() raise a plain PyO3
     # PyRuntimeError on failure (see src/pipeline/pipeline.rs), indistinguishable
     # from any other exception IndexingCoordinator.process_directory() can hit.
@@ -1167,6 +1182,7 @@ def run_rust_pipeline_sync(
         # Run the pipeline in-process (the caller is already off the event
         # loop — bulk via asyncio.to_thread, realtime from its worker thread).
         report = pipeline.run(
+            **run_kwargs,
             files=file_entries,
             parse_batch_callback=functools.partial(
                 parse_batch_callback,
@@ -1198,6 +1214,13 @@ def run_rust_pipeline_sync(
             ),
         )
     except Exception as e:
+        # A cancelled run is a clean shutdown signal, not a pipeline failure:
+        # re-raise it verbatim so the realtime consumer can map it to its
+        # "cancelled" outcome instead of recording the batch as failed. Matched
+        # by name so this module never needs the native exception object imported
+        # (tests substitute a fake `chunkhound_native` without it).
+        if type(e).__name__ == "PipelineCancelledError":
+            raise
         raise RustPipelineError(reason=str(e), transient=bool(pool_breaks)) from e
     finally:
         # Close this run's own per-thread httpx clients before the process

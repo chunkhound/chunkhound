@@ -267,6 +267,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._stopping = False
         # Opt-in Rust consumer (Milestone 2). None unless the flag is "rust".
         self.rust_consumer: Any | None = None
+        self._rust_consumer_lock = threading.Lock()
 
     def _create_watchman_sidecar(
         self,
@@ -330,6 +331,41 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         indexing = getattr(self.config, "indexing", None)
         return getattr(indexing, "realtime_consumer", "python") == "rust"
 
+    def _rust_consumer_snapshot(self) -> dict[str, Any] | None:
+        """The Rust consumer's status snapshot, or ``None`` when it is absent."""
+        consumer = self.rust_consumer
+        if consumer is None:
+            return None
+        try:
+            return dict(consumer.status())
+        except Exception:
+            return None
+
+    def _rust_consumer_running(self) -> bool:
+        """True when the Rust consumer is built and its worker is alive.
+
+        Used so an opted-in daemon never reads as ``uninitialized`` while the
+        Rust consumer is running (Milestone 2 status contract).
+        """
+        snapshot = self._rust_consumer_snapshot()
+        if snapshot is None:
+            return False
+        return bool(snapshot.get("started")) and not snapshot.get("stopped")
+
+    def _rust_consumer_backlog(self) -> dict[str, int] | None:
+        """Pending and in-flight counts from the Rust consumer, when present.
+
+        ``None`` means the consumer is absent (flag off); the caller keeps the
+        Python-only backlog exactly as today.
+        """
+        snapshot = self._rust_consumer_snapshot()
+        if snapshot is None:
+            return None
+        return {
+            "pending": int(snapshot.get("pending", 0) or 0),
+            "in_flight": int(snapshot.get("in_flight", 0) or 0),
+        }
+
     def ensure_rust_consumer(self) -> Any:
         """Build and start the opt-in Rust consumer, once.
 
@@ -341,14 +377,48 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             from .rust_consumer import RustRealtimeConsumer
 
             provider = self.services.provider
-            self.rust_consumer = RustRealtimeConsumer(
+            consumer = RustRealtimeConsumer(
                 services=self.services,
                 config=self.config,
                 project_root=provider.get_base_directory(),
                 folder_discovery=self._collect_supported_files,
             )
-            self.rust_consumer.start()
+            consumer.start()
+            with self._rust_consumer_lock:
+                # A producer thread and the daemon can race here; the first one
+                # to publish wins and the loser's (identical) consumer is
+                # stopped so it does not leak a worker thread.
+                if self.rust_consumer is None:
+                    self.rust_consumer = consumer
+                else:
+                    consumer.stop()
         return self.rust_consumer
+
+    def rust_consumer_submit(self) -> Any:
+        """Return the opt-in Rust consumer's ``submit_event``, or ``None``.
+
+        ``None`` means the flag is off and the caller must keep the Python
+        path unchanged.
+        """
+        if not self._rust_realtime_consumer_enabled():
+            return None
+        return self.ensure_rust_consumer().submit_event
+
+    def submit_producer_event(self, event_type: str, file_path: Path) -> bool | None:
+        """Route one producer event to the Rust consumer when the flag is on.
+
+        Returns the Rust consumer's verdict (accepted) or ``None`` when the
+        consumer is off, in which case the caller must use the Python queue path
+        exactly as today. Records the queue result so the producer-side status
+        counters keep working (the watchdog path does the same through
+        ``SimpleEventHandler``).
+        """
+        submit = self.rust_consumer_submit()
+        if submit is None:
+            return None
+        accepted, reason = submit(str(event_type), file_path)
+        self._handle_queue_result(event_type, file_path, bool(accepted), reason)
+        return bool(accepted)
 
     @staticmethod
     def _utc_now() -> str:
@@ -926,7 +996,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if (
             self._effective_backend == "uninitialized"
             or not self.monitoring_ready.is_set()
-        ):
+        ) and not self._rust_consumer_running():
             return "uninitialized", None
 
         # Ahead of busy and idle: a hung initial scan holds with no backlog.
@@ -937,9 +1007,17 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if self._active_processing_count > 0:
             return "busy", None
 
+        # The Rust consumer's own buffer is the backlog when the flag is on:
+        # without it a Rust-only queue would read idle (Milestone 2).
+        rust_backlog = self._rust_consumer_backlog()
+        if rust_backlog is not None and rust_backlog.get("in_flight", 0) > 0:
+            return "busy", None
+
         backlog_size = (
             self.event_queue.qsize() + self.file_queue.qsize() + len(self.pending_files)
         )
+        if rust_backlog is not None:
+            backlog_size += int(rust_backlog.get("pending", 0))
         if backlog_size <= 0:
             return "idle", None
         # A known owner is writing; the backlog waits for it, not on a stall.

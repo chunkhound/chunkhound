@@ -1011,6 +1011,8 @@ class RealtimePipelineMixin:
                             logger.debug(f"Polling detected new file: {file_path}")
                             self._debug(f"polling detected new file: {file_path}")
                             self._record_source_event("created", file_path)
+                            if self._route_polling_event("created", file_path):
+                                continue
                             accepted = await self.add_file(file_path, priority="change")
                             if accepted:
                                 self._record_accepted_event("created", file_path)
@@ -1030,6 +1032,8 @@ class RealtimePipelineMixin:
                             logger.debug(f"Polling detected modified file: {file_path}")
                             self._debug(f"polling detected modified file: {file_path}")
                             self._record_source_event("modified", file_path)
+                            if self._route_polling_event("modified", file_path):
+                                continue
                             accepted = await self.add_file(file_path, priority="change")
                             if accepted:
                                 self._record_accepted_event("modified", file_path)
@@ -1051,6 +1055,8 @@ class RealtimePipelineMixin:
                     for file_path in deleted:
                         logger.debug(f"Polling detected deleted file: {file_path}")
                         self._record_source_event("deleted", file_path)
+                        if self._route_polling_event("deleted", file_path):
+                            continue
                         self._record_accepted_event("deleted", file_path)
                         delete_source_generation: int | None = (
                             self._current_source_generation(file_path)
@@ -1086,6 +1092,18 @@ class RealtimePipelineMixin:
             # Force cleanup of any lingering file handles on Windows
             gc.collect()
             logger.debug("Polling monitor stopped")
+
+    def _route_polling_event(self, event_type: str, file_path: Path) -> bool:
+        """Hand a polling-detected event to the opt-in Rust consumer.
+
+        Returns ``True`` when the Rust consumer took the event (accepted or
+        dropped), in which case the caller must skip the Python queue path;
+        ``False`` when the flag is off and the caller keeps today's behavior.
+        The accepted/dropped bookkeeping happens inside ``submit_producer_event``.
+        """
+        routed = self.submit_producer_event(event_type, file_path)
+        return routed is not None
+
     async def add_file(self, file_path: Path, priority: str = "change") -> bool:
         """Add file to the realtime pipeline and report whether work was admitted."""
         operation, debounced = self._normalize_add_priority(priority)

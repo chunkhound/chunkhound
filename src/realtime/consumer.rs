@@ -36,6 +36,11 @@ use super::state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
 use super::types::{
     Batch, EventKind, ResyncRequest, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason,
 };
+use crate::cancellation::PipelineCancellationToken;
+
+/// Upper bound on the failed-path list reported in the compact status, so a
+/// long-running daemon with many failures cannot bloat the status payload.
+const FAILED_PATHS_STATUS_LIMIT: usize = 50;
 
 // ── Clock ───────────────────────────────────────────────────────────
 
@@ -61,8 +66,13 @@ impl Clock for SystemClock {
 
 /// Runs one batch and reports its outcome. The production adapter performs the
 /// database handover around the shared pipeline run core; tests use a fake.
+///
+/// `cancel` is the cancellation token for this one pipeline run. The runner
+/// must hand it to the pipeline (`cancellation_token=…`) so a `stop()` during a
+/// long run aborts it instead of blocking the join. A token is single-use: the
+/// runtime creates a fresh one per `run` call.
 pub trait BatchRunner: Send + Sync {
-    fn run(&self, batch: &Batch) -> RunOutcome;
+    fn run(&self, batch: &Batch, cancel: &PipelineCancellationToken) -> RunOutcome;
 }
 
 /// Expands a folder reconcile request into `(files_to_change,
@@ -87,13 +97,20 @@ impl FolderExpander for NoopFolderExpander {
 /// Compact status the wrapper reports to `daemon_status`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConsumerStatus {
+    /// Derived activity state: `idle`, `collecting`, `running` or `stopped`.
+    /// `releasing` is layered on by the Python adapter while it holds the
+    /// database for a batch.
+    pub state: String,
     pub pending: usize,
     pub in_flight: usize,
     pub retries: u64,
     pub failed: usize,
+    /// Distinct paths recorded as failed, bounded for the status payload.
+    pub failed_paths: Vec<String>,
     pub suppressed_duplicates: u64,
     pub last_batch_size: usize,
     pub last_batch_age_seconds: Option<f64>,
+    pub last_batch_outcome: Option<String>,
     pub event_buffer_len: usize,
     pub accepted_events: u64,
     pub dropped_events: u64,
@@ -118,6 +135,9 @@ pub struct ConsumerRuntime {
     started: AtomicBool,
     batches_run: AtomicU64,
     last_error: Mutex<Option<String>>,
+    /// The cancellation token of the pipeline run currently in flight, if any.
+    /// `stop()` cancels it so a long run aborts instead of blocking the join.
+    current_cancel: Mutex<Option<PipelineCancellationToken>>,
 }
 
 impl ConsumerRuntime {
@@ -138,6 +158,7 @@ impl ConsumerRuntime {
             started: AtomicBool::new(false),
             batches_run: AtomicU64::new(0),
             last_error: Mutex::new(None),
+            current_cancel: Mutex::new(None),
         }
     }
 
@@ -155,6 +176,10 @@ impl ConsumerRuntime {
     /// Poll once and, when a batch is ready, run it and report the outcome.
     /// Returns `true` when a batch was run. Safe to call from the worker thread.
     pub fn step(&self) -> bool {
+        // A shutdown that raced in before this call must not start a new batch.
+        if self.is_stopping() {
+            return false;
+        }
         let Some(batch) = self.poll_batch() else {
             return false;
         };
@@ -178,6 +203,28 @@ impl ConsumerRuntime {
             .lock()
             .unwrap()
             .on_run_finished(batch_id, outcome, now);
+    }
+
+    /// Run one pipeline batch under a fresh cancellation token, registering the
+    /// token so [`Self::stop`] can cancel it while it is in flight.
+    ///
+    /// A token is single-use (see `crate::cancellation`), so each runner call
+    /// gets its own. The registration and the `stopping` re-check are ordered so
+    /// a `stop()` racing in either before or after registration still cancels
+    /// the run: `stop()` cancels whatever token is registered, and a run that
+    /// registers after `stopping` was set cancels its own token here.
+    fn run_with_cancel(&self, batch: &Batch) -> RunOutcome {
+        let token = PipelineCancellationToken::default();
+        {
+            let mut guard = self.current_cancel.lock().unwrap();
+            *guard = Some(token.clone());
+        }
+        if self.is_stopping() {
+            token.stop.cancel();
+        }
+        let outcome = self.runner.run(batch, &token);
+        self.current_cancel.lock().unwrap().take();
+        outcome
     }
 
     /// Run a batch: expand its folders, execute deletes once, then run the
@@ -216,7 +263,7 @@ impl ConsumerRuntime {
                 dirs_to_index: Vec::new(),
                 dirs_to_delete: Vec::new(),
             };
-            let outcome = self.runner.run(&delete_batch);
+            let outcome = self.run_with_cancel(&delete_batch);
             if outcome != RunOutcome::Done {
                 return outcome;
             }
@@ -237,7 +284,7 @@ impl ConsumerRuntime {
                 dirs_to_index: Vec::new(),
                 dirs_to_delete: Vec::new(),
             };
-            let outcome = self.runner.run(&chunk_batch);
+            let outcome = self.run_with_cancel(&chunk_batch);
             if outcome != RunOutcome::Done {
                 return outcome;
             }
@@ -245,8 +292,14 @@ impl ConsumerRuntime {
         RunOutcome::Done
     }
 
+    /// Request a stop: no new batch starts and the in-flight pipeline run, if
+    /// any, is cancelled through its token.
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        let in_flight = self.current_cancel.lock().unwrap().clone();
+        if let Some(token) = in_flight {
+            token.stop.cancel();
+        }
     }
 
     pub fn is_stopping(&self) -> bool {
@@ -276,22 +329,45 @@ impl ConsumerRuntime {
 
     /// Current status snapshot.
     pub fn status(&self) -> ConsumerStatus {
-        let stats: Stats = self.core.lock().unwrap().stats(self.now());
+        let (stats, failed_paths): (Stats, Vec<PathBuf>) = {
+            let core = self.core.lock().unwrap();
+            (core.stats(self.now()), core.failed_paths())
+        };
+        let stopped = self.is_stopping();
+        let state = if stopped {
+            "stopped"
+        } else if stats.in_flight > 0 {
+            "running"
+        } else if stats.pending > 0 || stats.event_buffer_len > 0 {
+            "collecting"
+        } else {
+            "idle"
+        };
         ConsumerStatus {
+            state: state.to_string(),
             pending: stats.pending,
             in_flight: stats.in_flight,
             retries: stats.retries,
             failed: stats.failed,
+            failed_paths: failed_paths
+                .into_iter()
+                .take(FAILED_PATHS_STATUS_LIMIT)
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
             suppressed_duplicates: stats.suppressed_duplicates,
             last_batch_size: stats.last_batch_size,
             last_batch_age_seconds: stats.last_batch_age_seconds,
+            last_batch_outcome: stats
+                .last_batch_outcome
+                .map(outcome_name)
+                .map(str::to_string),
             event_buffer_len: stats.event_buffer_len,
             accepted_events: stats.accepted_events,
             dropped_events: stats.dropped_events,
             overflow_bursts: stats.overflow_bursts,
             batches_run: self.batches_run.load(Ordering::Relaxed),
             started: self.started.load(Ordering::SeqCst),
-            stopped: self.is_stopping(),
+            stopped,
             last_error: self.last_error.lock().unwrap().clone(),
         }
     }
@@ -315,6 +391,17 @@ pub fn parse_event_kind(event_type: &str) -> Option<EventKind> {
 fn reject_reason(reason: SubmitRejectReason) -> &'static str {
     match reason {
         SubmitRejectReason::QueueFull => "queue_full",
+    }
+}
+
+/// Stable string name for a run outcome, shared by the status payload and the
+/// Python callback's return-value parsing.
+fn outcome_name(outcome: RunOutcome) -> &'static str {
+    match outcome {
+        RunOutcome::Done => "done",
+        RunOutcome::DatabaseBusy => "database_busy",
+        RunOutcome::Failed => "failed",
+        RunOutcome::Cancelled => "cancelled",
     }
 }
 
@@ -415,11 +502,17 @@ impl RustRealtimeConsumer {
     }
 
     /// Stop the worker thread and join it.
-    fn stop(&self) {
+    ///
+    /// Releases the GIL around the join so the worker can run its Python batch
+    /// callback and observe the cancelled in-flight pipeline run; holding the
+    /// GIL here would deadlock against a worker that needs it.
+    fn stop(&self, py: Python<'_>) {
         self.inner.stop();
         let handle = self.worker.lock().unwrap().take();
         if let Some(handle) = handle {
-            let _ = handle.join();
+            py.allow_threads(|| {
+                let _ = handle.join();
+            });
         }
     }
 
@@ -433,13 +526,16 @@ impl RustRealtimeConsumer {
     fn status(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
         let status = self.inner.status();
         let dict = PyDict::new_bound(py);
+        dict.set_item("state", status.state)?;
         dict.set_item("pending", status.pending)?;
         dict.set_item("in_flight", status.in_flight)?;
         dict.set_item("retries", status.retries)?;
         dict.set_item("failed", status.failed)?;
+        dict.set_item("failed_paths", status.failed_paths)?;
         dict.set_item("suppressed_duplicates", status.suppressed_duplicates)?;
         dict.set_item("last_batch_size", status.last_batch_size)?;
         dict.set_item("last_batch_age_seconds", status.last_batch_age_seconds)?;
+        dict.set_item("last_batch_outcome", status.last_batch_outcome)?;
         dict.set_item("event_buffer_len", status.event_buffer_len)?;
         dict.set_item("accepted_events", status.accepted_events)?;
         dict.set_item("dropped_events", status.dropped_events)?;
@@ -458,9 +554,16 @@ struct PyBatchRunner {
 }
 
 impl BatchRunner for PyBatchRunner {
-    fn run(&self, batch: &Batch) -> RunOutcome {
+    fn run(&self, batch: &Batch, cancel: &PipelineCancellationToken) -> RunOutcome {
         Python::with_gil(|py| {
-            let dict = match batch_to_dict(py, batch) {
+            let cancel_obj = match Py::new(py, cancel.clone()) {
+                Ok(obj) => obj,
+                Err(err) => {
+                    log::warn!("realtime consumer: cancellation token build failed: {err}");
+                    return RunOutcome::Failed;
+                }
+            };
+            let dict = match batch_to_dict(py, batch, &cancel_obj) {
                 Ok(dict) => dict,
                 Err(err) => {
                     log::warn!("realtime consumer: batch dict build failed: {err}");
@@ -525,7 +628,11 @@ fn extract_paths(value: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn batch_to_dict<'py>(py: Python<'py>, batch: &Batch) -> PyResult<Bound<'py, PyDict>> {
+fn batch_to_dict<'py>(
+    py: Python<'py>,
+    batch: &Batch,
+    cancel: &Py<PipelineCancellationToken>,
+) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new_bound(py);
     dict.set_item("id", batch.id)?;
     dict.set_item(
@@ -538,6 +645,9 @@ fn batch_to_dict<'py>(py: Python<'py>, batch: &Batch) -> PyResult<Bound<'py, PyD
     )?;
     dict.set_item("dirs_to_index", paths_to_list(py, &batch.dirs_to_index)?)?;
     dict.set_item("dirs_to_delete", paths_to_list(py, &batch.dirs_to_delete)?)?;
+    // The batch's one pipeline run must observe a `stop()`: the token is handed
+    // to the Python runner, which passes it to the shared pipeline run core.
+    dict.set_item("cancellation_token", cancel)?;
     Ok(dict)
 }
 
@@ -554,6 +664,7 @@ fn parse_outcome(value: &Bound<'_, PyAny>) -> RunOutcome {
     match text.as_str() {
         "database_busy" | "busy" => RunOutcome::DatabaseBusy,
         "failed" | "error" => RunOutcome::Failed,
+        "cancelled" => RunOutcome::Cancelled,
         _ => RunOutcome::Done,
     }
 }
