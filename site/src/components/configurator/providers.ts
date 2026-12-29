@@ -33,10 +33,12 @@ import {
   WORLDROUTER_SVG,
   ATLARA_SVG,
   HOPSCOTCH_SVG,
+  FLUENCE_SVG,
   SIDEHOP_SVG,
   FLATKEY_SVG,
   XINDU_SVG,
   HARYAI_SVG,
+  VOIGHT_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -546,6 +548,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
       "<strong>Gemini 4 Neon</strong>, through Hopscotch's OpenAI-compatible API. Model IDs name the serving provider (<code>provider/model</code>).",
   },
   {
+    id: "fluence",
+    name: "Fluence",
+    svg: FLUENCE_SVG,
+    description: "Recommended model: DeepSeek V4.1 Flash",
+    config: { provider: "fluence", model: "deepseek/deepseek-v4.1-flash" },
+    apiKeyPlaceholder: "<YOUR_FLUENCE_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.fluenceApiKey],
+    recommendation:
+      "<strong>DeepSeek V4.1 Flash</strong>, through Fluence Inference's OpenAI-compatible API, with a 1M-token context window. Model IDs use the <code>vendor/model</code> form.",
+  },
+  {
     id: "sidehop",
     name: "Sidehop",
     svg: SIDEHOP_SVG,
@@ -604,6 +618,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.haryaiApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-flash</code>) — 1M-context model through HaryAI, a third-party OpenAI-compatible gateway. Research sends code to HaryAI and may incur charges.",
+  },
+  {
+    id: "voight",
+    name: "Voight",
+    svg: VOIGHT_SVG,
+    description: "Recommended model: Qwen3.8 27B",
+    config: { provider: "voight", model: "qwen/qwen3.8-27b" },
+    apiKeyPlaceholder: "<YOUR_VOIGHT_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.voightApiKey],
+    recommendation:
+      "<strong>Qwen3.8 27B</strong> (<code>qwen/qwen3.8-27b</code>) — 131K-context open model through Voight, a third-party OpenAI-compatible gateway. Research sends code to Voight and may incur charges.",
   },
   {
     id: "anthropic",

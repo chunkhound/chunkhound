@@ -201,10 +201,10 @@ class TestSymbolExtraction:
         assert "logout" in names
 
         # All should be marked as composables
-        for symbol in symbols:
-            if symbol.name in ["user", "login", "logout"]:
-                assert symbol.type == "composable"
-                assert symbol.metadata["composable"] == "useUser"
+        by_name = {s.name: s for s in symbols}
+        for name in ["user", "login", "logout"]:
+            assert by_name[name].type == "composable"
+            assert by_name[name].metadata["composable"] == "useUser"
 
     def test_extract_props_typescript_interface(self):
         """Test extracting props from TypeScript interface."""

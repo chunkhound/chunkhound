@@ -36,7 +36,6 @@ def _oauth_config(**overrides) -> LLMConfig:
         base_url=GATEWAY,
         model="acct/model",
         auth_method="oauth",
-        oauth_provider="truefoundry",
         oauth_options=OAUTH_OPTIONS,
     )
     base.update(overrides)
@@ -179,7 +178,6 @@ def test_truefoundry_requires_a_base_url() -> None:
         provider="truefoundry",
         model="acct/model",
         auth_method="oauth",
-        oauth_provider="truefoundry",
         oauth_options=OAUTH_OPTIONS,
     )
     utility, synthesis = config.get_provider_configs()

@@ -338,15 +338,17 @@ class TestSynthesizeQuestions:
 
         result = await question_generator.synthesize_questions(nodes, context, target_count=2)
 
-        assert len(result) <= 2, "Should reduce to target count"
+        assert 1 <= len(result) <= 2, "Should reduce to target count"
         assert all(isinstance(node, BFSNode) for node in result), "Should return BFSNodes"
-        # Synthesized nodes should have empty chunks/file_contents
+        # Synthesized nodes are fresh: new queries, same depth, empty metadata
+        original_queries = {node.query for node in nodes}
         for node in result:
-            if node.query.startswith("Combined"):  # Our fake response
-                assert node.chunks == [], "Synthesized nodes should have empty chunks"
-                assert (
-                    node.file_contents == {}
-                ), "Synthesized nodes should have empty file_contents"
+            assert node.query not in original_queries
+            assert node.depth == 2
+            assert node.chunks == [], "Synthesized nodes should have empty chunks"
+            assert node.file_contents == {}, (
+                "Synthesized nodes should have empty file_contents"
+            )
 
     @pytest.mark.asyncio
     async def test_synthesis_creates_merge_parent(self, question_generator):
@@ -359,11 +361,13 @@ class TestSynthesizeQuestions:
 
         result = await question_generator.synthesize_questions(nodes, context, target_count=2)
 
-        # Synthesized nodes should have parent
+        # Every synthesized node links to the synthetic merge parent
+        assert result, "Synthesis should return nodes"
         for node in result:
-            if hasattr(node, "parent") and node.parent:
-                assert "[Merge of" in node.parent.query, "Parent should be merge node"
-                assert node.parent.depth == 1, "Parent should be depth - 1"
+            assert node.parent is not None, "Synthesized node should have a parent"
+            assert node.parent.query == "[Merge of 4 research directions]"
+            assert node.parent.depth == 1, "Parent should be depth - 1"
+            assert node.parent.children == nodes
 
     @pytest.mark.asyncio
     async def test_quality_filtering_before_synthesis(self, question_generator):
