@@ -15,8 +15,13 @@ from pathlib import Path
 from chunkhound.utils.ignore_engine import MatchInfo
 from chunkhound_native import IgnoreMatcher as _NativeIgnoreMatcher
 
-# Native methods realtime needs that older chunkhound-native releases lack (#794).
-_REALTIME_NATIVE_METHODS = ("realtime_target", "walk_files")
+# Native methods realtime needs that older chunkhound-native releases lack
+# (#794, #490).
+_REALTIME_NATIVE_METHODS = (
+    "realtime_target",
+    "walk_files",
+    "excludes_workspace_subtree",
+)
 
 
 def require_realtime_native() -> None:
