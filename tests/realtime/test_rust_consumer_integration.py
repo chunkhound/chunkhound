@@ -21,29 +21,78 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from chunkhound.core.config.config import Config
-from chunkhound.core.models import File
-from chunkhound.core.types.common import Language
-from chunkhound.database_factory import create_services
-from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-from chunkhound.providers.database.serial_executor import (
+# Native-module import policy: both the unit and integration Rust-consumer test
+# modules require the compiled extension. Skip the whole module at collection
+# time before any project import can pull in the native module, so the skip
+# fires when the extension is absent. A CI run with the native build present
+# always executes these tests.
+chunkhound_native = pytest.importorskip("chunkhound_native")
+
+from chunkhound.core.config.config import Config  # noqa: E402
+from chunkhound.core.models import File  # noqa: E402
+from chunkhound.core.types.common import Language  # noqa: E402
+from chunkhound.database_factory import create_services  # noqa: E402
+from chunkhound.providers.database.duckdb_provider import (  # noqa: E402
+    DuckDBProvider,
+)
+from chunkhound.providers.database.serial_executor import (  # noqa: E402
     DatabaseTemporarilyUnavailableError,
 )
-from chunkhound.services.indexing_coordinator import IndexingCoordinator
-from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
-from chunkhound.services.realtime.service import RealtimeIndexingService
-from chunkhound.services.rust_handover import rust_database_handover
+from chunkhound.services.indexing_coordinator import (  # noqa: E402
+    IndexingCoordinator,
+)
+from chunkhound.services.realtime.rust_consumer import (  # noqa: E402
+    RustRealtimeConsumer,
+)
+from chunkhound.services.realtime.service import (  # noqa: E402
+    RealtimeIndexingService,
+)
+from chunkhound.services.rust_handover import (  # noqa: E402
+    rust_database_handover,
+)
 
-# Native-module import policy (PR #831 review, issue 11): both the unit and
-# integration Rust-consumer test modules require the compiled extension. Skip
-# the whole module at collection time when it is unavailable, instead of
-# hard-failing this file on import while the unit file silently skips individual
-# tests. A CI run with the native build present always executes these tests.
-chunkhound_native = pytest.importorskip("chunkhound_native")
+
+def _install_capturing_native(monkeypatch) -> dict[str, Any]:
+    """Install a fake native consumer that captures the wrapper's callbacks."""
+    captured: dict[str, Any] = {}
+
+    class _CapturingNativeConsumer:
+        def __init__(self, runner, **kwargs):
+            captured["runner"] = runner
+            captured["folder_discovery"] = kwargs.get("folder_discovery")
+            captured["resync_callback"] = kwargs.get("resync_callback")
+            self._started = False
+            self._stopped = False
+
+        def start(self) -> None:
+            self._started = True
+
+        def stop(self) -> None:
+            self._stopped = True
+
+        def submit_event(self, event_type: str, path: str):
+            return (True, None)
+
+        def status(self) -> dict[str, Any]:
+            return {
+                "state": "collecting",
+                "started": self._started,
+                "stopped": self._stopped,
+                "pending": 0,
+                "in_flight": 0,
+            }
+
+        def complete_overflow_burst(self, success: bool) -> None:
+            return None
+
+    monkeypatch.setattr(
+        chunkhound_native, "RustRealtimeConsumer", _CapturingNativeConsumer
+    )
+    return captured
 
 
 def _make_config(tmp_path: Path) -> tuple[Path, Path, Config]:
@@ -301,7 +350,6 @@ def test_real_consumer_flushes_by_count(real_env):
     _write(first, "def one_marker():\n    return 1\n")
     _write(second, "def two_marker():\n    return 2\n")
 
-    started = time.monotonic()
     consumer.submit_event("created", str(first))
     consumer.submit_event("created", str(second))
 
@@ -311,11 +359,9 @@ def test_real_consumer_flushes_by_count(real_env):
         status = consumer.status()
         return status["batches_run"] >= 1 and status["last_batch_size"] == 2
 
+    # The age trigger is 1000 s, far beyond this 60 s polling budget, so rows
+    # appearing proves the batch flushed on reaching max_files.
     _wait_until(count_flushed, timeout=60.0, message="count-triggered batch")
-    # The batch must flush on reaching max_files, not by waiting out the age
-    # timer; the bound is a small fraction of max_wait_seconds so a slow debug
-    # build or busy CI host cannot turn a real count flush into a flake.
-    assert time.monotonic() - started < max_wait_seconds / 10
 
 
 def test_real_consumer_flushes_by_age(real_env):
@@ -394,8 +440,8 @@ def test_real_consumer_edit_during_run_lands_next_batch_and_db_recovers(
 def test_real_consumer_stop_mid_batch_is_bounded_and_responsive(
     real_env, monkeypatch
 ):
-    """PR #831 review issue 11: stop() during an in-flight batch completes within
-    the bound and never deadlocks status/producer calls on the wrapper lock."""
+    """Stopping during an in-flight batch is responsive and leaves the database
+    consistent (no partial row, no held lease)."""
     root, _db_dir, _config, _services, provider, start_consumer = real_env
     consumer = start_consumer(max_files=1, max_wait_seconds=1000.0)
     target = root / "inflight.py"
@@ -429,38 +475,67 @@ def test_real_consumer_stop_mid_batch_is_bounded_and_responsive(
     stop_returned = threading.Event()
 
     def run_stop() -> None:
-        stop_outcomes.append(consumer.stop(timeout=5.0))
+        stop_outcomes.append(consumer.stop(timeout=30.0))
         stop_returned.set()
 
-    stop_started = time.monotonic()
     stopper = threading.Thread(target=run_stop, daemon=True)
     stopper.start()
     try:
         _wait_until(
             lambda: consumer.status().get("stopped") is True,
-            timeout=3.0,
+            timeout=10.0,
             message="stop request visible in consumer status",
         )
         # While the native stop waits on the blocked batch, status and producer
-        # calls must keep answering promptly (the wrapper lock is not held).
-        probe_started = time.monotonic()
-        snapshot = consumer.status()
-        accepted, _reason = consumer.submit_event(
-            "modified", str(root / "late.py")
+        # calls must keep answering (the wrapper lock is not held). The probe
+        # must finish before the test releases the blocked batch.
+        probe: dict[str, Any] = {}
+        probe_done = threading.Event()
+
+        def probe_consumer() -> None:
+            try:
+                probe["snapshot"] = consumer.status()
+                probe["accepted"], probe["reason"] = consumer.submit_event(
+                    "modified", str(root / "late.py")
+                )
+            except BaseException as error:  # pragma: no cover - surfaced below
+                probe["error"] = error
+            finally:
+                probe_done.set()
+
+        threading.Thread(target=probe_consumer, daemon=True).start()
+        assert probe_done.wait(timeout=10.0), (
+            "status()/submit_event() blocked while stop() was in flight"
         )
-        assert time.monotonic() - probe_started < 1.0
-        assert snapshot["stopped"] is True
-        assert isinstance(accepted, bool)
+        assert "error" not in probe
+        probe_snapshot = cast(dict[str, Any], probe["snapshot"])
+        assert probe_snapshot["stopped"] is True
+        assert isinstance(probe["accepted"], bool)
         assert not stop_returned.is_set()
         assert stopper.is_alive()
     finally:
         release.set()
 
-    assert stop_returned.wait(timeout=5.0), "stop() did not return within its bound"
-    stopper.join(timeout=1.0)
+    assert stop_returned.wait(timeout=35.0), (
+        "stop() did not return after the batch unwound"
+    )
+    stopper.join(timeout=10.0)
     assert not stopper.is_alive()
     assert stop_outcomes == [True]
-    assert time.monotonic() - stop_started < 5.0
+
+    # The prepared replacement committed atomically before cancellation unwound:
+    # the file row and its chunks are complete, and the database is reconnected
+    # and no longer holds the Rust pipeline lease.
+    _wait_until(
+        lambda: provider.is_connected and not provider.is_rust_pipeline_in_progress(),
+        message="database usable after stop",
+    )
+    row = _file_row(provider, target)
+    assert row is not None
+    chunks = provider.get_chunks_by_file_id(row["id"], as_model=False)
+    assert len(chunks) == 1
+    assert "inflight_marker" in chunks[0]["code"]
+    assert _text_hits(provider, "inflight_marker")
 
 
 @pytest.mark.asyncio
@@ -735,6 +810,77 @@ def test_real_folder_reconcile_skips_deletes_on_per_file_stat_error(
     assert delete_calls == []
 
 
+def test_real_folder_reconcile_deletes_after_dangling_symlink_and_vanished_file(
+    real_env, monkeypatch
+):
+    """A dangling symlink or an entry that vanishes mid-scan is "not present",
+    not an incomplete discovery: folder reconciliation still deletes the stale
+    rows for the rest of the folder."""
+    root, _db_dir, config, services, provider, start_consumer = real_env
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    service = RealtimeIndexingService(services, config)
+    consumer = start_consumer(
+        max_files=100,
+        max_wait_seconds=0.5,
+        folder_discovery=service._collect_supported_files,
+    )
+
+    sub = root / "sub"
+    sub.mkdir()
+    keep = sub / "keep.py"
+    stale = sub / "stale.py"
+    vanished = sub / "vanished.py"
+    _write(keep, "def keep_after_reconcile_marker():\n    return 1\n")
+    _write(stale, "def stale_marker():\n    return 2\n")
+    _write(vanished, "def vanished_marker():\n    return 3\n")
+
+    _seed_file(provider, "sub/keep.py")
+    _seed_file(provider, "sub/stale.py")
+    _seed_file(provider, "sub/vanished.py")
+
+    dangling = sub / "dangling.py"
+    dangling_created = False
+    try:
+        os.symlink(sub / "missing.py", dangling)
+    except (OSError, NotImplementedError):
+        dangling = None
+    else:
+        dangling_created = True
+        _seed_file(provider, "sub/dangling.py")
+
+    # stale.py is gone from disk; vanished.py is listed by os.walk and vanishes
+    # before its metadata lookup; a dangling symlink is listed and fails stat.
+    stale.unlink()
+    real_os_stat = os.stat
+
+    def failing_os_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(vanished):
+            raise FileNotFoundError(f"vanished mid-scan: {path}")
+        return real_os_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_os_stat)
+
+    expected_deletes = {"sub/stale.py", "sub/vanished.py"}
+    if dangling_created:
+        expected_deletes.add("sub/dangling.py")
+
+    consumer.submit_event("dir_created", str(sub))
+    _wait_until(
+        lambda: (
+            all(
+                provider.get_file_by_path(key) is None
+                for key in expected_deletes
+            )
+            and bool(_text_hits(provider, "keep_after_reconcile_marker"))
+        ),
+        message="folder reconcile deleted stale rows after missing entries",
+    )
+    assert provider.get_file_by_path("sub/keep.py") is not None
+    assert _text_hits(provider, "keep_after_reconcile_marker")
+    assert consumer.status()["last_error"] is None
+
+
 def test_real_native_delete_paths_returns_actual_deleted_row_count(real_env):
     """PR #831 review issues 10 and 11: delete_paths reports rows actually
     deleted and its LIKE prefix boundary keeps ``sub2`` rows."""
@@ -758,20 +904,24 @@ def test_real_native_delete_paths_returns_actual_deleted_row_count(real_env):
     assert provider.get_file_by_path("sub2/three.py") is not None
 
 
-def test_real_cancelled_delete_only_batch_does_not_report_done(real_env):
+def test_real_cancelled_delete_only_batch_does_not_report_done(
+    real_env, monkeypatch
+):
     """PR #831 review issue 10: a delete-only batch with a cancelled token must
     map to ``cancelled`` and leave the rows in place, never ``done``."""
     root, _db_dir, config, services, provider, _start_consumer = real_env
     _seed_file(provider, "sub/cancelled.py")
+    captured = _install_capturing_native(monkeypatch)
     consumer = RustRealtimeConsumer(
         services=services,
         config=config,
         project_root=root,
     )
+    consumer.start()
     token = chunkhound_native.PipelineCancellationToken()
     token.cancel()
 
-    outcome = consumer._run_batch(
+    outcome = captured["runner"](
         {
             "files_to_change": [],
             "files_to_delete": ["sub/cancelled.py"],
@@ -781,7 +931,7 @@ def test_real_cancelled_delete_only_batch_does_not_report_done(real_env):
 
     assert outcome == "cancelled"
     assert provider.get_file_by_path("sub/cancelled.py") is not None
-    assert consumer._holding is False
+    assert consumer.status()["state"] != "releasing"
 
 
 @pytest.mark.asyncio

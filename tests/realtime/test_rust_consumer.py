@@ -14,17 +14,62 @@ from typing import Any, cast
 
 import pytest
 
-from chunkhound.core.config.indexing_config import IndexingConfig
-from chunkhound.services.realtime.events import SimpleEventHandler
-from chunkhound.services.realtime.pipeline import RealtimePipelineMixin
-
-# Native-module import policy (PR #831 review, issue 11): both the unit and
-# integration Rust-consumer test modules require the compiled extension. Skip
-# the whole module at collection time when it is unavailable, instead of
-# silently skipping individual tests in this file while the integration file
-# hard-fails on import. A CI run with the native build present always executes
-# these tests.
+# Native-module import policy: both the unit and integration Rust-consumer test
+# modules require the compiled extension. Skip the whole module at collection
+# time before any project import can pull in the native module, so the skip
+# fires when the extension is absent. A CI run with the native build present
+# always executes these tests.
 native_mod = pytest.importorskip("chunkhound_native")
+
+from chunkhound.core.config.indexing_config import IndexingConfig  # noqa: E402
+from chunkhound.services.realtime.events import (  # noqa: E402
+    SimpleEventHandler,
+)
+from chunkhound.services.realtime.pipeline import (  # noqa: E402
+    RealtimePipelineMixin,
+)
+
+
+def _install_capturing_native(monkeypatch) -> dict[str, Any]:
+    """Install a fake native consumer that captures the wrapper's callbacks.
+
+    The native extension calls the Python runner and folder-discovery
+    callbacks it was constructed with. Capturing them at that boundary lets
+    tests drive the public wrapper wiring instead of private methods.
+    """
+    captured: dict[str, Any] = {}
+
+    class _CapturingNativeConsumer:
+        def __init__(self, runner, **kwargs):
+            captured["runner"] = runner
+            captured["folder_discovery"] = kwargs.get("folder_discovery")
+            captured["resync_callback"] = kwargs.get("resync_callback")
+            self._started = False
+            self._stopped = False
+
+        def start(self) -> None:
+            self._started = True
+
+        def stop(self) -> None:
+            self._stopped = True
+
+        def submit_event(self, event_type: str, path: str):
+            return (True, None)
+
+        def status(self) -> dict[str, Any]:
+            return {
+                "state": "collecting",
+                "started": self._started,
+                "stopped": self._stopped,
+                "pending": 0,
+                "in_flight": 0,
+            }
+
+        def complete_overflow_burst(self, success: bool) -> None:
+            return None
+
+    monkeypatch.setattr(native_mod, "RustRealtimeConsumer", _CapturingNativeConsumer)
+    return captured
 
 
 # ── config flag ─────────────────────────────────────────────────────
@@ -396,7 +441,7 @@ class _FakeServices:
         self.provider = provider
 
 
-def test_adapter_folder_reconcile_reports_deletes(tmp_path):
+def test_adapter_folder_reconcile_reports_deletes(tmp_path, monkeypatch):
     from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
 
     subdir = tmp_path / "sub"
@@ -405,22 +450,24 @@ def test_adapter_folder_reconcile_reports_deletes(tmp_path):
     keep.write_text("x")
 
     provider = _FakeProvider(["sub/keep.rs", "sub/gone.rs"])
+    captured = _install_capturing_native(monkeypatch)
     consumer = RustRealtimeConsumer(
         services=_FakeServices(provider),
         config=None,
         project_root=tmp_path,
         folder_discovery=lambda d: [keep],
     )
+    consumer.start()
 
-    result = consumer._discover_folder(str(subdir))
-    assert result["files"] == [str(keep)]
-    # The row still in the database but gone from disk is a delete.
-    assert result["deletes"] == ["sub/gone.rs"]
-    # Reconciliation deletes are already database keys and must pass through.
-    assert consumer._relative_key("sub/gone.rs") == "sub/gone.rs"
+    result = captured["folder_discovery"](str(subdir))
+    assert result == {"files": [str(keep)], "deletes": ["sub/gone.rs"]}
+    # The row still in the database but gone from disk is a delete; existing
+    # database keys pass through reconciliation unchanged.
 
 
-def test_adapter_folder_reconcile_skips_deletes_when_discovery_incomplete(tmp_path):
+def test_adapter_folder_reconcile_skips_deletes_when_discovery_incomplete(
+    tmp_path, monkeypatch
+):
     from chunkhound.services.indexing_coordinator import DiscoveryResult
     from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
 
@@ -430,6 +477,7 @@ def test_adapter_folder_reconcile_skips_deletes_when_discovery_incomplete(tmp_pa
     visible.write_text("x")
 
     provider = _FakeProvider(["sub/visible.rs", "sub/locked/deep.rs"])
+    captured = _install_capturing_native(monkeypatch)
     consumer = RustRealtimeConsumer(
         services=_FakeServices(provider),
         config=None,
@@ -438,10 +486,10 @@ def test_adapter_folder_reconcile_skips_deletes_when_discovery_incomplete(tmp_pa
         # complete listing, so the reconcile must not delete `sub/locked/deep.rs`.
         folder_discovery=lambda d: DiscoveryResult([visible], incomplete=True),
     )
+    consumer.start()
 
-    result = consumer._discover_folder(str(subdir))
-    assert result["files"] == [str(visible)]
-    assert result["deletes"] == []
+    result = captured["folder_discovery"](str(subdir))
+    assert result == {"files": [str(visible)], "deletes": []}
     assert provider.list_calls == []
 
 
@@ -695,7 +743,7 @@ class _HandoverProvider:
         self.phases.append(phase)
 
 
-def test_run_batch_forwards_token_and_maps_cancellation(monkeypatch, tmp_path):
+def test_runner_forwards_token_and_maps_cancellation(monkeypatch, tmp_path):
     from chunkhound.services.realtime import rust_consumer as rc
 
     seen: dict[str, object] = {}
@@ -707,14 +755,16 @@ def test_run_batch_forwards_token_and_maps_cancellation(monkeypatch, tmp_path):
     monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
 
     provider = _HandoverProvider()
+    captured = _install_capturing_native(monkeypatch)
     consumer = rc.RustRealtimeConsumer(
         services=_FakeServices(provider), config=None, project_root=tmp_path
     )
+    consumer.start()
     target = tmp_path / "a.rs"
     target.write_text("x")
     token = object()
 
-    outcome = consumer._run_batch(
+    outcome = captured["runner"](
         {"files_to_change": [str(target)], "cancellation_token": token}
     )
 
@@ -722,11 +772,11 @@ def test_run_batch_forwards_token_and_maps_cancellation(monkeypatch, tmp_path):
     # The native single-use token reached the shared pipeline run core.
     assert seen["token"] is token
     # The database hold and the `releasing` state are cleared after the run.
-    assert consumer._holding is False
+    assert consumer.status()["state"] != "releasing"
     assert provider.flag is False
 
 
-def test_run_batch_feeds_progress_phases_to_the_provider(monkeypatch, tmp_path):
+def test_runner_feeds_progress_phases_to_the_provider(monkeypatch, tmp_path):
     from chunkhound.services.realtime import rust_consumer as rc
 
     provider = _HandoverProvider()
@@ -737,17 +787,19 @@ def test_run_batch_feeds_progress_phases_to_the_provider(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
 
+    captured = _install_capturing_native(monkeypatch)
     consumer = rc.RustRealtimeConsumer(
         services=_FakeServices(provider), config=None, project_root=tmp_path
     )
+    consumer.start()
     target = tmp_path / "b.rs"
     target.write_text("x")
 
-    assert consumer._run_batch({"files_to_change": [str(target)]}) == "done"
+    assert captured["runner"]({"files_to_change": [str(target)]}) == "done"
     assert provider.phases == ["parse"]
 
 
-def test_run_batch_returns_error_dict_on_pipeline_failure(monkeypatch, tmp_path):
+def test_runner_returns_error_dict_on_pipeline_failure(monkeypatch, tmp_path):
     from chunkhound.services.realtime import rust_consumer as rc
 
     provider = _HandoverProvider()
@@ -757,37 +809,64 @@ def test_run_batch_returns_error_dict_on_pipeline_failure(monkeypatch, tmp_path)
 
     monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
 
+    captured = _install_capturing_native(monkeypatch)
     consumer = rc.RustRealtimeConsumer(
         services=_FakeServices(provider), config=None, project_root=tmp_path
     )
+    consumer.start()
     target = tmp_path / "failing.rs"
     target.write_text("x")
 
-    result = consumer._run_batch({"files_to_change": [str(target)]})
+    result = captured["runner"]({"files_to_change": [str(target)]})
 
     assert result == {"outcome": "failed", "error": "pipeline exploded"}
-    assert consumer._holding is False
+    assert consumer.status()["state"] != "releasing"
     assert provider.flag is False
 
 
-class _FakeNativeStatus:
-    def __init__(self, snapshot: dict) -> None:
-        self._snapshot = snapshot
+def test_consumer_status_passes_through_native_state_and_layers_releasing(
+    monkeypatch, tmp_path
+):
+    import threading
 
-    def status(self) -> dict:
-        return dict(self._snapshot)
+    from chunkhound.services.realtime import rust_consumer as rc
 
+    entered = threading.Event()
+    release = threading.Event()
 
-def test_consumer_status_passes_through_native_state_and_layers_releasing():
-    from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
+    def blocking_run(files, **kwargs):
+        entered.set()
+        assert release.wait(10.0), "test never released the batch"
+        return {}
 
-    consumer = RustRealtimeConsumer(services=None, config=None, project_root=Path("/tmp"))
-    consumer._native = _FakeNativeStatus({"state": "collecting", "stopped": False})
-    # The native derived state is surfaced verbatim (no more running/stopped collapse).
+    monkeypatch.setattr(rc, "run_rust_pipeline_sync", blocking_run)
+    provider = _HandoverProvider()
+    captured = _install_capturing_native(monkeypatch)
+    consumer = rc.RustRealtimeConsumer(
+        services=_FakeServices(provider), config=None, project_root=tmp_path
+    )
+    consumer.start()
+    # The native derived state is surfaced verbatim.
     assert consumer.status()["state"] == "collecting"
 
-    consumer._holding = True
-    assert consumer.status()["state"] == "releasing"
+    target = tmp_path / "held.rs"
+    target.write_text("x")
+    outcome: list[object] = []
+    batch = threading.Thread(
+        target=lambda: outcome.append(
+            captured["runner"]({"files_to_change": [str(target)]})
+        ),
+        daemon=True,
+    )
+    batch.start()
+    try:
+        assert entered.wait(10.0), "batch never entered the pipeline run"
+        assert consumer.status()["state"] == "releasing"
+    finally:
+        release.set()
+    batch.join(10.0)
+    assert outcome == ["done"]
+    assert consumer.status()["state"] == "collecting"
 
 
 def test_service_reports_rust_backlog_as_busy(tmp_path):
@@ -833,7 +912,7 @@ def test_service_reports_rust_backlog_as_busy(tmp_path):
 # ── PR #831 review: busy detection, loop forwarding, shutdown, missing root ──
 
 
-def test_busy_classification_uses_real_exception_hierarchy():
+def test_runner_maps_busy_exception_family_to_database_busy(monkeypatch, tmp_path):
     from chunkhound.providers.database.serial_executor import (
         DatabaseCompactionInProgressError,
         DatabaseRustPipelineInProgressError,
@@ -841,37 +920,32 @@ def test_busy_classification_uses_real_exception_hierarchy():
     )
     from chunkhound.services.realtime import rust_consumer as rc
 
-    assert rc._is_busy(DatabaseTemporarilyUnavailableError("busy"))
-    # Real subclasses must count; the old exact-name check missed them.
-    assert rc._is_busy(DatabaseCompactionInProgressError("compacting"))
-    assert rc._is_busy(DatabaseRustPipelineInProgressError("rust pipeline"))
-    assert not rc._is_busy(RuntimeError("hard failure"))
-
-
-def test_run_batch_maps_busy_subclass_to_database_busy(monkeypatch, tmp_path):
-    from chunkhound.providers.database.serial_executor import (
-        DatabaseRustPipelineInProgressError,
-    )
-    from chunkhound.services.realtime import rust_consumer as rc
+    current: dict[str, Exception] = {}
 
     def fake_run(files, **kwargs):
-        raise DatabaseRustPipelineInProgressError("another run holds the database")
+        raise current["error"]
 
     monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
     provider = _HandoverProvider()
+    captured = _install_capturing_native(monkeypatch)
     consumer = rc.RustRealtimeConsumer(
         services=_FakeServices(provider), config=None, project_root=tmp_path
     )
+    consumer.start()
     target = tmp_path / "busy.rs"
     target.write_text("x")
 
-    result = consumer._run_batch({"files_to_change": [str(target)]})
-
-    assert result == {
-        "outcome": "database_busy",
-        "error": "another run holds the database",
-    }
-    assert consumer._holding is False
+    cases: list[tuple[Exception, str]] = [
+        (DatabaseTemporarilyUnavailableError("busy"), "database_busy"),
+        (DatabaseCompactionInProgressError("compacting"), "database_busy"),
+        (DatabaseRustPipelineInProgressError("rust pipeline"), "database_busy"),
+        (RuntimeError("hard failure"), "failed"),
+    ]
+    for error, expected_outcome in cases:
+        current["error"] = error
+        result = captured["runner"]({"files_to_change": [str(target)]})
+        assert result == {"outcome": expected_outcome, "error": str(error)}
+        assert consumer.status()["state"] != "releasing"
 
 
 def test_submit_queue_result_is_forwarded_to_the_owning_loop():
@@ -898,7 +972,7 @@ def test_submit_queue_result_is_forwarded_to_the_owning_loop():
         loop.close()
 
 
-def test_stop_takes_native_outside_lock_and_join_is_bounded():
+def test_stop_takes_native_outside_lock_and_join_is_bounded(monkeypatch):
     import threading
 
     from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
@@ -907,55 +981,95 @@ def test_stop_takes_native_outside_lock_and_join_is_bounded():
     release = threading.Event()
 
     class _BlockingNative:
+        def __init__(self, runner, **kwargs) -> None:
+            return None
+
+        def start(self) -> None:
+            return None
+
         def stop(self) -> None:
             entered.set()
-            release.wait(5.0)
+            assert release.wait(10.0), "test never released the native stop"
 
         def status(self) -> dict:
             return {"state": "stopped"}
 
+    monkeypatch.setattr(native_mod, "RustRealtimeConsumer", _BlockingNative)
     consumer = RustRealtimeConsumer(
         services=None, config=None, project_root=Path("/tmp")
     )
-    consumer._native = _BlockingNative()
+    consumer.start()
     outcome: list[bool] = []
     stopper = threading.Thread(
-        target=lambda: outcome.append(consumer.stop(timeout=5.0)), daemon=True
+        target=lambda: outcome.append(consumer.stop(timeout=10.0)), daemon=True
     )
     stopper.start()
+    probe_result: dict[str, object] = {}
+    probe_done = threading.Event()
+
+    def probe_status() -> None:
+        try:
+            probe_result["snapshot"] = consumer.status()
+        except BaseException as error:  # pragma: no cover - surfaced below
+            probe_result["error"] = error
+        finally:
+            probe_done.set()
+
     try:
-        assert entered.wait(5.0)
-        started = time.monotonic()
-        # status() keeps answering while the native join is in flight.
-        assert consumer.status()["state"] == "stopped"
-        assert time.monotonic() - started < 2.0
+        assert entered.wait(10.0)
+        # status() keeps answering while the native join is in flight: the
+        # probe must finish before the test releases the blocked native stop.
+        threading.Thread(target=probe_status, daemon=True).start()
+        assert probe_done.wait(10.0), (
+            "status() blocked while the native stop held the wrapper lock"
+        )
+        assert "error" not in probe_result
+        snapshot = cast(dict[str, Any], probe_result["snapshot"])
+        assert snapshot["state"] == "stopped"
+        assert stopper.is_alive()
+        assert not release.is_set()
     finally:
         release.set()
-        stopper.join(5.0)
+        stopper.join(10.0)
     assert outcome == [True]
 
 
-def test_stop_join_is_bounded_by_timeout():
+def test_stop_join_is_bounded_by_timeout(monkeypatch):
     import threading
 
     from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
 
     release = threading.Event()
+    finished = threading.Event()
 
     class _StuckNative:
-        def stop(self) -> None:
-            release.wait(5.0)
+        def __init__(self, runner, **kwargs) -> None:
+            return None
 
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            try:
+                assert release.wait(10.0), "test never released the stuck native stop"
+            finally:
+                finished.set()
+
+        def status(self) -> dict:
+            return {"state": "running"}
+
+    monkeypatch.setattr(native_mod, "RustRealtimeConsumer", _StuckNative)
     consumer = RustRealtimeConsumer(
         services=None, config=None, project_root=Path("/tmp")
     )
-    consumer._native = _StuckNative()
-    started = time.monotonic()
+    consumer.start()
     try:
+        # The native stop is held open until this call returns, so a False
+        # result proves the wrapper's timeout bound fired, not elapsed timing.
         assert consumer.stop(timeout=0.05) is False
-        assert time.monotonic() - started < 2.0
     finally:
         release.set()
+    assert finished.wait(10.0)
 
 
 def test_stopping_service_never_builds_a_rust_consumer(monkeypatch, tmp_path):
@@ -1049,7 +1163,7 @@ def test_flag_off_default_never_builds_or_starts_a_native_consumer(
     assert started == []
 
 
-def test_run_batch_forwards_cancellation_token_to_delete_only_batch(
+def test_delete_only_batch_forwards_cancellation_token(
     monkeypatch, tmp_path
 ):
     """PR #831 review issue 10: the delete-only path forwards the batch token,
@@ -1069,13 +1183,15 @@ def test_run_batch_forwards_cancellation_token_to_delete_only_batch(
 
     monkeypatch.setattr(native_mod, "delete_paths", fake_delete_paths)
     provider = _HandoverProvider()
+    captured = _install_capturing_native(monkeypatch)
     consumer = rc.RustRealtimeConsumer(
         services=_FakeServices(provider), config=None, project_root=tmp_path
     )
+    consumer.start()
     token = native_mod.PipelineCancellationToken()
     token.cancel()
 
-    outcome = consumer._run_batch(
+    outcome = captured["runner"](
         {
             "files_to_change": [],
             "files_to_delete": ["sub/a.py"],
@@ -1085,7 +1201,7 @@ def test_run_batch_forwards_cancellation_token_to_delete_only_batch(
 
     assert outcome == "cancelled"
     assert calls == [(str(provider.db_path), ["sub/a.py"], [], token)]
-    assert consumer._holding is False
+    assert consumer.status()["state"] != "releasing"
 
 
 def test_collect_supported_files_missing_root_is_complete_empty_scan(tmp_path):
@@ -1110,7 +1226,7 @@ def test_collect_supported_files_missing_root_is_complete_empty_scan(tmp_path):
     assert result.incomplete is False
 
 
-def test_collect_supported_files_keeps_transitive_missing_entry_incomplete(
+def test_collect_supported_files_treats_vanished_entry_as_absent(
     tmp_path, monkeypatch
 ):
     import os
@@ -1125,6 +1241,12 @@ def test_collect_supported_files_keeps_transitive_missing_entry_incomplete(
     vanished = root / "vanished.py"
     keep.write_text("x")
     vanished.write_text("y")
+
+    dangling = root / "dangling.py"
+    try:
+        os.symlink(root / "missing.py", dangling)
+    except (OSError, NotImplementedError):
+        dangling = None
 
     config = Config(
         target_dir=root,
@@ -1145,11 +1267,14 @@ def test_collect_supported_files_keeps_transitive_missing_entry_incomplete(
 
     assert keep in result
     assert vanished not in result
-    # Only a missing root is a complete scan; a missing entry still is not.
-    assert result.incomplete is True
+    if dangling is not None:
+        assert dangling not in result
+    # A dangling symlink or an entry that vanished mid-scan is "not present",
+    # not a partial scan: reconciliation may still delete the rest of the folder.
+    assert result.incomplete is False
 
 
-def test_adapter_folder_reconcile_missing_root_still_deletes(tmp_path):
+def test_adapter_folder_reconcile_missing_root_still_deletes(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from chunkhound.core.config.config import Config
@@ -1166,15 +1291,19 @@ def test_adapter_folder_reconcile_missing_root_still_deletes(tmp_path):
         cast(Any, SimpleNamespace(provider=None)), config
     )
     provider = _FakeProvider(["sub/gone.py", "sub/nested/gone.py"])
+    captured = _install_capturing_native(monkeypatch)
     consumer = RustRealtimeConsumer(
         services=_FakeServices(provider),
         config=config,
         project_root=root,
         folder_discovery=service._collect_supported_files,
     )
+    consumer.start()
 
-    result = consumer._discover_folder(str(root / "sub"))
+    result = captured["folder_discovery"](str(root / "sub"))
 
-    assert result["files"] == []
-    assert result["deletes"] == ["sub/gone.py", "sub/nested/gone.py"]
+    assert result == {
+        "files": [],
+        "deletes": ["sub/gone.py", "sub/nested/gone.py"],
+    }
     assert provider.list_calls == ["sub"]
