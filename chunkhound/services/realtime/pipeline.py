@@ -805,6 +805,12 @@ class RealtimePipelineMixin:
     def _handle_queue_result(
         self, event_type: str, file_path: Path, accepted: bool, reason: str | None
     ) -> None:
+        """Update loop-owned event-queue bookkeeping (runs on the service loop).
+
+        The watchdog observer thread reaches this through ``forward_to_loop``
+        when ``SimpleEventHandler`` uses the native ``submit_callback``; the
+        asyncio-queue path invokes it from its own loop callback.
+        """
         timestamp = self._utc_now()
         self._event_queue_last_event_type = event_type
         self._event_queue_last_file_path = str(file_path)
@@ -1012,9 +1018,35 @@ class RealtimePipelineMixin:
         )
         supported_files: list[Path] = []
         walk_errors: list[OSError] = []
+        root_key = os.path.normcase(os.path.abspath(dir_path))
+
+        def _is_missing_root(error: OSError) -> bool:
+            return (
+                isinstance(error, FileNotFoundError)
+                and bool(error.filename)
+                and os.path.normcase(os.path.abspath(error.filename)) == root_key
+            )
 
         def _record_walk_error(error: OSError) -> None:
+            # A root that vanishes mid-scan (delete-then-create / rename race)
+            # is a complete, empty scan: nothing under it exists anymore, so the
+            # caller's folder reconcile must still run its pending deletes. A
+            # vanished entry inside the tree stays an incomplete scan.
+            if _is_missing_root(error):
+                return
             walk_errors.append(error)
+
+        try:
+            dir_path.stat()
+        except FileNotFoundError:
+            # The scan root does not exist. That is a complete, empty scan, not
+            # an incomplete one, so folder reconciliation still deletes the
+            # stale rows left by a delete-then-create or rename race.
+            return DiscoveryResult([], incomplete=False)
+        except OSError:
+            # Any other root error is reported by os.walk through onerror, so
+            # the scan is still marked incomplete below.
+            pass
 
         # ``Path.rglob`` silently skips unreadable subdirectories, so a partial
         # listing is indistinguishable from a complete one. ``os.walk`` reports

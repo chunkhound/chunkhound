@@ -175,18 +175,20 @@ def _enqueue_realtime_event(
 
 
 def forward_to_loop(
-    loop: asyncio.AbstractEventLoop, callback: Callable[[str, Path], None]
-) -> Callable[[str, Path], None]:
+    loop: asyncio.AbstractEventLoop, callback: Callable[..., None]
+) -> Callable[..., None]:
     """Run an observer-thread event callback on the service's event loop.
 
     The event loop owns the service's event counters, event-pressure state and
     status snapshots; the watchdog observer calls back from its own thread.
     call_soon_threadsafe runs callbacks in the order they were scheduled, so a
-    source event is still recorded before the queueing of the same event.
+    source event is still recorded before the queueing of the same event. Any
+    positional or keyword arguments are forwarded unchanged, so callbacks with
+    wider signatures (e.g. the queue-result bookkeeping) ride the same path.
     """
 
-    def forward(event_type: str, file_path: Path) -> None:
-        loop.call_soon_threadsafe(callback, event_type, file_path)
+    def forward(*args: Any, **kwargs: Any) -> None:
+        loop.call_soon_threadsafe(callback, *args, **kwargs)
 
     return forward
 
@@ -247,6 +249,17 @@ class SimpleEventHandler:
         # `loop.call_soon_threadsafe` hop the asyncio queue needs disappears.
         # None (the default) keeps today's Python-queue path unchanged.
         self._submit_callback = submit_callback
+        # After submit_callback the observer thread must not touch loop-owned
+        # state directly: when a loop is available the queue-result bookkeeping
+        # is forwarded through forward_to_loop so it runs on the owning loop.
+        # The asyncio-queue path only runs when submit_callback is None, so
+        # wrapping here cannot double-hop it.
+        if (
+            submit_callback is not None
+            and loop is not None
+            and queue_result_callback is not None
+        ):
+            self._queue_result_callback = forward_to_loop(loop, queue_result_callback)
         if root_path is not None:
             self._root = root_path.resolve()
         else:

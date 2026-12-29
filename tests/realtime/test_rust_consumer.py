@@ -786,3 +786,269 @@ def test_service_reports_rust_backlog_as_busy(tmp_path):
     service.monitoring_ready.clear()
     state, _hint = service._derive_live_indexing_state({})
     assert state == "busy"
+
+
+# ── PR #831 review: busy detection, loop forwarding, shutdown, missing root ──
+
+
+def test_busy_classification_uses_real_exception_hierarchy():
+    from chunkhound.providers.database.serial_executor import (
+        DatabaseCompactionInProgressError,
+        DatabaseRustPipelineInProgressError,
+        DatabaseTemporarilyUnavailableError,
+    )
+    from chunkhound.services.realtime import rust_consumer as rc
+
+    assert rc._is_busy(DatabaseTemporarilyUnavailableError("busy"))
+    # Real subclasses must count; the old exact-name check missed them.
+    assert rc._is_busy(DatabaseCompactionInProgressError("compacting"))
+    assert rc._is_busy(DatabaseRustPipelineInProgressError("rust pipeline"))
+    assert not rc._is_busy(RuntimeError("hard failure"))
+
+
+def test_run_batch_maps_busy_subclass_to_database_busy(monkeypatch, tmp_path):
+    from chunkhound.providers.database.serial_executor import (
+        DatabaseRustPipelineInProgressError,
+    )
+    from chunkhound.services.realtime import rust_consumer as rc
+
+    def fake_run(files, **kwargs):
+        raise DatabaseRustPipelineInProgressError("another run holds the database")
+
+    monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
+    provider = _HandoverProvider()
+    consumer = rc.RustRealtimeConsumer(
+        services=_FakeServices(provider), config=None, project_root=tmp_path
+    )
+    target = tmp_path / "busy.rs"
+    target.write_text("x")
+
+    result = consumer._run_batch({"files_to_change": [str(target)]})
+
+    assert result == {
+        "outcome": "database_busy",
+        "error": "another run holds the database",
+    }
+    assert consumer._holding is False
+
+
+def test_submit_queue_result_is_forwarded_to_the_owning_loop():
+    loop = asyncio.new_event_loop()
+    try:
+        results: list[tuple[str, Path, bool, str | None]] = []
+
+        def record(event_type, file_path, accepted, reason):
+            results.append((event_type, file_path, accepted, reason))
+
+        handler = SimpleEventHandler(
+            None,
+            None,
+            loop,
+            queue_result_callback=record,
+            submit_callback=lambda event_type, path: (True, None),
+        )
+        handler._queue_event("modified", Path("/tmp/a.rs"))
+        # Not invoked inline on the watchdog thread: scheduled on the loop.
+        assert results == []
+        loop.run_until_complete(asyncio.sleep(0))
+        assert results == [("modified", Path("/tmp/a.rs"), True, None)]
+    finally:
+        loop.close()
+
+
+def test_stop_takes_native_outside_lock_and_join_is_bounded():
+    import threading
+
+    from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _BlockingNative:
+        def stop(self) -> None:
+            entered.set()
+            release.wait(5.0)
+
+        def status(self) -> dict:
+            return {"state": "stopped"}
+
+    consumer = RustRealtimeConsumer(
+        services=None, config=None, project_root=Path("/tmp")
+    )
+    consumer._native = _BlockingNative()
+    outcome: list[bool] = []
+    stopper = threading.Thread(
+        target=lambda: outcome.append(consumer.stop(timeout=5.0)), daemon=True
+    )
+    stopper.start()
+    try:
+        assert entered.wait(5.0)
+        started = time.monotonic()
+        # status() keeps answering while the native join is in flight.
+        assert consumer.status()["state"] == "stopped"
+        assert time.monotonic() - started < 2.0
+    finally:
+        release.set()
+        stopper.join(5.0)
+    assert outcome == [True]
+
+
+def test_stop_join_is_bounded_by_timeout():
+    import threading
+
+    from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
+
+    release = threading.Event()
+
+    class _StuckNative:
+        def stop(self) -> None:
+            release.wait(5.0)
+
+    consumer = RustRealtimeConsumer(
+        services=None, config=None, project_root=Path("/tmp")
+    )
+    consumer._native = _StuckNative()
+    started = time.monotonic()
+    try:
+        assert consumer.stop(timeout=0.05) is False
+        assert time.monotonic() - started < 2.0
+    finally:
+        release.set()
+
+
+def test_stopping_service_never_builds_a_rust_consumer(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime import rust_consumer as rc
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    class _Provider:
+        def get_base_directory(self):
+            return tmp_path
+
+    config = Config(
+        target_dir=tmp_path,
+        indexing={"realtime_backend": "watchdog", "realtime_consumer": "rust"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=_Provider())), config
+    )
+    built: list[object] = []
+
+    class _ExplodingConsumer:
+        def __init__(self, *args, **kwargs):
+            built.append(kwargs)
+            raise AssertionError("late producer built a Rust consumer")
+
+    monkeypatch.setattr(rc, "RustRealtimeConsumer", _ExplodingConsumer)
+
+    # Nothing is constructed lazily before start() either.
+    assert service.ensure_rust_consumer() is None
+    assert service.rust_consumer_submit() is None
+    assert service.submit_producer_event("created", tmp_path / "a.rs") is None
+
+    service._stopping = True
+    assert service.start_rust_consumer() is None
+    assert service.ensure_rust_consumer() is None
+    assert service.rust_consumer_submit() is None
+    assert service.submit_producer_event("created", tmp_path / "a.rs") is None
+    assert built == []
+
+    # The getter hands back an already-started consumer unchanged.
+    sentinel = SimpleNamespace(submit_event=None)
+    service._stopping = False
+    service.rust_consumer = sentinel
+    assert service.ensure_rust_consumer() is sentinel
+
+
+def test_collect_supported_files_missing_root_is_complete_empty_scan(tmp_path):
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    root = tmp_path / "root"
+    root.mkdir()
+    config = Config(
+        target_dir=root,
+        indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=None)), config
+    )
+
+    result = service._collect_supported_files(root / "gone")
+
+    assert list(result) == []
+    assert result.incomplete is False
+
+
+def test_collect_supported_files_keeps_transitive_missing_entry_incomplete(
+    tmp_path, monkeypatch
+):
+    import os
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    root = tmp_path / "root"
+    root.mkdir()
+    keep = root / "keep.py"
+    vanished = root / "vanished.py"
+    keep.write_text("x")
+    vanished.write_text("y")
+
+    config = Config(
+        target_dir=root,
+        indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=None)), config
+    )
+    real_os_stat = os.stat
+
+    def failing_os_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(vanished):
+            raise FileNotFoundError(f"vanished: {path}")
+        return real_os_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_os_stat)
+    result = service._collect_supported_files(root)
+
+    assert keep in result
+    assert vanished not in result
+    # Only a missing root is a complete scan; a missing entry still is not.
+    assert result.incomplete is True
+
+
+def test_adapter_folder_reconcile_missing_root_still_deletes(tmp_path):
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    root = tmp_path / "root"
+    root.mkdir()
+    config = Config(
+        target_dir=root,
+        indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=None)), config
+    )
+    provider = _FakeProvider(["sub/gone.py", "sub/nested/gone.py"])
+    consumer = RustRealtimeConsumer(
+        services=_FakeServices(provider),
+        config=config,
+        project_root=root,
+        folder_discovery=service._collect_supported_files,
+    )
+
+    result = consumer._discover_folder(str(root / "sub"))
+
+    assert result["files"] == []
+    assert result["deletes"] == ["sub/gone.py", "sub/nested/gone.py"]
+    assert provider.list_calls == ["sub"]

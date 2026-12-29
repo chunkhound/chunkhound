@@ -104,6 +104,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     _FILTERED_STATUS_INTERVAL_SECONDS = 0.5
     _WATCHDOG_SETUP_TIMEOUT_SECONDS = 5.0
     _MONITORING_READY_TIMEOUT_SECONDS = 10.0
+    # Upper bound on the off-loop stop wait for the opt-in Rust consumer (one
+    # second over RustRealtimeConsumer's own join bound).
+    _RUST_CONSUMER_STOP_TIMEOUT_SECONDS = 6.0
     _POLLING_STARTUP_SETTLE_SECONDS = 0.5
     # Retry budget shared by delete-conflict and compaction-busy retries.
     _MAX_RETRY_BUDGET = 5
@@ -369,44 +372,59 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "in_flight": int(snapshot.get("in_flight", 0) or 0),
         }
 
-    def ensure_rust_consumer(self) -> Any:
-        """Build and start the opt-in Rust consumer, once.
+    def start_rust_consumer(self) -> Any | None:
+        """Build and start the opt-in Rust consumer for this ``start()`` run.
 
-        The producer then submits events through
-        :meth:`RustRealtimeConsumer.submit_event` instead of the asyncio
-        ``event_queue`` (see ``SimpleEventHandler``'s ``submit_callback``).
+        Constructed eagerly from ``start()`` (not lazily on the first producer
+        event), so a producer event that arrives after ``stop()`` can never
+        build a new consumer and leak its worker thread. Returns ``None`` when
+        the flag is off or the service is stopping.
         """
-        if self.rust_consumer is None:
-            from .rust_consumer import RustRealtimeConsumer
+        if self._stopping or not self._rust_realtime_consumer_enabled():
+            return None
+        with self._rust_consumer_lock:
+            if self._stopping:
+                return None
+            if self.rust_consumer is None:
+                from .rust_consumer import RustRealtimeConsumer
 
-            provider = self.services.provider
-            consumer = RustRealtimeConsumer(
-                services=self.services,
-                config=self.config,
-                project_root=provider.get_base_directory(),
-                folder_discovery=self._collect_supported_files,
-                resync_callback=self._schedule_rust_resync_request,
-            )
-            consumer.start()
-            with self._rust_consumer_lock:
-                # A producer thread and the daemon can race here; the first one
-                # to publish wins and the loser's (identical) consumer is
-                # stopped so it does not leak a worker thread.
-                if self.rust_consumer is None:
-                    self.rust_consumer = consumer
-                else:
-                    consumer.stop()
+                provider = self.services.provider
+                consumer = RustRealtimeConsumer(
+                    services=self.services,
+                    config=self.config,
+                    project_root=provider.get_base_directory(),
+                    folder_discovery=self._collect_supported_files,
+                    resync_callback=self._schedule_rust_resync_request,
+                )
+                consumer.start()
+                self.rust_consumer = consumer
+            return self.rust_consumer
+
+    def ensure_rust_consumer(self) -> Any | None:
+        """Return the opt-in Rust consumer started by ``start()``, if any.
+
+        Never builds one: the consumer is created in :meth:`start_rust_consumer`
+        from ``start()`` and cleared by ``stop()``, so a late producer event
+        after ``stop()`` cannot spawn a consumer whose worker thread leaks.
+        Returns ``None`` when the flag is off, before ``start()``, or while the
+        service is stopping/stopped.
+        """
+        if self._stopping:
+            return None
         return self.rust_consumer
 
     def rust_consumer_submit(self) -> Any:
         """Return the opt-in Rust consumer's ``submit_event``, or ``None``.
 
-        ``None`` means the flag is off and the caller must keep the Python
-        path unchanged.
+        ``None`` means the flag is off (or the service is stopping) and the
+        caller must keep the Python path unchanged.
         """
         if not self._rust_realtime_consumer_enabled():
             return None
-        return self.ensure_rust_consumer().submit_event
+        consumer = self.ensure_rust_consumer()
+        if consumer is None:
+            return None
+        return consumer.submit_event
 
     def submit_producer_event(self, event_type: str, file_path: Path) -> bool | None:
         """Route one producer event to the Rust consumer when the flag is on.

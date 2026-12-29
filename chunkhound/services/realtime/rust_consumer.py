@@ -31,18 +31,27 @@ from loguru import logger
 
 from chunkhound.core.utils.path_utils import get_relative_path_safe
 from chunkhound.pipeline_bridge import run_rust_pipeline_sync
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 from chunkhound.services.rust_handover import rust_database_handover
 
-# Exceptions that mean "the database is momentarily unavailable" rather than a
-# hard failure. The core requeues the batch with backoff on this outcome.
-_BUSY_EXCEPTION_NAMES = (
-    "DatabaseTemporarilyUnavailableError",
-    "RustPipelineActiveError",
-)
+# How long ``RustRealtimeConsumer.stop`` waits for the native worker join before
+# returning. The native worker observes the stop flag and the cancelled in-flight
+# batch token, so the join normally finishes quickly; the bound keeps a stuck
+# batch from stalling the daemon's event loop shutdown forever.
+DEFAULT_STOP_TIMEOUT_SECONDS = 5.0
 
 
 def _is_busy(error: Exception) -> bool:
-    return type(error).__name__ in _BUSY_EXCEPTION_NAMES
+    """True for a transient database-unavailable condition.
+
+    ``DatabaseTemporarilyUnavailableError`` is the base class for every real
+    busy family (compaction in progress, Rust pipeline ownership in progress);
+    ``isinstance`` is what makes those subclasses count. The core requeues the
+    batch with backoff on this outcome instead of burning its retry budget.
+    """
+    return isinstance(error, DatabaseTemporarilyUnavailableError)
 
 
 def _is_cancelled(error: Exception) -> bool:
@@ -108,11 +117,46 @@ class RustRealtimeConsumer:
                 self._native = self._build_native()
             self._native.start()
 
-    def stop(self) -> None:
-        """Stop the worker thread and join it."""
+    def stop(self, timeout: float | None = None) -> bool:
+        """Stop the worker thread and join it, bounded and outside the lock.
+
+        The native reference is taken under ``_lock`` and stopped after the
+        lock is released, so a slow join never blocks ``status()`` or
+        ``submit_event()``. The native ``stop()`` itself joins the worker on a
+        helper thread; this call waits at most ``timeout`` seconds (default
+        ``DEFAULT_STOP_TIMEOUT_SECONDS``) and returns ``False`` when the worker
+        had not joined by then.
+        """
         with self._lock:
-            if self._native is not None:
-                self._native.stop()
+            native = self._native
+        if native is None:
+            return True
+        wait_seconds = (
+            DEFAULT_STOP_TIMEOUT_SECONDS if timeout is None else max(timeout, 0.0)
+        )
+        stopped = threading.Event()
+
+        def _stop_native() -> None:
+            try:
+                native.stop()
+            except Exception as error:  # pragma: no cover - defensive
+                logger.warning(f"realtime rust consumer stop failed: {error}")
+            finally:
+                stopped.set()
+
+        threading.Thread(
+            target=_stop_native,
+            name="rust-consumer-stop",
+            daemon=True,
+        ).start()
+        if stopped.wait(wait_seconds):
+            return True
+        logger.warning(
+            "realtime rust consumer stop did not join the worker within "
+            f"{wait_seconds:.1f}s; the worker will exit after its cancelled "
+            "batch unwinds"
+        )
+        return False
 
     def submit_event(
         self, event_type: str, path: Path | str
