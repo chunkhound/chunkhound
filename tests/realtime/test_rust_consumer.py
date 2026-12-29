@@ -34,6 +34,16 @@ def test_indexing_config_rejects_unknown_realtime_consumer():
         IndexingConfig(realtime_consumer="java")  # type: ignore[arg-type]
 
 
+def test_cli_flag_and_override_for_realtime_consumer():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    IndexingConfig.add_cli_arguments(parser)
+    args = parser.parse_args(["--realtime-consumer", "rust"])
+    assert args.realtime_consumer == "rust"
+    assert IndexingConfig.extract_cli_overrides(args)["realtime_consumer"] == "rust"
+
+
 # ── native consumer surface ─────────────────────────────────────────
 
 
@@ -120,3 +130,50 @@ def test_event_handler_falls_back_to_queue_without_submit_callback():
         assert queue.get_nowait() == ("modified", Path("/tmp/a.rs"))
     finally:
         loop.close()
+
+
+# ── adapter folder reconciliation ───────────────────────────────────
+
+
+class _FakeProvider:
+    def __init__(self, db_paths: list[str]) -> None:
+        self._db_paths = db_paths
+
+    @property
+    def db_path(self) -> str:
+        return "/tmp/fake.duckdb"
+
+    def list_file_paths_under_directory(self, prefix: str) -> list[str]:
+        return [
+            p
+            for p in self._db_paths
+            if p == prefix or p.startswith(f"{prefix}/")
+        ]
+
+
+class _FakeServices:
+    def __init__(self, provider: _FakeProvider) -> None:
+        self.provider = provider
+
+
+def test_adapter_folder_reconcile_reports_deletes(tmp_path):
+    from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
+
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+    keep = subdir / "keep.rs"
+    keep.write_text("x")
+
+    provider = _FakeProvider(["sub/keep.rs", "sub/gone.rs"])
+    consumer = RustRealtimeConsumer(
+        services=_FakeServices(provider),
+        config=None,
+        project_root=tmp_path,
+        folder_discovery=lambda d: [keep],
+    )
+
+    result = consumer._discover_folder(str(subdir))
+    assert result["files"] == [str(keep)]
+    # The row still in the database but gone from disk is a delete.
+    assert result["deletes"] == ["sub/gone.rs"]
+

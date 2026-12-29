@@ -7,8 +7,9 @@ of the asyncio ``event_queue``; this class owns the worker's callbacks:
 - ``_run_batch`` runs one batch (delete pass, then the changes) through the
   shared Rust pipeline run core, inside the same database handover the bulk
   path uses.
-- ``_discover_folder`` returns the files under a folder so Rust can reconcile a
-  folder request without duplicating filtering rules. The daemon passes
+- ``_discover_folder`` reconciles a folder: the files on disk that need
+  indexing, plus the database rows under the same prefix that are no longer on
+  disk (deletes). The daemon passes
   ``RealtimeIndexingService._collect_supported_files`` here, so include rules,
   extension filters and symlink handling stay identical to the producer.
 
@@ -24,6 +25,7 @@ from typing import Any, Callable
 
 from loguru import logger
 
+from chunkhound.core.utils.path_utils import get_relative_path_safe
 from chunkhound.pipeline_bridge import run_rust_pipeline_sync
 from chunkhound.services.rust_handover import rust_database_handover
 
@@ -118,7 +120,12 @@ class RustRealtimeConsumer:
         """
         provider = self._services.provider
         files_to_change = [Path(p) for p in batch.get("files_to_change", [])]
-        files_to_delete = [str(p) for p in batch.get("files_to_delete", [])]
+        # Delete paths may arrive either as absolute event paths or as relative
+        # database keys (folder reconciliation); normalize to the relative key
+        # the database stores.
+        files_to_delete = [
+            key for p in batch.get("files_to_delete", []) if (key := self._relative_key(p))
+        ]
         try:
             with rust_database_handover(provider):
                 if files_to_delete:
@@ -141,14 +148,53 @@ class RustRealtimeConsumer:
             return "database_busy" if _is_busy(error) else "failed"
         return "done"
 
-    def _discover_folder(self, directory: str) -> list[str]:
-        if self._folder_discovery is None:
-            return []
+    def _discover_folder(self, directory: str) -> dict[str, list[str]]:
+        """Reconcile one folder: on-disk files to index, plus rows to delete.
+
+        Files on disk come from the daemon's existing folder discovery (so
+        filtering rules cannot drift). Deletes are the database rows under the
+        same prefix that are no longer on disk — the rename/delete-then-create
+        case the ordering-agnostic reconcile removes.
+        """
+        dir_path = Path(directory)
+        files: list[str] = []
+        if self._folder_discovery is not None:
+            try:
+                files = [str(p) for p in self._folder_discovery(dir_path)]
+            except Exception as error:
+                # A walk error means discovery is incomplete: skip deletes, as
+                # the orphan-cleanup rule does, and let the change list through.
+                logger.warning(
+                    f"realtime rust consumer folder discovery failed for {dir_path}: "
+                    f"{error}"
+                )
+                raise
+
+        on_disk_keys = {
+            key for f in files if (key := self._relative_key(f)) is not None
+        }
+        deletes: list[str] = []
+        prefix = self._relative_key(dir_path)
+        if prefix is not None:
+            provider = self._services.provider
+            try:
+                for db_path in provider.list_file_paths_under_directory(prefix):
+                    if db_path not in on_disk_keys:
+                        deletes.append(db_path)
+            except Exception as error:  # pragma: no cover - defensive
+                logger.warning(
+                    f"realtime rust consumer folder reconcile failed for {dir_path}: "
+                    f"{error}"
+                )
+                raise
+        return {"files": files, "deletes": deletes}
+
+    def _relative_key(self, path: Path | str) -> str | None:
+        """Return the database-relative key for a path, or None outside the root."""
         try:
-            return [str(p) for p in self._folder_discovery(Path(directory))]
-        except Exception as error:  # pragma: no cover - defensive
-            logger.warning(f"realtime rust consumer folder discovery failed: {error}")
-            raise
+            return get_relative_path_safe(Path(path), self._project_root).as_posix()
+        except ValueError:
+            return None
 
     def _skip_embeddings(self) -> bool:
         config = self._config

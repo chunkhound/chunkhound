@@ -491,18 +491,38 @@ impl FolderExpander for PyFolderExpander {
                 .bind(py)
                 .call1((dir.to_string_lossy().to_string(),))
                 .map_err(|err| err.to_string())?;
-            // The discovery callback returns the files on disk that need
-            // indexing. Deletes are computed by the runner from the database
-            // rows under the prefix, so the expander returns changes only.
-            let mut changes = Vec::new();
-            let list = result.downcast::<PyList>().map_err(|err| err.to_string())?;
-            for item in list.iter() {
-                let path: String = item.extract().map_err(|err| err.to_string())?;
-                changes.push(PathBuf::from(path));
-            }
-            Ok((changes, Vec::new()))
+            // The discovery callback reconciles the folder: `files` are the
+            // on-disk files that need indexing (changes), `deletes` are the
+            // database rows under the prefix that are no longer on disk. A
+            // bare list is accepted as the changes-only form.
+            let (files_obj, deletes_obj) = match result.downcast::<PyDict>() {
+                Ok(dict) => (
+                    dict.get_item("files").map_err(|err| err.to_string())?,
+                    dict.get_item("deletes").map_err(|err| err.to_string())?,
+                ),
+                Err(_) => (Some(result), None),
+            };
+            let files = extract_paths(files_obj.as_ref()).map_err(|err| err.to_string())?;
+            let deletes = extract_paths(deletes_obj.as_ref()).map_err(|err| err.to_string())?;
+            Ok((files, deletes))
         })
     }
+}
+
+/// Extract a `Vec<PathBuf>` from an optional Python list of path strings.
+fn extract_paths(value: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<PathBuf>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    if value.is_none() {
+        return Ok(Vec::new());
+    }
+    let list = value.downcast::<PyList>()?;
+    let mut paths = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        paths.push(PathBuf::from(item.extract::<String>()?));
+    }
+    Ok(paths)
 }
 
 fn batch_to_dict<'py>(py: Python<'py>, batch: &Batch) -> PyResult<Bound<'py, PyDict>> {

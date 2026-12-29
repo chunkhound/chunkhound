@@ -425,6 +425,15 @@ class IndexingConfig(BaseModel):
             ),
         )
         parser.add_argument(
+            "--realtime-consumer",
+            choices=["python", "rust"],
+            default=None,
+            help=(
+                "Override the realtime indexing consumer for this run: "
+                "python (default) | rust (opt-in, Milestone 2)"
+            ),
+        )
+        parser.add_argument(
             "--no-detect-embedded-sql",
             action="store_true",
             help="Disable detection of SQL code embedded in string literals",
@@ -731,6 +740,10 @@ class IndexingConfig(BaseModel):
         # Realtime backend override via CLI (if present)
         if hasattr(args, "realtime_backend") and args.realtime_backend is not None:
             overrides["realtime_backend"] = str(args.realtime_backend)
+
+        # Realtime consumer override via CLI (if present)
+        if hasattr(args, "realtime_consumer") and args.realtime_consumer is not None:
+            overrides["realtime_consumer"] = str(args.realtime_consumer)
 
         if hasattr(args, "no_detect_embedded_sql") and args.no_detect_embedded_sql:
             overrides["detect_embedded_sql"] = False
