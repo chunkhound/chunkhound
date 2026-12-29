@@ -11,8 +11,31 @@ from typing import Any
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
-from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
+from chunkhound.parsers.mappings._shared.c_declarators import (
+    FILE_SCOPE_DECLARATIONS,
+    LOCAL_CONSTANTS,
+    constants,
+    declared_names,
+    definition_type,
+    function_declarator,
+    parameters,
+    return_type,
+)
+from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
+
+_KINDS = {
+    "alias_declaration": "type_alias",
+    "class_specifier": "class",
+    "concept_definition": "type",
+    "enum_specifier": "enum",
+    "namespace_definition": "namespace",
+    "preproc_def": "macro",
+    "preproc_function_def": "macro",
+    "struct_specifier": "struct",
+    "type_definition": "typedef",
+    "union_specifier": "union",
+}
 
 
 class CppMapping(BaseMapping):
@@ -312,13 +335,14 @@ class CppMapping(BaseMapping):
         return self.get_fallback_name(node, "namespace")
 
     def extract_template_parameters(
-        self, node: TSNode | None, source: str
+        self, node: TSNode | None, source: str, types_only: bool = False
     ) -> list[str]:
         """Extract template parameters from a template declaration.
 
         Args:
             node: Tree-sitter template declaration node
             source: Source code string
+            types_only: Leave out values, like ``int N``
 
         Returns:
             List of template parameter names
@@ -326,25 +350,34 @@ class CppMapping(BaseMapping):
         if node is None:
             return []
 
-        parameters: list[str] = []
+        listed = node.child_by_field_name("parameters")
+        if listed is None:
+            return []
 
-        # Find template_parameter_list
-        param_list = self.find_child_by_type(node, "template_parameter_list")
-        if param_list:
-            # Look for type_parameter_declaration and template_template_parameter_declaration
-            for child in self.walk_tree(param_list):
-                if child and child.type in (
-                    "type_parameter_declaration",
-                    "template_template_parameter_declaration",
-                ):
-                    # Find identifier within the parameter declaration
-                    name_node = self.find_child_by_type(child, "type_identifier")
-                    if name_node:
-                        param_name = self.get_node_text(name_node, source).strip()
-                        if param_name:
-                            parameters.append(param_name)
+        names: list[str] = []
+        for parameter in listed.named_children:
+            is_type = parameter.type.endswith(
+                ("type_parameter_declaration", "template_parameter_declaration")
+            )
+            if types_only and not is_type:
+                continue
+            # typename T, typename T = int, int N, template <typename> class C
+            name_node = (
+                parameter.child_by_field_name("name")
+                or parameter.child_by_field_name("declarator")
+                or next(
+                    (
+                        child
+                        for child in self.walk_tree(parameter)
+                        if child and child.type == "type_identifier"
+                    ),
+                    None,
+                )
+            )
+            if name_node is not None:
+                names.append(self.get_node_text(name_node, source).strip())
 
-        return parameters
+        return names
 
     def extract_inheritance(
         self, node: TSNode | None, source: str
@@ -371,12 +404,13 @@ class CppMapping(BaseMapping):
             if node.type == "class_specifier":
                 access_spec = "private"
 
-            for child in self.walk_tree(base_clause):
-                if child and child.type == "access_specifier":
+            for child in base_clause.named_children:
+                if child.type == "access_specifier":
                     access_spec = self.get_node_text(child, source).strip()
-                elif child and child.type in (
+                elif child.type in (
                     "type_identifier",
                     "qualified_identifier",
+                    "template_type",
                 ):
                     base_class = self.get_node_text(child, source).strip()
                     if base_class:
@@ -428,13 +462,18 @@ class CppMapping(BaseMapping):
         if node is None:
             return False
 
+        # Shape::Shape(int a) or Box<T>::Box() outside of the class
+        scope, _, member = "".join(declared_names(node)).rpartition("::")
+        if scope:
+            return re.sub(r"<.*>$", "", scope).split("::")[-1] == member
+
         # Check if function name matches class name
         func_name = self.extract_function_name(node, source)
 
         # Find the parent class if this is defined inside a class
         parent = node.parent
         while parent:
-            if parent.type == "class_specifier":
+            if parent.type in ("class_specifier", "struct_specifier"):
                 class_name = self.extract_class_name(parent, source)
                 return func_name == class_name
             parent = parent.parent
@@ -454,12 +493,9 @@ class CppMapping(BaseMapping):
         if node is None:
             return False
 
-        # Look for destructor_name in the declarator
-        for child in self.walk_tree(node):
-            if child and child.type == "destructor_name":
-                return True
-
-        return False
+        # A body can call other destructors, so only the name counts
+        name = "".join(declared_names(node))
+        return name.rpartition("::")[2].startswith("~")
 
     def is_template(self, node: TSNode | None) -> bool:
         """Check if a node is part of a template declaration.
@@ -488,80 +524,52 @@ class CppMapping(BaseMapping):
         """Get tree-sitter query for universal concept in C++."""
 
         if concept == UniversalConcept.DEFINITION:
-            return """
-            (function_definition
-                declarator: (function_declarator
-                    declarator: (identifier) @name
-                )
-            ) @definition
+            return f"""
+            (function_definition) @definition
+            (type_definition) @definition
+            (alias_declaration) @definition
+            (concept_definition) @definition
 
-            ; Functions returning a pointer (T *f, T **f)
-            (function_definition
-                declarator: (pointer_declarator
-                    declarator: (function_declarator
-                        declarator: (identifier) @name
-                    )
-                )
-            ) @definition
-
-            (function_definition
-                declarator: (pointer_declarator
-                    declarator: (pointer_declarator
-                        declarator: (function_declarator
-                            declarator: (identifier) @name
-                        )
-                    )
-                )
-            ) @definition
-
-            ; Functions returning a reference (T &f, T &&f)
-            (function_definition
-                declarator: (reference_declarator
-                    (function_declarator
-                        declarator: (identifier) @name
-                    )
-                )
-            ) @definition
-
+            ; Without a body it is a use or a forward declaration
             (class_specifier
-                name: (type_identifier) @name
+                name: (_)
+                body: (_)
             ) @definition
 
             (struct_specifier
-                name: (type_identifier) @name
+                name: (_)
+                body: (_)
             ) @definition
 
             (union_specifier
-                name: (type_identifier) @name
+                name: (_)
+                body: (_)
             ) @definition
 
             (enum_specifier
-                name: (type_identifier) @name
+                name: (_)
+                body: (_)
             ) @definition
 
             (namespace_definition
-                (namespace_identifier) @name
+                name: (_)
             ) @definition
 
             (template_declaration
-                (class_specifier
-                    name: (type_identifier) @name
-                )
+                [
+                    (alias_declaration)
+                    (class_specifier body: (_))
+                    (concept_definition)
+                    (declaration)
+                    (function_definition)
+                    (struct_specifier body: (_))
+                    (union_specifier body: (_))
+                ] @template
             ) @definition
 
-            (template_declaration
-                (function_definition
-                    declarator: (function_declarator
-                        declarator: (identifier) @name
-                    )
-                )
-            ) @definition
-
-            ; Capture all declarations with const/constexpr at any scope
-            ; This includes top-level, function-scoped, and nested block declarations
-            (declaration
-                (type_qualifier)
-            ) @definition
+            (preproc_def) @definition
+            (preproc_function_def) @definition
+            {FILE_SCOPE_DECLARATIONS}{LOCAL_CONSTANTS}
             """
 
         elif concept == UniversalConcept.BLOCK:
@@ -603,12 +611,8 @@ class CppMapping(BaseMapping):
                 path: (_) @include_path
             ) @definition
 
-            (preproc_def
-                name: (identifier) @define_name
-            ) @definition
-
             (using_declaration
-                (qualified_identifier) @using_name
+                [(qualified_identifier) (identifier)] @using_name
             ) @definition
 
             (namespace_alias_definition
@@ -633,23 +637,21 @@ class CppMapping(BaseMapping):
         source = content.decode("utf-8")
 
         if concept == UniversalConcept.DEFINITION:
-            # Try to get the name from the capture
-            if "name" in captures:
-                name_node = captures["name"]
+            node = captures.get("template", captures["definition"])
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
                 name = self.get_node_text(name_node, source).strip()
-                if name:
-                    # Check if this is a template
-                    def_node = captures.get("definition")
-                    if def_node and self.is_template(def_node):
-                        # Add template parameters
-                        template_params = self.extract_template_parameters(
-                            def_node.parent, source
-                        )
-                        if template_params:
-                            return f"{name}<{','.join(template_params)}>"
-                    return name
+            else:
+                name = ", ".join(declared_names(node))
 
-            return "unnamed_definition"
+            if name and "template" in captures:
+                template_params = self.extract_template_parameters(
+                    captures["definition"], source, types_only=True
+                )
+                if template_params and "<" not in name:
+                    return f"{name}<{','.join(template_params)}>"
+
+            return name or "unnamed_definition"
 
         elif concept == UniversalConcept.BLOCK:
             # Use location-based naming for blocks
@@ -678,10 +680,6 @@ class CppMapping(BaseMapping):
                 # Extract filename from path
                 filename = path.split("/")[-1].replace(".", "_")
                 return f"include_{filename}"
-            elif "define_name" in captures:
-                define_node = captures["define_name"]
-                define_name = self.get_node_text(define_node, source).strip()
-                return f"define_{define_name}"
             elif "using_name" in captures:
                 using_node = captures["using_name"]
                 using_name = self.get_node_text(using_node, source).strip()
@@ -710,6 +708,10 @@ class CppMapping(BaseMapping):
 
         if "definition" in captures:
             node = captures["definition"]
+            parent = node.parent
+            if parent is not None and parent.type == "template_declaration":
+                # The chunk of the template includes it
+                return ""
             return self.get_node_text(node, source)
         elif captures:
             # Use the first available capture
@@ -728,75 +730,39 @@ class CppMapping(BaseMapping):
 
         if concept == UniversalConcept.DEFINITION:
             # Extract definition-specific metadata
-            def_node = captures.get("definition")
-            if def_node:
-                metadata["node_type"] = def_node.type
+            def_node = captures.get("template", captures["definition"])
+            node_type = definition_type(def_node)
+            metadata["node_type"] = node_type
+            metadata["kind"] = self._definition_kind(def_node, source)
+            if "template" in captures and metadata["kind"] == "function":
+                metadata["kind"] = "function_template"
 
-                # For functions, extract parameters and return type
-                if def_node.type == "function_definition":
-                    metadata["kind"] = "function"
-                    params = self.extract_parameters(def_node, source)
-                    metadata["parameters"] = params
-                    return_type = self._extract_return_type(def_node, source)
-                    if return_type:
-                        metadata["return_type"] = return_type
+            if node_type == "function_definition" or function_declarator(def_node):
+                metadata["parameters"] = parameters(def_node)
+                if returned := return_type(def_node):
+                    metadata["return_type"] = returned
 
-                    # Check if it's a constructor or destructor
-                    if self.is_constructor(def_node, source):
-                        metadata["kind"] = "constructor"
-                    elif self.is_destructor(def_node, source):
-                        metadata["kind"] = "destructor"
+            elif node_type in ("class_specifier", "struct_specifier"):
+                inheritance = self.extract_inheritance(def_node, source)
+                if inheritance:
+                    metadata["inheritance"] = inheritance
 
-                    # Check if it's templated
-                    if self.is_template(def_node):
-                        metadata["is_template"] = True
-                        template_params = self.extract_template_parameters(
-                            def_node.parent, source
-                        )
-                        metadata["template_parameters"] = template_params
-
-                # For classes, extract inheritance and template info
-                elif def_node.type in ("class_specifier", "struct_specifier"):
-                    metadata["kind"] = def_node.type.replace("_specifier", "")
-                    inheritance = self.extract_inheritance(def_node, source)
-                    if inheritance:
-                        metadata["inheritance"] = inheritance
-
-                    if self.is_template(def_node):
-                        metadata["is_template"] = True
-                        template_params = self.extract_template_parameters(
-                            def_node.parent, source
-                        )
-                        metadata["template_parameters"] = template_params
-
-                # For namespaces, extract nested namespace info
-                elif def_node.type == "namespace_definition":
-                    metadata["kind"] = "namespace"
-
-                # For unions and enums
-                elif def_node.type in ("union_specifier", "enum_specifier"):
-                    metadata["kind"] = def_node.type.replace("_specifier", "")
+            if "template" in captures:
+                metadata["is_template"] = True
+                metadata["template_parameters"] = self.extract_template_parameters(
+                    captures["definition"], source
+                )
 
         elif concept == UniversalConcept.IMPORT:
             if "include_path" in captures:
                 path_node = captures["include_path"]
-                include_path = (
-                    self.get_node_text(path_node, source).strip().strip('"<>')
-                )
-                metadata["include_path"] = include_path
+                include_path = self.get_node_text(path_node, source).strip()
+                metadata["include_path"] = include_path.strip('"<>')
 
                 # Determine if it's a system or local include
-                if include_path.startswith("<") or not include_path.startswith('"'):
-                    metadata["include_type"] = "system"
-                else:
-                    metadata["include_type"] = "local"
-
-            elif "define_name" in captures:
-                define_node = captures["define_name"]
-                metadata["define_name"] = self.get_node_text(
-                    define_node, source
-                ).strip()
-                metadata["directive_type"] = "define"
+                metadata["include_type"] = (
+                    "local" if path_node.type == "string_literal" else "system"
+                )
 
             elif "using_name" in captures:
                 using_node = captures["using_name"]
@@ -831,31 +797,19 @@ class CppMapping(BaseMapping):
 
         return metadata
 
-    def _extract_return_type(self, func_node: TSNode, source: str) -> str | None:
-        """Extract return type from a C++ function node."""
-        if func_node is None:
-            return None
-
-        # Look for type specifiers before the function declarator
-        for i in range(func_node.child_count):
-            child = func_node.child(i)
-            if child and child.type in (
-                "primitive_type",
-                "type_identifier",
-                "qualified_identifier",
-                "template_type",
-            ):
-                return_type = self.get_node_text(child, source).strip()
-                # The "*", "&" or "&&" belongs to the declarator node
-                declarator = func_node.child_by_field_name("declarator")
-                while declarator and declarator.type == "pointer_declarator":
-                    return_type += "*"
-                    declarator = declarator.child_by_field_name("declarator")
-                if declarator and declarator.type == "reference_declarator":
-                    return_type += self.get_node_text(declarator.children[0], source)
-                return return_type
-
-        return None
+    def _definition_kind(self, node: TSNode, source: str) -> str:
+        """Get what kind of definition a node is."""
+        node_type = definition_type(node)
+        if node_type == "function_definition":
+            # The name of a destructor matches the class as well
+            if self.is_destructor(node, source):
+                return "destructor"
+            if self.is_constructor(node, source):
+                return "constructor"
+            return "function"
+        if node_type == "declaration":
+            return "function" if function_declarator(node) else "variable"
+        return _KINDS[node_type]
 
     def should_include_node(self, node: TSNode | None, source: str) -> bool:
         """Determine if a C++ node should be included as a chunk.
@@ -911,70 +865,15 @@ class CppMapping(BaseMapping):
         Returns:
             List of dictionaries with "name" and "value" keys, or None
         """
-        source = content.decode("utf-8")
-        constants: list[dict[str, str]] = []
-
         # Only process DEFINITION concept
         if concept != UniversalConcept.DEFINITION:
             return None
 
         def_node = captures.get("definition")
-        if not def_node:
+        if not def_node or def_node.type != "declaration":
             return None
 
-        # Only process declaration nodes
-        if def_node.type != "declaration":
-            return None
-
-        # Check if declaration has const or constexpr qualifier
-        has_const = False
-        has_constexpr = False
-        for child in self.walk_tree(def_node):
-            if child and child.type == "type_qualifier":
-                qualifier_text = self.get_node_text(child, source).strip()
-                if qualifier_text == "const":
-                    has_const = True
-                elif qualifier_text == "constexpr":
-                    has_constexpr = True
-
-        if not (has_const or has_constexpr):
-            return None
-
-        # Extract variable name and initializer value
-        for child in self.walk_tree(def_node):
-            if child and child.type == "init_declarator":
-                # Get the identifier (variable name) - may be nested in pointer_declarator
-                name = ""
-                for id_child in self.walk_tree(child):
-                    if id_child and id_child.type == "identifier":
-                        name = self.get_node_text(id_child, source).strip()
-                        break
-
-                if not name:
-                    continue
-
-                # Get the initializer value
-                value_text = ""
-                for init_child in self.walk_tree(child):
-                    if init_child and init_child.type in (
-                        "number_literal",
-                        "string_literal",
-                        "char_literal",
-                        "true",
-                        "false",
-                        "null",  # nullptr is wrapped in a 'null' node
-                    ):
-                        value_text = self.get_node_text(init_child, source).strip()
-                        break
-
-                # Truncate to 50 chars if longer
-                if len(value_text) > MAX_CONSTANT_VALUE_LENGTH:
-                    value_text = value_text[:MAX_CONSTANT_VALUE_LENGTH]
-
-                if value_text:
-                    constants.append({"name": name, "value": value_text})
-
-        return constants if constants else None
+        return constants(def_node) or None
 
     def resolve_import_paths(
         self, import_text: str, base_dir: Path, source_file: Path
