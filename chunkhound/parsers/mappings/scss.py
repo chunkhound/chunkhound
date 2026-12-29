@@ -167,6 +167,7 @@ class ScssMapping(BaseMapping):
                 (for_statement) @definition
                 (while_statement) @definition
                 (if_statement) @definition
+                (stylesheet (at_rule) @definition)
             """
         elif concept == UniversalConcept.STRUCTURE:
             # All declaration nodes (CSS properties AND SCSS $variables).
@@ -206,6 +207,7 @@ class ScssMapping(BaseMapping):
             elif node.type in (
                 "media_statement",
                 "keyframes_statement",
+                "at_rule",
             ):
                 return extract_at_rule_name(node, content)
             else:
