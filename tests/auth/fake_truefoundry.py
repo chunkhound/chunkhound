@@ -40,7 +40,7 @@ class FakeTrueFoundry:
     """In-memory TrueFoundry control plane for tests.
 
     Args:
-        tenant: the tenant the device-authorize call must name.
+        tenant: the tenant the device-authorize and token calls must name.
         pending_times: how many ``device_code`` polls answer HTTP 202 before
             approval, to model a user still signing in.
         access_ttl: seconds until the issued access token expires. The token is
@@ -128,6 +128,19 @@ class FakeTrueFoundry:
 
     def _token(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
+        tenant = body.get("tenantName")
+        if not tenant:
+            return httpx.Response(
+                400,
+                json={"statusCode": 400, "message": "Tenant name is required."},
+                request=request,
+            )
+        if tenant != self.tenant:
+            return httpx.Response(
+                400,
+                json={"statusCode": 400, "message": "unknown tenant"},
+                request=request,
+            )
         grant = body.get("grantType")
 
         if grant == "device_code":

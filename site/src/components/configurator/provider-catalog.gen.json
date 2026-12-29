@@ -79,6 +79,12 @@
       "authUrl": "https://console.flatkey.ai/keys"
     },
     {
+      "id": "fluence",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://inference.fluence.cloud/app/keys"
+    },
+    {
       "id": "gemini",
       "requiresModel": true,
       "customEndpointRequiresModel": false,
@@ -95,6 +101,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://console.x.ai/team/default/api-keys"
+    },
+    {
+      "id": "haryai",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://haryai.com/en/dashboard"
     },
     {
       "id": "hopscotch",
@@ -203,6 +215,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI+Gateway+API+Keys"
+    },
+    {
+      "id": "voight",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://dashboard.voight.xyz/keys"
     },
     {
       "id": "worldrouter",

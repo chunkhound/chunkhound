@@ -63,8 +63,8 @@ class TestIdenticalChunks:
             )
             result_rs: IndexResult = index_with_rust(FIXTURE_DIR, db_rs, **rust_kwargs)
 
-            if skip_embeddings:
-                assert result_service.embeddings_generated == 0
-                assert result_rs.embeddings_generated == 0
+            # Embeddings are generated exactly when not skipped.
+            assert (result_service.embeddings_generated == 0) is skip_embeddings
+            assert (result_rs.embeddings_generated == 0) is skip_embeddings
 
             assert_identical(result_service, result_rs)

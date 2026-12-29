@@ -2021,7 +2021,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Executor method for create_vector_index - runs in DB thread."""
         try:
             # Get the correct table name for the dimensions
-            table_name = f"embeddings_{dims}"
+            table_name = _embedding_table_name(dims)
 
             # Ensure the table exists before creating the index
             self._executor_ensure_embedding_table_exists(conn, state, dims)
@@ -3233,11 +3233,21 @@ class DuckDBProvider(SerialDatabaseProvider):
         if not chunks:
             return []
 
+        # Pair each chunk with its id before the insert: DuckDB documents no row
+        # order for INSERT ... RETURNING.
+        chunk_ids = [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT nextval('chunks_id_seq') FROM range(?)", [len(chunks)]
+            ).fetchall()
+        ]
+
         # Prepare data for bulk insert
         chunk_data = []
-        for chunk in chunks:
+        for chunk_id, chunk in zip(chunk_ids, chunks, strict=True):
             chunk_data.append(
                 (
+                    chunk_id,
                     chunk.file_id,
                     chunk.chunk_type.value,
                     chunk.symbol or "",
@@ -3257,6 +3267,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         _t0 = _t.perf_counter()
         conn.execute("""
             CREATE TEMPORARY TABLE IF NOT EXISTS temp_chunks (
+                id INTEGER,
                 file_id INTEGER,
                 chunk_type TEXT,
                 symbol TEXT,
@@ -3275,20 +3286,18 @@ class DuckDBProvider(SerialDatabaseProvider):
         # Bulk insert into temp table
         conn.executemany(
             """
-            INSERT INTO temp_chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO temp_chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
             chunk_data,
         )
         _t2 = _t.perf_counter()
-        # Insert from temp to main table with RETURNING
-        result = conn.execute("""
-            INSERT INTO chunks (file_id, chunk_type, symbol, code, start_line, end_line,
-                              start_byte, end_byte, language, metadata)
+        # Insert from temp to main table
+        conn.execute("""
+            INSERT INTO chunks (id, file_id, chunk_type, symbol, code, start_line,
+                              end_line, start_byte, end_byte, language, metadata)
             SELECT * FROM temp_chunks
-            RETURNING id
         """)
         _t3 = _t.perf_counter()
-        chunk_ids = [row[0] for row in result.fetchall()]
         # Reuse temp table across calls; do not drop here
 
         # Update metrics
@@ -3960,7 +3969,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # Detect dimensions from query embedding
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions
             if not self._executor_table_exists(conn, state, table_name):
@@ -4275,7 +4284,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         if not chunk_ids:
             return {}
         dims = len(query_embedding)
-        table_name = f"embeddings_{dims}"
+        table_name = _embedding_table_name(dims)
         if not self._executor_table_exists(conn, state, table_name):
             return {}
         placeholders = ", ".join(["?"] * len(chunk_ids))
@@ -4348,10 +4357,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
                 if result:
                     target_embedding = result[0]
-                    # Extract dimensions from table name (e.g., "embeddings_1536" -> 1536)
-                    dims_match = re.match(r"embeddings_(\d+)", table)
-                    if dims_match:
-                        dims = int(dims_match.group(1))
+                    dims = _embedding_dims_from_table_name(table)
+                    if dims is not None:
                         table_name = table
                         # logger.debug(f"Found embedding in table {table} for chunk_id={chunk_id}")
                         break
@@ -4496,7 +4503,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         try:
             # Detect dimensions from query embedding (reuse pattern from search_semantic)
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions (reuse existing validation pattern)
             if not self._executor_table_exists(conn, state, table_name):

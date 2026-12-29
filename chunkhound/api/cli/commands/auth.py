@@ -13,7 +13,7 @@ import base64
 import json
 import sys
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -28,6 +28,7 @@ from chunkhound.auth import (
     TokenStore,
     UnknownAuthProviderError,
     build_oauth_provider,
+    oauth_provider_for_gateway,
     token_store_path,
 )
 from chunkhound.auth.truefoundry import (
@@ -87,7 +88,7 @@ async def auth_command(args: argparse.Namespace, config: Config) -> None:
     elif action == "status":
         _status(args, config)
     elif action == "logout":
-        _logout(args)
+        _logout(args, config)
     else:
         # No subcommand: argparse cannot print help from inside the dispatch, so
         # point the user at it and fail.
@@ -103,7 +104,7 @@ async def auth_command(args: argparse.Namespace, config: Config) -> None:
 
 
 async def _login(args: argparse.Namespace, config: Config) -> None:
-    name = args.auth_provider
+    name = _provider_name(args, config)
     provider = _build_provider(args, config, name)
 
     if not isinstance(provider, DeviceFlowProvider):
@@ -157,12 +158,7 @@ def _announce(provider: DeviceFlowProvider, device: Any) -> None:
 
 
 def _status(args: argparse.Namespace, config: Config) -> None:
-    name = getattr(args, "auth_provider", None) or _configured_provider(config)
-    if not name:
-        _fail(
-            "No OAuth provider configured. Set llm.oauth_provider or pass a "
-            "provider name: `chunkhound auth status <provider>`."
-        )
+    name = _provider_name(args, config)
     store = _open_store(name)
 
     record = store.load()
@@ -189,8 +185,8 @@ def _status(args: argparse.Namespace, config: Config) -> None:
 # --- logout -----------------------------------------------------------------
 
 
-def _logout(args: argparse.Namespace) -> None:
-    name = args.auth_provider
+def _logout(args: argparse.Namespace, config: Config) -> None:
+    name = _provider_name(args, config)
     store = _open_store(name)
     with store.lock():
         removed = _unlink(store.path)
@@ -206,12 +202,29 @@ def _logout(args: argparse.Namespace) -> None:
 # --- helpers ----------------------------------------------------------------
 
 
+def _provider_name(args: argparse.Namespace, config: Config) -> str:
+    """The provider named on the command line, else the configured gateway's."""
+    name: str | None = getattr(args, "auth_provider", None)
+    if name:
+        return name
+    usage = f"`chunkhound auth {args.auth_action} <provider>`"
+    try:
+        name = _configured_provider(config)
+    except AuthConfigurationError as exc:
+        _fail(f"{exc} To name a provider directly, run {usage}.")
+    if name is None:
+        _fail(f"No llm section configured. Pass a provider name: {usage}.")
+    return name
+
+
 def _configured_provider(config: Config) -> str | None:
-    """The ``llm.oauth_provider`` the config selects, if any."""
+    """The provider the ``llm`` gateway takes tokens from; ``None`` without one.
+
+    Raises :class:`AuthConfigurationError` when the gateway has no provider or
+    more than one.
+    """
     llm = getattr(config, "llm", None)
-    if llm is None:
-        return None
-    return getattr(llm, "oauth_provider", None)
+    return None if llm is None else oauth_provider_for_gateway(llm.provider)
 
 
 def _build_provider(
@@ -220,7 +233,7 @@ def _build_provider(
     """Construct the provider ``name`` from config and CLI options.
 
     Provider options come from the ``llm`` section's ``oauth_options`` when its
-    ``oauth_provider`` names the same provider; otherwise from repeated
+    gateway takes tokens from the same provider; otherwise from repeated
     ``--llm-oauth-option KEY=VALUE`` flags. Flags always win, so a one-off value
     can override the file. Returns the base :class:`AuthProvider`; the caller
     narrows it to a device-flow provider when it needs the interactive surface.
@@ -228,8 +241,9 @@ def _build_provider(
     options: dict[str, Any] = {}
     llm = getattr(config, "llm", None)
     ssl_verify = getattr(llm, "ssl_verify", None) if llm is not None else None
-    if llm is not None and getattr(llm, "oauth_provider", None) == name:
-        options.update(getattr(llm, "oauth_options", None) or {})
+    with suppress(AuthConfigurationError):
+        if _configured_provider(config) == name:
+            options.update(getattr(llm, "oauth_options", None) or {})
 
     raw = getattr(args, "auth_oauth_option", None)
     if raw:

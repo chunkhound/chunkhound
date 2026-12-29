@@ -78,3 +78,23 @@ def test_js_class_declaration_maps_to_class():
     assert foo is not None
     assert foo.metadata.get("node_type") == "class_declaration"
     assert foo.chunk_type == ChunkType.CLASS
+
+
+@pytest.mark.parametrize(
+    "language",
+    [Language.JAVASCRIPT, Language.JSX, Language.TYPESCRIPT, Language.TSX],
+)
+@pytest.mark.parametrize("keyword", ["function*", "async function*"])
+def test_generator_function_is_a_named_function(language, keyword):
+    code = f"{keyword} watchOrders() {{\n  yield take(ORDER);\n}}"
+    chunks = ParserFactory().create_parser(language).parse_content(code, "f", FileId(1))
+    assert [(c.symbol, c.chunk_type, c.code) for c in chunks] == [
+        ("watchOrders", ChunkType.FUNCTION, code)
+    ]
+
+
+def test_generator_in_vue_script_is_a_named_function():
+    code = "<script setup>\nfunction* pages() {\n  yield 1;\n}\n</script>\n"
+    parser = ParserFactory().create_parser(Language.VUE)
+    chunks = parser.parse_content(code, "List.vue", FileId(1))
+    assert ("pages", ChunkType.FUNCTION) in {(c.symbol, c.chunk_type) for c in chunks}

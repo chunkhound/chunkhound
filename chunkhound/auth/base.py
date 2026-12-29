@@ -8,7 +8,7 @@ subclass :class:`chunkhound.auth.oauth.DeviceFlowOAuthProvider`.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 __all__ = [
     "AuthRequiredError",
@@ -52,6 +52,12 @@ class AuthProvider(ABC):
     Implementations may refresh silently when they hold a usable refresh token,
     but must never prompt: an interactive login is a separate, explicit step.
     """
+
+    #: The ``llm.provider`` value whose gateway accepts this provider's tokens.
+    #: A provider that is not built in declares it so that ``auth_method:
+    #: "oauth"`` can find the provider from the configured gateway. A gateway
+    #: with a built-in binding keeps that binding.
+    gateway: ClassVar[str | None] = None
 
     @abstractmethod
     async def get_token(self) -> str:

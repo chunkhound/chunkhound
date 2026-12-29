@@ -102,6 +102,9 @@ def test_scan_files_and_should_index_agree_on_plain_gitignore(
     nested = _init_repo(repo / "vendor" / "lib")
     write_file(nested, "s.log")
     write_file(nested, "s.txt")
+    # Only libgit2 mode admits files in a repo below a gitignored ancestor.
+    inner = _init_repo(repo / "build" / "deep" / "inner")
+    write_file(inner, "app.py")
 
     assert _disagreements(repo, backend) == []
 
@@ -116,6 +119,12 @@ def test_scan_files_and_should_index_agree_on_config_excludes(
         write_file(repo, rel)
 
     assert _disagreements(repo, backend, config_exclude=("**/gen/**",)) == []
+
+    # From the workspace, /cache/** applies relative to the outer repo in
+    # python mode. Its nested repo still admits app.py.
+    inner = _init_repo(repo / "cache" / "inner")
+    write_file(inner, "app.py")
+    assert _disagreements(tmp_path, backend, config_exclude=("/cache/**",)) == []
 
 
 def test_scan_files_matches_should_index_for_info_exclude(
