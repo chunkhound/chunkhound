@@ -11,8 +11,8 @@ Authentication currently covers the **`llm` section only**. Embedding and rerank
 
 ## Overview
 
-- A provider is selected with `llm.auth_method: "oauth"` and `llm.oauth_provider: "<name>"`.
-- You sign in **once, explicitly**, with `chunkhound auth login <provider>`.
+- OAuth is turned on with `llm.auth_method: "oauth"`. The identity provider follows from `llm.provider`: each gateway that supports OAuth has exactly one.
+- You sign in **once, explicitly**, with `chunkhound auth login`.
 - After that, `index` and `mcp` refresh the token **silently** in the background. They never prompt: a non-interactive run either uses the token, refreshes it, or stops with a clear message telling you to run the login command.
 - The default is unchanged. `auth_method` defaults to `"api_key"`, so existing configurations behave exactly as before.
 
@@ -20,7 +20,7 @@ This separation is deliberate: the MCP server speaks over stdio and must never b
 
 ## Quick start
 
-Set the `llm` section to OAuth and name the provider. Everything a provider needs is deployment-specific, so it lives in `oauth_options`, never in code:
+Set the `llm` section to OAuth. Everything an identity provider needs is deployment-specific, so it lives in `oauth_options`, never in code:
 
 ```json
 {
@@ -29,7 +29,6 @@ Set the `llm` section to OAuth and name the provider. Everything a provider need
     "base_url": "https://gateway.example.com/api/llm",
     "model": "<virtual-account>/<model>",
     "auth_method": "oauth",
-    "oauth_provider": "truefoundry",
     "oauth_options": {
       "control_plane_url": "https://sso.example.com",
       "tenant": "<tenant>"
@@ -41,7 +40,7 @@ Set the `llm` section to OAuth and name the provider. Everything a provider need
 Sign in:
 
 ```bash
-chunkhound auth login truefoundry
+chunkhound auth login
 ```
 
 The command prints a verification URL and a short user code, opens your browser, and stores the tokens it receives under `~/.chunkhound/auth/truefoundry.json` (mode `0600`). Check the result with:
@@ -53,7 +52,7 @@ chunkhound auth status
 From then on, `chunkhound index` and the MCP server use the stored credential. To sign out and remove it:
 
 ```bash
-chunkhound auth logout truefoundry
+chunkhound auth logout
 ```
 
 ## How it works
@@ -75,10 +74,12 @@ If the refresh token is expired or revoked, the runtime stops with a message end
 ## CLI
 
 ```bash
-chunkhound auth login <provider>     # start the device flow, store tokens, open the browser
+chunkhound auth login [provider]     # start the device flow, store tokens, open the browser
 chunkhound auth status [provider]    # show the credential file, identity, and expiry (no network)
-chunkhound auth logout <provider>    # delete the stored credential
+chunkhound auth logout [provider]    # delete the stored credential
 ```
+
+The provider defaults to the one the configured `llm.provider` gateway uses, so a project with an OAuth `llm` section never needs to name it.
 
 - `login` exits `0` on success and `1` on failure or when the device authorization times out (five minutes).
 - `status` exits `0` when a signed-in, unexpired credential is present, and `1` when it is missing, expired, or carries no readable expiry — a credential whose lifetime is unknown is not reported as valid. It reads only the file, so it never triggers a refresh.
@@ -86,7 +87,7 @@ chunkhound auth logout <provider>    # delete the stored credential
 
 `status` reports the signed-in identity by reading the unverified `sub`/`email` claim of the access token; it is display-only and shows `(unknown)` when the token carries neither.
 
-Provider options come from the `llm` section's `oauth_options` when its `oauth_provider` names the same provider; otherwise pass them on the command line:
+Provider options come from the `llm` section's `oauth_options`. To sign in without a configured gateway, name the provider and pass its options on the command line:
 
 ```bash
 chunkhound auth login truefoundry \
@@ -98,17 +99,17 @@ chunkhound auth login truefoundry \
 
 | Field | Meaning |
 |---|---|
-| `llm.auth_method` | `"api_key"` (default) or `"oauth"`. Applies to the whole `llm` section. |
-| `llm.oauth_provider` | Registered provider name, for example `truefoundry`. Required when `auth_method` is `"oauth"`. |
+| `llm.auth_method` | `"api_key"` (default) or `"oauth"`. Applies to the whole `llm` section. `"oauth"` needs an `llm.provider` that supports it: `truefoundry`, or the gateway of a [custom provider](#writing-your-own-provider). |
 | `llm.oauth_options` | Provider-specific mapping. `truefoundry` needs `control_plane_url` and `tenant`; `verification_hosts` (optional) allow-lists the hosts a login may open. |
 
-Environment variables follow the same pattern: `CHUNKHOUND_LLM_AUTH_METHOD`, `CHUNKHOUND_LLM_OAUTH_PROVIDER`, and `CHUNKHOUND_LLM_OAUTH_OPTIONS__<KEY>`.
+Environment variables follow the same pattern: `CHUNKHOUND_LLM_AUTH_METHOD` and `CHUNKHOUND_LLM_OAUTH_OPTIONS__<KEY>`.
 
 Contradictory settings are rejected before any network call, and the message names the field and the fix (never a key value):
 
 - `auth_method: "oauth"` together with an `api_key` (from the file, `CHUNKHOUND_LLM_API_KEY`, or `--llm-api-key`) is an error.
-- `auth_method: "api_key"` (the default) together with `oauth_provider` or `oauth_options` is an error.
-- `auth_method: "oauth"` without a registered `oauth_provider` lists the registered names.
+- `auth_method: "api_key"` (the default) together with `oauth_options` is an error.
+- `auth_method: "oauth"` on a gateway without an identity provider is an error that lists the gateways that support OAuth.
+- A custom provider without an `llm.base_url` of its own is an error, because its token would go to the public vendor endpoint.
 
 ## Writing your own provider
 
@@ -119,6 +120,7 @@ The complete, runnable example lives at [`examples/auth/acme_provider.py`](https
 ```python
 class AcmeSSO(DeviceFlowOAuthProvider):
     name = "acme"
+    gateway = "openai"
 
     async def request_device_code(self) -> dict[str, Any]:
         # start the flow; return whatever poll_token needs
@@ -157,6 +159,10 @@ class AcmeSSO(DeviceFlowOAuthProvider):
         return self._normalise(response.json())
 ```
 
+`gateway` is the `llm.provider` value whose gateway accepts the tokens. A private gateway that speaks the OpenAI protocol uses `"openai"`, with its address in `llm.base_url`. It must be an OpenAI-compatible provider, and a gateway with a built-in identity provider (`truefoundry`) keeps it.
+
+Only one installed provider may claim a gateway. If two installed packages both declare `gateway = "openai"`, a configuration with `provider: "openai"` and `auth_method: "oauth"` is refused with an error that names both, because no setting chooses between them. Keep one per Python environment. Configurations that use an API key or another gateway are not affected.
+
 Register the provider so configuration can select it — **Route A**, at import time:
 
 ```python
@@ -172,22 +178,38 @@ Or **Route B**, as an installed package's entry point, discovered automatically:
 acme = "my_package:AcmeSSO"
 ```
 
-Then select it with a config block, exactly as in Quick start, and sign in:
+Then point an `llm` section at that gateway and sign in:
+
+```json
+{
+  "llm": {
+    "provider": "openai",
+    "base_url": "https://llm.example.com/v1",
+    "model": "<model>",
+    "auth_method": "oauth",
+    "oauth_options": {
+      "control_plane_url": "https://sso.example.com",
+      "tenant": "<tenant>"
+    }
+  }
+}
+```
 
 ```bash
-chunkhound auth login acme
-chunkhound auth status acme
+chunkhound auth login
+chunkhound auth status
 ```
 
 A provider checklist:
 
 - Set a non-empty, lower-case `name` — it is the registry key and the credential file name.
+- Set `gateway` to the `llm.provider` value the tokens are for.
 - Return tokens under `access_token` / `refresh_token` (or let the base class normalise your response object).
 - Record `expires_at`, or `expires_in`, or read the access token's JWT `exp` — otherwise the base class treats the token as stale and refreshes on every request.
 - Raise `DeviceAuthorizationPendingError` while approval is pending and `RefreshTokenRejectedError` when the refresh token is spent.
 - Validate the verification URL (https only, allow-listed host) before opening it.
 
-The example is exercised in the test suite: a fixture loads the module by path and runs `chunkhound auth login acme` against a fake control plane, so it cannot rot.
+The example is exercised in the test suite: a fixture loads the module by path and runs `chunkhound auth login` against a fake control plane, so it cannot rot.
 
 ## Troubleshooting
 

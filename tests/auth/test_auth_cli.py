@@ -75,10 +75,10 @@ def fake_transport(monkeypatch):
     return select
 
 
-def _config(*, oauth_provider: str | None = "truefoundry", **llm_kwargs: Any) -> Any:
+def _config(*, provider: str = "truefoundry", **llm_kwargs: Any) -> Any:
     """A stand-in ``Config`` carrying only the ``llm`` section the CLI reads."""
     llm = SimpleNamespace(
-        oauth_provider=oauth_provider,
+        provider=provider,
         oauth_options=llm_kwargs.pop("oauth_options", {}),
         ssl_verify=llm_kwargs.pop("ssl_verify", None),
         **llm_kwargs,
@@ -103,14 +103,85 @@ def _truefoundry_options() -> dict[str, Any]:
     return {"control_plane_url": "https://ctrl.example.com", "tenant": "acme"}
 
 
-# --- parser -----------------------------------------------------------------
+# --- the provider argument is optional ----------------------------------------
 
 
-def test_auth_login_requires_a_provider_name() -> None:
-    """A missing provider argument is a parser error, not a silent default."""
-    parser = create_parser()
-    with pytest.raises(SystemExit):
-        parser.parse_args(["auth", "login"])
+async def test_llm_provider_alone_drives_login_refresh_status_and_logout(
+    tmp_path: Path, auth_home: Path, fake_transport, monkeypatch, capsys
+) -> None:
+    """No provider name anywhere but ``llm.provider``, from login to logout."""
+    server = fake_transport(FakeTrueFoundry())
+    monkeypatch.setattr("chunkhound.auth.truefoundry.webbrowser.open", lambda url: True)
+
+    async def run(action: str) -> Config:
+        args = create_parser().parse_args(["auth", action])
+        config = Config(
+            args=args,
+            target_dir=tmp_path,
+            llm={
+                "provider": "truefoundry",
+                "base_url": "https://gw.example/api/llm",
+                "model": "acct/model",
+                "auth_method": "oauth",
+                "oauth_options": _truefoundry_options(),
+            },
+        )
+        await auth_cmd.auth_command(args, config)
+        return config
+
+    config = await run("login")
+    store = TokenStore(auth_home)
+    signed_in = store.load()
+    assert signed_in is not None
+
+    # Once the access token expires, an LLM request refreshes it silently.
+    store.save({**signed_in, "expires_at": time.time() - 1})
+    assert config.llm is not None
+    utility, _ = config.llm.get_provider_configs()
+    token = await utility["api_key"]()
+    refreshed = store.load()
+    assert refreshed is not None
+    assert token == refreshed["access_token"]
+    assert refreshed["refresh_token"] != signed_in["refresh_token"]
+    assert server.token_requests()[-1]["grantType"] == "refresh_token"
+
+    await run("status")
+    await run("logout")
+    assert not auth_home.exists()
+    out = capsys.readouterr().out
+    assert "Provider:        truefoundry" in out
+    assert "Signed out of truefoundry" in out
+
+
+@pytest.mark.parametrize("action", ["login", "status", "logout"])
+async def test_no_argument_and_no_oauth_gateway_explains_both_fixes(
+    action: str, capsys
+) -> None:
+    """The message names a gateway to configure and the explicit form to run."""
+    with pytest.raises(SystemExit) as excinfo:
+        await auth_cmd.auth_command(
+            _args(auth_action=action, auth_provider=None), _config(provider="openai")
+        )
+
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert "truefoundry" in err
+    assert f"chunkhound auth {action} <provider>" in err
+
+
+async def test_explicit_provider_works_without_a_project_config(
+    auth_home: Path, fake_transport, monkeypatch
+) -> None:
+    """``auth login truefoundry --llm-oauth-option ...`` needs no llm section."""
+    fake_transport(FakeTrueFoundry())
+    monkeypatch.setattr("chunkhound.auth.truefoundry.webbrowser.open", lambda url: True)
+    options = [f"{key}={value}" for key, value in _truefoundry_options().items()]
+
+    await auth_cmd.auth_command(
+        _args(auth_oauth_option=options), SimpleNamespace(llm=None)
+    )
+
+    assert TokenStore(auth_home).load() is not None
 
 
 # --- login ------------------------------------------------------------------
@@ -251,9 +322,7 @@ async def test_login_without_a_device_flow_fails_cleanly(
 
     try:
         with pytest.raises(SystemExit) as excinfo:
-            await auth_cmd.auth_command(
-                _args(auth_provider="tokenonly"), _config(oauth_provider="tokenonly")
-            )
+            await auth_cmd.auth_command(_args(auth_provider="tokenonly"), _config())
     finally:
         registry._REGISTRY.clear()
         registry._REGISTRY.update(saved)
@@ -284,19 +353,6 @@ async def test_status_reports_expiry_and_identity_without_tokens(
     assert "alice@example.com" in out
     assert "valid for" in out
     assert "refresh-secret" not in out
-
-
-async def test_status_defaults_to_the_configured_provider(
-    auth_home: Path, capsys
-) -> None:
-    TokenStore(auth_home).save(
-        {"access_token": "access", "expires_at": time.time() + 3600}
-    )
-    args = _args(auth_action="status", auth_provider=None)
-
-    await auth_cmd.auth_command(args, _config(oauth_provider="truefoundry"))
-
-    assert "truefoundry" in capsys.readouterr().out
 
 
 async def test_status_not_signed_in_exits_one(auth_home: Path, capsys) -> None:
@@ -448,10 +504,9 @@ def test_auth_login_parse_does_not_override_the_embedding_provider(
             "base_url": "https://gw.example/api/llm",
             "model": "acct/model",
             "auth_method": "oauth",
-            "oauth_provider": "truefoundry",
         },
     )
 
     assert config.embedding is None
     assert config.llm is not None
-    assert config.llm.oauth_provider == "truefoundry"
+    assert config.llm.provider == "truefoundry"
