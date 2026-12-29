@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from loguru import logger
 
@@ -105,6 +105,10 @@ def normalize_file_path(path: Path | str) -> str:
 
 QueueResultCallback = Callable[[str, Path, bool, str | None], None]
 AdmissionCallback = Callable[[str, Path, bool], bool]
+
+
+class EventsLostCallback(Protocol):
+    def __call__(self, *, dropped: bool = False) -> None: ...
 
 
 class _WatchmanTranslationError(RuntimeError):
@@ -232,7 +236,7 @@ class SimpleEventHandler:
         source_event_callback: Callable[[str, Path], None] | None = None,
         filtered_event_callback: Callable[[str, Path], None] | None = None,
         admission_callback: AdmissionCallback | None = None,
-        events_lost_callback: Callable[..., None] | None = None,
+        events_lost_callback: EventsLostCallback | None = None,
     ):
         self.event_queue = event_queue
         self.config = config

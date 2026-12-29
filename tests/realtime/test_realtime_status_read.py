@@ -12,6 +12,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from chunkhound.providers.database.serial_database_provider import (
     SerialDatabaseProvider,
 )
 from chunkhound.services.realtime.service import RealtimeIndexingService
+from chunkhound.utils import rust_ignore_matcher
 
 
 class _Server(MCPServerBase):
@@ -207,3 +209,45 @@ async def test_hold_before_the_store_reports_uses_the_long_ceiling(
         assert "last phase: embed" in realtime["live_indexing_hint"]
     finally:
         provider.set_rust_pipeline_in_progress(False)
+
+
+@pytest.mark.asyncio
+async def test_status_reports_a_native_too_old_for_realtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With chunkhound-native 7.0.0, realtime ran and rejected every event."""
+
+    class OldNativeIgnoreMatcher:
+        def __init__(self, *_args: object) -> None: ...
+
+        def matches(self, _path: str, _is_dir: bool) -> bool:
+            return False
+
+        def should_index(self, _path: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        rust_ignore_matcher, "_NativeIgnoreMatcher", OldNativeIgnoreMatcher
+    )
+    root = tmp_path / "repo"
+    root.mkdir()
+    db_path = tmp_path / "db.duckdb"
+    config = Config(
+        database={"path": str(db_path), "provider": "duckdb"},
+        indexing={"realtime_backend": "watchdog"},
+        target_dir=root,
+    )
+    server = _Server(config)
+    server.services = create_services(db_path, config)
+    try:
+        await server._deferred_connect_and_start(root)
+        assert server._realtime_start_task is not None
+        await asyncio.wait({server._realtime_start_task})
+        realtime = _realtime(server)
+        assert not realtime["monitoring_ready"]
+        assert realtime["service_state"] == "degraded"
+        installed = version("chunkhound-native")
+        for expected in (installed, "realtime_target", "walk_files"):
+            assert expected in realtime["last_error"]
+    finally:
+        await server.cleanup()
