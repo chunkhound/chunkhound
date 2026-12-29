@@ -30,6 +30,11 @@ pub const DEFAULT_MAX_WAIT_SECONDS: f64 = 10.0;
 /// threshold and `_EVENT_HISTORY_RETENTION_SECONDS` = 10 s retention window
 /// (pipeline.py:1249-1250).
 pub const EVENT_HISTORY_CAPACITY: usize = 1000;
+/// Retention window for the dedup history, mirroring the Python
+/// `_EVENT_HISTORY_RETENTION_SECONDS` = 10 s (pipeline.py:1250). Entries older
+/// than this are dropped from the history once it exceeds
+/// `EVENT_HISTORY_CAPACITY`; a burst entirely inside the window frees nothing.
+pub const EVENT_HISTORY_RETENTION_SECONDS: f64 = 10.0;
 
 /// A filesystem event kind accepted by [`super::RealtimeConsumerCore::on_event`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,9 +187,9 @@ pub struct RetryPlan {
 pub struct RunFinished {
     /// Set when the batch was requeued for a retry.
     pub retry: Option<RetryPlan>,
-    /// Set when the retry budget was exhausted (or the run failed outright):
-    /// the batch paths were recorded as failed.
-    pub exhausted: bool,
+    /// Set when the run failed outright or its retry budget was exhausted: the
+    /// batch paths were recorded as failed.
+    pub failed: bool,
 }
 
 impl RunFinished {
@@ -192,7 +197,7 @@ impl RunFinished {
     pub fn settled() -> Self {
         RunFinished {
             retry: None,
-            exhausted: false,
+            failed: false,
         }
     }
 }
@@ -207,7 +212,9 @@ pub struct Stats {
     pub retries: u64,
     /// Distinct paths recorded as failed since the consumer started. Never
     /// cleared on a later success; matches Python's `failed_files` count
-    /// (service.py:566).
+    /// (service.py:566). Entries may be directory prefixes as well as file
+    /// paths, because a failed folder batch records its prefix too — see
+    /// `record_failed`.
     pub failed: usize,
     pub last_batch_size: usize,
     pub last_batch_age_seconds: Option<f64>,

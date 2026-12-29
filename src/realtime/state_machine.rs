@@ -7,7 +7,8 @@ use super::types::{
     Batch, ChangeChunk, EventKind, Operation, OverflowSnapshot, OverflowState, ResyncRequest,
     RetryPlan, RunFinished, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason, DEBOUNCE_SECONDS,
     DEFAULT_MAX_FILES, DEFAULT_MAX_WAIT_SECONDS, EVENT_BUFFER_CAPACITY, EVENT_DEDUP_WINDOW_SECONDS,
-    EVENT_HISTORY_CAPACITY, MAX_RETRY_BUDGET, RETRY_BASE_DELAY_SECONDS,
+    EVENT_HISTORY_CAPACITY, EVENT_HISTORY_RETENTION_SECONDS, MAX_RETRY_BUDGET,
+    RETRY_BASE_DELAY_SECONDS,
 };
 
 /// Tunables for the consumer core. Defaults match the Python consumer and the
@@ -359,8 +360,9 @@ impl RealtimeConsumerCore {
             return RunFinished::settled();
         }
 
-        // The batch is no longer running, so its change paths stop counting as
-        // in-flight from here on.
+        // The batch is no longer in flight. Apply its outcome: a clean run
+        // settles it, a failure or an exhausted retry budget records the batch
+        // paths as failed, and a busy database requeues it behind a backoff.
         match outcome {
             RunOutcome::Done => {
                 self.last_batch_outcome = Some(RunOutcome::Done);
@@ -371,7 +373,7 @@ impl RealtimeConsumerCore {
                 self.record_failed(&in_flight);
                 RunFinished {
                     retry: None,
-                    exhausted: true,
+                    failed: true,
                 }
             }
             RunOutcome::DatabaseBusy => {
@@ -390,7 +392,7 @@ impl RealtimeConsumerCore {
                     self.record_failed(&in_flight);
                     return RunFinished {
                         retry: None,
-                        exhausted: true,
+                        failed: true,
                     };
                 }
 
@@ -403,7 +405,7 @@ impl RealtimeConsumerCore {
                         attempt: retry_count + 1,
                         delay_seconds: delay,
                     }),
-                    exhausted: false,
+                    failed: false,
                 }
             }
         }
@@ -475,7 +477,11 @@ impl RealtimeConsumerCore {
         self.pending.keys().cloned().collect()
     }
 
-    /// Paths recorded as failed.
+    /// Paths recorded as failed, in sorted order.
+    ///
+    /// Entries may be directory prefixes (`dirs_to_index`/`dirs_to_delete` from
+    /// a failed folder batch) as well as file paths; see `record_failed` for why
+    /// the two are mixed, matching Python's `failed_files`.
     pub fn failed_paths(&self) -> Vec<PathBuf> {
         self.failed.iter().cloned().collect()
     }
@@ -593,11 +599,11 @@ impl RealtimeConsumerCore {
 
     fn prune_recent_events(&mut self, now: f64) {
         // Mirrors Python's retention window: prune runs once the dedup history
-        // exceeds EVENT_HISTORY_CAPACITY and drops entries older than the 10 s
-        // dedup retention. There is no fallback that clears the map: if every
-        // entry in a burst is under 10 s old nothing is dropped, so the map
-        // can grow without bound.
-        let cutoff = now - 10.0;
+        // exceeds EVENT_HISTORY_CAPACITY and drops entries older than the
+        // EVENT_HISTORY_RETENTION_SECONDS dedup retention. There is no fallback
+        // that clears the map: if every entry in a burst is under 10 s old
+        // nothing is dropped, so the map can grow without bound.
+        let cutoff = now - EVENT_HISTORY_RETENTION_SECONDS;
         self.recent_events.retain(|_, (_, at)| *at > cutoff);
     }
 
@@ -738,6 +744,9 @@ impl RealtimeConsumerCore {
     fn requeue(&mut self, in_flight: InFlightBatch, ready_at: f64, retry_count: u32) {
         for (path, entry) in in_flight.entries {
             if let Some(pending) = self.pending.get_mut(&path) {
+                // The newer entry supersedes the requeued one and keeps its own
+                // (reset) retry budget, so a path written steadily through
+                // repeated busy retries never exhausts the budget — intentional.
                 pending.ready_at = pending.ready_at.max(ready_at);
                 continue;
             }
@@ -772,6 +781,16 @@ impl RealtimeConsumerCore {
         }
     }
 
+    /// Record every path in a failed batch in the cumulative `failed` set.
+    ///
+    /// The batch's change and delete lists hold file paths, while
+    /// `dirs_to_index` and `dirs_to_delete` hold directory prefixes, and all
+    /// four land in the same set. That matches Python, whose `failed_files` set
+    /// also mixes files and directories: it records `str(mutation.path)` for a
+    /// failed `dir_delete` (pipeline.py:1575) and for any exhausted
+    /// compaction-busy mutation, directories included (pipeline.py:503, :551).
+    /// Callers and status consumers must treat each entry as a path that may
+    /// name a directory prefix, not only a file.
     fn record_failed(&mut self, in_flight: &InFlightBatch) {
         for path in in_flight.batch.files_to_change.iter() {
             self.failed.insert(path.clone());

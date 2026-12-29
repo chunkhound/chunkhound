@@ -164,7 +164,7 @@ fn overflow_burst_failure_records_the_failed_state_and_keeps_queued_work() {
     // batch nor a batch id.
     let finished = core.on_run_finished(batch.id, RunOutcome::Done, 1.1);
     assert!(finished.retry.is_none());
-    assert!(!finished.exhausted);
+    assert!(!finished.failed);
 
     let queued_batch = core.poll(1.1).expect("queued event batch");
     assert_eq!(queued_batch.id, 2);
@@ -486,7 +486,7 @@ fn retry_budget_exhaustion_records_the_path_as_failed() {
     let mut attempts = 0;
     loop {
         let finished = core.on_run_finished(batch.id, RunOutcome::DatabaseBusy, now);
-        if finished.exhausted {
+        if finished.failed {
             break;
         }
         let plan = finished.retry.expect("retry scheduled");
@@ -562,7 +562,7 @@ fn a_failed_run_records_the_paths_as_failed() {
     let batch = core.poll(0.6).expect("batch");
     let finished = core.on_run_finished(batch.id, RunOutcome::Failed, 0.6);
 
-    assert!(finished.exhausted);
+    assert!(finished.failed);
     assert!(finished.retry.is_none());
     assert_eq!(core.failed_paths(), vec![path("a.py")]);
 }
@@ -651,7 +651,7 @@ fn folder_only_retry_budget_exhausts_and_records_the_prefix() {
     let mut exhausted = false;
     for _ in 0..10 {
         let finished = core.on_run_finished(batch.id, RunOutcome::DatabaseBusy, now);
-        if finished.exhausted {
+        if finished.failed {
             exhausted = true;
             break;
         }
