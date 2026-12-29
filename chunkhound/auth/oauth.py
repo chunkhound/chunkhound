@@ -10,6 +10,7 @@ A subclass looks like::
 
     class AcmeSSO(DeviceFlowOAuthProvider):
         name = "acme"
+        gateway = "openai"
 
         async def request_device_code(self) -> dict:
             ...  # start the flow, return whatever poll_token needs
@@ -118,9 +119,10 @@ def _coerce_token_payload(payload: Any) -> TokenRecord:
 class DeviceFlowOAuthProvider(AuthProvider):
     """Shared device-flow token handling; subclasses supply the three hooks.
 
-    ``name`` is the registry key used to select this provider in configuration;
-    every concrete subclass must set it. An intermediate abstract base may leave
-    it for its concrete subclasses.
+    ``name`` is the registry key and the credential file name; every concrete
+    subclass must set it. An intermediate abstract base may leave it for its
+    concrete subclasses. ``gateway`` (see :class:`AuthProvider`) names the
+    ``llm.provider`` that selects this provider in configuration.
     """
 
     name: ClassVar[str]
@@ -145,7 +147,7 @@ class DeviceFlowOAuthProvider(AuthProvider):
         if not isinstance(name, str) or not name:
             raise TypeError(
                 f"{cls.__name__} must declare a non-empty string `name` class "
-                "attribute; it is the registry key used to select the provider."
+                "attribute; it is the registry key and credential file name."
             )
 
     def __init__(

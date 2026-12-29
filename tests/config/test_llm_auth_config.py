@@ -29,7 +29,6 @@ OAUTH_LLM = {
     "base_url": "https://gw.example/api/llm",
     "model": "acct/model",
     "auth_method": "oauth",
-    "oauth_provider": "truefoundry",
     "oauth_options": {"control_plane_url": "https://ctrl.example", "tenant": "acme"},
 }
 
@@ -62,7 +61,6 @@ def test_default_llm_auth_is_api_key(proj: Path) -> None:
 
     assert config.llm is not None
     assert config.llm.auth_method == "api_key"
-    assert config.llm.oauth_provider is None
     assert config.llm.oauth_options == {}
 
 
@@ -77,7 +75,6 @@ def test_env_populates_auth_fields_and_nested_options(
     monkeypatch.setenv("CHUNKHOUND_LLM_BASE_URL", "https://gw.example/api/llm")
     monkeypatch.setenv("CHUNKHOUND_LLM_MODEL", "acct/model")
     monkeypatch.setenv("CHUNKHOUND_LLM_AUTH_METHOD", "oauth")
-    monkeypatch.setenv("CHUNKHOUND_LLM_OAUTH_PROVIDER", "truefoundry")
     monkeypatch.setenv(
         "CHUNKHOUND_LLM_OAUTH_OPTIONS__CONTROL_PLANE_URL", "https://ctrl.example"
     )
@@ -87,7 +84,6 @@ def test_env_populates_auth_fields_and_nested_options(
 
     assert config.llm is not None
     assert config.llm.auth_method == "oauth"
-    assert config.llm.oauth_provider == "truefoundry"
     assert config.llm.oauth_options["tenant"] == "acme"
     assert config.llm.oauth_options["control_plane_url"] == "https://ctrl.example"
 
@@ -104,7 +100,6 @@ def test_env_verification_hosts_is_a_single_host_allow_list(
     monkeypatch.setenv("CHUNKHOUND_LLM_BASE_URL", "https://gw.example/api/llm")
     monkeypatch.setenv("CHUNKHOUND_LLM_MODEL", "acct/model")
     monkeypatch.setenv("CHUNKHOUND_LLM_AUTH_METHOD", "oauth")
-    monkeypatch.setenv("CHUNKHOUND_LLM_OAUTH_PROVIDER", "truefoundry")
     monkeypatch.setenv(
         "CHUNKHOUND_LLM_OAUTH_OPTIONS__CONTROL_PLANE_URL", "https://ctrl.example"
     )
@@ -134,7 +129,6 @@ def test_cli_verification_hosts_is_a_single_host_allow_list(proj: Path) -> None:
         llm_base_url="https://gw.example/api/llm",
         llm_synthesis_model="acct/model",
         llm_auth_method="oauth",
-        llm_oauth_provider="truefoundry",
         llm_oauth_option=[
             "control_plane_url=https://ctrl.example",
             "tenant=acme",
@@ -161,7 +155,6 @@ def test_cli_flags_populate_auth_fields(proj: Path) -> None:
         llm_base_url="https://gw.example/api/llm",
         llm_synthesis_model="acct/model",
         llm_auth_method="oauth",
-        llm_oauth_provider="truefoundry",
         llm_oauth_option=[
             "control_plane_url=https://ctrl.example",
             "tenant=acme",
@@ -186,7 +179,6 @@ def test_oauth_option_flag_keeps_values_containing_equals(proj: Path) -> None:
         llm_base_url="https://gw.example/api/llm",
         llm_synthesis_model="acct/model",
         llm_auth_method="oauth",
-        llm_oauth_provider="truefoundry",
         llm_oauth_option=["control_plane_url=https://ctrl.example?a=1&b=2"],
     )
 
@@ -213,20 +205,7 @@ def test_malformed_oauth_option_flag_is_rejected(proj: Path) -> None:
     "llm",
     [
         {**OAUTH_LLM, "api_key": SECRET},
-        {"provider": "truefoundry", "auth_method": "oauth"},
-        {
-            "provider": "truefoundry",
-            "auth_method": "oauth",
-            "oauth_provider": "nope",
-        },
-        {"provider": "openai", "oauth_provider": "truefoundry"},
         {"provider": "openai", "oauth_options": {"tenant": "acme"}},
-        # B2: the token would go to a gateway that did not issue it.
-        {
-            "provider": "openai",
-            "auth_method": "oauth",
-            "oauth_provider": "truefoundry",
-        },
     ],
 )
 def test_contradictory_llm_auth_configs_raise(proj: Path, llm: dict) -> None:
@@ -265,19 +244,15 @@ def test_oauth_section_cannot_mix_an_api_key_role(proj: Path) -> None:
     assert "whole llm section" in str(excinfo.value)
 
 
-def test_oauth_requires_an_oauth_capable_provider(proj: Path) -> None:
-    """A provider that cannot carry a bearer token is rejected under oauth."""
+@pytest.mark.parametrize("provider", ["openai", "deepseek", "anthropic"])
+def test_gateway_without_an_oauth_binding_is_refused(proj: Path, provider: str) -> None:
+    """The error names the gateways that do support OAuth."""
     with pytest.raises(ValidationError) as excinfo:
-        Config(
-            target_dir=proj,
-            llm={
-                "provider": "anthropic",
-                "auth_method": "oauth",
-                "oauth_provider": "truefoundry",
-            },
-        )
+        Config(target_dir=proj, llm={**OAUTH_LLM, "provider": provider})
 
-    assert "oauth" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert f"not supported for provider '{provider}'" in message
+    assert "Providers that support it: truefoundry" in message
 
 
 def test_valid_oauth_config_loads(proj: Path) -> None:
@@ -286,7 +261,6 @@ def test_valid_oauth_config_loads(proj: Path) -> None:
 
     assert config.llm is not None
     assert config.llm.auth_method == "oauth"
-    assert config.llm.oauth_provider == "truefoundry"
 
 
 def test_llm_oauth_and_embedding_api_key_coexist(proj: Path) -> None:
