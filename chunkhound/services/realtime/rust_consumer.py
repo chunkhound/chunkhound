@@ -1,4 +1,4 @@
-"""Opt-in Rust realtime indexing consumer (Milestone 2).
+"""Opt-in Rust realtime indexing consumer.
 
 Wraps the native ``chunkhound_native.RustRealtimeConsumer`` for the daemon. With
 ``indexing.realtime_consumer = "rust"`` the producer routes events here instead
@@ -15,11 +15,9 @@ of the asyncio ``event_queue``; this class owns the worker's callbacks:
   that discovery reports an incomplete scan (a walk/stat error was tolerated),
   the deletes are skipped and the discovered files are still indexed.
 
-Default behavior is unchanged: nothing constructs this class unless the flag is
-``"rust"`` (see ``realtime.rs``-style opt-in; the default is ``"python"``).
+Default behavior is unchanged: nothing constructs this class unless
+``indexing.realtime_consumer`` is ``"rust"`` (the default is ``"python"``).
 """
-
-from __future__ import annotations
 
 import threading
 from collections.abc import Callable
@@ -34,6 +32,7 @@ from chunkhound.pipeline_bridge import run_rust_pipeline_sync
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
+from chunkhound.services.indexing_coordinator import DiscoveryResult
 from chunkhound.services.rust_handover import rust_database_handover
 
 # How long ``RustRealtimeConsumer.stop`` waits for the native worker join before
@@ -57,10 +56,13 @@ def _is_busy(error: Exception) -> bool:
 def _is_cancelled(error: Exception) -> bool:
     """True when the error is a shutdown cancellation, not a run failure.
 
-    Matched by name so this module does not import the native extension at
-    import time (the native consumer is built lazily in ``_build_native``).
+    The native exception class is imported lazily so this module still imports
+    without the compiled extension (the native consumer is built lazily in
+    ``_build_native``).
     """
-    return type(error).__name__ == "PipelineCancelledError"
+    from chunkhound_native import PipelineCancelledError
+
+    return isinstance(error, PipelineCancelledError)
 
 
 def _iso_from_epoch(seconds: Any) -> str | None:
@@ -86,7 +88,7 @@ class RustRealtimeConsumer:
         services: Any,
         config: Any,
         project_root: Path,
-        folder_discovery: Callable[[Path], list[Path]] | None = None,
+        folder_discovery: Callable[[Path], DiscoveryResult] | None = None,
         resync_callback: Callable[[str, dict[str, Any] | None], None] | None = None,
         max_files: int = 100,
         max_wait_seconds: float = 10.0,
@@ -105,7 +107,7 @@ class RustRealtimeConsumer:
         self._native: Any | None = None
         self._lock = threading.Lock()
         # True while a batch holds the database for the Rust run; surfaced in
-        # the status snapshot as the `releasing` state (Milestone 2).
+        # the status snapshot as the `releasing` state.
         self._holding = False
 
     # ── lifecycle ───────────────────────────────────────────────────
@@ -175,7 +177,7 @@ class RustRealtimeConsumer:
         The native snapshot carries the derived activity state
         (``idle``/``collecting``/``running``/``stopped``); while this batch holds
         the database for a Rust run the state is reported as ``releasing`` so the
-        daemon shows the run rather than a bare queue size (Milestone 2).
+        daemon shows the run rather than a bare queue size.
         """
         with self._lock:
             native = self._native
@@ -243,14 +245,14 @@ class RustRealtimeConsumer:
         callback(reason, details)
 
     def _run_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
-        """Run one batch and report ``"done"`` / ``"database_busy"`` /
-        ``"failed"`` / ``"cancelled"``.
+        """Run one batch and return its outcome or an error dictionary.
 
-        The caller is the native worker thread; it holds the GIL, and the shared
-        pipeline run core releases it internally, so a long run does not block
-        the daemon. While the batch holds the database the consumer reports
-        ``releasing``, and each pipeline phase is fed to the provider so a long
-        healthy run still shows a database-hold heartbeat (Milestone 2).
+        The outcome is ``"done"``, ``"database_busy"``, ``"failed"``, or
+        ``"cancelled"``. The caller is the native worker thread; it holds the
+        GIL, and the shared pipeline run core releases it internally, so a long
+        run does not block the daemon. While the batch holds the database the
+        consumer reports ``releasing``, and each pipeline phase is fed to the
+        provider so a long healthy run still shows a database-hold heartbeat.
 
         A pipeline exception is returned as ``{"outcome": ..., "error": ...}``
         so the native runtime retains the underlying failure in its status
@@ -273,7 +275,7 @@ class RustRealtimeConsumer:
         ]
         # The native runtime hands in one single-use cancellation token per run
         # so a daemon `stop()` aborts this run mid-flight instead of blocking
-        # the worker join (Milestone 2 shutdown).
+        # the worker join.
         cancellation_token = batch.get("cancellation_token")
         self._holding = True
         try:
@@ -324,7 +326,7 @@ class RustRealtimeConsumer:
         """Feed a pipeline phase to the provider's database-hold heartbeat.
 
         The service reads it back via ``rust_pipeline_progress`` to tell a long
-        healthy run apart from a stalled database hold (Milestone 2 status).
+        healthy run apart from a stalled database hold.
         """
         provider = self._services.provider
         note = getattr(provider, "note_rust_pipeline_progress", None)
@@ -346,8 +348,7 @@ class RustRealtimeConsumer:
         (``DiscoveryResult.incomplete``), and treating that subset as
         authoritative would delete rows that were merely unreadable; in that
         case the discovered files are still returned for indexing with no
-        deletes (wiki section 5 / Milestone 2: skip deletes when folder
-        discovery reports walk errors).
+        deletes.
         """
         dir_path = Path(directory)
         files: list[str] = []
@@ -364,7 +365,14 @@ class RustRealtimeConsumer:
                 )
                 raise
             files = [str(p) for p in discovered]
-            incomplete = bool(getattr(discovered, "incomplete", False))
+            # The annotation is DiscoveryResult; tolerate a plain list from a
+            # legacy caller/test without dynamic getattr fallback.
+            discovered_result: DiscoveryResult | list[Path] = discovered
+            incomplete = (
+                discovered_result.incomplete
+                if isinstance(discovered_result, DiscoveryResult)
+                else False
+            )
 
         if incomplete:
             logger.warning(

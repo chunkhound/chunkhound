@@ -268,9 +268,12 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._indexed_files: set[str] = set()
         self._removed_files: set[str] = set()
         self._stopping = False
-        # Opt-in Rust consumer (Milestone 2). None unless the flag is "rust".
+        # Opt-in Rust consumer. None unless the flag is "rust".
         self.rust_consumer: Any | None = None
         self._rust_consumer_lock = threading.Lock()
+        # Serializes the no-loop fallback in _record_resync_error, when there
+        # is no event loop thread to marshal a state update onto.
+        self._resync_fallback_lock = threading.Lock()
         # Event loop captured by start(), used to schedule resync requests the
         # native consumer worker raises from its own thread.
         self._realtime_loop: asyncio.AbstractEventLoop | None = None
@@ -347,24 +350,24 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         except Exception:
             return None
 
-    def _rust_consumer_running(self) -> bool:
+    def _rust_consumer_running(self, snapshot: dict[str, Any] | None) -> bool:
         """True when the Rust consumer is built and its worker is alive.
 
         Used so an opted-in daemon never reads as ``uninitialized`` while the
-        Rust consumer is running (Milestone 2 status contract).
+        Rust consumer is running.
         """
-        snapshot = self._rust_consumer_snapshot()
         if snapshot is None:
             return False
         return bool(snapshot.get("started")) and not snapshot.get("stopped")
 
-    def _rust_consumer_backlog(self) -> dict[str, int] | None:
+    def _rust_consumer_backlog(
+        self, snapshot: dict[str, Any] | None
+    ) -> dict[str, int] | None:
         """Pending and in-flight counts from the Rust consumer, when present.
 
         ``None`` means the consumer is absent (flag off); the caller keeps the
         Python-only backlog exactly as today.
         """
-        snapshot = self._rust_consumer_snapshot()
         if snapshot is None:
             return None
         return {
@@ -472,11 +475,17 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if loop is None or loop.is_closed():
             message = "Realtime resync requested before service event loop started"
             logger.warning(message)
-            self._set_error(message)
+            self._record_resync_error(loop, message)
             return
-        future = asyncio.run_coroutine_threadsafe(
-            self._enqueue_rust_resync(reason, details), loop
-        )
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                self._enqueue_rust_resync(reason, details), loop
+            )
+        except RuntimeError:
+            message = "Realtime resync requested after service event loop closed"
+            logger.warning(message)
+            self._record_resync_error(loop, message)
+            return
 
         def _report_error(done: Any) -> None:
             try:
@@ -484,16 +493,36 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             except Exception as error:
                 message = f"Realtime resync request failed: {error}"
                 logger.warning(message)
-
-                def _record() -> None:
-                    self._set_error(message)
-
-                try:
-                    loop.call_soon_threadsafe(_record)
-                except RuntimeError:
-                    self._set_error(message)
+                self._record_resync_error(loop, message)
 
         future.add_done_callback(_report_error)
+
+    def _record_resync_error(
+        self, loop: asyncio.AbstractEventLoop | None, message: str
+    ) -> None:
+        """Record a resync failure from the loop thread whenever one is alive.
+
+        The native worker and done-callbacks can arrive off the loop thread, so
+        the state update is marshalled with ``call_soon_threadsafe`` unless this
+        already is the loop thread. When no live loop exists to marshal onto,
+        the update is serialized with an explicit lock.
+        """
+        if loop is not None and not loop.is_closed():
+            try:
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+                if running_loop is loop:
+                    self._set_error(message)
+                else:
+                    loop.call_soon_threadsafe(self._set_error, message)
+                return
+            except RuntimeError:
+                # The loop closed between the liveness check and the marshal.
+                pass
+        with self._resync_fallback_lock:
+            self._set_error(message)
 
     @staticmethod
     def _utc_now() -> str:
@@ -808,11 +837,11 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         pipeline = self._build_pipeline_snapshot()
         status["pipeline"].update(pipeline)
         status["startup"] = self._startup_tracker.snapshot()
-        # Opt-in Rust consumer status (Milestone 2). Absent (None) unless the
-        # flag is on and the consumer has been built.
-        rust_snapshot = (
-            self.rust_consumer.status() if self.rust_consumer is not None else None
-        )
+        # Opt-in Rust consumer status. Absent (None) unless the flag is on
+        # and the consumer has been built. Read once, guarded, and pass the
+        # snapshot to the state derivation below so one status refresh cannot
+        # yield two different views within the same health snapshot.
+        rust_snapshot = self._rust_consumer_snapshot()
         if rust_snapshot is not None:
             status["rust_consumer"] = rust_snapshot
             # The Rust buffer and overflow burst are the source of truth while
@@ -835,12 +864,12 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             if rust_snapshot.get("last_error") and not status["last_error"]:
                 status["last_error"] = rust_snapshot["last_error"]
         # Read once, so the state and its hint cannot disagree within one read.
-        live_indexing_state, rust_hold_stall = self._derive_live_indexing_state(
-            pipeline
+        live_indexing_state, rust_hold_stall = (
+            self._derive_live_indexing_state_from_snapshot(pipeline, rust_snapshot)
         )
         status["live_indexing_state"] = live_indexing_state
         status["live_indexing_hint"] = self._derive_live_indexing_hint(
-            live_indexing_state, rust_hold_stall
+            live_indexing_state, rust_hold_stall, rust_snapshot
         )
         return status
 
@@ -1078,12 +1107,21 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     def _derive_live_indexing_state(
         self, pipeline: dict[str, Any]
     ) -> tuple[str, tuple[float, str | None] | None]:
+        """Derive the live state from a fresh, guarded status snapshot."""
+        return self._derive_live_indexing_state_from_snapshot(
+            pipeline, self._rust_consumer_snapshot()
+        )
+
+    def _derive_live_indexing_state_from_snapshot(
+        self,
+        pipeline: dict[str, Any],
+        rust_snapshot: dict[str, Any] | None,
+    ) -> tuple[str, tuple[float, str | None] | None]:
         """Return the live state, and the stalled Rust hold when that is why.
 
         The database provider is read only once the service is neither
         degraded nor uninitialized, so those states never touch it.
         """
-        rust_snapshot = self._rust_consumer_snapshot()
         rust_error = (
             rust_snapshot.get("last_error") if isinstance(rust_snapshot, dict) else None
         )
@@ -1098,7 +1136,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if (
             self._effective_backend == "uninitialized"
             or not self.monitoring_ready.is_set()
-        ) and not self._rust_consumer_running():
+        ) and not self._rust_consumer_running(rust_snapshot):
             return "uninitialized", None
 
         # Ahead of busy and idle: a hung initial scan holds with no backlog.
@@ -1110,8 +1148,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             return "busy", None
 
         # The Rust consumer's own buffer is the backlog when the flag is on:
-        # without it a Rust-only queue would read idle (Milestone 2).
-        rust_backlog = self._rust_consumer_backlog()
+        # without it a Rust-only queue would read idle.
+        rust_backlog = self._rust_consumer_backlog(rust_snapshot)
         if rust_backlog is not None and rust_backlog.get("in_flight", 0) > 0:
             return "busy", None
 
@@ -1174,9 +1212,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         return progress if idle_seconds > ceiling else None
 
-    def _effective_overflow_state(self) -> str:
+    def _effective_overflow_state(self, snapshot: dict[str, Any] | None) -> str:
         """Overflow state from the Rust snapshot when opted in, else Python's."""
-        snapshot = self._rust_consumer_snapshot()
         if isinstance(snapshot, dict):
             overflow = snapshot.get("overflow")
             if isinstance(overflow, dict) and overflow.get("state"):
@@ -1187,9 +1224,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self,
         live_indexing_state: str,
         rust_hold_stall: tuple[float, str | None] | None,
+        rust_snapshot: dict[str, Any] | None,
     ) -> str:
         if live_indexing_state == "degraded":
-            overflow_state = self._effective_overflow_state()
+            overflow_state = self._effective_overflow_state(rust_snapshot)
             if overflow_state == "reconciling":
                 return (
                     "Live indexing is reconciling after internal event queue "

@@ -9,10 +9,8 @@ manager's and the serial executor's connections, and reconnect in `finally` even
 when the run raised — is subtle enough that it must live in one place.
 
 Extracted from `rust_pipeline_runner.run_rust_indexing_phase` so the bulk path
-and the realtime consumer share one definition (Milestone 2, DRY).
+and the realtime consumer share one definition.
 """
-
-from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager

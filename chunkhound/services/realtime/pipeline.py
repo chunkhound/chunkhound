@@ -829,14 +829,11 @@ class RealtimePipelineMixin:
                 scope="included",
             )
             if reason == "queue_full":
-                if self._rust_realtime_consumer_enabled():
-                    # The Rust consumer core records the overflow burst and
-                    # raises the resync request; the native worker drains it
-                    # through the service's resync dispatcher (Milestone 2).
-                    # Starting a second Python resync request here would race
-                    # the Rust one and, from a producer thread, is not loop-safe.
-                    pass
-                else:
+                # With the Rust consumer opted in, its core records the
+                # overflow burst and raises the resync request. Starting a
+                # second Python resync request here would race the Rust one
+                # and, from a producer thread, is not loop-safe.
+                if not self._rust_realtime_consumer_enabled():
                     self._record_event_queue_overflow(
                         event_type,
                         file_path,
@@ -1001,14 +998,20 @@ class RealtimePipelineMixin:
                 rglob_gen.close()
 
         return current_files, files_checked, truncated
-    def _collect_supported_files(self, dir_path: Path) -> DiscoveryResult:
+    def _collect_supported_files(
+        self, dir_path: Path, *, include_incomplete: bool = True
+    ) -> DiscoveryResult:
         """Collect supported files in a directory off the event loop.
 
         Returns a ``DiscoveryResult``: still a plain list for existing callers,
         plus ``incomplete=True`` when any walk/stat/filter error was tolerated.
         Folder reconciliation in the Rust consumer uses that flag to skip
-        deletes for a partial scan (wiki section 5 / Milestone 2: skip deletes
-        when folder discovery reports walk errors).
+        deletes for a partial scan.
+
+        With ``include_incomplete=False`` the scan is the original ``rglob``
+        pass used by the Python indexing path, unchanged: it cannot report
+        unreadable subtrees. The Rust folder-reconcile callback keeps the
+        default ``True`` and uses the ``os.walk`` pass below, which does.
         """
         simple_handler = SimpleEventHandler(
             None,
@@ -1016,23 +1019,25 @@ class RealtimePipelineMixin:
             None,
             root_path=self._path_filter_root(dir_path),
         )
-        supported_files: list[Path] = []
-        walk_errors: list[OSError] = []
-        root_key = os.path.normcase(os.path.abspath(dir_path))
+        if not include_incomplete:
+            supported_files: list[Path] = []
+            for file_path in dir_path.rglob("*"):
+                try:
+                    if file_path.is_file() and simple_handler._should_index(file_path):
+                        supported_files.append(file_path)
+                except (OSError, PermissionError):
+                    continue
+            return DiscoveryResult(supported_files)
 
-        def _is_missing_root(error: OSError) -> bool:
-            return (
-                isinstance(error, FileNotFoundError)
-                and bool(error.filename)
-                and os.path.normcase(os.path.abspath(error.filename)) == root_key
-            )
+        supported_files = []
+        walk_errors: list[OSError] = []
 
         def _record_walk_error(error: OSError) -> None:
-            # A root that vanishes mid-scan (delete-then-create / rename race)
-            # is a complete, empty scan: nothing under it exists anymore, so the
-            # caller's folder reconcile must still run its pending deletes. A
-            # vanished entry inside the tree stays an incomplete scan.
-            if _is_missing_root(error):
+            # A dangling symlink or an entry that vanishes mid-scan is
+            # "not present", not a partial scan: nothing named by it remains,
+            # so ignoring it cannot leave an orphaned database row. Any other
+            # walk error (permission denied, I/O failure) stays incomplete.
+            if isinstance(error, FileNotFoundError):
                 return
             walk_errors.append(error)
 
@@ -1060,10 +1065,13 @@ class RealtimePipelineMixin:
                 # ``Path.is_file()`` suppresses OSError and returns False (since
                 # Python 3.14, and quietly for permission errors before that),
                 # so a failed metadata lookup would look like "not a file" and
-                # leave the scan looking complete. ``stat()`` raises: record the
-                # failure as incomplete and skip the entry.
+                # leave the scan looking complete. ``stat()`` raises: a missing
+                # entry (dangling symlink, vanished file) is not present and is
+                # skipped; any other OSError is recorded as incomplete.
                 try:
                     file_stat = file_path.stat()
+                except FileNotFoundError:
+                    continue
                 except OSError as error:
                     walk_errors.append(error)
                     continue
@@ -1072,6 +1080,8 @@ class RealtimePipelineMixin:
                 try:
                     if simple_handler._should_index(file_path):
                         supported_files.append(file_path)
+                except FileNotFoundError:
+                    continue
                 except OSError as error:
                     walk_errors.append(error)
 
@@ -1718,7 +1728,7 @@ class RealtimePipelineMixin:
         completed = False
         try:
             supported_files = await asyncio.to_thread(
-                self._collect_supported_files, dir_path
+                self._collect_supported_files, dir_path, include_incomplete=False
             )
 
             # Add files to processing queue
