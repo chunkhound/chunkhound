@@ -118,19 +118,22 @@ def unique_mcp_test_function():
     return "mcp_realtime_success"
 """)
 
-        # Wait for debounce + processing
-        await asyncio.sleep(2.0)
-
-        # Search for new content using search_impl for dict access
-        new_results = await search_impl(
-            services=services,
-            embedding_manager=embedding_manager,
-            type="semantic",
-            query="unique_mcp_test_function",
-            page_size=10,
-            offset=0,
-        )
-        new_count = len(new_results.get("results", []))
+        # Poll until semantic search sees the newly indexed and embedded file
+        deadline = time.monotonic() + max(30.0, get_fs_event_timeout())
+        new_count = initial_count
+        while time.monotonic() < deadline:
+            new_results = await search_impl(
+                services=services,
+                embedding_manager=embedding_manager,
+                type="semantic",
+                query="unique_mcp_test_function",
+                page_size=10,
+                offset=0,
+            )
+            new_count = len(new_results.get("results", []))
+            if new_count > initial_count:
+                break
+            await asyncio.sleep(0.25)
 
         assert new_count > initial_count, (
             f"MCP semantic search should find new file (was {initial_count}, now {new_count})"

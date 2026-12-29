@@ -6,6 +6,7 @@ These tests are designed to fail and show what's actually broken.
 import asyncio
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from tests.utils.windows_compat import (
     get_fs_event_timeout,
     realtime_backend_for_tests,
     stabilize_polling_monitor,
+    wait_for_indexed,
 )
 
 
@@ -82,13 +84,11 @@ class TestRealtimeFailures:
         test_file = watch_dir / "realtime_test.py"
         test_file.write_text("def realtime_test(): pass")
 
-        # Wait for debounce delay (0.5s) + processing + database commit
-        await asyncio.sleep(2.0)
-
-        # If threading integration works, file should be processed by real-time monitoring
-        # Use resolved path to match what the real-time service stores
-        file_record = services.provider.get_file_by_path(str(test_file.resolve()))
-        assert file_record is not None, (
+        # Poll until the real-time service processes and commits the file
+        found = await wait_for_indexed(
+            services.provider, test_file, timeout=get_fs_event_timeout()
+        )
+        assert found, (
             "Real-time file should be processed by filesystem monitoring"
         )
 
@@ -136,8 +136,12 @@ class TestRealtimeFailures:
             test_file.write_text(f"def func_{i}(): pass")
             await asyncio.sleep(0.01)
 
-        # Wait for debounce delay + buffer to let the task complete and clean up
-        await asyncio.sleep(2.0)
+        # Poll until the coalesced debounce task completes and cleans up
+        deadline = time.monotonic() + get_fs_event_timeout()
+        while time.monotonic() < deadline:
+            if not service._pending_debounce and not service._debounce_tasks:
+                break
+            await asyncio.sleep(0.1)
         assert len(service._pending_debounce) == 0, (
             f"Stale debounce entries after processing: {list(service._pending_debounce)}"
         )

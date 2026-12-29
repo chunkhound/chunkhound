@@ -253,10 +253,21 @@ def get_fs_event_timeout() -> float:
     """Get appropriate timeout for filesystem event detection.
 
     Returns longer timeouts on Windows CI where ReadDirectoryChangesW
-    can be unreliable.
+    can be unreliable, and scales local timeouts up when running under
+    pytest-xdist workers to absorb CPU and I/O contention.
     """
     if is_ci():
         return 45.0 if IS_WINDOWS else 5.0
+    worker_count_raw = os.environ.get("PYTEST_XDIST_WORKER_COUNT")
+    if worker_count_raw:
+        try:
+            worker_count = int(worker_count_raw)
+        except ValueError:
+            worker_count = 1
+        if worker_count > 1:
+            return min(30.0, max(10.0, 3.0 + worker_count * 0.5))
+    elif os.environ.get("PYTEST_XDIST_WORKER"):
+        return 15.0
     return 3.0
 
 
