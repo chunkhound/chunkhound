@@ -2941,9 +2941,12 @@ class TestRealtimeFunctional:
         good_file = watch_dir / "good_file.py"
         good_file.write_text("def good_function(): pass")
 
-        # Wait until the subsequent healthy file is indexed rather than sleeping
-        await wait_for_indexed(
+        # Confirm the healthy follow-up file is indexed after the earlier error
+        found = await wait_for_indexed(
             service.services.provider, good_file, timeout=get_fs_event_timeout()
+        )
+        assert found, (
+            "Healthy follow-up file should be indexed after a processing error"
         )
 
         # Main goal: service should still be alive

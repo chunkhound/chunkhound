@@ -6,7 +6,6 @@ These tests are designed to fail and show what's actually broken.
 import asyncio
 import shutil
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +15,7 @@ from chunkhound.database_factory import create_services
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.utils.windows_compat import (
     get_fs_event_timeout,
+    poll_until,
     realtime_backend_for_tests,
     stabilize_polling_monitor,
     wait_for_indexed,
@@ -136,17 +136,21 @@ class TestRealtimeFailures:
             test_file.write_text(f"def func_{i}(): pass")
             await asyncio.sleep(0.01)
 
-        # Poll until the coalesced debounce task completes and cleans up
-        deadline = time.monotonic() + get_fs_event_timeout()
-        while time.monotonic() < deadline:
-            if not service._pending_debounce and not service._debounce_tasks:
-                break
-            await asyncio.sleep(0.1)
-        assert len(service._pending_debounce) == 0, (
-            f"Stale debounce entries after processing: {list(service._pending_debounce)}"
+        # Wait until the file is indexed first so this cannot pass before events arrive
+        indexed = await wait_for_indexed(
+            services.provider, test_file, timeout=get_fs_event_timeout()
         )
-        assert len(service._debounce_tasks) == 0, (
-            f"Leaked debounce tasks after processing: {len(service._debounce_tasks)}"
+        assert indexed, "Rapidly written file should be processed by debouncing"
+
+        # Wait for the coalesced debounce task to finish cleaning up state
+        cleaned = await poll_until(
+            lambda: not service._pending_debounce and not service._debounce_tasks,
+            timeout=get_fs_event_timeout(),
+        )
+        assert cleaned, (
+            f"Stale debounce state after processing: "
+            f"pending={list(service._pending_debounce)}, "
+            f"tasks={len(service._debounce_tasks)}"
         )
 
     @pytest.mark.asyncio

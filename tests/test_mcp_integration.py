@@ -18,6 +18,7 @@ from chunkhound.mcp_server.tools import execute_tool, search_impl
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.utils.windows_compat import (
     get_fs_event_timeout,
+    poll_until,
     realtime_backend_for_tests,
 )
 
@@ -118,10 +119,17 @@ def unique_mcp_test_function():
     return "mcp_realtime_success"
 """)
 
-        # Poll until semantic search sees the newly indexed and embedded file
-        deadline = time.monotonic() + max(30.0, get_fs_event_timeout())
+        # Wait for the file to be indexed before issuing semantic queries
+        timeout = get_fs_event_timeout()
+        indexed = await realtime_service.wait_for_file_indexed(
+            new_file, timeout=timeout
+        )
+        assert indexed, "New file should be indexed before semantic search"
+
         new_count = initial_count
-        while time.monotonic() < deadline:
+
+        async def _semantic_search_found_new_file() -> bool:
+            nonlocal new_count
             new_results = await search_impl(
                 services=services,
                 embedding_manager=embedding_manager,
@@ -131,11 +139,13 @@ def unique_mcp_test_function():
                 offset=0,
             )
             new_count = len(new_results.get("results", []))
-            if new_count > initial_count:
-                break
-            await asyncio.sleep(0.25)
+            return new_count > initial_count
 
-        assert new_count > initial_count, (
+        found = await poll_until(
+            _semantic_search_found_new_file, timeout=timeout, interval=1.0
+        )
+
+        assert found, (
             f"MCP semantic search should find new file (was {initial_count}, now {new_count})"
         )
 

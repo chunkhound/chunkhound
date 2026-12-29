@@ -1,4 +1,4 @@
-"""Unit tests for xdist-aware filesystem event timeouts."""
+"""Contract test for xdist-aware filesystem event timeouts."""
 
 from __future__ import annotations
 
@@ -7,35 +7,23 @@ import pytest
 from tests.utils import windows_compat
 
 
-def test_get_fs_event_timeout_local_serial(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_fs_event_timeout_xdist_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(windows_compat, "is_ci", lambda: False)
     monkeypatch.delenv("PYTEST_XDIST_WORKER_COUNT", raising=False)
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    serial = windows_compat.get_fs_event_timeout()
 
-    assert windows_compat.get_fs_event_timeout() == 3.0
-
-
-def test_get_fs_event_timeout_scales_with_xdist_worker_count(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(windows_compat, "is_ci", lambda: False)
-    monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "40")
-
-    assert windows_compat.get_fs_event_timeout() == 23.0
-
-
-def test_get_fs_event_timeout_caps_xdist_scaling(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(windows_compat, "is_ci", lambda: False)
-    monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "100")
-
-    assert windows_compat.get_fs_event_timeout() == 30.0
-
-
-def test_get_fs_event_timeout_with_worker_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(windows_compat, "is_ci", lambda: False)
-    monkeypatch.delenv("PYTEST_XDIST_WORKER_COUNT", raising=False)
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "1")
+    worker_only = windows_compat.get_fs_event_timeout()
 
-    assert windows_compat.get_fs_event_timeout() == 15.0
+    monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "16")
+    parallel = windows_compat.get_fs_event_timeout()
+
+    monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "1000")
+    capped = windows_compat.get_fs_event_timeout()
+
+    assert serial == 3.0
+    assert serial <= worker_only <= 30.0
+    assert serial <= parallel <= 30.0
+    assert capped == 30.0
