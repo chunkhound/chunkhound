@@ -1,12 +1,13 @@
-//! Milestone 2: the realtime consumer runtime and its PyO3 surface.
+//! Realtime consumer runtime and its PyO3 surface.
 //!
-//! [`ConsumerRuntime`] is the pure-Rust engine: it owns the Milestone 1
-//! [`RealtimeConsumerCore`] and drives it against the outside world through two
-//! traits, so the whole loop is testable with fakes and no Python interpreter:
+//! [`ConsumerRuntime`] is the pure-Rust engine: it owns the
+//! [`RealtimeConsumerCore`] state machine and drives it against the outside
+//! world through two traits, so the whole loop is testable with fakes and no
+//! Python interpreter:
 //!
 //! - [`BatchRunner`] runs one batch (release the database, run the pipeline,
-//!   reconnect). The production implementation calls the shared Rust pipeline
-//!   run core with Python parse/embed callbacks.
+//!   reconnect). The production implementation performs the database handover
+//!   and runs the shared Rust pipeline with Python parse/embed callbacks.
 //! - [`FolderExpander`] reconciles a folder request into files to change and
 //!   files to delete, using Python's existing folder discovery so filtering
 //!   rules cannot drift.
@@ -23,6 +24,8 @@
 //! Watchman adapter and the polling task push events directly, with no
 //! `asyncio` hop.
 
+use std::any::Any;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -98,7 +101,7 @@ impl BatchRunResult {
 }
 
 /// Runs one batch and reports its outcome. The production adapter performs the
-/// database handover around the shared pipeline run core; tests use a fake.
+/// database handover and runs the shared Rust pipeline; tests use a fake.
 ///
 /// `cancel` is the cancellation token for this one pipeline run. The runner
 /// must hand it to the pipeline (`cancellation_token=…`) so a `stop()` during a
@@ -170,7 +173,16 @@ pub struct ConsumerRuntime {
     stopping: AtomicBool,
     started: AtomicBool,
     batches_run: AtomicU64,
+    /// Last failure message surfaced in [`ConsumerStatus::last_error`].
+    ///
+    /// Lifecycle: set when a batch fails, a folder expansion fails or the
+    /// runner reports an error; cleared once a later batch completes `Done`, so
+    /// a single transient failure does not leave the daemon permanently
+    /// degraded (the Python service treats any `rust_error` as degraded).
     last_error: Mutex<Option<String>>,
+    /// Id of the batch currently between `poll` and `on_run_finished`, used to
+    /// settle `in_flight` if the worker unwinds unexpectedly.
+    active_batch: Mutex<Option<u64>>,
     /// The cancellation token of the pipeline run currently in flight, if any.
     /// `stop()` cancels it so a long run aborts instead of blocking the join.
     current_cancel: Mutex<Option<PipelineCancellationToken>>,
@@ -194,6 +206,7 @@ impl ConsumerRuntime {
             started: AtomicBool::new(false),
             batches_run: AtomicU64::new(0),
             last_error: Mutex::new(None),
+            active_batch: Mutex::new(None),
             current_cancel: Mutex::new(None),
         }
     }
@@ -222,8 +235,23 @@ impl ConsumerRuntime {
         let Some(batch) = self.poll_batch() else {
             return false;
         };
-        let outcome = self.execute(&batch);
+        self.begin_batch(batch.id);
+        // A panic in a runner or folder callback must not leave the batch in
+        // flight: settle it as `Failed` so the macro-state stays consistent and
+        // the worker keeps running.
+        let outcome = match catch_unwind(AssertUnwindSafe(|| self.execute(&batch))) {
+            Ok(outcome) => outcome,
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                log::error!("realtime consumer: batch {} panicked: {message}", batch.id);
+                self.set_error(format!("batch {} panicked: {message}", batch.id));
+                RunOutcome::Failed
+            }
+        };
         self.finish_batch(batch.id, outcome);
+        if outcome == RunOutcome::Done {
+            self.clear_error();
+        }
         self.batches_run.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -237,6 +265,12 @@ impl ConsumerRuntime {
             .poll(now)
     }
 
+    /// Mark a batch as in flight so an unexpected worker unwind can still
+    /// settle it.
+    fn begin_batch(&self, batch_id: u64) {
+        *self.active_batch.lock().unwrap_or_else(|e| e.into_inner()) = Some(batch_id);
+    }
+
     /// Report a finished batch to the core.
     fn finish_batch(&self, batch_id: u64, outcome: RunOutcome) {
         let now = self.now();
@@ -245,6 +279,20 @@ impl ConsumerRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .on_run_finished(batch_id, outcome, now);
+        *self.active_batch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Settle a batch that was still in flight when the worker unwound, so
+    /// `in_flight` never stays set after a panic.
+    fn abort_active_batch(&self) {
+        let batch_id = self
+            .active_batch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(batch_id) = batch_id {
+            self.finish_batch(batch_id, RunOutcome::Failed);
+        }
     }
 
     /// Run one pipeline batch under a fresh cancellation token, registering the
@@ -267,14 +315,31 @@ impl ConsumerRuntime {
         if self.is_stopping() {
             token.stop.cancel();
         }
-        let result = self.runner.run(batch, &token);
-        if let Some(error) = result.error {
-            self.set_error(error);
-        }
+        let result = match catch_unwind(AssertUnwindSafe(|| self.runner.run(batch, &token))) {
+            Ok(result) => result,
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                log::error!("realtime consumer: batch runner panicked: {message}");
+                BatchRunResult::failed(format!("batch runner panicked: {message}"))
+            }
+        };
         self.current_cancel
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        if let Some(error) = result.error {
+            self.set_error(error);
+        } else if result.outcome == RunOutcome::Cancelled && !self.is_stopping() {
+            self.set_error(
+                "runner returned cancelled while the consumer is not stopping".to_string(),
+            );
+        }
+        // A runner that reports `Cancelled` while no stop was requested did not
+        // finish the batch; surface it as a failure instead of silently
+        // dropping its paths.
+        if result.outcome == RunOutcome::Cancelled && !self.is_stopping() {
+            return RunOutcome::Failed;
+        }
         result.outcome
     }
 
@@ -367,8 +432,34 @@ impl ConsumerRuntime {
         self.started.store(true, Ordering::SeqCst);
     }
 
+    /// Record a failure in `last_error` (cleared by the next successful batch).
     pub fn set_error(&self, message: String) {
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+    }
+
+    /// Clear `last_error` after a batch completes successfully, so a transient
+    /// failure does not leave the consumer permanently degraded.
+    pub fn clear_error(&self) {
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Record a worker panic and tear its state down so status does not keep
+    /// reporting a dead worker as started or a batch as in flight.
+    fn mark_worker_panicked(&self, message: String) {
+        log::error!("realtime consumer: {message}");
+        self.set_error(message);
+        self.abort_active_batch();
+        self.current_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.started.store(false, Ordering::SeqCst);
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// Clear `started` after the worker thread has exited without a prior stop.
+    fn clear_started(&self) {
+        self.started.store(false, Ordering::SeqCst);
     }
 
     /// Take the resync requests the core raised, clearing them.
@@ -601,9 +692,22 @@ impl RustRealtimeConsumer {
                 if inner.is_stopping() {
                     break;
                 }
-                inner.step();
-                if let Some(callback) = &resync_callback {
-                    dispatch_resync_requests(&inner, callback);
+                // Guard the whole loop body: a panic must not unwind the
+                // worker silently and leave `started` set with a batch in
+                // flight.
+                let iteration = catch_unwind(AssertUnwindSafe(|| {
+                    inner.step();
+                    if let Some(callback) = &resync_callback {
+                        dispatch_resync_requests(&inner, callback);
+                    }
+                }));
+                if let Err(payload) = iteration {
+                    let message = format!(
+                        "realtime consumer worker panicked: {}",
+                        panic_message(payload.as_ref())
+                    );
+                    inner.mark_worker_panicked(message);
+                    break;
                 }
                 thread::sleep(interval);
             })
@@ -617,13 +721,21 @@ impl RustRealtimeConsumer {
     /// Releases the GIL around the join so the worker can run its Python batch
     /// callback and observe the cancelled in-flight pipeline run; holding the
     /// GIL here would deadlock against a worker that needs it.
+    ///
+    /// The join is bounded by how promptly a running batch honours its
+    /// cancellation token: `stop()` cancels the token before joining, but a
+    /// callback that never checks it (a non-cancellable Python parse/embed
+    /// call) delays the worker's return. The Python wrapper enforces its own
+    /// wait bound around this call.
     fn stop(&self, py: Python<'_>) {
         self.inner.stop();
         let handle = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
-            py.allow_threads(|| {
-                let _ = handle.join();
-            });
+            if handle.thread().id() != thread::current().id() {
+                py.allow_threads(|| {
+                    let _ = handle.join();
+                });
+            }
         }
     }
 
@@ -679,6 +791,41 @@ impl RustRealtimeConsumer {
         dict.set_item("last_error", status.last_error)?;
         dict.set_item("overflow", overflow_snapshot_to_dict(py, &status.overflow)?)?;
         Ok(dict.into())
+    }
+}
+
+/// Dropping the wrapper without `stop()` must not leak the worker thread or
+/// leave `started` / `in_flight` set: signal stop, cancel the in-flight run,
+/// join the worker, and clear the worker flags.
+impl Drop for RustRealtimeConsumer {
+    fn drop(&mut self) {
+        self.inner.stop();
+        let handle = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            if handle.thread().id() != thread::current().id() {
+                // Release the GIL while joining so the worker can finish its
+                // Python callbacks; bounded only by how promptly a callback
+                // observes cancellation (same caveat as `stop`).
+                Python::with_gil(|py| {
+                    py.allow_threads(|| {
+                        let _ = handle.join();
+                    });
+                });
+            }
+        }
+        self.inner.abort_active_batch();
+        self.inner.clear_started();
+    }
+}
+
+/// Best-effort message from a caught panic payload.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".to_string()
     }
 }
 
@@ -870,8 +1017,9 @@ fn batch_to_dict<'py>(
     )?;
     dict.set_item("dirs_to_index", paths_to_list(py, &batch.dirs_to_index)?)?;
     dict.set_item("dirs_to_delete", paths_to_list(py, &batch.dirs_to_delete)?)?;
-    // The batch's one pipeline run must observe a `stop()`: the token is handed
-    // to the Python runner, which passes it to the shared pipeline run core.
+    // The batch's pipeline run must observe a `stop()`: the token is handed to
+    // the Python runner, which passes it to the shared Rust pipeline run
+    // (`run_rust_pipeline_sync` / `delete_paths`).
     dict.set_item("cancellation_token", cancel)?;
     Ok(dict)
 }

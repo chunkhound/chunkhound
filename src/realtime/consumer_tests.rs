@@ -343,6 +343,7 @@ fn stop_cancels_an_in_flight_run() {
     // A cancelled run is not a failure and is not retried.
     assert_eq!(runtime.status().failed, 0);
     assert_eq!(runtime.status().retries, 0);
+    assert_eq!(runtime.status().last_error, None);
 }
 
 #[test]
@@ -415,4 +416,93 @@ fn overflow_exposes_resync_request_and_completes_the_burst() {
     assert_eq!(status.overflow.last_burst_dropped, 2);
     assert_eq!(status.overflow.current_burst_dropped, 0);
     assert!(status.overflow.last_cleared_at.is_some());
+}
+
+#[test]
+fn last_error_clears_after_a_successful_batch() {
+    let clock = FakeClock::new(0.0);
+    let runner = RecordingRunner::new();
+    runner.set_outcome(RunOutcome::Failed);
+    runner.set_error(Some("transient embed failure"));
+    let runtime = make_runtime(clock.clone(), runner.clone(), cfg(1));
+
+    runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
+    clock.advance(1.0);
+    assert!(runtime.step());
+    assert_eq!(
+        runtime.status().last_error.as_deref(),
+        Some("transient embed failure")
+    );
+
+    // Recovery: the next batch succeeds, so the sticky failure must clear
+    // instead of leaving the daemon permanently degraded.
+    runner.set_outcome(RunOutcome::Done);
+    runner.set_error(None);
+    runtime.submit_event(EventKind::Modified, "/tmp/b.rs");
+    clock.advance(1.0);
+    assert!(runtime.step());
+    let status = runtime.status();
+    assert_eq!(status.last_error, None);
+    assert_eq!(status.last_batch_outcome.as_deref(), Some("done"));
+}
+
+#[test]
+fn cancelled_outcome_without_stop_is_reported_as_failure() {
+    let clock = FakeClock::new(0.0);
+    let runner = RecordingRunner::new();
+    runner.set_outcome(RunOutcome::Cancelled);
+    let runtime = make_runtime(clock.clone(), runner.clone(), cfg(1));
+
+    runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
+    clock.advance(1.0);
+    assert!(runtime.step());
+    let status = runtime.status();
+    assert_eq!(status.failed, 1, "the dropped path is surfaced as failed");
+    assert_eq!(status.last_batch_outcome.as_deref(), Some("failed"));
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("cancelled")),
+        "unexpected last_error: {:?}",
+        status.last_error
+    );
+}
+
+struct PanickingRunner;
+
+impl BatchRunner for PanickingRunner {
+    fn run(&self, _batch: &Batch, _cancel: &PipelineCancellationToken) -> BatchRunResult {
+        panic!("runner exploded");
+    }
+}
+
+#[test]
+fn panicking_runner_settles_the_batch_as_failed() {
+    let clock = FakeClock::new(0.0);
+    let runtime = ConsumerRuntime::new(
+        cfg(1),
+        Arc::new(PanickingRunner),
+        Box::new(NoopFolderExpander),
+        clock.clone(),
+    );
+
+    runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
+    clock.advance(1.0);
+    assert!(runtime.step());
+    let status = runtime.status();
+    assert_eq!(
+        status.in_flight, 0,
+        "a panic must not leave the batch in flight"
+    );
+    assert_eq!(status.failed, 1);
+    assert_eq!(status.last_batch_outcome.as_deref(), Some("failed"));
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("panicked")),
+        "unexpected last_error: {:?}",
+        status.last_error
+    );
 }

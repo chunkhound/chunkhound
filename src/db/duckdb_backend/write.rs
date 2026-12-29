@@ -574,7 +574,7 @@ impl DuckDbHnswBackend {
 /// the same rows as `"a"` instead of building a `"a//%"` pattern that matches
 /// nothing. Returns `None` for prefixes that cannot name a directory below the
 /// project root (empty, `"."`, absolute, or containing `..`) so the caller can
-/// log the drop instead of silently deleting nothing.
+/// reject them instead of silently deleting nothing.
 fn normalize_directory_prefix(raw: &str) -> Option<String> {
     let mut normalized = raw;
     while let Some(rest) = normalized.strip_prefix("./") {
@@ -597,7 +597,10 @@ fn normalize_directory_prefix(raw: &str) -> Option<String> {
 ///
 /// Exact paths and prefix matches are resolved into one deduplicated target
 /// list and deleted in a single call, so the backend chunks and transacts once
-/// rather than per-caller-batch.
+/// rather than per-caller-batch. A prefix that cannot name a directory below
+/// the project root (including the project root itself) is an error: skipping
+/// it with only a log line would let the caller report the batch as done while
+/// nothing was deleted.
 pub(super) fn delete_paths_and_prefixes(
     backend: &mut DuckDbHnswBackend,
     paths: &[String],
@@ -610,11 +613,10 @@ pub(super) fn delete_paths_and_prefixes(
         let conn = backend.conn_or_err()?;
         for raw in prefixes {
             let Some(prefix) = normalize_directory_prefix(raw) else {
-                log::warn!(
-                    "delete_paths: dropping directory prefix {raw:?}; the project root \
-                     (or a non-relative path) has no database key to delete under"
-                );
-                continue;
+                return Err(DbError::Other(format!(
+                    "delete_paths: directory prefix {raw:?} cannot be normalized to a key below \
+                     the project root"
+                )));
             };
             let escaped = prefix
                 .replace('\\', "\\\\")
@@ -1299,6 +1301,38 @@ mod delete_tests {
             remaining_paths(&backend),
             vec!["a.py".to_string(), "b.py".to_string()],
             "a cancelled delete must not remove rows"
+        );
+    }
+
+    #[test]
+    fn delete_paths_and_prefixes_rejects_the_project_root_prefix() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp
+            .path()
+            .join("root-prefix.duckdb")
+            .to_string_lossy()
+            .into_owned();
+        let mut backend = open_backend(db_path);
+        for path in ["a.py", "sub/b.py"] {
+            backend
+                .write_batch(&super::super::test_support::single_file_batch(path))
+                .expect("seed row");
+        }
+
+        // A deleted project root has no key to delete under. It must fail the
+        // delete instead of logging a warning and reporting zero rows deleted
+        // (which made the realtime batch report Done).
+        let error = backend
+            .delete_paths_and_prefixes(&[], &[".".to_string()], &StopToken::default())
+            .expect_err("the project root prefix must not be skipped silently");
+        assert!(
+            matches!(&error, DbError::Other(message) if message.contains("project root")),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(
+            remaining_paths(&backend),
+            vec!["a.py".to_string(), "sub/b.py".to_string()],
+            "a rejected prefix must not delete rows"
         );
     }
 }
