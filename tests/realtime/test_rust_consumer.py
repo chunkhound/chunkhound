@@ -18,6 +18,14 @@ from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.services.realtime.events import SimpleEventHandler
 from chunkhound.services.realtime.pipeline import RealtimePipelineMixin
 
+# Native-module import policy (PR #831 review, issue 11): both the unit and
+# integration Rust-consumer test modules require the compiled extension. Skip
+# the whole module at collection time when it is unavailable, instead of
+# silently skipping individual tests in this file while the integration file
+# hard-fails on import. A CI run with the native build present always executes
+# these tests.
+native_mod = pytest.importorskip("chunkhound_native")
+
 
 # ── config flag ─────────────────────────────────────────────────────
 
@@ -51,7 +59,6 @@ def test_cli_flag_and_override_for_realtime_consumer():
 
 
 def test_native_consumer_submit_event_and_status():
-    native_mod = pytest.importorskip("chunkhound_native")
     runs: list[dict] = []
 
     def runner(batch):  # pragma: no cover - never runs without a flush
@@ -83,7 +90,6 @@ def test_native_consumer_submit_event_and_status():
 
 
 def test_native_consumer_ignores_unknown_event_type():
-    native_mod = pytest.importorskip("chunkhound_native")
     consumer = native_mod.RustRealtimeConsumer(lambda batch: "done")
     accepted, reason = consumer.submit_event("moved", "/tmp/x.rs")
     # Unknown producer event types are accepted no-ops.
@@ -92,7 +98,6 @@ def test_native_consumer_ignores_unknown_event_type():
 
 
 def test_native_consumer_start_stop_roundtrip():
-    native_mod = pytest.importorskip("chunkhound_native")
     consumer = native_mod.RustRealtimeConsumer(lambda batch: "done", poll_interval_seconds=0.01)
     consumer.start()
     try:
@@ -106,7 +111,6 @@ def test_native_consumer_start_stop_roundtrip():
 
 
 def test_native_consumer_overflow_dispatches_resync_and_completes_burst():
-    native_mod = pytest.importorskip("chunkhound_native")
     requests: list[dict] = []
     consumer = native_mod.RustRealtimeConsumer(
         lambda batch: "done",
@@ -142,7 +146,6 @@ def test_native_consumer_overflow_dispatches_resync_and_completes_burst():
 
 
 def test_native_consumer_take_resync_requests_drains_without_callback():
-    native_mod = pytest.importorskip("chunkhound_native")
     consumer = native_mod.RustRealtimeConsumer(
         lambda batch: "done", event_buffer_capacity=1
     )
@@ -157,7 +160,6 @@ def test_native_consumer_take_resync_requests_drains_without_callback():
 
 
 def test_native_consumer_runner_exception_is_retained_in_last_error():
-    native_mod = pytest.importorskip("chunkhound_native")
 
     def runner(batch):
         raise RuntimeError("runner exploded")
@@ -171,6 +173,47 @@ def test_native_consumer_runner_exception_is_retained_in_last_error():
     status = consumer.status()
     assert status["last_batch_outcome"] == "failed"
     assert "runner exploded" in (status["last_error"] or "")
+
+
+def test_native_consumer_unknown_runner_outcome_maps_to_failed():
+    """PR #831 review issue 2: an unrecognized runner result is a failure, not
+    a silently dropped batch reported as done."""
+    consumer = native_mod.RustRealtimeConsumer(
+        lambda batch: "ok", max_files=1, max_wait_seconds=0.0
+    )
+    accepted, _reason = consumer.submit_event("deleted", "/tmp/unknown.py")
+    assert accepted is True
+    assert consumer.run_pending() is True
+    status = consumer.status()
+    assert status["last_batch_outcome"] == "failed"
+    assert "ok" in (status["last_error"] or "")
+
+
+def test_native_consumer_failed_resync_callback_marks_overflow_failed():
+    """PR #831 review issue 4: a resync callback failure completes the overflow
+    burst as failed instead of leaving it reconciling forever."""
+    calls: list[dict] = []
+
+    def failing_resync_callback(request: dict) -> None:
+        calls.append(request)
+        raise RuntimeError("resync callback exploded")
+
+    consumer = native_mod.RustRealtimeConsumer(
+        lambda batch: "done",
+        resync_callback=failing_resync_callback,
+        event_buffer_capacity=2,
+    )
+    assert consumer.submit_event("modified", "/tmp/a.py")[0] is True
+    assert consumer.submit_event("modified", "/tmp/b.py")[0] is True
+    assert consumer.submit_event("modified", "/tmp/c.py") == (False, "queue_full")
+    assert consumer.submit_event("modified", "/tmp/d.py") == (False, "queue_full")
+
+    assert consumer.run_pending() is False
+    assert len(calls) == 1
+    assert calls[0]["reason"] == "event_queue_overflow"
+    status = consumer.status()
+    assert status["overflow"]["state"] == "failed"
+    assert status["overflow"]["last_burst_dropped"] == 2
 
 
 @pytest.mark.asyncio
@@ -655,7 +698,6 @@ class _HandoverProvider:
 def test_run_batch_forwards_token_and_maps_cancellation(monkeypatch, tmp_path):
     from chunkhound.services.realtime import rust_consumer as rc
 
-    native_mod = pytest.importorskip("chunkhound_native")
     seen: dict[str, object] = {}
 
     def fake_run(files, **kwargs):
@@ -960,6 +1002,90 @@ def test_stopping_service_never_builds_a_rust_consumer(monkeypatch, tmp_path):
     service._stopping = False
     service.rust_consumer = sentinel
     assert service.ensure_rust_consumer() is sentinel
+
+
+def test_flag_off_default_never_builds_or_starts_a_native_consumer(
+    monkeypatch, tmp_path
+):
+    """PR #831 review issue 11: with realtime_consumer unset, the opt-in path is
+    never entered — on the constructor/start surface itself, not only on the
+    resulting status."""
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime import rust_consumer as rc
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    class _Provider:
+        def get_base_directory(self):
+            return tmp_path
+
+    # The M2 flag is left unset, so the indexing config must default to Python.
+    config = Config(target_dir=tmp_path, indexing={"realtime_backend": "watchdog"})
+    assert config.indexing.realtime_consumer == "python"
+
+    built: list[dict[str, Any]] = []
+    started: list[bool] = []
+
+    class _TrackingConsumer:
+        def __init__(self, *args, **kwargs):
+            built.append(dict(kwargs))
+
+        def start(self):
+            started.append(True)
+
+    monkeypatch.setattr(rc, "RustRealtimeConsumer", _TrackingConsumer)
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=_Provider())), config
+    )
+
+    assert service._rust_realtime_consumer_enabled() is False
+    assert service.start_rust_consumer() is None
+    assert service.ensure_rust_consumer() is None
+    assert service.rust_consumer_submit() is None
+    assert service.submit_producer_event("created", tmp_path / "a.rs") is None
+    assert service.rust_consumer is None
+    assert built == []
+    assert started == []
+
+
+def test_run_batch_forwards_cancellation_token_to_delete_only_batch(
+    monkeypatch, tmp_path
+):
+    """PR #831 review issue 10: the delete-only path forwards the batch token,
+    so a cancelled delete-only batch reports cancelled rather than done."""
+    from chunkhound.services.realtime import rust_consumer as rc
+
+    calls: list[tuple[Any, ...]] = []
+
+    def fake_delete_paths(
+        db_path: str,
+        paths: list[str],
+        directory_prefixes: list[str] | None = None,
+        cancellation_token: Any = None,
+    ) -> int:
+        calls.append((db_path, paths, directory_prefixes, cancellation_token))
+        raise native_mod.PipelineCancelledError("delete cancelled")
+
+    monkeypatch.setattr(native_mod, "delete_paths", fake_delete_paths)
+    provider = _HandoverProvider()
+    consumer = rc.RustRealtimeConsumer(
+        services=_FakeServices(provider), config=None, project_root=tmp_path
+    )
+    token = native_mod.PipelineCancellationToken()
+    token.cancel()
+
+    outcome = consumer._run_batch(
+        {
+            "files_to_change": [],
+            "files_to_delete": ["sub/a.py"],
+            "cancellation_token": token,
+        }
+    )
+
+    assert outcome == "cancelled"
+    assert calls == [(str(provider.db_path), ["sub/a.py"], [], token)]
+    assert consumer._holding is False
 
 
 def test_collect_supported_files_missing_root_is_complete_empty_scan(tmp_path):

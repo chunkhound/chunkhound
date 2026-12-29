@@ -26,6 +26,8 @@ from typing import Any
 import pytest
 
 from chunkhound.core.config.config import Config
+from chunkhound.core.models import File
+from chunkhound.core.types.common import Language
 from chunkhound.database_factory import create_services
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
 from chunkhound.providers.database.serial_executor import (
@@ -34,6 +36,14 @@ from chunkhound.providers.database.serial_executor import (
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
 from chunkhound.services.realtime.service import RealtimeIndexingService
+from chunkhound.services.rust_handover import rust_database_handover
+
+# Native-module import policy (PR #831 review, issue 11): both the unit and
+# integration Rust-consumer test modules require the compiled extension. Skip
+# the whole module at collection time when it is unavailable, instead of
+# hard-failing this file on import while the unit file silently skips individual
+# tests. A CI run with the native build present always executes these tests.
+chunkhound_native = pytest.importorskip("chunkhound_native")
 
 
 def _make_config(tmp_path: Path) -> tuple[Path, Path, Config]:
@@ -145,6 +155,17 @@ def _file_row(provider: Any, path: Path) -> dict[str, Any] | None:
     return provider.get_file_by_path(str(path))
 
 
+def _seed_file(provider: Any, relative_path: str) -> int:
+    return provider.insert_file(
+        File(
+            path=relative_path,
+            mtime=1.0,
+            language=Language.PYTHON,
+            size_bytes=1,
+        )
+    )
+
+
 def _text_hits(provider: Any, needle: str) -> list[dict[str, Any]]:
     try:
         return provider.search_text(needle)
@@ -223,6 +244,52 @@ def test_real_consumer_directory_delete_removes_subtree(real_env):
     assert _text_hits(provider, "keep_marker")
     assert not _text_hits(provider, "inside_marker")
     assert not _text_hits(provider, "deeper_marker")
+
+
+def test_real_consumer_directory_delete_respects_prefix_boundary(real_env):
+    """PR #831 review issue 11: deleting prefix ``sub`` must not touch ``sub2``.
+
+    Exercises the native LIKE escaping and the ``prefix/%`` boundary against
+    real DuckDB rows indexed by the real consumer, not a mocked provider.
+    """
+    root, _db_dir, _config, _services, provider, start_consumer = real_env
+    consumer = start_consumer(max_files=100, max_wait_seconds=0.5)
+    sub = root / "sub"
+    nested = sub / "nested"
+    sibling = root / "sub2"
+    nested.mkdir(parents=True)
+    sibling.mkdir()
+
+    inside = sub / "inside.py"
+    deeper = nested / "deep.py"
+    kept_sibling = sibling / "kept.py"
+    _write(inside, "def inside_boundary_marker():\n    return 1\n")
+    _write(deeper, "def deeper_boundary_marker():\n    return 2\n")
+    _write(kept_sibling, "def sibling_boundary_marker():\n    return 3\n")
+
+    for path in (inside, deeper, kept_sibling):
+        consumer.submit_event("created", str(path))
+    _wait_until(
+        lambda: all(
+            _file_row(provider, path) is not None
+            for path in (inside, deeper, kept_sibling)
+        ),
+        message="boundary fixture rows indexed",
+    )
+
+    shutil.rmtree(sub)
+    consumer.submit_event("dir_deleted", str(sub))
+
+    _wait_until(
+        lambda: (
+            _file_row(provider, inside) is None and _file_row(provider, deeper) is None
+        ),
+        message="sub prefix deleted",
+    )
+    assert _file_row(provider, kept_sibling) is not None
+    assert _text_hits(provider, "sibling_boundary_marker")
+    assert not _text_hits(provider, "inside_boundary_marker")
+    assert not _text_hits(provider, "deeper_boundary_marker")
 
 
 def test_real_consumer_flushes_by_count(real_env):
@@ -318,6 +385,78 @@ def test_real_consumer_edit_during_run_lands_next_batch_and_db_recovers(
     # Search works again after the handover, and the stale first version is gone.
     assert _file_row(provider, target) is not None
     assert not _text_hits(provider, "first_version")
+
+
+def test_real_consumer_stop_mid_batch_is_bounded_and_responsive(
+    real_env, monkeypatch
+):
+    """PR #831 review issue 11: stop() during an in-flight batch completes within
+    the bound and never deadlocks status/producer calls on the wrapper lock."""
+    root, _db_dir, _config, _services, provider, start_consumer = real_env
+    consumer = start_consumer(max_files=1, max_wait_seconds=1000.0)
+    target = root / "inflight.py"
+    _write(target, "def inflight_marker():\n    return 1\n")
+
+    original_note = provider.note_rust_pipeline_progress
+    entered = threading.Event()
+    release = threading.Event()
+    blocked = {"done": False}
+    guard = threading.Lock()
+
+    def blocking_note(phase: str) -> None:
+        should_block = False
+        if phase == "write-data":
+            with guard:
+                if not blocked["done"]:
+                    blocked["done"] = True
+                    should_block = True
+        if should_block:
+            entered.set()
+            assert release.wait(timeout=10.0), "test never released the in-flight batch"
+        original_note(phase)
+
+    monkeypatch.setattr(provider, "note_rust_pipeline_progress", blocking_note)
+
+    consumer.submit_event("created", str(target))
+    assert entered.wait(timeout=10.0), "batch never reached the in-flight store phase"
+    assert consumer.status()["in_flight"] == 1
+
+    stop_outcomes: list[bool] = []
+    stop_returned = threading.Event()
+
+    def run_stop() -> None:
+        stop_outcomes.append(consumer.stop(timeout=5.0))
+        stop_returned.set()
+
+    stop_started = time.monotonic()
+    stopper = threading.Thread(target=run_stop, daemon=True)
+    stopper.start()
+    try:
+        _wait_until(
+            lambda: consumer.status().get("stopped") is True,
+            timeout=3.0,
+            message="stop request visible in consumer status",
+        )
+        # While the native stop waits on the blocked batch, status and producer
+        # calls must keep answering promptly (the wrapper lock is not held).
+        probe_started = time.monotonic()
+        snapshot = consumer.status()
+        accepted, _reason = consumer.submit_event(
+            "modified", str(root / "late.py")
+        )
+        assert time.monotonic() - probe_started < 1.0
+        assert snapshot["stopped"] is True
+        assert isinstance(accepted, bool)
+        assert not stop_returned.is_set()
+        assert stopper.is_alive()
+    finally:
+        release.set()
+
+    assert stop_returned.wait(timeout=5.0), "stop() did not return within its bound"
+    stopper.join(timeout=1.0)
+    assert not stopper.is_alive()
+    assert stop_outcomes == [True]
+    assert time.monotonic() - stop_started < 5.0
 
 
 @pytest.mark.asyncio
@@ -441,7 +580,6 @@ def test_real_folder_reconcile_skips_deletes_when_discovery_incomplete(
     incomplete (wiki section 5 / Milestone 2).
     """
     root, _db_dir, config, services, provider, start_consumer = real_env
-    import chunkhound_native
     from chunkhound.services.realtime.events import SimpleEventHandler
     from chunkhound.services.realtime.service import RealtimeIndexingService
 
@@ -526,7 +664,6 @@ def test_real_folder_reconcile_skips_deletes_on_per_file_stat_error(
     discovery incomplete, index what is readable, and run no delete pass.
     """
     root, _db_dir, config, services, provider, start_consumer = real_env
-    import chunkhound_native
     from chunkhound.services.realtime.service import RealtimeIndexingService
 
     service = RealtimeIndexingService(services, config)
@@ -592,6 +729,55 @@ def test_real_folder_reconcile_skips_deletes_on_per_file_stat_error(
     assert _text_hits(provider, "frozen_marker")
     assert consumer.status()["last_error"] is None
     assert delete_calls == []
+
+
+def test_real_native_delete_paths_returns_actual_deleted_row_count(real_env):
+    """PR #831 review issues 10 and 11: delete_paths reports rows actually
+    deleted and its LIKE prefix boundary keeps ``sub2`` rows."""
+    _root, _db_dir, _config, _services, provider, _start_consumer = real_env
+    _seed_file(provider, "alpha.py")
+    _seed_file(provider, "sub/one.py")
+    _seed_file(provider, "sub/two.py")
+    _seed_file(provider, "sub2/three.py")
+
+    with rust_database_handover(provider):
+        removed = chunkhound_native.delete_paths(
+            str(provider.db_path),
+            ["alpha.py", "missing.py"],
+            ["sub/"],
+        )
+
+    assert removed == 3
+    assert provider.get_file_by_path("alpha.py") is None
+    assert provider.get_file_by_path("sub/one.py") is None
+    assert provider.get_file_by_path("sub/two.py") is None
+    assert provider.get_file_by_path("sub2/three.py") is not None
+
+
+def test_real_cancelled_delete_only_batch_does_not_report_done(real_env):
+    """PR #831 review issue 10: a delete-only batch with a cancelled token must
+    map to ``cancelled`` and leave the rows in place, never ``done``."""
+    root, _db_dir, config, services, provider, _start_consumer = real_env
+    _seed_file(provider, "sub/cancelled.py")
+    consumer = RustRealtimeConsumer(
+        services=services,
+        config=config,
+        project_root=root,
+    )
+    token = chunkhound_native.PipelineCancellationToken()
+    token.cancel()
+
+    outcome = consumer._run_batch(
+        {
+            "files_to_change": [],
+            "files_to_delete": ["sub/cancelled.py"],
+            "cancellation_token": token,
+        }
+    )
+
+    assert outcome == "cancelled"
+    assert provider.get_file_by_path("sub/cancelled.py") is not None
+    assert consumer._holding is False
 
 
 @pytest.mark.asyncio

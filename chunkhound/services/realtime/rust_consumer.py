@@ -288,6 +288,7 @@ class RustRealtimeConsumer:
                         str(provider.db_path),
                         files_to_delete,
                         dir_prefixes,
+                        cancellation_token,
                     )
                 if files_to_change:
                     run_rust_pipeline_sync(
