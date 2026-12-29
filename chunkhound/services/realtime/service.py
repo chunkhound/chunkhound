@@ -265,6 +265,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._indexed_files: set[str] = set()
         self._removed_files: set[str] = set()
         self._stopping = False
+        # Opt-in Rust consumer (Milestone 2). None unless the flag is "rust".
+        self.rust_consumer: Any | None = None
 
     def _create_watchman_sidecar(
         self,
@@ -322,6 +324,31 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         # Keep backend resolution patched through the legacy compatibility
         # module path, which is still what many tests and callers target.
         return default_realtime_backend_for_current_install()
+
+    def _rust_realtime_consumer_enabled(self) -> bool:
+        """True when the opt-in Rust consumer is selected for this run."""
+        indexing = getattr(self.config, "indexing", None)
+        return getattr(indexing, "realtime_consumer", "python") == "rust"
+
+    def ensure_rust_consumer(self) -> Any:
+        """Build and start the opt-in Rust consumer, once.
+
+        The producer then submits events through
+        :meth:`RustRealtimeConsumer.submit_event` instead of the asyncio
+        ``event_queue`` (see ``SimpleEventHandler``'s ``submit_callback``).
+        """
+        if self.rust_consumer is None:
+            from .rust_consumer import RustRealtimeConsumer
+
+            provider = self.services.provider
+            self.rust_consumer = RustRealtimeConsumer(
+                services=self.services,
+                config=self.config,
+                project_root=provider.get_base_directory(),
+                folder_discovery=self._collect_supported_files,
+            )
+            self.rust_consumer.start()
+        return self.rust_consumer
 
     @staticmethod
     def _utc_now() -> str:
@@ -481,6 +508,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             },
             "event_pressure": cls._default_event_pressure_snapshot(),
             "pipeline": cls._default_pipeline_snapshot(),
+            "rust_consumer": None,
             "startup": RealtimeStartupStatusTracker.default_snapshot(startup_mode),
         }
         if configured_backend == "watchman":
@@ -635,6 +663,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         pipeline = self._build_pipeline_snapshot()
         status["pipeline"].update(pipeline)
         status["startup"] = self._startup_tracker.snapshot()
+        # Opt-in Rust consumer status (Milestone 2). Absent (None) unless the
+        # flag is on and the consumer has been built.
+        if self.rust_consumer is not None:
+            status["rust_consumer"] = self.rust_consumer.status()
         # Read once, so the state and its hint cannot disagree within one read.
         live_indexing_state, rust_hold_stall = self._derive_live_indexing_state(
             pipeline

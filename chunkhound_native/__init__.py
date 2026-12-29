@@ -92,3 +92,4 @@ DatabaseLayoutError = _native_module.DatabaseLayoutError
 DatabaseFilesystemError = _native_module.DatabaseFilesystemError
 PipelineCancellationToken = _native_module.PipelineCancellationToken
 PipelineCancelledError = _native_module.PipelineCancelledError
+RustRealtimeConsumer = _native_module.RustRealtimeConsumer

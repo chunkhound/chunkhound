@@ -78,7 +78,7 @@ struct FakeFolderExpander {
 }
 
 impl FolderExpander for FakeFolderExpander {
-    fn expand(&mut self, _dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    fn expand(&self, _dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         Ok((self.changes.clone(), Vec::new()))
     }
 }
@@ -104,7 +104,7 @@ fn make_runtime(
 fn submit_event_is_accepted_and_buffered() {
     let clock = FakeClock::new(0.0);
     let runner = RecordingRunner::new();
-    let mut runtime = make_runtime(clock, runner.clone(), cfg(100));
+    let runtime = make_runtime(clock, runner.clone(), cfg(100));
 
     let outcome = runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
     assert!(outcome.accepted);
@@ -116,7 +116,7 @@ fn submit_event_is_accepted_and_buffered() {
 fn flush_by_count_runs_one_batch_through_the_runner() {
     let clock = FakeClock::new(0.0);
     let runner = RecordingRunner::new();
-    let mut runtime = make_runtime(clock.clone(), runner.clone(), cfg(2));
+    let runtime = make_runtime(clock.clone(), runner.clone(), cfg(2));
 
     runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
     runtime.submit_event(EventKind::Modified, "/tmp/b.rs");
@@ -133,7 +133,7 @@ fn flush_by_count_runs_one_batch_through_the_runner() {
 fn quiet_period_delays_the_batch() {
     let clock = FakeClock::new(0.0);
     let runner = RecordingRunner::new();
-    let mut runtime = make_runtime(clock, runner.clone(), cfg(1));
+    let runtime = make_runtime(clock, runner.clone(), cfg(1));
 
     runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
     // Still inside the 0.5 s quiet period.
@@ -152,7 +152,7 @@ fn folder_expansion_is_chunked() {
             PathBuf::from("/tmp/f/3.rs"),
         ],
     };
-    let mut runtime = ConsumerRuntime::new(cfg(2), runner.clone(), Box::new(folder), clock.clone());
+    let runtime = ConsumerRuntime::new(cfg(2), runner.clone(), Box::new(folder), clock.clone());
 
     runtime.submit_event(EventKind::DirCreated, "/tmp/f");
     clock.advance(1.0);
@@ -170,7 +170,7 @@ fn database_busy_requeues_the_batch() {
     let clock = FakeClock::new(0.0);
     let runner = RecordingRunner::new();
     runner.set_outcome(RunOutcome::DatabaseBusy);
-    let mut runtime = make_runtime(clock.clone(), runner.clone(), cfg(1));
+    let runtime = make_runtime(clock.clone(), runner.clone(), cfg(1));
 
     runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
     clock.advance(1.0);
@@ -191,7 +191,7 @@ fn failed_run_records_the_path() {
     let clock = FakeClock::new(0.0);
     let runner = RecordingRunner::new();
     runner.set_outcome(RunOutcome::Failed);
-    let mut runtime = make_runtime(clock.clone(), runner.clone(), cfg(1));
+    let runtime = make_runtime(clock.clone(), runner.clone(), cfg(1));
 
     runtime.submit_event(EventKind::Modified, "/tmp/a.rs");
     clock.advance(1.0);
@@ -208,7 +208,7 @@ fn overflow_is_reported_by_the_status() {
         max_wait_seconds: 1000.0,
         ..Default::default()
     };
-    let mut runtime = make_runtime(clock, runner, config);
+    let runtime = make_runtime(clock, runner, config);
 
     assert!(
         runtime

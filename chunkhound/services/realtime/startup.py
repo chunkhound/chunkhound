@@ -686,6 +686,9 @@ class RealtimeStartupMixin:
 
         self._service_state = "stopped"
         self._monitor_adapter = None
+        if self.rust_consumer is not None:
+            self.rust_consumer.stop()
+            self.rust_consumer = None
         self._emit_status_update()
 
     async def _setup_watchdog_with_timeout(
@@ -849,6 +852,14 @@ class RealtimeStartupMixin:
             # Called on the watchdog thread; the service state lives on the loop.
             loop.call_soon_threadsafe(self._record_inotify_overflow)
 
+        # With the Rust consumer opted in, events are handed to `submit_event`
+        # directly (thread-safe, no loop hop); otherwise the asyncio queue path
+        # is unchanged. `submit_event` records the queue result itself, so the
+        # producer-side status counters keep working either way.
+        submit_callback = None
+        if self._rust_realtime_consumer_enabled():
+            submit_callback = self.ensure_rust_consumer().submit_event
+
         event_handler = SimpleEventHandler(
             self.event_queue,
             self.config,
@@ -859,6 +870,7 @@ class RealtimeStartupMixin:
             filtered_event_callback=forward_to_loop(loop, self._record_filtered_event),
             admission_callback=self._should_admit_realtime_event,
             events_lost_callback=on_overflow,
+            submit_callback=submit_callback,
         )
 
         observer = _create_watchdog_observer()

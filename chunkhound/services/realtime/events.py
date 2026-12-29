@@ -232,6 +232,7 @@ class SimpleEventHandler:
         filtered_event_callback: Callable[[str, Path], None] | None = None,
         admission_callback: AdmissionCallback | None = None,
         events_lost_callback: Callable[[], None] | None = None,
+        submit_callback: Callable[[str, Path], tuple[bool, str | None]] | None = None,
     ):
         self.event_queue = event_queue
         self.config = config
@@ -241,6 +242,11 @@ class SimpleEventHandler:
         self._filtered_event_callback = filtered_event_callback
         self._admission_callback = admission_callback
         self._events_lost_callback = events_lost_callback
+        # Milestone 2: with the Rust consumer opted in, events are handed to the
+        # native `submit_event` directly from the observer thread, so the
+        # `loop.call_soon_threadsafe` hop the asyncio queue needs disappears.
+        # None (the default) keeps today's Python-queue path unchanged.
+        self._submit_callback = submit_callback
         if root_path is not None:
             self._root = root_path.resolve()
         else:
@@ -374,6 +380,25 @@ class SimpleEventHandler:
 
     def _queue_event(self, event_type: str, file_path: Path) -> None:
         """Queue an event for async processing."""
+        # Rust consumer opted in: hand the event straight to the native
+        # `submit_event`. It is thread-safe and needs no event loop, so the
+        # observer thread calls it directly — no `call_soon_threadsafe`, no
+        # asyncio queue. The callback returns (accepted, reason) and records the
+        # queue result itself so producer-side status counters keep working.
+        if self._submit_callback is not None:
+            try:
+                accepted, reason = self._submit_callback(str(event_type), file_path)
+            except Exception as error:
+                logger.warning(
+                    f"Failed to submit {event_type} event for {file_path}: {error}"
+                )
+                self._record_queue_result(
+                    event_type, file_path, False, type(error).__name__
+                )
+                return
+            self._record_queue_result(event_type, file_path, accepted, reason)
+            return
+
         if not self.loop or self.loop.is_closed() or self.event_queue is None:
             self._record_queue_result(event_type, file_path, False, "loop_unavailable")
             return

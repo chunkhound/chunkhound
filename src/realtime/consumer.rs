@@ -11,6 +11,12 @@
 //!   files to delete, using Python's existing folder discovery so filtering
 //!   rules cannot drift.
 //!
+//! Concurrency: the core sits behind its own `Mutex`, held only for the brief
+//! `poll` / `on_event` / `on_run_finished` calls, never across a batch run. A
+//! producer thread therefore keeps feeding events (they accumulate for the next
+//! batch) while the worker runs a batch — exactly the Python consumer's
+//! behavior, where events arrive while a run is in progress.
+//!
 //! [`RustRealtimeConsumer`] is the thin PyO3 wrapper: a thread-safe
 //! `submit_event`, a worker thread that polls and runs batches, and a compact
 //! status snapshot. The worker thread is what lets the watchdog thread, the
@@ -27,7 +33,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use super::state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
-use super::types::{Batch, EventKind, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason};
+use super::types::{
+    Batch, EventKind, ResyncRequest, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason,
+};
 
 // ── Clock ───────────────────────────────────────────────────────────
 
@@ -61,7 +69,7 @@ pub trait BatchRunner: Send + Sync {
 /// files_to_delete)`. The production adapter calls Python's folder discovery
 /// and reads the database rows under the prefix.
 pub trait FolderExpander: Send + Sync {
-    fn expand(&mut self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String>;
+    fn expand(&self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String>;
 }
 
 /// A folder expander that reports no files. Used when folder expansion is not
@@ -69,7 +77,7 @@ pub trait FolderExpander: Send + Sync {
 pub struct NoopFolderExpander;
 
 impl FolderExpander for NoopFolderExpander {
-    fn expand(&mut self, _dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    fn expand(&self, _dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         Ok((Vec::new(), Vec::new()))
     }
 }
@@ -98,9 +106,10 @@ pub struct ConsumerStatus {
 
 // ── Runtime ─────────────────────────────────────────────────────────
 
-/// The consumer engine. Cheap to lock; every entry point is `&self`.
+/// The consumer engine. All entry points take `&self`; the core lock is only
+/// ever held for the brief state-machine calls.
 pub struct ConsumerRuntime {
-    core: RealtimeConsumerCore,
+    core: Mutex<RealtimeConsumerCore>,
     max_files: usize,
     runner: Arc<dyn BatchRunner>,
     folder: Mutex<Box<dyn FolderExpander>>,
@@ -120,7 +129,7 @@ impl ConsumerRuntime {
     ) -> Self {
         let max_files = config.max_files.max(1);
         ConsumerRuntime {
-            core: RealtimeConsumerCore::new(config),
+            core: Mutex::new(RealtimeConsumerCore::new(config)),
             max_files,
             runner,
             folder: Mutex::new(folder),
@@ -136,28 +145,45 @@ impl ConsumerRuntime {
         self.clock.now()
     }
 
-    /// Hand one event to the core. Thread-safe.
-    pub fn submit_event(&mut self, kind: EventKind, path: impl Into<PathBuf>) -> SubmitOutcome {
+    /// Hand one event to the core. Thread-safe and non-blocking while a batch
+    /// is running: the core lock is held only for the push.
+    pub fn submit_event(&self, kind: EventKind, path: impl Into<PathBuf>) -> SubmitOutcome {
         let now = self.now();
-        self.core.on_event(kind, path, now)
+        self.core.lock().unwrap().on_event(kind, path, now)
     }
 
     /// Poll once and, when a batch is ready, run it and report the outcome.
-    /// Returns `true` when a batch was run.
-    pub fn step(&mut self) -> bool {
-        let now = self.now();
-        let Some(batch) = self.core.poll(now) else {
+    /// Returns `true` when a batch was run. Safe to call from the worker thread.
+    pub fn step(&self) -> bool {
+        let Some(batch) = self.poll_batch() else {
             return false;
         };
         let outcome = self.execute(&batch);
-        let _ = self.core.on_run_finished(batch.id, outcome, self.now());
+        self.finish_batch(batch.id, outcome);
         self.batches_run.fetch_add(1, Ordering::Relaxed);
         true
     }
 
+    /// Poll the core for the next batch (holds the core lock only for the poll).
+    fn poll_batch(&self) -> Option<Batch> {
+        let now = self.now();
+        self.core.lock().unwrap().poll(now)
+    }
+
+    /// Report a finished batch to the core.
+    fn finish_batch(&self, batch_id: u64, outcome: RunOutcome) {
+        let now = self.now();
+        let _ = self
+            .core
+            .lock()
+            .unwrap()
+            .on_run_finished(batch_id, outcome, now);
+    }
+
     /// Run a batch: expand its folders, execute deletes once, then run the
     /// changes in chunks of `max_files`, releasing the database between chunks.
-    fn execute(&mut self, batch: &Batch) -> RunOutcome {
+    /// No core lock is held here, so the producer keeps feeding events.
+    fn execute(&self, batch: &Batch) -> RunOutcome {
         let mut changes: Vec<PathBuf> = batch.files_to_change.clone();
         let mut deletes: Vec<PathBuf> = batch.files_to_delete.clone();
 
@@ -200,10 +226,9 @@ impl ConsumerRuntime {
             return RunOutcome::Done;
         }
 
-        // `plan_chunks` is the single source of the chunking rule. It appends
-        // any later pending files itself when the caller has them; here the
-        // change list is already complete, so pass an empty pending list.
-        let chunks = RealtimeConsumerCore::plan_chunks(&changes, &[], self.max_files());
+        // `plan_chunks` is the single source of the chunking rule. The change
+        // list is already complete here, so pass an empty pending list.
+        let chunks = RealtimeConsumerCore::plan_chunks(&changes, &[], self.max_files);
         for chunk in chunks {
             let chunk_batch = Batch {
                 id: batch.id,
@@ -218,10 +243,6 @@ impl ConsumerRuntime {
             }
         }
         RunOutcome::Done
-    }
-
-    fn max_files(&self) -> usize {
-        self.max_files
     }
 
     pub fn stop(&self) {
@@ -241,18 +262,21 @@ impl ConsumerRuntime {
     }
 
     /// Take the resync requests the core raised, clearing them.
-    pub fn take_resync_requests(&mut self) -> Vec<super::types::ResyncRequest> {
-        self.core.take_resync_requests()
+    pub fn take_resync_requests(&self) -> Vec<ResyncRequest> {
+        self.core.lock().unwrap().take_resync_requests()
     }
 
-    pub fn complete_overflow_burst(&mut self, success: bool) {
+    pub fn complete_overflow_burst(&self, success: bool) {
         let now = self.now();
-        self.core.complete_overflow_burst(success, now);
+        self.core
+            .lock()
+            .unwrap()
+            .complete_overflow_burst(success, now);
     }
 
     /// Current status snapshot.
     pub fn status(&self) -> ConsumerStatus {
-        let stats: Stats = self.core.stats(self.now());
+        let stats: Stats = self.core.lock().unwrap().stats(self.now());
         ConsumerStatus {
             pending: stats.pending,
             in_flight: stats.in_flight,
@@ -303,7 +327,7 @@ fn reject_reason(reason: SubmitRejectReason) -> &'static str {
 /// Python `runner` callback.
 #[pyclass]
 pub struct RustRealtimeConsumer {
-    inner: Arc<Mutex<ConsumerRuntime>>,
+    inner: Arc<ConsumerRuntime>,
     worker: Mutex<Option<JoinHandle<()>>>,
     poll_interval_seconds: f64,
 }
@@ -340,9 +364,14 @@ impl RustRealtimeConsumer {
             Some(cb) => Box::new(PyFolderExpander { callback: cb }),
             None => Box::new(NoopFolderExpander),
         };
-        let runtime = ConsumerRuntime::new(config, runner, folder, Arc::new(SystemClock));
+        let runtime = Arc::new(ConsumerRuntime::new(
+            config,
+            runner,
+            folder,
+            Arc::new(SystemClock),
+        ));
         Ok(RustRealtimeConsumer {
-            inner: Arc::new(Mutex::new(runtime)),
+            inner: runtime,
             worker: Mutex::new(None),
             poll_interval_seconds: poll_interval_seconds.max(0.001),
         })
@@ -355,11 +384,7 @@ impl RustRealtimeConsumer {
             // status counters keep their meaning.
             return Ok((true, None));
         };
-        let outcome = self
-            .inner
-            .lock()
-            .unwrap()
-            .submit_event(kind, PathBuf::from(path));
+        let outcome = self.inner.submit_event(kind, PathBuf::from(path));
         Ok((
             outcome.accepted,
             outcome.reason.map(|r| reject_reason(r).to_string()),
@@ -372,19 +397,16 @@ impl RustRealtimeConsumer {
         if guard.is_some() {
             return Ok(());
         }
-        self.inner.lock().unwrap().mark_started();
+        self.inner.mark_started();
         let inner = Arc::clone(&self.inner);
         let interval = Duration::from_secs_f64(self.poll_interval_seconds);
         let handle = thread::Builder::new()
             .name("rust-realtime-consumer".to_string())
             .spawn(move || loop {
-                {
-                    let mut runtime = inner.lock().unwrap();
-                    if runtime.is_stopping() {
-                        break;
-                    }
-                    runtime.step();
+                if inner.is_stopping() {
+                    break;
                 }
+                inner.step();
                 thread::sleep(interval);
             })
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
@@ -394,7 +416,7 @@ impl RustRealtimeConsumer {
 
     /// Stop the worker thread and join it.
     fn stop(&self) {
-        self.inner.lock().unwrap().stop();
+        self.inner.stop();
         let handle = self.worker.lock().unwrap().take();
         if let Some(handle) = handle {
             let _ = handle.join();
@@ -404,12 +426,12 @@ impl RustRealtimeConsumer {
     /// Run one poll/run cycle synchronously on the caller's thread. Used by
     /// tests and by callers that drive the loop themselves.
     fn run_pending(&self) -> PyResult<bool> {
-        Ok(self.inner.lock().unwrap().step())
+        Ok(self.inner.step())
     }
 
     /// Compact status snapshot as a dict.
     fn status(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        let status = self.inner.lock().unwrap().status();
+        let status = self.inner.status();
         let dict = PyDict::new_bound(py);
         dict.set_item("pending", status.pending)?;
         dict.set_item("in_flight", status.in_flight)?;
@@ -462,7 +484,7 @@ struct PyFolderExpander {
 }
 
 impl FolderExpander for PyFolderExpander {
-    fn expand(&mut self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    fn expand(&self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         Python::with_gil(|py| {
             let result = self
                 .callback

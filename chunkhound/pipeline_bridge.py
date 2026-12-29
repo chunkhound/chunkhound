@@ -952,9 +952,47 @@ async def run_rust_pipeline(
 ) -> dict[str, Any]:
     """Run the Rust indexing pipeline and return coordinator-compatible stats.
 
-    Called from IndexingCoordinator.process_directory() Phase 3. This is the
-    only bulk-index path. Offloads the call to
-    ``asyncio.to_thread`` so the event loop stays responsive.
+    Called from IndexingCoordinator.process_directory() Phase 3. Resolves the
+    analytics contextvar on the caller's own thread — contextvars cross asyncio
+    Task boundaries but not OS thread boundaries — then offloads the blocking
+    core to ``asyncio.to_thread`` so the event loop stays responsive.
+
+    The opt-in realtime Rust consumer (Milestone 2) calls
+    :func:`run_rust_pipeline_sync` directly from its worker thread instead, so
+    bulk indexing and realtime batches share one code path.
+    """
+    import asyncio
+
+    analytics_current = ch_analytics.get_current()
+    return await asyncio.to_thread(
+        run_rust_pipeline_sync,
+        files_to_process,
+        db_path=db_path,
+        project_root=project_root,
+        cleanup_scope=cleanup_scope,
+        force_reindex=force_reindex,
+        skip_embeddings=skip_embeddings,
+        do_cleanup=do_cleanup,
+        config=config,
+        progress_callback=progress_callback,
+        analytics_current=analytics_current,
+    )
+
+
+def run_rust_pipeline_sync(
+    files_to_process: list[tuple[Path, str | None]],
+    *,
+    db_path: Path,
+    project_root: Path,
+    cleanup_scope: str | None,
+    force_reindex: bool = False,
+    skip_embeddings: bool = False,
+    do_cleanup: bool = True,
+    config: Any = None,
+    progress_callback: Any = None,
+    analytics_current: Any = None,
+) -> dict[str, Any]:
+    """Blocking Rust pipeline run. See :func:`run_rust_pipeline` for the model.
 
     Args:
         files_to_process: List of (path, content_hash) tuples from change detection.
@@ -972,6 +1010,8 @@ async def run_rust_pipeline(
         config: Coordinator config object (for extracting indexing/embedding settings).
         progress_callback: Optional callable(phase: str, current: int, total: int)
             for streaming progress updates to the coordinator's Rich bars.
+        analytics_current: The analytics contextvar resolved on the caller's
+            thread (see :func:`run_rust_pipeline`).
 
     Returns:
         Coordinator-compatible stats dict:
@@ -979,18 +1019,7 @@ async def run_rust_pipeline(
            "elapsed_secs": float, "files_removed": int, "cleanup_secs": float,
            "errors": list[dict]}``
     """
-    import asyncio
-
     from chunkhound_native import IndexingPipeline
-
-    # Resolved here, on the calling task's own thread, before anything hands
-    # off to asyncio.to_thread or the Rust rayon pool -- contextvars cross
-    # asyncio Task boundaries but not OS thread boundaries, so this must be
-    # read now, then threaded through explicitly from here on (both into
-    # IndexingPipeline.run()'s own analytics_recorder/analytics_handle
-    # params for the native embed path, and into embed_batch_callback's
-    # functools.partial binding for the Python-callback fallback path).
-    analytics_current = ch_analytics.get_current()
 
     # ── Config mapping ──────────────────────────────────────
     indexing_cfg = getattr(config, "indexing", None) if config else None
@@ -1135,9 +1164,9 @@ async def run_rust_pipeline(
     try:
         pipeline = IndexingPipeline(config_dict)
 
-        # Run pipeline in thread pool — pipeline releases the GIL internally
-        report = await asyncio.to_thread(
-            pipeline.run,
+        # Run the pipeline in-process (the caller is already off the event
+        # loop — bulk via asyncio.to_thread, realtime from its worker thread).
+        report = pipeline.run(
             files=file_entries,
             parse_batch_callback=functools.partial(
                 parse_batch_callback,
@@ -1177,7 +1206,7 @@ async def run_rust_pipeline(
         # _shutdown_embed_thread_resources. Passing embed_cache (rather than
         # a shared/global cache) ensures this can never close a
         # concurrently-running sibling run's providers/loops.
-        await asyncio.to_thread(_shutdown_embed_thread_resources, embed_cache)
+        _shutdown_embed_thread_resources(embed_cache)
 
     # Map PipelineReport → coordinator stats dict.
     # `report.errors` entries are Rust-formatted as "{path}: {message}"
