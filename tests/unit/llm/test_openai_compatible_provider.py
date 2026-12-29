@@ -508,6 +508,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "voight",
+            "model": "qwen/qwen3.8-27b",
+            "expected_name": "voight",
+            "expected_base_url": "https://gateway.voight.xyz/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'voight'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="voight",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -686,6 +701,7 @@ class TestFactoryPipeline:
             "xindu": 5,
             "fluence": 5,
             "haryai": 5,
+            "voight": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

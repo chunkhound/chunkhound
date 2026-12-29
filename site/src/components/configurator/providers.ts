@@ -38,6 +38,7 @@ import {
   FLATKEY_SVG,
   XINDU_SVG,
   HARYAI_SVG,
+  VOIGHT_SVG,
   VERCEL_SVG,
   VLLM_SVG,
   VOYAGEAI_SVG,
@@ -617,6 +618,18 @@ export const llmProviders: ConfiguratorProviderOption[] = [
     requirements: [requirements.haryaiApiKey],
     recommendation:
       "<strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-flash</code>) — 1M-context model through HaryAI, a third-party OpenAI-compatible gateway. Research sends code to HaryAI and may incur charges.",
+  },
+  {
+    id: "voight",
+    name: "Voight",
+    svg: VOIGHT_SVG,
+    description: "Recommended model: Qwen3.8 27B",
+    config: { provider: "voight", model: "qwen/qwen3.8-27b" },
+    apiKeyPlaceholder: "<YOUR_VOIGHT_API_KEY>",
+    group: "cloud",
+    requirements: [requirements.voightApiKey],
+    recommendation:
+      "<strong>Qwen3.8 27B</strong> (<code>qwen/qwen3.8-27b</code>) — 131K-context open model through Voight, a third-party OpenAI-compatible gateway. Research sends code to Voight and may incur charges.",
   },
   {
     id: "anthropic",
