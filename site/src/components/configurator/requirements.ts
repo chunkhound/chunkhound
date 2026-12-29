@@ -17,6 +17,7 @@ import {
   XINDU_SVG,
   FLUENCE_SVG,
   HARYAI_SVG,
+  VOIGHT_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -384,5 +385,11 @@ export const requirements = {
     label: "HaryAI API key",
     provider: "haryai",
     svg: HARYAI_SVG,
+  }),
+  voightApiKey: apiKeyRequirement({
+    id: "voight-api-key",
+    label: "Voight API key",
+    provider: "voight",
+    svg: VOIGHT_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;
