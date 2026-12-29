@@ -294,7 +294,8 @@ def test_real_consumer_directory_delete_respects_prefix_boundary(real_env):
 
 def test_real_consumer_flushes_by_count(real_env):
     root, _db_dir, _config, _services, provider, start_consumer = real_env
-    consumer = start_consumer(max_files=2, max_wait_seconds=1000.0)
+    max_wait_seconds = 1000.0
+    consumer = start_consumer(max_files=2, max_wait_seconds=max_wait_seconds)
     first = root / "one.py"
     second = root / "two.py"
     _write(first, "def one_marker():\n    return 1\n")
@@ -310,8 +311,11 @@ def test_real_consumer_flushes_by_count(real_env):
         status = consumer.status()
         return status["batches_run"] >= 1 and status["last_batch_size"] == 2
 
-    _wait_until(count_flushed, message="count-triggered batch")
-    assert time.monotonic() - started < 5.0
+    _wait_until(count_flushed, timeout=60.0, message="count-triggered batch")
+    # The batch must flush on reaching max_files, not by waiting out the age
+    # timer; the bound is a small fraction of max_wait_seconds so a slow debug
+    # build or busy CI host cannot turn a real count flush into a flake.
+    assert time.monotonic() - started < max_wait_seconds / 10
 
 
 def test_real_consumer_flushes_by_age(real_env):
