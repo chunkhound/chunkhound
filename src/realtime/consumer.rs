@@ -206,7 +206,10 @@ impl ConsumerRuntime {
     /// is running: the core lock is held only for the push.
     pub fn submit_event(&self, kind: EventKind, path: impl Into<PathBuf>) -> SubmitOutcome {
         let now = self.now();
-        self.core.lock().unwrap().on_event(kind, path, now)
+        self.core
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .on_event(kind, path, now)
     }
 
     /// Poll once and, when a batch is ready, run it and report the outcome.
@@ -228,7 +231,10 @@ impl ConsumerRuntime {
     /// Poll the core for the next batch (holds the core lock only for the poll).
     fn poll_batch(&self) -> Option<Batch> {
         let now = self.now();
-        self.core.lock().unwrap().poll(now)
+        self.core
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .poll(now)
     }
 
     /// Report a finished batch to the core.
@@ -237,7 +243,7 @@ impl ConsumerRuntime {
         let _ = self
             .core
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .on_run_finished(batch_id, outcome, now);
     }
 
@@ -252,7 +258,10 @@ impl ConsumerRuntime {
     fn run_with_cancel(&self, batch: &Batch) -> RunOutcome {
         let token = PipelineCancellationToken::default();
         {
-            let mut guard = self.current_cancel.lock().unwrap();
+            let mut guard = self
+                .current_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             *guard = Some(token.clone());
         }
         if self.is_stopping() {
@@ -262,7 +271,10 @@ impl ConsumerRuntime {
         if let Some(error) = result.error {
             self.set_error(error);
         }
-        self.current_cancel.lock().unwrap().take();
+        self.current_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         result.outcome
     }
 
@@ -276,7 +288,12 @@ impl ConsumerRuntime {
         // Folder expansion. A failed expansion is reported, not swallowed: the
         // caller turns it into a run failure so the retry budget applies.
         for dir in &batch.dirs_to_index {
-            match self.folder.lock().unwrap().expand(dir) {
+            match self
+                .folder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .expand(dir)
+            {
                 Ok((mut c, mut d)) => {
                     changes.append(&mut c);
                     deletes.append(&mut d);
@@ -332,7 +349,11 @@ impl ConsumerRuntime {
     /// any, is cancelled through its token.
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        let in_flight = self.current_cancel.lock().unwrap().clone();
+        let in_flight = self
+            .current_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(token) = in_flight {
             token.stop.cancel();
         }
@@ -347,26 +368,29 @@ impl ConsumerRuntime {
     }
 
     pub fn set_error(&self, message: String) {
-        *self.last_error.lock().unwrap() = Some(message);
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
     }
 
     /// Take the resync requests the core raised, clearing them.
     pub fn take_resync_requests(&self) -> Vec<ResyncRequest> {
-        self.core.lock().unwrap().take_resync_requests()
+        self.core
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_resync_requests()
     }
 
     pub fn complete_overflow_burst(&self, success: bool) {
         let now = self.now();
         self.core
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .complete_overflow_burst(success, now);
     }
 
     /// Current status snapshot.
     pub fn status(&self) -> ConsumerStatus {
         let (stats, failed_paths, overflow): (Stats, Vec<PathBuf>, OverflowSnapshot) = {
-            let core = self.core.lock().unwrap();
+            let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             (
                 core.stats(self.now()),
                 core.failed_paths(),
@@ -408,7 +432,11 @@ impl ConsumerRuntime {
             batches_run: self.batches_run.load(Ordering::Relaxed),
             started: self.started.load(Ordering::SeqCst),
             stopped,
-            last_error: self.last_error.lock().unwrap().clone(),
+            last_error: self
+                .last_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             overflow,
         }
     }
@@ -490,7 +518,9 @@ impl RustRealtimeConsumer {
     /// * `runner` — a Python callable `runner(batch: dict) -> str | dict`
     ///   returning `"done"`, `"database_busy"`, `"failed"` or `"cancelled"`, or
     ///   a dict `{"outcome": ..., "error": ...}` that preserves the underlying
-    ///   failure text in the status snapshot.
+    ///   failure text in the status snapshot. Any other value (including
+    ///   `None` or an unrecognized token) is treated as `"failed"` and its
+    ///   offending value is surfaced in `last_error`.
     /// * `folder_discovery` — a Python callable `folder_discovery(dir: str) ->
     ///   list[str]` returning the files under `dir` that need indexing (Python's
     ///   existing folder discovery). May be `None`.
@@ -557,7 +587,7 @@ impl RustRealtimeConsumer {
 
     /// Start the worker thread. Idempotent.
     fn start(&self) -> PyResult<()> {
-        let mut guard = self.worker.lock().unwrap();
+        let mut guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
             return Ok(());
         }
@@ -589,7 +619,7 @@ impl RustRealtimeConsumer {
     /// GIL here would deadlock against a worker that needs it.
     fn stop(&self, py: Python<'_>) {
         self.inner.stop();
-        let handle = self.worker.lock().unwrap().take();
+        let handle = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             py.allow_threads(|| {
                 let _ = handle.join();
@@ -664,15 +694,28 @@ fn dispatch_resync_requests(runtime: &ConsumerRuntime, callback: &Py<PyAny>) {
             let dict = match resync_request_to_dict(py, &request) {
                 Ok(dict) => dict,
                 Err(err) => {
-                    log::warn!("realtime consumer: resync request dict build failed: {err}");
+                    record_resync_delivery_failure(runtime, &format!("dict build failed: {err}"));
                     continue;
                 }
             };
             if let Err(err) = callback.bind(py).call1((dict,)) {
-                log::warn!("realtime consumer: resync callback raised: {err}");
+                record_resync_delivery_failure(runtime, &format!("callback raised: {err}"));
             }
         }
     });
+}
+
+/// Record that a resync request could not be delivered to the Python callback.
+///
+/// The callback is what normally calls `complete_overflow_burst(true)` after
+/// rescanning. If delivery itself fails, nothing would complete the burst and
+/// the overflow would stay in `Reconciling` forever, so mark it failed here to
+/// have the burst re-requested.
+fn record_resync_delivery_failure(runtime: &ConsumerRuntime, reason: &str) {
+    log::warn!(
+        "realtime consumer: resync delivery failed ({reason}); marking the overflow burst failed"
+    );
+    runtime.complete_overflow_burst(false);
 }
 
 fn resync_request_to_dict<'py>(
@@ -841,35 +884,168 @@ fn paths_to_list<'py>(py: Python<'py>, paths: &[PathBuf]) -> PyResult<Bound<'py,
     Ok(PyList::new_bound(py, items))
 }
 
-fn parse_outcome(text: &str) -> RunOutcome {
+/// Map a runner outcome token to a [`RunOutcome`].
+///
+/// Only the documented tokens are recognized. An unknown token — or a missing
+/// or `None` result — maps to [`RunOutcome::Failed`] so a malformed runner
+/// reply can never be mistaken for a successful batch and silently drop its
+/// paths.
+fn parse_outcome(text: Option<&str>) -> RunOutcome {
     match text {
-        "database_busy" | "busy" => RunOutcome::DatabaseBusy,
-        "failed" | "error" => RunOutcome::Failed,
-        "cancelled" => RunOutcome::Cancelled,
-        _ => RunOutcome::Done,
+        Some("done") => RunOutcome::Done,
+        Some("database_busy" | "busy") => RunOutcome::DatabaseBusy,
+        Some("failed" | "error") => RunOutcome::Failed,
+        Some("cancelled") => RunOutcome::Cancelled,
+        _ => RunOutcome::Failed,
+    }
+}
+
+/// Whether `text` is a token [`parse_outcome`] recognizes.
+fn is_known_outcome(text: Option<&str>) -> bool {
+    matches!(
+        text,
+        Some("done" | "database_busy" | "busy" | "failed" | "error" | "cancelled")
+    )
+}
+
+/// Failure message for a runner result whose outcome is missing or
+/// unrecognized, recorded in `last_error` so the failure is surfaced.
+fn unrecognized_outcome_error(text: Option<&str>) -> String {
+    match text {
+        Some(token) => {
+            format!("runner returned unrecognized outcome {token:?}; treating the batch as failed")
+        }
+        None => "runner returned no string outcome; treating the batch as failed".to_string(),
     }
 }
 
 /// Parse a runner result: either a bare outcome string or a dict carrying
 /// `{"outcome": ..., "error": ...}` (used when the Python adapter catches a
 /// pipeline exception and wants its message retained in `last_error`).
+///
+/// A result that is not a recognized token (or a dict with a recognized
+/// `outcome`) maps to [`RunOutcome::Failed`] with the offending value recorded
+/// as the error, so the failure reaches `status()["last_error"]`.
 fn parse_runner_result(value: &Bound<'_, PyAny>) -> BatchRunResult {
     if let Ok(dict) = value.downcast::<PyDict>() {
-        let outcome_text: String = dict
+        let outcome_text = dict
             .get_item("outcome")
             .ok()
             .flatten()
-            .and_then(|item| item.extract::<String>().ok())
-            .unwrap_or_else(|| "failed".to_string());
-        let outcome = parse_outcome(&outcome_text);
+            .and_then(|item| item.extract::<String>().ok());
         let error = dict
             .get_item("error")
             .ok()
             .flatten()
             .and_then(|item| item.extract::<String>().ok())
             .filter(|message| !message.is_empty());
-        return BatchRunResult { outcome, error };
+        if !is_known_outcome(outcome_text.as_deref()) && error.is_none() {
+            let message = unrecognized_outcome_error(outcome_text.as_deref());
+            log::warn!("realtime consumer: {message}");
+            return BatchRunResult::failed(message);
+        }
+        return BatchRunResult {
+            outcome: parse_outcome(outcome_text.as_deref()),
+            error,
+        };
     }
-    let text: String = value.extract().unwrap_or_default();
-    BatchRunResult::new(parse_outcome(&text))
+    let text = value.extract::<String>().ok();
+    if !is_known_outcome(text.as_deref()) {
+        let message = unrecognized_outcome_error(text.as_deref());
+        log::warn!("realtime consumer: {message}");
+        return BatchRunResult::failed(message);
+    }
+    BatchRunResult::new(parse_outcome(text.as_deref()))
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    struct DoneRunner;
+
+    impl BatchRunner for DoneRunner {
+        fn run(&self, _batch: &Batch, _cancel: &PipelineCancellationToken) -> BatchRunResult {
+            BatchRunResult::new(RunOutcome::Done)
+        }
+    }
+
+    #[test]
+    fn unknown_and_none_outcomes_map_to_failed() {
+        assert_eq!(parse_outcome(Some("done")), RunOutcome::Done);
+        assert_eq!(
+            parse_outcome(Some("database_busy")),
+            RunOutcome::DatabaseBusy
+        );
+        assert_eq!(parse_outcome(Some("cancelled")), RunOutcome::Cancelled);
+        assert_eq!(parse_outcome(Some("failed")), RunOutcome::Failed);
+        // Unrecognized tokens and missing/None results must never look like
+        // success: they would drop the batch silently.
+        assert_eq!(parse_outcome(Some("ok")), RunOutcome::Failed);
+        assert_eq!(parse_outcome(Some("")), RunOutcome::Failed);
+        assert_eq!(parse_outcome(None), RunOutcome::Failed);
+        assert!(!is_known_outcome(Some("ok")));
+        assert!(!is_known_outcome(None));
+        assert!(is_known_outcome(Some("done")));
+        assert!(unrecognized_outcome_error(Some("ok")).contains("ok"));
+        assert!(unrecognized_outcome_error(None).contains("no string outcome"));
+    }
+
+    #[test]
+    fn resync_delivery_failure_marks_the_overflow_burst_failed() {
+        let config = RealtimeConsumerConfig {
+            event_buffer_capacity: 2,
+            max_wait_seconds: 1000.0,
+            ..Default::default()
+        };
+        let runtime = ConsumerRuntime::new(
+            config,
+            Arc::new(DoneRunner),
+            Box::new(NoopFolderExpander),
+            Arc::new(SystemClock),
+        );
+        for path in ["/tmp/a.rs", "/tmp/b.rs", "/tmp/c.rs"] {
+            runtime.submit_event(EventKind::Modified, path);
+        }
+        assert_eq!(
+            runtime.status().overflow.state,
+            OverflowState::Reconciling,
+            "the overflow burst starts Reconciling"
+        );
+
+        // `dispatch_resync_requests` calls this helper when the Python resync
+        // callback raises (or its request dict cannot be built). Without it the
+        // burst would stay in Reconciling forever instead of being marked
+        // failed and re-requested.
+        record_resync_delivery_failure(&runtime, "callback raised: boom");
+
+        let status = runtime.status();
+        assert_eq!(status.overflow.state, OverflowState::Failed);
+        assert_eq!(status.overflow.last_burst_dropped, 1);
+    }
+
+    #[test]
+    fn poisoned_core_lock_does_not_break_later_calls() {
+        let runtime = ConsumerRuntime::new(
+            RealtimeConsumerConfig::default(),
+            Arc::new(DoneRunner),
+            Box::new(NoopFolderExpander),
+            Arc::new(SystemClock),
+        );
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = runtime.core.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison the core lock");
+        }));
+        assert!(poisoned.is_err());
+        assert!(runtime.core.is_poisoned());
+
+        // Submit and status must keep working after the poison.
+        assert!(
+            runtime
+                .submit_event(EventKind::Modified, "/tmp/after-poison.rs")
+                .accepted
+        );
+        assert_eq!(runtime.status().event_buffer_len, 1);
+    }
 }

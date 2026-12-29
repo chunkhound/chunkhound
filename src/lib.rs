@@ -894,7 +894,7 @@ fn chunkhound_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .get_type_bound::<cancellation::PipelineCancelledError>(),
     )?;
     m.add_class::<pipeline::IndexingPipeline>()?;
-    m.add_function(wrap_pyfunction!(pipeline::delete_paths, m)?)?;
+    m.add_function(wrap_pyfunction!(pipeline::delete_indexed_paths, m)?)?;
     m.add_class::<pipeline::PipelineReport>()?;
     m.add_class::<pipeline::ParseCallConfig>()?;
     m.add_class::<realtime::RustRealtimeConsumer>()?;

@@ -12,7 +12,7 @@ use super::report::PipelineReport;
 use crate::cancellation::{receive, send, PipelineCancellationToken, StopToken};
 use crate::db::{
     check_disk_usage_limit, create_backend, database_path_string, DbBackend, DbConfig,
-    DuckDbHnswBackend,
+    DuckDbHnswBackend, SINGLE_ROW_INSERT_BATCH_SIZE,
 };
 use crate::embed::{create_embed_fn, EmbedBatchFn};
 use crate::error::{DbError, PipelineError};
@@ -80,46 +80,46 @@ pub(crate) fn requested_db_file(db_path: &Path) -> PathBuf {
 
 /// Delete file rows (and their chunks/embeddings) by relative database key.
 ///
-/// Milestone 2's small delete entry point on top of `write.rs::delete_paths`.
-/// The opt-in realtime consumer runs batches inside the database handover
-/// window, where Python's connection is released; this opens the database under
-/// the native lease, deletes the paths, and closes/checkpoints again.
+/// Milestone 2's small delete entry point on top of the backend's
+/// `delete_paths_and_prefixes` (the Rust name is [`delete_indexed_paths`];
+/// Python still imports it as `chunkhound_native.delete_paths`). The opt-in
+/// realtime consumer runs batches inside the database handover window, where
+/// Python's connection is released; this opens the database under the native
+/// lease, deletes the paths, and closes/checkpoints again. Returns the number
+/// of `files` rows actually removed.
+///
+/// `cancellation_token` is honoured before and inside the backend's delete
+/// loop: a cancelled delete raises `PipelineCancelledError` instead of
+/// reporting a partial delete as done.
 #[pyfunction]
-#[pyo3(signature = (db_path, paths, directory_prefixes=None))]
-pub(crate) fn delete_paths(
+#[pyo3(name = "delete_paths", signature = (db_path, paths, directory_prefixes=None, cancellation_token=None))]
+pub(crate) fn delete_indexed_paths(
     py: Python<'_>,
     db_path: String,
     paths: Vec<String>,
     directory_prefixes: Option<Vec<String>>,
+    cancellation_token: Option<Py<PipelineCancellationToken>>,
 ) -> PyResult<u64> {
     let prefixes = directory_prefixes.unwrap_or_default();
     if paths.is_empty() && prefixes.is_empty() {
         return Ok(0);
     }
+    let stop = cancellation_token
+        .as_ref()
+        .map(|token| token.borrow(py).stop.clone())
+        .unwrap_or_default();
     let requested = requested_db_file(Path::new(&db_path));
     let db_config = DbConfig {
         db_path: requested.to_string_lossy().into_owned(),
         compaction_threshold: None,
         compaction_min_size_bytes: 0,
-        insert_batch_size: 1,
+        // Delete-only: this entry point never inserts a chunk.
+        insert_batch_size: SINGLE_ROW_INSERT_BATCH_SIZE,
     };
-    let count = py.allow_threads(move || -> Result<u64, DbError> {
+    let removed = py.allow_threads(move || -> Result<u64, DbError> {
         let mut backend = create_backend(db_config);
         backend.open()?;
-        let result = (|| -> Result<u64, DbError> {
-            let mut removed = 0u64;
-            for chunk in paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
-                backend.prepare_write(&DbWriterBatch {
-                    files: Vec::new(),
-                    delete_paths: chunk.to_vec(),
-                })?;
-                removed += chunk.len() as u64;
-            }
-            if !prefixes.is_empty() {
-                backend.delete_path_prefixes(&prefixes)?;
-            }
-            Ok(removed)
-        })();
+        let result = backend.delete_paths_and_prefixes(&paths, &prefixes, &stop);
         let close_result = backend.close();
         match (result, close_result) {
             (Err(error), _) => Err(error),
@@ -127,7 +127,7 @@ pub(crate) fn delete_paths(
             (Ok(removed), Ok(())) => Ok(removed),
         }
     })?;
-    Ok(count)
+    Ok(removed)
 }
 
 /// Result of the store thread in the 3-stage streaming pipeline.
@@ -191,43 +191,6 @@ impl IndexingPipeline {
     #[allow(clippy::too_many_arguments)] // Existing Python API plus a cancellation token.
     fn run(
         &mut self,
-        py: Python<'_>,
-        files: Vec<(String, String)>,
-        parse_batch_callback: Py<PyAny>,
-        embed_batch_callback: Option<Py<PyAny>>,
-        progress_callback: Option<Py<PyAny>>,
-        incremental: bool,
-        analytics_recorder: Option<Py<crate::analytics::AnalyticsRecorder>>,
-        analytics_handle: u64,
-        cancellation_token: Option<Py<PipelineCancellationToken>>,
-    ) -> PyResult<PipelineReport> {
-        // Thin PyO3 shim over `run_core`, which the realtime consumer also
-        // calls directly per batch (Milestone 2). Keeping the whole body in
-        // the shared `run_core` is what lets both callers reuse one code path.
-        self.run_core(
-            py,
-            files,
-            parse_batch_callback,
-            embed_batch_callback,
-            progress_callback,
-            incremental,
-            analytics_recorder,
-            analytics_handle,
-            cancellation_token,
-        )
-    }
-}
-
-impl IndexingPipeline {
-    /// The shared run core: the body of the PyO3 `run()` method, callable
-    /// from Rust so the realtime consumer (Milestone 2) can run one batch
-    /// without re-entering the Python-callable setup gate per batch.
-    ///
-    /// Semantics are identical to the previous in-method body; `run()` is now
-    /// a pass-through so bulk indexing and realtime batches share one path.
-    #[allow(clippy::too_many_arguments)] // Mirrors the PyO3 surface it backs.
-    pub(crate) fn run_core(
-        &self,
         py: Python<'_>,
         // (absolute_path, relative_key) pairs. relative_key is computed once
         // by Python's get_relative_path_safe() — the single symlink-aware
@@ -1846,7 +1809,10 @@ mod tests {
 
     impl FakeBackend {
         fn record(&self, operation: &'static str) -> Result<(), DbError> {
-            self.events.lock().unwrap().push(operation);
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(operation);
             if self.fail_at == Some(operation) || (operation == "close" && self.fail_close) {
                 Err(DbError::Other(format!("simulated {operation} failure")))
             } else {
@@ -1857,7 +1823,10 @@ mod tests {
 
     impl Drop for FakeBackend {
         fn drop(&mut self) {
-            self.events.lock().unwrap().push("drop-backend");
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push("drop-backend");
         }
     }
 
@@ -1951,7 +1920,10 @@ mod tests {
         assert!(
             matches!(result, Err(DbError::Other(message)) if message == "simulated open failure")
         );
-        assert_eq!(*events.lock().unwrap(), ["open", "close", "drop-backend"]);
+        assert_eq!(
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
+            ["open", "close", "drop-backend"]
+        );
         assert!(!cleanup_ok.load(Ordering::Acquire));
     }
 
@@ -1966,7 +1938,7 @@ mod tests {
             matches!(result, Err(DbError::Other(message)) if message == "simulated drop-hnsw failure")
         );
         assert_eq!(
-            *events.lock().unwrap(),
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
             ["open", "drop-hnsw", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));
@@ -1985,7 +1957,7 @@ mod tests {
         assert!(
             matches!(result, Err(DbError::Other(message)) if message == "simulated restore-hnsw failure")
         );
-        let events = events.lock().unwrap();
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
         assert!(events.contains(&"restore-hnsw"));
         assert_eq!(*events.last().unwrap(), "drop-backend");
         assert!(!cleanup_ok.load(Ordering::Acquire));
@@ -2017,7 +1989,7 @@ mod tests {
             matches!(result, Err(DbError::Other(message)) if message == "simulated prepare failure")
         );
         assert_eq!(
-            *events.lock().unwrap(),
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
             ["open", "drop-hnsw", "prepare", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));
@@ -2030,7 +2002,7 @@ mod tests {
         let cleanup_ok = AtomicBool::new(true);
         let outcome = run_store(backend, true, &cleanup_ok).unwrap();
         assert_eq!((outcome.chunks_written, outcome.embeddings_written), (1, 1));
-        let events = events.lock().unwrap();
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
         let position = |name| events.iter().position(|event| *event == name).unwrap();
         assert!(position("restore-hnsw") < position("close"));
         assert!(cleanup_ok.load(Ordering::Acquire));
@@ -2045,7 +2017,10 @@ mod tests {
         let cleanup_ok = AtomicBool::new(true);
         let outcome = run_store_with(backend, true, &cleanup_ok, &stop).unwrap();
         assert_eq!(outcome.chunks_written, 0);
-        assert_eq!(*events.lock().unwrap(), ["close", "drop-backend"]);
+        assert_eq!(
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
+            ["close", "drop-backend"]
+        );
         assert!(cleanup_ok.load(Ordering::Acquire));
     }
 
@@ -2058,7 +2033,7 @@ mod tests {
         let cleanup_ok = AtomicBool::new(true);
         let outcome = run_store_with(backend, true, &cleanup_ok, &stop).unwrap();
         assert_eq!(outcome.chunks_written, 1);
-        let events = events.lock().unwrap();
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
         let position = |name| events.iter().position(|event| *event == name).unwrap();
         assert!(position("write") < position("restore-hnsw"));
         assert!(position("restore-hnsw") < position("close"));
@@ -2086,7 +2061,10 @@ mod tests {
             } else {
                 vec!["open", "needs_compaction", "close", "drop-backend"]
             };
-            assert_eq!(*events.lock().unwrap(), expected_events);
+            assert_eq!(
+                *events.lock().unwrap_or_else(|e| e.into_inner()),
+                expected_events
+            );
             assert!(!cleanup_ok.load(Ordering::Acquire));
         }
     }
@@ -2133,7 +2111,7 @@ mod tests {
             matches!(result, Err(DbError::Other(message)) if message == "simulated needs_compaction failure")
         );
         assert_eq!(
-            *events.lock().unwrap(),
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
             ["open", "needs_compaction", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));

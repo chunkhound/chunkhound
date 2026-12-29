@@ -30,13 +30,13 @@ impl FakeClock {
     }
 
     fn advance(&self, seconds: f64) {
-        *self.now.lock().unwrap() += seconds;
+        *self.now.lock().unwrap_or_else(|e| e.into_inner()) += seconds;
     }
 }
 
 impl Clock for FakeClock {
     fn now(&self) -> f64 {
-        *self.now.lock().unwrap()
+        *self.now.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -59,15 +59,18 @@ impl RecordingRunner {
     }
 
     fn set_outcome(&self, outcome: RunOutcome) {
-        *self.outcome.lock().unwrap() = outcome;
+        *self.outcome.lock().unwrap_or_else(|e| e.into_inner()) = outcome;
     }
 
     fn set_error(&self, error: Option<&str>) {
-        *self.error.lock().unwrap() = error.map(str::to_string);
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = error.map(str::to_string);
     }
 
     fn batches(&self) -> Vec<Batch> {
-        self.batches.lock().unwrap().clone()
+        self.batches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn calls(&self) -> u64 {
@@ -78,10 +81,13 @@ impl RecordingRunner {
 impl BatchRunner for RecordingRunner {
     fn run(&self, batch: &Batch, _cancel: &PipelineCancellationToken) -> BatchRunResult {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        self.batches.lock().unwrap().push(batch.clone());
+        self.batches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(batch.clone());
         BatchRunResult {
-            outcome: *self.outcome.lock().unwrap(),
-            error: self.error.lock().unwrap().clone(),
+            outcome: *self.outcome.lock().unwrap_or_else(|e| e.into_inner()),
+            error: self.error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
 }
