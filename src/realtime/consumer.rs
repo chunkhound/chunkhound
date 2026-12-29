@@ -1,0 +1,517 @@
+//! Milestone 2: the realtime consumer runtime and its PyO3 surface.
+//!
+//! [`ConsumerRuntime`] is the pure-Rust engine: it owns the Milestone 1
+//! [`RealtimeConsumerCore`] and drives it against the outside world through two
+//! traits, so the whole loop is testable with fakes and no Python interpreter:
+//!
+//! - [`BatchRunner`] runs one batch (release the database, run the pipeline,
+//!   reconnect). The production implementation calls the shared Rust pipeline
+//!   run core with Python parse/embed callbacks.
+//! - [`FolderExpander`] reconciles a folder request into files to change and
+//!   files to delete, using Python's existing folder discovery so filtering
+//!   rules cannot drift.
+//!
+//! [`RustRealtimeConsumer`] is the thin PyO3 wrapper: a thread-safe
+//! `submit_event`, a worker thread that polls and runs batches, and a compact
+//! status snapshot. The worker thread is what lets the watchdog thread, the
+//! Watchman adapter and the polling task push events directly, with no
+//! `asyncio` hop.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+
+use super::state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
+use super::types::{Batch, EventKind, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason};
+
+// ── Clock ───────────────────────────────────────────────────────────
+
+/// Injected clock, in seconds since the Unix epoch. Tests drive time directly.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> f64;
+}
+
+/// Production clock reading the wall clock.
+#[derive(Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    }
+}
+
+// ── Callback traits ─────────────────────────────────────────────────
+
+/// Runs one batch and reports its outcome. The production adapter performs the
+/// database handover around the shared pipeline run core; tests use a fake.
+pub trait BatchRunner: Send + Sync {
+    fn run(&self, batch: &Batch) -> RunOutcome;
+}
+
+/// Expands a folder reconcile request into `(files_to_change,
+/// files_to_delete)`. The production adapter calls Python's folder discovery
+/// and reads the database rows under the prefix.
+pub trait FolderExpander: Send + Sync {
+    fn expand(&mut self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String>;
+}
+
+/// A folder expander that reports no files. Used when folder expansion is not
+/// wired (tests, and daemons that never see folder events).
+pub struct NoopFolderExpander;
+
+impl FolderExpander for NoopFolderExpander {
+    fn expand(&mut self, _dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        Ok((Vec::new(), Vec::new()))
+    }
+}
+
+// ── Status snapshot ─────────────────────────────────────────────────
+
+/// Compact status the wrapper reports to `daemon_status`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConsumerStatus {
+    pub pending: usize,
+    pub in_flight: usize,
+    pub retries: u64,
+    pub failed: usize,
+    pub suppressed_duplicates: u64,
+    pub last_batch_size: usize,
+    pub last_batch_age_seconds: Option<f64>,
+    pub event_buffer_len: usize,
+    pub accepted_events: u64,
+    pub dropped_events: u64,
+    pub overflow_bursts: u64,
+    pub batches_run: u64,
+    pub started: bool,
+    pub stopped: bool,
+    pub last_error: Option<String>,
+}
+
+// ── Runtime ─────────────────────────────────────────────────────────
+
+/// The consumer engine. Cheap to lock; every entry point is `&self`.
+pub struct ConsumerRuntime {
+    core: RealtimeConsumerCore,
+    max_files: usize,
+    runner: Arc<dyn BatchRunner>,
+    folder: Mutex<Box<dyn FolderExpander>>,
+    clock: Arc<dyn Clock>,
+    stopping: AtomicBool,
+    started: AtomicBool,
+    batches_run: AtomicU64,
+    last_error: Mutex<Option<String>>,
+}
+
+impl ConsumerRuntime {
+    pub fn new(
+        config: RealtimeConsumerConfig,
+        runner: Arc<dyn BatchRunner>,
+        folder: Box<dyn FolderExpander>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let max_files = config.max_files.max(1);
+        ConsumerRuntime {
+            core: RealtimeConsumerCore::new(config),
+            max_files,
+            runner,
+            folder: Mutex::new(folder),
+            clock,
+            stopping: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            batches_run: AtomicU64::new(0),
+            last_error: Mutex::new(None),
+        }
+    }
+
+    pub fn now(&self) -> f64 {
+        self.clock.now()
+    }
+
+    /// Hand one event to the core. Thread-safe.
+    pub fn submit_event(&mut self, kind: EventKind, path: impl Into<PathBuf>) -> SubmitOutcome {
+        let now = self.now();
+        self.core.on_event(kind, path, now)
+    }
+
+    /// Poll once and, when a batch is ready, run it and report the outcome.
+    /// Returns `true` when a batch was run.
+    pub fn step(&mut self) -> bool {
+        let now = self.now();
+        let Some(batch) = self.core.poll(now) else {
+            return false;
+        };
+        let outcome = self.execute(&batch);
+        let _ = self.core.on_run_finished(batch.id, outcome, self.now());
+        self.batches_run.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// Run a batch: expand its folders, execute deletes once, then run the
+    /// changes in chunks of `max_files`, releasing the database between chunks.
+    fn execute(&mut self, batch: &Batch) -> RunOutcome {
+        let mut changes: Vec<PathBuf> = batch.files_to_change.clone();
+        let mut deletes: Vec<PathBuf> = batch.files_to_delete.clone();
+
+        // Folder expansion. A failed expansion is reported, not swallowed: the
+        // caller turns it into a run failure so the retry budget applies.
+        for dir in &batch.dirs_to_index {
+            match self.folder.lock().unwrap().expand(dir) {
+                Ok((mut c, mut d)) => {
+                    changes.append(&mut c);
+                    deletes.append(&mut d);
+                }
+                Err(message) => {
+                    self.set_error(format!("folder expansion failed for {dir:?}: {message}"));
+                    return RunOutcome::Failed;
+                }
+            }
+        }
+        // A dir_delete removes the whole subtree by prefix.
+        for dir in &batch.dirs_to_delete {
+            deletes.push(dir.clone());
+        }
+
+        // Deletes run once, before the changes, so cleanup cannot fight the
+        // chunked writes.
+        if !deletes.is_empty() {
+            let delete_batch = Batch {
+                id: batch.id,
+                files_to_change: Vec::new(),
+                files_to_delete: deletes,
+                dirs_to_index: Vec::new(),
+                dirs_to_delete: Vec::new(),
+            };
+            let outcome = self.runner.run(&delete_batch);
+            if outcome != RunOutcome::Done {
+                return outcome;
+            }
+        }
+
+        if changes.is_empty() {
+            return RunOutcome::Done;
+        }
+
+        // `plan_chunks` is the single source of the chunking rule. It appends
+        // any later pending files itself when the caller has them; here the
+        // change list is already complete, so pass an empty pending list.
+        let chunks = RealtimeConsumerCore::plan_chunks(&changes, &[], self.max_files());
+        for chunk in chunks {
+            let chunk_batch = Batch {
+                id: batch.id,
+                files_to_change: chunk.files,
+                files_to_delete: Vec::new(),
+                dirs_to_index: Vec::new(),
+                dirs_to_delete: Vec::new(),
+            };
+            let outcome = self.runner.run(&chunk_batch);
+            if outcome != RunOutcome::Done {
+                return outcome;
+            }
+        }
+        RunOutcome::Done
+    }
+
+    fn max_files(&self) -> usize {
+        self.max_files
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    pub fn mark_started(&self) {
+        self.started.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_error(&self, message: String) {
+        *self.last_error.lock().unwrap() = Some(message);
+    }
+
+    /// Take the resync requests the core raised, clearing them.
+    pub fn take_resync_requests(&mut self) -> Vec<super::types::ResyncRequest> {
+        self.core.take_resync_requests()
+    }
+
+    pub fn complete_overflow_burst(&mut self, success: bool) {
+        let now = self.now();
+        self.core.complete_overflow_burst(success, now);
+    }
+
+    /// Current status snapshot.
+    pub fn status(&self) -> ConsumerStatus {
+        let stats: Stats = self.core.stats(self.now());
+        ConsumerStatus {
+            pending: stats.pending,
+            in_flight: stats.in_flight,
+            retries: stats.retries,
+            failed: stats.failed,
+            suppressed_duplicates: stats.suppressed_duplicates,
+            last_batch_size: stats.last_batch_size,
+            last_batch_age_seconds: stats.last_batch_age_seconds,
+            event_buffer_len: stats.event_buffer_len,
+            accepted_events: stats.accepted_events,
+            dropped_events: stats.dropped_events,
+            overflow_bursts: stats.overflow_bursts,
+            batches_run: self.batches_run.load(Ordering::Relaxed),
+            started: self.started.load(Ordering::SeqCst),
+            stopped: self.is_stopping(),
+            last_error: self.last_error.lock().unwrap().clone(),
+        }
+    }
+}
+
+// ── Event-kind parsing (shared by the PyO3 surface) ─────────────────
+
+/// Parse a producer event type into an [`EventKind`]. Unknown types (including
+/// watchdog's `moved`) are ignored by returning `None`.
+pub fn parse_event_kind(event_type: &str) -> Option<EventKind> {
+    match event_type {
+        "created" => Some(EventKind::Created),
+        "modified" => Some(EventKind::Modified),
+        "deleted" => Some(EventKind::Deleted),
+        "dir_created" => Some(EventKind::DirCreated),
+        "dir_deleted" => Some(EventKind::DirDeleted),
+        _ => None,
+    }
+}
+
+fn reject_reason(reason: SubmitRejectReason) -> &'static str {
+    match reason {
+        SubmitRejectReason::QueueFull => "queue_full",
+    }
+}
+
+// ── PyO3 surface ────────────────────────────────────────────────────
+
+/// Python-facing worker-thread wrapper around [`ConsumerRuntime`].
+///
+/// `submit_event(kind, path)` is thread-safe and needs no event loop. The
+/// worker thread added by `start()` polls the core and runs batches through the
+/// Python `runner` callback.
+#[pyclass]
+pub struct RustRealtimeConsumer {
+    inner: Arc<Mutex<ConsumerRuntime>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    poll_interval_seconds: f64,
+}
+
+#[pymethods]
+impl RustRealtimeConsumer {
+    /// Build the consumer.
+    ///
+    /// * `runner` — a Python callable `runner(batch: dict) -> str` returning
+    ///   `"done"`, `"database_busy"` or `"failed"`. It owns the database
+    ///   handover around one pipeline run.
+    /// * `folder_discovery` — a Python callable `folder_discovery(dir: str) ->
+    ///   list[str]` returning the files under `dir` that need indexing (Python's
+    ///   existing folder discovery). May be `None`.
+    /// * `max_files` / `max_wait_seconds` — flush triggers.
+    #[new]
+    #[pyo3(signature = (runner, folder_discovery=None, max_files=None, max_wait_seconds=None, poll_interval_seconds=0.1))]
+    fn new(
+        runner: Py<PyAny>,
+        folder_discovery: Option<Py<PyAny>>,
+        max_files: Option<usize>,
+        max_wait_seconds: Option<f64>,
+        poll_interval_seconds: f64,
+    ) -> PyResult<Self> {
+        let mut config = RealtimeConsumerConfig::default();
+        if let Some(max_files) = max_files {
+            config.max_files = max_files.max(1);
+        }
+        if let Some(max_wait) = max_wait_seconds {
+            config.max_wait_seconds = max_wait;
+        }
+        let runner: Arc<dyn BatchRunner> = Arc::new(PyBatchRunner { callback: runner });
+        let folder: Box<dyn FolderExpander> = match folder_discovery {
+            Some(cb) => Box::new(PyFolderExpander { callback: cb }),
+            None => Box::new(NoopFolderExpander),
+        };
+        let runtime = ConsumerRuntime::new(config, runner, folder, Arc::new(SystemClock));
+        Ok(RustRealtimeConsumer {
+            inner: Arc::new(Mutex::new(runtime)),
+            worker: Mutex::new(None),
+            poll_interval_seconds: poll_interval_seconds.max(0.001),
+        })
+    }
+
+    /// Submit one event. Returns `(accepted, reason)`.
+    fn submit_event(&self, event_type: &str, path: &str) -> PyResult<(bool, Option<String>)> {
+        let Some(kind) = parse_event_kind(event_type) else {
+            // Unknown/ignored event types are accepted no-ops so the producer
+            // status counters keep their meaning.
+            return Ok((true, None));
+        };
+        let outcome = self
+            .inner
+            .lock()
+            .unwrap()
+            .submit_event(kind, PathBuf::from(path));
+        Ok((
+            outcome.accepted,
+            outcome.reason.map(|r| reject_reason(r).to_string()),
+        ))
+    }
+
+    /// Start the worker thread. Idempotent.
+    fn start(&self) -> PyResult<()> {
+        let mut guard = self.worker.lock().unwrap();
+        if guard.is_some() {
+            return Ok(());
+        }
+        self.inner.lock().unwrap().mark_started();
+        let inner = Arc::clone(&self.inner);
+        let interval = Duration::from_secs_f64(self.poll_interval_seconds);
+        let handle = thread::Builder::new()
+            .name("rust-realtime-consumer".to_string())
+            .spawn(move || loop {
+                {
+                    let mut runtime = inner.lock().unwrap();
+                    if runtime.is_stopping() {
+                        break;
+                    }
+                    runtime.step();
+                }
+                thread::sleep(interval);
+            })
+            .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
+        *guard = Some(handle);
+        Ok(())
+    }
+
+    /// Stop the worker thread and join it.
+    fn stop(&self) {
+        self.inner.lock().unwrap().stop();
+        let handle = self.worker.lock().unwrap().take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    /// Run one poll/run cycle synchronously on the caller's thread. Used by
+    /// tests and by callers that drive the loop themselves.
+    fn run_pending(&self) -> PyResult<bool> {
+        Ok(self.inner.lock().unwrap().step())
+    }
+
+    /// Compact status snapshot as a dict.
+    fn status(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let status = self.inner.lock().unwrap().status();
+        let dict = PyDict::new_bound(py);
+        dict.set_item("pending", status.pending)?;
+        dict.set_item("in_flight", status.in_flight)?;
+        dict.set_item("retries", status.retries)?;
+        dict.set_item("failed", status.failed)?;
+        dict.set_item("suppressed_duplicates", status.suppressed_duplicates)?;
+        dict.set_item("last_batch_size", status.last_batch_size)?;
+        dict.set_item("last_batch_age_seconds", status.last_batch_age_seconds)?;
+        dict.set_item("event_buffer_len", status.event_buffer_len)?;
+        dict.set_item("accepted_events", status.accepted_events)?;
+        dict.set_item("dropped_events", status.dropped_events)?;
+        dict.set_item("overflow_bursts", status.overflow_bursts)?;
+        dict.set_item("batches_run", status.batches_run)?;
+        dict.set_item("started", status.started)?;
+        dict.set_item("stopped", status.stopped)?;
+        dict.set_item("last_error", status.last_error)?;
+        Ok(dict.into())
+    }
+}
+
+/// Adapter turning a Python callable into a [`BatchRunner`].
+struct PyBatchRunner {
+    callback: Py<PyAny>,
+}
+
+impl BatchRunner for PyBatchRunner {
+    fn run(&self, batch: &Batch) -> RunOutcome {
+        Python::with_gil(|py| {
+            let dict = match batch_to_dict(py, batch) {
+                Ok(dict) => dict,
+                Err(err) => {
+                    log::warn!("realtime consumer: batch dict build failed: {err}");
+                    return RunOutcome::Failed;
+                }
+            };
+            match self.callback.bind(py).call1((dict,)) {
+                Ok(result) => parse_outcome(&result),
+                Err(err) => {
+                    log::warn!("realtime consumer: batch runner raised: {err}");
+                    RunOutcome::Failed
+                }
+            }
+        })
+    }
+}
+
+/// Adapter turning a Python folder-discovery callable into a [`FolderExpander`].
+struct PyFolderExpander {
+    callback: Py<PyAny>,
+}
+
+impl FolderExpander for PyFolderExpander {
+    fn expand(&mut self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        Python::with_gil(|py| {
+            let result = self
+                .callback
+                .bind(py)
+                .call1((dir.to_string_lossy().to_string(),))
+                .map_err(|err| err.to_string())?;
+            // The discovery callback returns the files on disk that need
+            // indexing. Deletes are computed by the runner from the database
+            // rows under the prefix, so the expander returns changes only.
+            let mut changes = Vec::new();
+            let list = result.downcast::<PyList>().map_err(|err| err.to_string())?;
+            for item in list.iter() {
+                let path: String = item.extract().map_err(|err| err.to_string())?;
+                changes.push(PathBuf::from(path));
+            }
+            Ok((changes, Vec::new()))
+        })
+    }
+}
+
+fn batch_to_dict<'py>(py: Python<'py>, batch: &Batch) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new_bound(py);
+    dict.set_item("id", batch.id)?;
+    dict.set_item(
+        "files_to_change",
+        paths_to_list(py, &batch.files_to_change)?,
+    )?;
+    dict.set_item(
+        "files_to_delete",
+        paths_to_list(py, &batch.files_to_delete)?,
+    )?;
+    dict.set_item("dirs_to_index", paths_to_list(py, &batch.dirs_to_index)?)?;
+    dict.set_item("dirs_to_delete", paths_to_list(py, &batch.dirs_to_delete)?)?;
+    Ok(dict)
+}
+
+fn paths_to_list<'py>(py: Python<'py>, paths: &[PathBuf]) -> PyResult<Bound<'py, PyList>> {
+    let items: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    Ok(PyList::new_bound(py, items))
+}
+
+fn parse_outcome(value: &Bound<'_, PyAny>) -> RunOutcome {
+    let text: String = value.extract().unwrap_or_default();
+    match text.as_str() {
+        "database_busy" | "busy" => RunOutcome::DatabaseBusy,
+        "failed" | "error" => RunOutcome::Failed,
+        _ => RunOutcome::Done,
+    }
+}

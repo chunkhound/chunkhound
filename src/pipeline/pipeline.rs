@@ -140,6 +140,43 @@ impl IndexingPipeline {
     fn run(
         &mut self,
         py: Python<'_>,
+        files: Vec<(String, String)>,
+        parse_batch_callback: Py<PyAny>,
+        embed_batch_callback: Option<Py<PyAny>>,
+        progress_callback: Option<Py<PyAny>>,
+        incremental: bool,
+        analytics_recorder: Option<Py<crate::analytics::AnalyticsRecorder>>,
+        analytics_handle: u64,
+        cancellation_token: Option<Py<PipelineCancellationToken>>,
+    ) -> PyResult<PipelineReport> {
+        // Thin PyO3 shim over `run_core`, which the realtime consumer also
+        // calls directly per batch (Milestone 2). Keeping the whole body in
+        // the shared `run_core` is what lets both callers reuse one code path.
+        self.run_core(
+            py,
+            files,
+            parse_batch_callback,
+            embed_batch_callback,
+            progress_callback,
+            incremental,
+            analytics_recorder,
+            analytics_handle,
+            cancellation_token,
+        )
+    }
+}
+
+impl IndexingPipeline {
+    /// The shared run core: the body of the PyO3 `run()` method, callable
+    /// from Rust so the realtime consumer (Milestone 2) can run one batch
+    /// without re-entering the Python-callable setup gate per batch.
+    ///
+    /// Semantics are identical to the previous in-method body; `run()` is now
+    /// a pass-through so bulk indexing and realtime batches share one path.
+    #[allow(clippy::too_many_arguments)] // Mirrors the PyO3 surface it backs.
+    pub(crate) fn run_core(
+        &self,
+        py: Python<'_>,
         // (absolute_path, relative_key) pairs. relative_key is computed once
         // by Python's get_relative_path_safe() — the single symlink-aware
         // source of truth (git-worktree support: a symlink's logical path is

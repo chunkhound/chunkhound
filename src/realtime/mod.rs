@@ -21,9 +21,14 @@
 mod state_machine;
 mod types;
 
-// The module is private until Milestone 2 wires it to Python, so these
-// re-exports are only reachable inside the crate; the allows keep the M1
-// surface intact until then. Remove with the module-level dead_code allow.
+// Milestone 2: the consumer runtime and its PyO3 surface. `RustRealtimeConsumer`
+// is registered in `lib.rs`; the runtime traits are the seam tests drive.
+pub mod consumer;
+
+#[allow(unused_imports)]
+pub use consumer::{
+    Clock, ConsumerRuntime, ConsumerStatus, FolderExpander, RustRealtimeConsumer, SystemClock,
+};
 #[allow(unused_imports)]
 pub use state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
 #[allow(unused_imports)]
@@ -36,3 +41,6 @@ pub use types::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod consumer_tests;

@@ -13,9 +13,9 @@ mod types;
 
 mod ignore_matcher;
 mod pipeline;
-// Milestone 1 of the Rust realtime consumer has no callers yet; Milestone 2
-// wires it to Python and removes this allow. Scoped to the module so genuinely
-// dead code elsewhere still warns.
+// Milestone 2 wires the realtime consumer to Python (see `RustRealtimeConsumer`,
+// registered in `lib.rs`). The module still carries a few items only the tests
+// reach, so keep the allow scoped here rather than crate-wide.
 #[allow(dead_code)]
 mod realtime;
 
@@ -896,6 +896,7 @@ fn chunkhound_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pipeline::IndexingPipeline>()?;
     m.add_class::<pipeline::PipelineReport>()?;
     m.add_class::<pipeline::ParseCallConfig>()?;
+    m.add_class::<realtime::RustRealtimeConsumer>()?;
     m.add_class::<analytics::AnalyticsRecorder>()?;
     database_coordination::python::register(m)?;
 
