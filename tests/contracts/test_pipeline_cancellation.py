@@ -47,6 +47,7 @@ def pipeline(root, **overrides):
     """Build a pipeline with small batches so the tests can fill its queues."""
     settings = dict(
         parse_batch_size=1,
+        parse_thread_pool_size=0,  # Keep native auto-sizing for backpressure tests.
         embed_batch_size=100,
         embed_thread_pool_size=1,
         compaction_threshold=None,

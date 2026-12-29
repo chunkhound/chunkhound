@@ -31,7 +31,11 @@ def loopback_embedding_server(
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            length = self.headers.get("Content-Length")
+            if length is None:
+                self.send_error(411, "Length Required")
+                return
+            body = json.loads(self.rfile.read(int(length)))
             requests.append(body)
             respond(self, body)
 
@@ -46,7 +50,7 @@ def loopback_embedding_server(
         finally:
             server.shutdown()
             thread.join(timeout=5)
-            assert not thread.is_alive()
+        assert not thread.is_alive()
 
 
 @dataclass
