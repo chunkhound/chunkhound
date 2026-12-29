@@ -8,6 +8,7 @@ real daemon or running a real indexing batch.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -19,7 +20,19 @@ import pytest
 # time before any project import can pull in the native module, so the skip
 # fires when the extension is absent. A CI run with the native build present
 # always executes these tests.
-native_mod = pytest.importorskip("chunkhound_native")
+pytest.importorskip("chunkhound_native")
+
+
+def _native():
+    """Return the live ``chunkhound_native`` module from sys.modules.
+
+    Other test modules reload and re-import ``chunkhound_native`` (the DuckDB
+    load-diagnostics tests), which replaces the module object. Resolving it
+    per call keeps monkeypatches on the same module the code under test
+    imports at call time.
+    """
+    return sys.modules["chunkhound_native"]
+
 
 from chunkhound.core.config.indexing_config import IndexingConfig  # noqa: E402
 from chunkhound.services.realtime.events import (  # noqa: E402
@@ -68,7 +81,7 @@ def _install_capturing_native(monkeypatch) -> dict[str, Any]:
         def complete_overflow_burst(self, success: bool) -> None:
             return None
 
-    monkeypatch.setattr(native_mod, "RustRealtimeConsumer", _CapturingNativeConsumer)
+    monkeypatch.setattr(_native(), "RustRealtimeConsumer", _CapturingNativeConsumer)
     return captured
 
 
@@ -110,7 +123,7 @@ def test_native_consumer_submit_event_and_status():
         runs.append(batch)
         return "done"
 
-    consumer = native_mod.RustRealtimeConsumer(runner, max_files=100, max_wait_seconds=10.0)
+    consumer = _native().RustRealtimeConsumer(runner, max_files=100, max_wait_seconds=10.0)
     accepted, reason = consumer.submit_event("modified", "/tmp/does-not-matter.rs")
     assert accepted is True
     assert reason is None
@@ -135,7 +148,7 @@ def test_native_consumer_submit_event_and_status():
 
 
 def test_native_consumer_ignores_unknown_event_type():
-    consumer = native_mod.RustRealtimeConsumer(lambda batch: "done")
+    consumer = _native().RustRealtimeConsumer(lambda batch: "done")
     accepted, reason = consumer.submit_event("moved", "/tmp/x.rs")
     # Unknown producer event types are accepted no-ops.
     assert accepted is True
@@ -143,7 +156,7 @@ def test_native_consumer_ignores_unknown_event_type():
 
 
 def test_native_consumer_start_stop_roundtrip():
-    consumer = native_mod.RustRealtimeConsumer(lambda batch: "done", poll_interval_seconds=0.01)
+    consumer = _native().RustRealtimeConsumer(lambda batch: "done", poll_interval_seconds=0.01)
     consumer.start()
     try:
         assert consumer.status()["started"] is True
@@ -157,7 +170,7 @@ def test_native_consumer_start_stop_roundtrip():
 
 def test_native_consumer_overflow_dispatches_resync_and_completes_burst():
     requests: list[dict] = []
-    consumer = native_mod.RustRealtimeConsumer(
+    consumer = _native().RustRealtimeConsumer(
         lambda batch: "done",
         resync_callback=requests.append,
         event_buffer_capacity=2,
@@ -191,7 +204,7 @@ def test_native_consumer_overflow_dispatches_resync_and_completes_burst():
 
 
 def test_native_consumer_take_resync_requests_drains_without_callback():
-    consumer = native_mod.RustRealtimeConsumer(
+    consumer = _native().RustRealtimeConsumer(
         lambda batch: "done", event_buffer_capacity=1
     )
     assert consumer.submit_event("modified", "/tmp/a.py")[0] is True
@@ -209,7 +222,7 @@ def test_native_consumer_runner_exception_is_retained_in_last_error():
     def runner(batch):
         raise RuntimeError("runner exploded")
 
-    consumer = native_mod.RustRealtimeConsumer(
+    consumer = _native().RustRealtimeConsumer(
         runner, max_files=1, max_wait_seconds=0.0
     )
     accepted, _reason = consumer.submit_event("deleted", "/tmp/gone.py")
@@ -223,7 +236,7 @@ def test_native_consumer_runner_exception_is_retained_in_last_error():
 def test_native_consumer_unknown_runner_outcome_maps_to_failed():
     """PR #831 review issue 2: an unrecognized runner result is a failure, not
     a silently dropped batch reported as done."""
-    consumer = native_mod.RustRealtimeConsumer(
+    consumer = _native().RustRealtimeConsumer(
         lambda batch: "ok", max_files=1, max_wait_seconds=0.0
     )
     accepted, _reason = consumer.submit_event("deleted", "/tmp/unknown.py")
@@ -243,7 +256,7 @@ def test_native_consumer_failed_resync_callback_marks_overflow_failed():
         calls.append(request)
         raise RuntimeError("resync callback exploded")
 
-    consumer = native_mod.RustRealtimeConsumer(
+    consumer = _native().RustRealtimeConsumer(
         lambda batch: "done",
         resync_callback=failing_resync_callback,
         event_buffer_capacity=2,
@@ -750,7 +763,7 @@ def test_runner_forwards_token_and_maps_cancellation(monkeypatch, tmp_path):
 
     def fake_run(files, **kwargs):
         seen["token"] = kwargs.get("cancellation_token")
-        raise native_mod.PipelineCancelledError("stopped")
+        raise _native().PipelineCancelledError("stopped")
 
     monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
 
@@ -994,7 +1007,7 @@ def test_stop_takes_native_outside_lock_and_join_is_bounded(monkeypatch):
         def status(self) -> dict:
             return {"state": "stopped"}
 
-    monkeypatch.setattr(native_mod, "RustRealtimeConsumer", _BlockingNative)
+    monkeypatch.setattr(_native(), "RustRealtimeConsumer", _BlockingNative)
     consumer = RustRealtimeConsumer(
         services=None, config=None, project_root=Path("/tmp")
     )
@@ -1058,7 +1071,7 @@ def test_stop_join_is_bounded_by_timeout(monkeypatch):
         def status(self) -> dict:
             return {"state": "running"}
 
-    monkeypatch.setattr(native_mod, "RustRealtimeConsumer", _StuckNative)
+    monkeypatch.setattr(_native(), "RustRealtimeConsumer", _StuckNative)
     consumer = RustRealtimeConsumer(
         services=None, config=None, project_root=Path("/tmp")
     )
@@ -1179,16 +1192,16 @@ def test_delete_only_batch_forwards_cancellation_token(
         cancellation_token: Any = None,
     ) -> int:
         calls.append((db_path, paths, directory_prefixes, cancellation_token))
-        raise native_mod.PipelineCancelledError("delete cancelled")
+        raise _native().PipelineCancelledError("delete cancelled")
 
-    monkeypatch.setattr(native_mod, "delete_paths", fake_delete_paths)
+    monkeypatch.setattr(_native(), "delete_paths", fake_delete_paths)
     provider = _HandoverProvider()
     captured = _install_capturing_native(monkeypatch)
     consumer = rc.RustRealtimeConsumer(
         services=_FakeServices(provider), config=None, project_root=tmp_path
     )
     consumer.start()
-    token = native_mod.PipelineCancellationToken()
+    token = _native().PipelineCancellationToken()
     token.cancel()
 
     outcome = captured["runner"](

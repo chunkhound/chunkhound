@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -30,7 +31,19 @@ import pytest
 # time before any project import can pull in the native module, so the skip
 # fires when the extension is absent. A CI run with the native build present
 # always executes these tests.
-chunkhound_native = pytest.importorskip("chunkhound_native")
+pytest.importorskip("chunkhound_native")
+
+
+def _native():
+    """Return the live ``chunkhound_native`` module from sys.modules.
+
+    Other test modules reload and re-import ``chunkhound_native`` (the DuckDB
+    load-diagnostics tests), which replaces the module object. Resolving it
+    per call keeps monkeypatches on the same module the code under test
+    imports at call time.
+    """
+    return sys.modules["chunkhound_native"]
+
 
 from chunkhound.core.config.config import Config  # noqa: E402
 from chunkhound.core.models import File  # noqa: E402
@@ -90,7 +103,7 @@ def _install_capturing_native(monkeypatch) -> dict[str, Any]:
             return None
 
     monkeypatch.setattr(
-        chunkhound_native, "RustRealtimeConsumer", _CapturingNativeConsumer
+        _native(), "RustRealtimeConsumer", _CapturingNativeConsumer
     )
     return captured
 
@@ -608,10 +621,15 @@ async def test_rust_overflow_reaches_service_resync_callback(real_env, monkeypat
     consumer = start_consumer(
         max_files=100,
         max_wait_seconds=100.0,
+        # A slow CI gap between the submits below must not let the worker poll
+        # and drain the buffer in the middle of the overflow burst. Let the
+        # first tick finish during the sleep, then the next one is 2s away.
+        poll_interval_seconds=2.0,
         event_buffer_capacity=2,
         resync_callback=service._schedule_rust_resync_request,
     )
     service.rust_consumer = consumer
+    time.sleep(0.2)
 
     assert consumer.submit_event("modified", str(root / "a.py"))[0] is True
     assert consumer.submit_event("modified", str(root / "b.py"))[0] is True
@@ -701,14 +719,14 @@ def test_real_folder_reconcile_skips_deletes_when_discovery_incomplete(
     )
 
     delete_calls: list[tuple[Any, ...]] = []
-    real_delete_paths = chunkhound_native.delete_paths
+    real_delete_paths = _native().delete_paths
 
     def recording_delete_paths(*args: Any, **kwargs: Any) -> Any:
         delete_calls.append(args)
         return real_delete_paths(*args, **kwargs)
 
     monkeypatch.setattr(
-        chunkhound_native, "delete_paths", recording_delete_paths
+        _native(), "delete_paths", recording_delete_paths
     )
 
     fresh = sub / "fresh.py"
@@ -780,14 +798,14 @@ def test_real_folder_reconcile_skips_deletes_on_per_file_stat_error(
     monkeypatch.setattr(os, "stat", failing_os_stat)
 
     delete_calls: list[tuple[Any, ...]] = []
-    real_delete_paths = chunkhound_native.delete_paths
+    real_delete_paths = _native().delete_paths
 
     def recording_delete_paths(*args: Any, **kwargs: Any) -> Any:
         delete_calls.append(args)
         return real_delete_paths(*args, **kwargs)
 
     monkeypatch.setattr(
-        chunkhound_native, "delete_paths", recording_delete_paths
+        _native(), "delete_paths", recording_delete_paths
     )
 
     fresh = sub / "fresh.py"
@@ -891,7 +909,7 @@ def test_real_native_delete_paths_returns_actual_deleted_row_count(real_env):
     _seed_file(provider, "sub2/three.py")
 
     with rust_database_handover(provider):
-        removed = chunkhound_native.delete_paths(
+        removed = _native().delete_paths(
             str(provider.db_path),
             ["alpha.py", "missing.py"],
             ["sub/"],
@@ -918,7 +936,7 @@ def test_real_cancelled_delete_only_batch_does_not_report_done(
         project_root=root,
     )
     consumer.start()
-    token = chunkhound_native.PipelineCancellationToken()
+    token = _native().PipelineCancellationToken()
     token.cancel()
 
     outcome = captured["runner"](
