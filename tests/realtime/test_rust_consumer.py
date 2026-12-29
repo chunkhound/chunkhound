@@ -442,6 +442,50 @@ def test_collect_supported_files_marks_suppressed_file_error_incomplete(
     assert result.incomplete is True
 
 
+def test_collect_supported_files_marks_stat_error_incomplete(tmp_path, monkeypatch):
+    """A per-file metadata failure must mark discovery incomplete.
+
+    ``Path.is_file()`` swallows OSError and returns False, so a stat failure
+    would otherwise look like "not a file" and leave the scan looking complete.
+    """
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    root = tmp_path / "root"
+    root.mkdir()
+    keep = root / "keep.py"
+    frozen = root / "frozen.py"
+    keep.write_text("x")
+    frozen.write_text("y")
+
+    config = Config(
+        target_dir=root,
+        indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=None)), config
+    )
+    import os
+
+    real_os_stat = os.stat
+
+    def failing_os_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(frozen):
+            raise PermissionError(f"permission denied: {path}")
+        return real_os_stat(path, *args, **kwargs)
+
+    # Simulate a metadata lookup failure below pathlib: ``Path.is_file()`` in
+    # Python 3.14 routes through ``os.path.isfile`` which swallows OSError.
+    monkeypatch.setattr(os, "stat", failing_os_stat)
+    result = service._collect_supported_files(root)
+
+    assert keep in result
+    assert frozen not in result
+    assert result.incomplete is True
+
+
 def test_collect_supported_files_marks_walk_error_incomplete(tmp_path, monkeypatch):
     import os
     from types import SimpleNamespace

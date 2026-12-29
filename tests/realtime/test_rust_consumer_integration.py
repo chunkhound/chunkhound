@@ -514,6 +514,86 @@ def test_real_folder_reconcile_skips_deletes_when_discovery_incomplete(
     assert delete_calls == []
 
 
+def test_real_folder_reconcile_skips_deletes_on_per_file_stat_error(
+    real_env, monkeypatch
+):
+    """A per-file stat failure must not let a partial scan delete indexed rows.
+
+    Regression: ``Path.is_file()`` suppresses OSError and returns False, so a
+    file that ``os.walk`` listed but could not be statted looked like "not a
+    file" and left discovery marked complete — letting folder reconciliation
+    schedule its indexed row for deletion. The stat failure must mark the
+    discovery incomplete, index what is readable, and run no delete pass.
+    """
+    root, _db_dir, config, services, provider, start_consumer = real_env
+    import chunkhound_native
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    service = RealtimeIndexingService(services, config)
+    consumer = start_consumer(
+        max_files=100,
+        max_wait_seconds=0.5,
+        folder_discovery=service._collect_supported_files,
+    )
+
+    sub = root / "sub"
+    sub.mkdir()
+    frozen = sub / "frozen.py"
+    _write(frozen, "def frozen_marker():\n    return 2\n")
+
+    consumer.submit_event("created", str(frozen))
+    _wait_until(
+        lambda: (
+            _file_row(provider, frozen) is not None
+            and bool(_text_hits(provider, "frozen_marker"))
+        ),
+        message="frozen file indexed",
+    )
+
+    # A per-file metadata lookup fails during discovery: the entry is listed by
+    # os.walk but its stat() raises PermissionError. Patch os.stat below
+    # pathlib, because ``Path.is_file()`` in Python 3.14 routes through
+    # ``os.path.isfile`` and swallows OSError.
+    real_os_stat = os.stat
+
+    def failing_os_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(frozen):
+            raise PermissionError(f"permission denied: {path}")
+        return real_os_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_os_stat)
+
+    delete_calls: list[tuple[Any, ...]] = []
+    real_delete_paths = chunkhound_native.delete_paths
+
+    def recording_delete_paths(*args: Any, **kwargs: Any) -> Any:
+        delete_calls.append(args)
+        return real_delete_paths(*args, **kwargs)
+
+    monkeypatch.setattr(
+        chunkhound_native, "delete_paths", recording_delete_paths
+    )
+
+    fresh = sub / "fresh.py"
+    _write(fresh, "def fresh_marker():\n    return 3\n")
+    consumer.submit_event("dir_created", str(sub))
+
+    _wait_until(
+        lambda: (
+            _file_row(provider, fresh) is not None
+            and bool(_text_hits(provider, "fresh_marker"))
+        ),
+        message="folder reconcile indexed discoverable files",
+    )
+
+    # The unreadable file's indexed row survives and stays searchable, and the
+    # reconcile executed no delete pass at all.
+    assert _file_row(provider, frozen) is not None
+    assert _text_hits(provider, "frozen_marker")
+    assert consumer.status()["last_error"] is None
+    assert delete_calls == []
+
+
 @pytest.mark.asyncio
 async def test_bulk_run_core_regression_matches_python_chunking(tmp_path: Path):
     from chunkhound.pipeline_bridge import run_rust_pipeline

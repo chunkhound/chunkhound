@@ -4,6 +4,7 @@ import asyncio
 import gc
 import os
 import random
+import stat
 import time
 from collections.abc import Awaitable
 from dataclasses import replace
@@ -1024,10 +1025,22 @@ class RealtimePipelineMixin:
         ):
             for filename in filenames:
                 file_path = Path(current_dir) / filename
+                # ``Path.is_file()`` suppresses OSError and returns False (since
+                # Python 3.14, and quietly for permission errors before that),
+                # so a failed metadata lookup would look like "not a file" and
+                # leave the scan looking complete. ``stat()`` raises: record the
+                # failure as incomplete and skip the entry.
                 try:
-                    if file_path.is_file() and simple_handler._should_index(file_path):
+                    file_stat = file_path.stat()
+                except OSError as error:
+                    walk_errors.append(error)
+                    continue
+                if not stat.S_ISREG(file_stat.st_mode):
+                    continue
+                try:
+                    if simple_handler._should_index(file_path):
                         supported_files.append(file_path)
-                except (OSError, PermissionError) as error:
+                except OSError as error:
                     walk_errors.append(error)
 
         if walk_errors:
