@@ -59,11 +59,12 @@ class OpenAICompatibleSpec:
             mandatory. Keeps "no default endpoint" an explicit, testable fact
             instead of an empty string that a typo can hide behind.
         oauth_provider: Name of the OAuth identity provider whose tokens this
-            gateway accepts, when it supports OAuth. ``None`` means the gateway
-            does not declare an OAuth binding, so ``auth_method: "oauth"`` is
-            rejected for it. Set to the same name as the auth provider (for
-            example ``"truefoundry"``) so a token can never be sent to a
-            different vendor's endpoint.
+            gateway accepts, when it supports OAuth. ``auth_method: "oauth"``
+            selects this provider. ``None`` means the gateway has no built-in
+            OAuth binding; it is then rejected unless a registered auth provider
+            declares it as its ``gateway``. Set to the same name as the auth
+            provider (for example ``"truefoundry"``) so a token can never be
+            sent to a different vendor's endpoint.
     """
 
     name: str
@@ -394,15 +395,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://haryai.com/en/docs/api",
         auth_url="https://haryai.com/en/dashboard",
     ),
+    "voight": OpenAICompatibleSpec(
+        name="voight",
+        default_base_url="https://gateway.voight.xyz/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://docs.voight.xyz/gateway/quickstart",
+        auth_url="https://dashboard.voight.xyz/keys",
+    ),
 }
-
-
-def oauth_identity_provider(provider: str) -> str | None:
-    """The OAuth identity provider whose tokens ``provider`` accepts, if any.
-
-    Returns ``None`` when the gateway does not declare an OAuth binding -- a
-    native SDK provider, or a gateway that has not opted in -- so
-    ``auth_method: "oauth"`` is not offered for it.
-    """
-    spec = OPENAI_COMPATIBLE_PROVIDERS.get(provider)
-    return spec.oauth_provider if spec is not None else None

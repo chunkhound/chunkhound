@@ -11,14 +11,13 @@ from __future__ import annotations
 import importlib.util
 import stat
 import sys
-from argparse import Namespace
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
+import httpx
 import pytest
 
 from chunkhound.api.cli.commands import auth as auth_cmd
+from chunkhound.api.cli.parsers import create_parser
 from chunkhound.auth import (
     AuthProvider,
     DeviceFlowOAuthProvider,
@@ -28,6 +27,7 @@ from chunkhound.auth import (
     register_auth_provider,
     registry,
 )
+from chunkhound.core.config.config import Config
 from tests.auth.fake_truefoundry import FakeTrueFoundry
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -104,37 +104,40 @@ async def test_example_hooks_exchange_a_device_code(tmp_path: Path, acme) -> Non
 async def test_example_login_through_the_cli(
     tmp_path: Path, acme, monkeypatch, capsys
 ) -> None:
-    """``chunkhound auth login acme`` stores the tokens, mode 0600, no secrets out."""
-    path = tmp_path / "acme.json"
-    monkeypatch.setattr(auth_cmd, "token_store_path", lambda provider: path)
+    """The documented config signs in with a bare ``chunkhound auth login``.
+
+    ``llm.provider`` alone selects AcmeSSO, because the class declares the gateway
+    it serves. The tokens are stored privately, never printed, and are what the
+    LLM client then sends.
+    """
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     server = FakeTrueFoundry(tenant="acme")
-
-    def fake_build(name, options=None, *, section="llm", ssl_verify=None):
-        return acme(
-            TokenStore(path),
-            control_plane_url="https://ctrl.example.com",
-            tenant="acme",
-            client=server.client(),
-        )
-
-    monkeypatch.setattr(auth_cmd, "build_oauth_provider", fake_build)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **_: real_client(transport=server.transport())
+    )
     monkeypatch.setattr("webbrowser.open", lambda url: True)
 
-    args = Namespace(
-        command="auth",
-        auth_action="login",
-        auth_provider="acme",
-        auth_oauth_option=None,
-        verbose=False,
+    args = create_parser().parse_args(["auth", "login"])
+    config = Config(
+        args=args,
+        target_dir=tmp_path,
+        llm={
+            "provider": "openai",
+            "base_url": "https://llm.example.com/v1",
+            "model": "in-house",
+            "auth_method": "oauth",
+            "oauth_options": {
+                "control_plane_url": "https://ctrl.example.com",
+                "tenant": "acme",
+            },
+        },
     )
-    config: Any = SimpleNamespace(
-        llm=SimpleNamespace(oauth_provider="acme", oauth_options={}, ssl_verify=None)
-    )
-
     await auth_cmd.auth_command(args, config)
 
     out = capsys.readouterr().out
     assert "Signed in to acme" in out
+    path = tmp_path / ".chunkhound" / "auth" / "acme.json"
     # POSIX modes are not enforced on Windows (NTFS ACLs apply there), so the
     # owner-only check only applies where the mode carries meaning.
     if sys.platform != "win32":
@@ -142,3 +145,6 @@ async def test_example_login_through_the_cli(
     record = TokenStore(path).load()
     assert record is not None and record["access_token"]
     assert record["access_token"] not in out
+    assert config.llm is not None
+    utility, _ = config.llm.get_provider_configs()
+    assert await utility["api_key"]() == record["access_token"]
