@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Removed
 
 ### Fixed
+- **A search limited to a folder with a dot in its name finds its files.** The path filter took a name with a dot for a file and a name without one for a folder, so `src/Acme.Core` and `Makefile` matched nothing. It now matches whole path segments, and only a trailing slash asks for a folder.
 - **MATLAB scripts and comments are indexed.** Only functions, classes and top-level assignments to an `UPPER_CASE` name were, so a script without functions could be missing from the index altogether, and the help text above a function always was. Existing indexes keep the old chunks until the file changes or `chunkhound index --force-reindex` is run.
 - **Two clients starting at the same moment no longer crash on Windows.** If an earlier daemon had left its lock file behind, for example after a crash or a restart of the computer, both clients tried to delete it, and one could stop with `PermissionError: [WinError 5] Access is denied`.
 - **Starting one project no longer blocks the others on Windows.** When several projects started together, the lock that lets them start one at a time was sometimes left behind. Every other project then failed to start after 60 seconds, until the first one was closed. A client could also stop with `PermissionError` while taking that lock.
