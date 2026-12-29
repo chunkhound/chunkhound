@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from loguru import logger
 
 import chunkhound.daemon.discovery as discovery_module
 import chunkhound.utils.atomic_write as atomic_write_module
@@ -763,15 +764,56 @@ def test_startup_lock_read_during_release_does_not_block_other_projects(
     other = DaemonDiscovery(tmp_path / "b")
     assert holder._acquire_cross_runtime_startup_lock()
 
-    reader = open(holder.get_cross_runtime_startup_lock_path())
-    close_reader = threading.Timer(0.05, reader.close)
-    close_reader.start()
-    try:
+    with open(holder.get_cross_runtime_startup_lock_path()) as reader:
+        close_reader = threading.Timer(0.05, reader.close)
+        close_reader.start()
         holder._release_cross_runtime_startup_lock()
-    finally:
         close_reader.join()
 
     assert other._acquire_cross_runtime_startup_lock()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
+def test_startup_lock_is_released_once_it_can_be_read_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another program can briefly keep the holder from reading its own lock."""
+    import msvcrt
+
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    holder = DaemonDiscovery(tmp_path / "a")
+    lock_path = holder.get_cross_runtime_startup_lock_path()
+    assert holder._acquire_cross_runtime_startup_lock()
+
+    with open(lock_path, "r+") as other_program:
+        msvcrt.locking(other_program.fileno(), msvcrt.LK_NBLCK, 1)
+        close_file = threading.Timer(0.05, other_program.close)
+        close_file.start()
+        holder._release_cross_runtime_startup_lock()
+        close_file.join()
+
+    assert not lock_path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows delete semantics")
+def test_startup_lock_that_cannot_be_released_is_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A lock left behind blocks other projects, so the log must name the file."""
+    _set_runtime_dir_env(monkeypatch, tmp_path)
+    holder = DaemonDiscovery(tmp_path / "a")
+    lock_path = holder.get_cross_runtime_startup_lock_path()
+    assert holder._acquire_cross_runtime_startup_lock()
+
+    warnings: list[str] = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        with open(lock_path):
+            holder._release_cross_runtime_startup_lock()
+    finally:
+        logger.remove(sink)
+
+    assert any(str(lock_path) in warning for warning in warnings)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows delete semantics")

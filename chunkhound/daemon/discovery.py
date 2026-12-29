@@ -941,12 +941,18 @@ class DaemonDiscovery:
         delete. A lock left behind blocks startups until this process exits.
         """
         try:
-            with open(lock_path) as f:
-                holder = json.load(f)
+            holder = json.loads(_wait_while_in_use(lock_path.read_text))
             if holder.get("pid") == os.getpid():
                 _wait_while_in_use(lambda: lock_path.unlink(missing_ok=True))
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except (FileNotFoundError, json.JSONDecodeError):
             pass
+        except OSError as e:
+            logger.warning(
+                "Could not release startup lock {}; other projects may not start "
+                "until this process exits: {}",
+                lock_path,
+                e,
+            )
 
     def _acquire_starter_lock(self) -> bool:
         """Try to atomically acquire the starter lock.
