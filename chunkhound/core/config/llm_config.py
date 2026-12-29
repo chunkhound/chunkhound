@@ -771,7 +771,6 @@ class LLMConfig(BaseSettings):
             ("utility", self.utility_provider),
             ("synthesis", self.synthesis_provider),
             ("map_hyde", self.map_hyde_provider),
-            ("autodoc_cleanup", self.autodoc_cleanup_provider),
         ):
             if override is not None and override != self.provider:
                 raise ValueError(
