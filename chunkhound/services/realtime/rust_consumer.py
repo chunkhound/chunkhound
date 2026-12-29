@@ -11,7 +11,9 @@ of the asyncio ``event_queue``; this class owns the worker's callbacks:
   indexing, plus the database rows under the same prefix that are no longer on
   disk (deletes). The daemon passes
   ``RealtimeIndexingService._collect_supported_files`` here, so include rules,
-  extension filters and symlink handling stay identical to the producer.
+  extension filters and symlink handling stay identical to the producer. When
+  that discovery reports an incomplete scan (a walk/stat error was tolerated),
+  the deletes are skipped and the discovered files are still indexed.
 
 Default behavior is unchanged: nothing constructs this class unless the flag is
 ``"rust"`` (see ``realtime.rs``-style opt-in; the default is ``"python"``).
@@ -294,21 +296,37 @@ class RustRealtimeConsumer:
         Files on disk come from the daemon's existing folder discovery (so
         filtering rules cannot drift). Deletes are the database rows under the
         same prefix that are no longer on disk — the rename/delete-then-create
-        case the ordering-agnostic reconcile removes.
+        case the ordering-agnostic reconcile removes — but only when discovery
+        was complete. A suppressed walk/read error makes the listing partial
+        (``DiscoveryResult.incomplete``), and treating that subset as
+        authoritative would delete rows that were merely unreadable; in that
+        case the discovered files are still returned for indexing with no
+        deletes (wiki section 5 / Milestone 2: skip deletes when folder
+        discovery reports walk errors).
         """
         dir_path = Path(directory)
         files: list[str] = []
+        incomplete = False
         if self._folder_discovery is not None:
             try:
-                files = [str(p) for p in self._folder_discovery(dir_path)]
+                discovered = self._folder_discovery(dir_path)
             except Exception as error:
-                # A walk error means discovery is incomplete: skip deletes, as
-                # the orphan-cleanup rule does, and let the change list through.
+                # A discovery that raises fails the reconcile loudly (the core
+                # retries the batch) and never schedules a delete.
                 logger.warning(
                     f"realtime rust consumer folder discovery failed for {dir_path}: "
                     f"{error}"
                 )
                 raise
+            files = [str(p) for p in discovered]
+            incomplete = bool(getattr(discovered, "incomplete", False))
+
+        if incomplete:
+            logger.warning(
+                f"realtime rust consumer skipping deletes for {dir_path}: "
+                "folder discovery was incomplete"
+            )
+            return {"files": files, "deletes": []}
 
         on_disk_keys = {
             key for f in files if (key := self._relative_key(f)) is not None

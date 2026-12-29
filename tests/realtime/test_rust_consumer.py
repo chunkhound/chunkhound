@@ -333,12 +333,14 @@ def test_event_handler_falls_back_to_queue_without_submit_callback():
 class _FakeProvider:
     def __init__(self, db_paths: list[str]) -> None:
         self._db_paths = db_paths
+        self.list_calls: list[str] = []
 
     @property
     def db_path(self) -> str:
         return "/tmp/fake.duckdb"
 
     def list_file_paths_under_directory(self, prefix: str) -> list[str]:
+        self.list_calls.append(prefix)
         return [
             p
             for p in self._db_paths
@@ -373,6 +375,106 @@ def test_adapter_folder_reconcile_reports_deletes(tmp_path):
     assert result["deletes"] == ["sub/gone.rs"]
     # Reconciliation deletes are already database keys and must pass through.
     assert consumer._relative_key("sub/gone.rs") == "sub/gone.rs"
+
+
+def test_adapter_folder_reconcile_skips_deletes_when_discovery_incomplete(tmp_path):
+    from chunkhound.services.indexing_coordinator import DiscoveryResult
+    from chunkhound.services.realtime.rust_consumer import RustRealtimeConsumer
+
+    subdir = tmp_path / "sub"
+    (subdir / "locked").mkdir(parents=True)
+    visible = subdir / "visible.rs"
+    visible.write_text("x")
+
+    provider = _FakeProvider(["sub/visible.rs", "sub/locked/deep.rs"])
+    consumer = RustRealtimeConsumer(
+        services=_FakeServices(provider),
+        config=None,
+        project_root=tmp_path,
+        # Discovery tolerated a walk error: the visible subset is not a
+        # complete listing, so the reconcile must not delete `sub/locked/deep.rs`.
+        folder_discovery=lambda d: DiscoveryResult([visible], incomplete=True),
+    )
+
+    result = consumer._discover_folder(str(subdir))
+    assert result["files"] == [str(visible)]
+    assert result["deletes"] == []
+    assert provider.list_calls == []
+
+
+def test_collect_supported_files_marks_suppressed_file_error_incomplete(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    root = tmp_path / "root"
+    locked = root / "locked"
+    locked.mkdir(parents=True)
+    keep = root / "keep.py"
+    hidden = locked / "hidden.py"
+    keep.write_text("x")
+    hidden.write_text("y")
+
+    config = Config(
+        target_dir=root,
+        indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=None)), config
+    )
+    original = SimpleEventHandler._should_index
+
+    def failing_should_index(self, file_path):
+        if file_path.name == "hidden.py":
+            raise PermissionError("permission denied")
+        return original(self, file_path)
+
+    monkeypatch.setattr(
+        SimpleEventHandler, "_should_index", failing_should_index
+    )
+    result = service._collect_supported_files(root)
+
+    assert keep in result
+    assert hidden not in result
+    assert result.incomplete is True
+
+
+def test_collect_supported_files_marks_walk_error_incomplete(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    root = tmp_path / "root"
+    locked = root / "locked"
+    locked.mkdir(parents=True)
+    keep = root / "keep.py"
+    keep.write_text("x")
+    (locked / "hidden.py").write_text("y")
+
+    config = Config(
+        target_dir=root,
+        indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
+    )
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=None)), config
+    )
+    real_scandir = os.scandir
+
+    def guarded_scandir(path):
+        if Path(path).name == "locked":
+            raise PermissionError("permission denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", guarded_scandir)
+    result = service._collect_supported_files(root)
+
+    assert keep in result
+    assert result.incomplete is True
 
 
 # ── Milestone 2 follow-up: every producer routes through Rust when opted in ──

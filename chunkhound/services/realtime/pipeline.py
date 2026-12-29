@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import os
 import random
 import time
 from collections.abc import Awaitable
@@ -12,11 +13,12 @@ from typing import Any
 from loguru import logger
 
 from chunkhound.core.utils.path_utils import normalize_realtime_path
-from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConflictError
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
+from chunkhound.services.indexing_coordinator import DiscoveryResult
+from chunkhound.utils.logging_guard import log_if_not_mcp
 
 from .events import (
     RealtimeMutation,
@@ -992,8 +994,15 @@ class RealtimePipelineMixin:
                 rglob_gen.close()
 
         return current_files, files_checked, truncated
-    def _collect_supported_files(self, dir_path: Path) -> list[Path]:
-        """Collect supported files in a directory off the event loop."""
+    def _collect_supported_files(self, dir_path: Path) -> DiscoveryResult:
+        """Collect supported files in a directory off the event loop.
+
+        Returns a ``DiscoveryResult``: still a plain list for existing callers,
+        plus ``incomplete=True`` when any walk/stat/filter error was tolerated.
+        Folder reconciliation in the Rust consumer uses that flag to skip
+        deletes for a partial scan (wiki section 5 / Milestone 2: skip deletes
+        when folder discovery reports walk errors).
+        """
         simple_handler = SimpleEventHandler(
             None,
             self.config,
@@ -1001,15 +1010,32 @@ class RealtimePipelineMixin:
             root_path=self._path_filter_root(dir_path),
         )
         supported_files: list[Path] = []
+        walk_errors: list[OSError] = []
 
-        for file_path in dir_path.rglob("*"):
-            try:
-                if file_path.is_file() and simple_handler._should_index(file_path):
-                    supported_files.append(file_path)
-            except (OSError, PermissionError):
-                continue
+        def _record_walk_error(error: OSError) -> None:
+            walk_errors.append(error)
 
-        return supported_files
+        # ``Path.rglob`` silently skips unreadable subdirectories, so a partial
+        # listing is indistinguishable from a complete one. ``os.walk`` reports
+        # those errors through ``onerror`` (and follows symlinked directories
+        # only when asked, matching rglob's default), so completeness is known.
+        for current_dir, _dirnames, filenames in os.walk(
+            dir_path, onerror=_record_walk_error
+        ):
+            for filename in filenames:
+                file_path = Path(current_dir) / filename
+                try:
+                    if file_path.is_file() and simple_handler._should_index(file_path):
+                        supported_files.append(file_path)
+                except (OSError, PermissionError) as error:
+                    walk_errors.append(error)
+
+        if walk_errors:
+            logger.warning(
+                f"Folder discovery for {dir_path} was incomplete: "
+                f"{len(walk_errors)} walk error(s); first={walk_errors[0]}"
+            )
+        return DiscoveryResult(supported_files, incomplete=bool(walk_errors))
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
         """Return the logical workspace root for realtime scope decisions."""
         if self.watch_path is not None:

@@ -430,6 +430,90 @@ async def test_rust_overflow_reaches_service_resync_callback(real_env, monkeypat
     assert health["resync"]["last_reason"] == "event_queue_overflow"
 
 
+def test_real_folder_reconcile_skips_deletes_when_discovery_incomplete(
+    real_env, monkeypatch
+):
+    """An incomplete discovery must not delete indexed rows it could not see.
+
+    Regression: folder discovery suppresses walk/stat errors, so a partial
+    scan used to look complete and reconciled absent DB rows as deletes. The
+    reconcile must index the visible files but skip deletes when the scan was
+    incomplete (wiki section 5 / Milestone 2).
+    """
+    root, _db_dir, config, services, provider, start_consumer = real_env
+    import chunkhound_native
+    from chunkhound.services.realtime.events import SimpleEventHandler
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    service = RealtimeIndexingService(services, config)
+    consumer = start_consumer(
+        max_files=100,
+        max_wait_seconds=0.5,
+        folder_discovery=service._collect_supported_files,
+    )
+
+    sub = root / "sub"
+    locked = sub / "locked"
+    locked.mkdir(parents=True)
+    visible = sub / "visible.py"
+    deep = locked / "deep.py"
+    _write(visible, "def visible_marker():\n    return 1\n")
+    _write(deep, "def deep_marker():\n    return 2\n")
+
+    for path in (visible, deep):
+        consumer.submit_event("created", str(path))
+    _wait_until(
+        lambda: (
+            _file_row(provider, deep) is not None
+            and bool(_text_hits(provider, "deep_marker"))
+        ),
+        message="locked subdirectory file indexed",
+    )
+
+    # Discovery suppresses a PermissionError for the locked subdirectory: the
+    # listing is partial, exactly the case that used to schedule a delete.
+    original_should_index = SimpleEventHandler._should_index
+
+    def failing_should_index(self, file_path):
+        if "locked" in file_path.parts:
+            raise PermissionError(f"permission denied: {file_path}")
+        return original_should_index(self, file_path)
+
+    monkeypatch.setattr(
+        SimpleEventHandler, "_should_index", failing_should_index
+    )
+
+    delete_calls: list[tuple[Any, ...]] = []
+    real_delete_paths = chunkhound_native.delete_paths
+
+    def recording_delete_paths(*args: Any, **kwargs: Any) -> Any:
+        delete_calls.append(args)
+        return real_delete_paths(*args, **kwargs)
+
+    monkeypatch.setattr(
+        chunkhound_native, "delete_paths", recording_delete_paths
+    )
+
+    fresh = sub / "fresh.py"
+    _write(fresh, "def fresh_marker():\n    return 3\n")
+    consumer.submit_event("dir_created", str(sub))
+
+    _wait_until(
+        lambda: (
+            _file_row(provider, fresh) is not None
+            and bool(_text_hits(provider, "fresh_marker"))
+        ),
+        message="folder reconcile indexed discoverable files",
+    )
+
+    # The indexed row under the unreadable subtree survives and stays
+    # searchable, and the reconcile executed no delete pass at all.
+    assert _file_row(provider, deep) is not None
+    assert _text_hits(provider, "deep_marker")
+    assert consumer.status()["last_error"] is None
+    assert delete_calls == []
+
+
 @pytest.mark.asyncio
 async def test_bulk_run_core_regression_matches_python_chunking(tmp_path: Path):
     from chunkhound.pipeline_bridge import run_rust_pipeline
