@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from loguru import logger
 
+from chunkhound.utils.rust_ignore_matcher import require_realtime_native
 from chunkhound.utils.windows_constants import IS_WINDOWS
 from chunkhound.watchman import WatchmanScopePlan
 from chunkhound.watchman_runtime.loader import (
@@ -577,6 +578,7 @@ class RealtimeStartupMixin:
         self._start_startup_phase("realtime_start")
 
         try:
+            require_realtime_native()
             requested_watch_path = self._normalize_requested_watch_path(watch_path)
             self._stopping = False
             self._indexed_files.clear()

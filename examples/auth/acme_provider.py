@@ -18,18 +18,20 @@ serialization and rotation handling; a provider supplies only:
 Everything else -- the verification-URL allow-list, opening the browser, the
 bounded login loop -- is the interactive surface ``chunkhound auth login`` calls.
 
-Register the provider so configuration can select it, then set it in an ``llm``
-section::
+The class declares the gateway it serves: ``gateway = "openai"`` means "the
+OpenAI-compatible endpoint at ``llm.base_url``". Register the provider, and an
+``llm`` section with that ``provider`` and ``auth_method: "oauth"`` uses it::
 
     from chunkhound.auth import register_auth_provider
     register_auth_provider(AcmeSSO.name, AcmeSSO)
 
     # .chunkhound.json
-    # { "llm": { "auth_method": "oauth", "oauth_provider": "acme",
+    # { "llm": { "provider": "openai", "base_url": "https://llm.example.com/v1",
+    #            "model": "<model>", "auth_method": "oauth",
     #            "oauth_options": { "control_plane_url": "https://sso.example.com",
     #                               "tenant": "<tenant>" } } }
 
-    # chunkhound auth login acme
+    # chunkhound auth login
 """
 
 from __future__ import annotations
@@ -66,6 +68,7 @@ class AcmeSSO(DeviceFlowOAuthProvider):
     """A minimal device-code provider, following AcmeSSO's JSON protocol."""
 
     name = "acme"
+    gateway = "openai"
 
     def __init__(
         self,

@@ -9,10 +9,29 @@ protocol used by ``IndexingCoordinator``.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from importlib.metadata import version
 from pathlib import Path
 
 from chunkhound.utils.ignore_engine import MatchInfo
 from chunkhound_native import IgnoreMatcher as _NativeIgnoreMatcher
+
+# Native methods realtime needs that older chunkhound-native releases lack (#794).
+_REALTIME_NATIVE_METHODS = ("realtime_target", "walk_files")
+
+
+def require_realtime_native() -> None:
+    """Raise if the installed chunkhound-native cannot serve realtime indexing."""
+    missing = [
+        name
+        for name in _REALTIME_NATIVE_METHODS
+        if not hasattr(_NativeIgnoreMatcher, name)
+    ]
+    if missing:
+        raise RuntimeError(
+            "Realtime indexing requires a newer chunkhound-native: installed "
+            f"version {version('chunkhound-native')} lacks "
+            + ", ".join(f"IgnoreMatcher.{name}" for name in missing)
+        )
 
 
 class RustIgnoreMatcher:

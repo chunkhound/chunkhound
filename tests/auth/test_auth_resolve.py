@@ -53,7 +53,7 @@ def test_oauth_with_an_api_key_is_rejected_and_never_prints_the_key() -> None:
             section="llm",
             auth_method="oauth",
             api_key=SecretStr(SECRET),
-            oauth_provider="truefoundry",
+            provider="truefoundry",
         )
 
     message = str(excinfo.value)
@@ -70,21 +70,11 @@ def test_api_key_source_is_named_when_known() -> None:
             section="llm",
             auth_method="oauth",
             api_key="sk-x",
-            oauth_provider="truefoundry",
+            provider="truefoundry",
             api_key_source="CHUNKHOUND_LLM_API_KEY",
         )
 
     assert "CHUNKHOUND_LLM_API_KEY" in str(excinfo.value)
-
-
-def test_api_key_method_with_oauth_provider_is_rejected() -> None:
-    """OAuth settings without auth_method=oauth are never guessed at."""
-    with pytest.raises(AuthConfigurationError) as excinfo:
-        validate_auth_settings(
-            section="llm", auth_method="api_key", oauth_provider="truefoundry"
-        )
-
-    assert 'set auth_method to "oauth"' in str(excinfo.value)
 
 
 def test_api_key_method_with_oauth_options_is_rejected() -> None:
@@ -94,35 +84,15 @@ def test_api_key_method_with_oauth_options_is_rejected() -> None:
             section="llm", auth_method="api_key", oauth_options={"tenant": "acme"}
         )
 
-    assert "oauth_options" in str(excinfo.value)
-
-
-def test_oauth_without_a_provider_is_rejected() -> None:
-    """oauth_provider is required when auth_method is oauth."""
-    with pytest.raises(AuthConfigurationError) as excinfo:
-        validate_auth_settings(section="llm", auth_method="oauth")
-
-    assert "oauth_provider" in str(excinfo.value)
-
-
-def test_oauth_with_an_unregistered_provider_lists_the_registered_names() -> None:
-    """An unknown provider fails and tells the user what is registered."""
-    with pytest.raises(AuthConfigurationError) as excinfo:
-        validate_auth_settings(
-            section="llm", auth_method="oauth", oauth_provider="nope"
-        )
-
     message = str(excinfo.value)
-    assert "nope" in message
-    assert "truefoundry" in message
+    assert "oauth_options" in message
+    assert 'set auth_method to "oauth"' in message
 
 
 def test_exactly_one_method_is_accepted() -> None:
     """The two valid shapes pass without raising."""
     validate_auth_settings(section="llm", auth_method="api_key", api_key="sk-x")
-    validate_auth_settings(
-        section="llm", auth_method="oauth", oauth_provider="truefoundry"
-    )
+    validate_auth_settings(section="llm", auth_method="oauth", provider="truefoundry")
 
 
 def test_default_method_is_api_key() -> None:
@@ -144,17 +114,14 @@ def test_default_config_is_api_key_mode() -> None:
     config = LLMConfig()
 
     assert config.auth_method == "api_key"
-    assert config.oauth_provider is None
     assert config.oauth_options == {}
 
 
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"auth_method": "oauth", "api_key": SECRET, "oauth_provider": "truefoundry"},
+        {"auth_method": "oauth", "api_key": SECRET, "provider": "truefoundry"},
         {"auth_method": "oauth"},
-        {"auth_method": "oauth", "oauth_provider": "nope"},
-        {"auth_method": "api_key", "oauth_provider": "truefoundry"},
         {"auth_method": "api_key", "oauth_options": {"tenant": "acme"}},
     ],
 )
@@ -175,7 +142,7 @@ def test_cross_layer_conflict_env_key_with_file_oauth(monkeypatch) -> None:
     monkeypatch.setenv("CHUNKHOUND_LLM_API_KEY", SECRET)
 
     with pytest.raises(ValidationError) as excinfo:
-        LLMConfig(auth_method="oauth", oauth_provider="truefoundry")
+        LLMConfig(auth_method="oauth", provider="truefoundry")
 
     message = str(excinfo.value)
     assert "CHUNKHOUND_LLM_API_KEY" in message
@@ -188,33 +155,19 @@ def test_oauth_method_is_read_from_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("CHUNKHOUND_LLM_BASE_URL", "https://gw.example/api/llm")
     monkeypatch.setenv("CHUNKHOUND_LLM_MODEL", "acct/model")
     monkeypatch.setenv("CHUNKHOUND_LLM_AUTH_METHOD", "oauth")
-    monkeypatch.setenv("CHUNKHOUND_LLM_OAUTH_PROVIDER", "truefoundry")
 
     config = LLMConfig()
 
     assert config.auth_method == "oauth"
-    assert config.oauth_provider == "truefoundry"
 
 
-def test_load_from_env_reads_the_auth_fields(monkeypatch) -> None:
-    """The explicit env loader also carries the new fields."""
+def test_load_from_env_reads_the_auth_method(monkeypatch) -> None:
+    """The explicit env loader also carries the auth method."""
     monkeypatch.setenv("CHUNKHOUND_LLM_AUTH_METHOD", "OAUTH")
-    monkeypatch.setenv("CHUNKHOUND_LLM_OAUTH_PROVIDER", "truefoundry")
 
     loaded = LLMConfig.load_from_env()
 
     assert loaded["auth_method"] == "oauth"
-    assert loaded["oauth_provider"] == "truefoundry"
-
-
-def test_cli_flags_are_extracted() -> None:
-    """--llm-auth-method / --llm-oauth-provider map onto the config fields."""
-    args = SimpleNamespace(llm_auth_method="oauth", llm_oauth_provider="truefoundry")
-
-    overrides = LLMConfig.extract_cli_overrides(args)
-
-    assert overrides["auth_method"] == "oauth"
-    assert overrides["oauth_provider"] == "truefoundry"
 
 
 # --- resolve_auth ------------------------------------------------------------
@@ -236,7 +189,6 @@ def test_resolve_auth_returns_the_oauth_provider() -> None:
         base_url="https://gw.example/api/llm",
         model="acct/model",
         auth_method="oauth",
-        oauth_provider="truefoundry",
         oauth_options={"control_plane_url": "https://ctrl.example", "tenant": "acme"},
     )
 
@@ -252,8 +204,8 @@ def test_resolve_auth_repeats_the_validation() -> None:
     rogue = SimpleNamespace(
         auth_method="oauth",
         api_key=SecretStr(SECRET),
-        oauth_provider="truefoundry",
         oauth_options={},
+        provider="truefoundry",
     )
 
     with pytest.raises(AuthConfigurationError) as excinfo:
@@ -279,13 +231,14 @@ def test_token_store_path_is_per_provider() -> None:
     assert path.parent.parent.name == ".chunkhound"
 
 
-# --- R2.4: a test-registered provider resolves from config -------------------
+# --- custom providers: the class declares the gateway it serves ---------------
 
 
 class _DummyOAuth(DeviceFlowOAuthProvider):
     """A minimal device-flow provider registered by a test, not by ChunkHound."""
 
     name = "dummy-oauth"
+    gateway = "openai"
 
     async def request_device_code(self) -> Any:
         return {}
@@ -297,99 +250,106 @@ class _DummyOAuth(DeviceFlowOAuthProvider):
         return {}
 
 
+class _OtherOAuth(_DummyOAuth):
+    name = "other-oauth"
+
+
+class _DeepSeekOAuth(_DummyOAuth):
+    name = "deepseek-oauth"
+    gateway = "deepseek"
+
+
+class _ClaimsTrueFoundry(_DummyOAuth):
+    name = "aaa-claims-truefoundry"
+    gateway = "truefoundry"
+
+
 @pytest.fixture
-def _restore_registry():
-    """Snapshot the process registry so a test registration does not leak."""
+def register(monkeypatch):
+    """Register custom providers for one test."""
     import chunkhound.auth.registry as registry_module
 
-    saved = dict(registry_module._REGISTRY)
-    yield
-    registry_module._REGISTRY.clear()
-    registry_module._REGISTRY.update(saved)
+    monkeypatch.setattr(registry_module, "_REGISTRY", dict(registry_module._REGISTRY))
+
+    def _register(*classes: type[DeviceFlowOAuthProvider]) -> None:
+        for cls in classes:
+            registry_module.register_auth_provider(cls.name, cls)
+
+    return _register
 
 
-def test_test_registered_provider_resolves_from_config(
-    _restore_registry, tmp_path, monkeypatch
+def _custom_gateway_config(**overrides: Any) -> LLMConfig:
+    settings: dict[str, Any] = {
+        "provider": "openai",
+        "base_url": "https://llm.internal.example/v1",
+        "model": "in-house",
+        "auth_method": "oauth",
+        **overrides,
+    }
+    return LLMConfig(**settings)
+
+
+def test_custom_provider_is_selected_through_its_gateway(register) -> None:
+    """Registering a provider makes its declared gateway OAuth-capable."""
+    with pytest.raises(ValidationError):
+        _custom_gateway_config()
+
+    register(_DummyOAuth)
+
+    assert isinstance(resolve_auth(_custom_gateway_config()), _DummyOAuth)
+
+
+@pytest.mark.parametrize(
+    ("provider_cls", "base_url"),
+    [
+        (_DummyOAuth, None),
+        (_DummyOAuth, "https://api.openai.com/v1"),
+        (_DeepSeekOAuth, None),
+        (_DeepSeekOAuth, "https://api.deepseek.com/"),
+    ],
+)
+def test_custom_provider_token_never_goes_to_the_vendor_endpoint(
+    register, provider_cls: type[DeviceFlowOAuthProvider], base_url: str | None
 ) -> None:
-    """A provider registered by a test is selectable via oauth_provider."""
-    from dataclasses import replace
+    """Without the private gateway's base_url the token would reach the vendor."""
+    register(provider_cls)
 
-    from chunkhound.auth import register_auth_provider
-    from chunkhound.core.config import provider_registry
+    with pytest.raises(ValidationError, match="needs base_url"):
+        _custom_gateway_config(provider=provider_cls.gateway, base_url=base_url)
 
-    register_auth_provider(_DummyOAuth.name, _DummyOAuth)
-    monkeypatch.setattr(
-        "chunkhound.auth.resolve.token_store_path", lambda name: tmp_path / "t.json"
-    )
-    # Bind the gateway to the test identity provider, so the R2.4 check exercises
-    # only registry resolution and not the gateway binding.
-    monkeypatch.setitem(
-        provider_registry.OPENAI_COMPATIBLE_PROVIDERS,
-        "truefoundry",
-        replace(
-            provider_registry.OPENAI_COMPATIBLE_PROVIDERS["truefoundry"],
-            oauth_provider=_DummyOAuth.name,
-        ),
-    )
-    config = LLMConfig(
+
+def test_two_providers_claiming_one_gateway_are_refused(register) -> None:
+    """Only the shared gateway is refused, and the message names both providers."""
+    register(_DummyOAuth, _OtherOAuth)
+
+    with pytest.raises(ValidationError, match="dummy-oauth, other-oauth"):
+        _custom_gateway_config()
+
+    _custom_gateway_config(auth_method="api_key", api_key=SECRET)
+    _custom_gateway_config(
         provider="truefoundry",
-        base_url="https://gw.example/api/llm",
-        model="acct/model",
-        auth_method="oauth",
-        oauth_provider=_DummyOAuth.name,
+        oauth_options={
+            "control_plane_url": "https://ctrl.example",
+            "tenant": "acme",
+        },
     )
 
-    auth = resolve_auth(config)
 
-    assert isinstance(auth, _DummyOAuth)
+def test_custom_provider_cannot_take_over_a_built_in_binding(register) -> None:
+    """An installed plugin does not change where TrueFoundry tokens come from."""
+    register(_ClaimsTrueFoundry)
 
-
-# --- B2: the gateway is bound to its identity provider -----------------------
-
-
-def test_oauth_token_cannot_target_an_unrelated_gateway() -> None:
-    """provider=openai + oauth_provider=truefoundry must not resolve.
-
-    Otherwise a TrueFoundry bearer token would be attached to requests going to
-    api.openai.com.
-    """
-    with pytest.raises(AuthConfigurationError) as excinfo:
-        validate_auth_settings(
-            section="llm",
-            auth_method="oauth",
-            oauth_provider="truefoundry",
-            provider="openai",
-        )
-
-    assert "openai" in str(excinfo.value)
-
-
-def test_oauth_provider_must_match_the_gateway_binding(_restore_registry) -> None:
-    """A registered identity provider that is not the gateway's own is refused."""
-    from chunkhound.auth import register_auth_provider
-
-    register_auth_provider(_DummyOAuth.name, _DummyOAuth)
-
-    with pytest.raises(AuthConfigurationError) as excinfo:
-        validate_auth_settings(
-            section="llm",
-            auth_method="oauth",
-            oauth_provider=_DummyOAuth.name,
+    auth = resolve_auth(
+        _custom_gateway_config(
             provider="truefoundry",
+            oauth_options={
+                "control_plane_url": "https://ctrl.example",
+                "tenant": "acme",
+            },
         )
-
-    message = str(excinfo.value)
-    assert "wrong host" in message and "truefoundry" in message
-
-
-def test_matching_gateway_binding_is_accepted() -> None:
-    """The gateway's own identity provider passes."""
-    validate_auth_settings(
-        section="llm",
-        auth_method="oauth",
-        oauth_provider="truefoundry",
-        provider="truefoundry",
     )
+
+    assert isinstance(auth, TrueFoundryAuth)
 
 
 # --- N2: the provider name is used as a file name ---------------------------
@@ -416,7 +376,6 @@ def test_resolve_auth_wraps_a_bad_option_value(tmp_path, monkeypatch) -> None:
         base_url="https://gw.example/api/llm",
         model="acct/model",
         auth_method="oauth",
-        oauth_provider="truefoundry",
         oauth_options={"tenant": "acme"},  # control_plane_url missing
     )
 
@@ -440,7 +399,6 @@ def test_resolve_auth_threads_ssl_verify(tmp_path, monkeypatch) -> None:
         base_url="https://gw.example/api/llm",
         model="acct/model",
         auth_method="oauth",
-        oauth_provider="truefoundry",
         oauth_options={"control_plane_url": "https://ctrl.example", "tenant": "acme"},
         ssl_verify=False,
     )

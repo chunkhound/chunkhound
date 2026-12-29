@@ -167,6 +167,7 @@ LLMProviderLiteral = Literal[
     "xindu",
     "fluence",
     "haryai",
+    "voight",
     "opencode-cli",
     "antigravity-cli",
     "truefoundry",
@@ -234,6 +235,7 @@ CLI_PROVIDER_CHOICES = (
     "xindu",
     "fluence",
     "haryai",
+    "voight",
     "opencode-cli",
     "antigravity-cli",
     "truefoundry",
@@ -685,13 +687,6 @@ class LLMConfig(BaseSettings):
             "the whole llm section."
         ),
     )
-    oauth_provider: str | None = Field(
-        default=None,
-        description=(
-            "Registered OAuth provider name, for example 'truefoundry'. Required "
-            "when auth_method is 'oauth'."
-        ),
-    )
     oauth_options: dict[str, Any] = Field(
         default_factory=dict,
         description=(
@@ -775,12 +770,12 @@ class LLMConfig(BaseSettings):
             section="llm",
             auth_method=self.auth_method,
             api_key=self.api_key,
-            oauth_provider=self.oauth_provider,
             oauth_options=self.oauth_options,
             api_key_source=(
                 api_key_env_var("llm") if os.getenv(api_key_env_var("llm")) else None
             ),
             provider=self.provider,
+            base_url=self.base_url,
         )
         if self.auth_method == "oauth":
             self._validate_oauth_roles()
@@ -1480,12 +1475,13 @@ class LLMConfig(BaseSettings):
         in?" and never triggers a network refresh, so an availability check can
         run in any command without side effects.
         """
-        provider = self.oauth_provider
-        if not provider:
-            return "oauth_provider (set CHUNKHOUND_LLM_OAUTH_PROVIDER)"
-        from chunkhound.auth.resolve import token_store_path
+        from chunkhound.auth.resolve import (
+            oauth_provider_for_gateway,
+            token_store_path,
+        )
         from chunkhound.auth.token_store import TokenStore
 
+        provider = oauth_provider_for_gateway(self.provider)
         if not TokenStore(token_store_path(provider)).has_credential():
             return (
                 f"stored OAuth credential for '{provider}' "
@@ -1558,14 +1554,6 @@ class LLMConfig(BaseSettings):
             help=(
                 "LLM authentication method for the whole llm section: "
                 "api_key (default) or oauth"
-            ),
-        )
-
-        parser.add_argument(
-            "--llm-oauth-provider",
-            help=(
-                "Registered OAuth provider name, for example truefoundry "
-                "(required with --llm-auth-method oauth)"
             ),
         )
 
@@ -1785,8 +1773,6 @@ class LLMConfig(BaseSettings):
             config["provider"] = provider
         if auth_method := os.getenv("CHUNKHOUND_LLM_AUTH_METHOD"):
             config["auth_method"] = auth_method.strip().lower()
-        if oauth_provider := os.getenv("CHUNKHOUND_LLM_OAUTH_PROVIDER"):
-            config["oauth_provider"] = oauth_provider.strip()
         if model := os.getenv("CHUNKHOUND_LLM_MODEL"):
             config["model"] = model
         if u_provider := os.getenv("CHUNKHOUND_LLM_UTILITY_PROVIDER"):
@@ -1935,8 +1921,6 @@ class LLMConfig(BaseSettings):
             overrides["provider"] = args.llm_provider
         if hasattr(args, "llm_auth_method") and args.llm_auth_method:
             overrides["auth_method"] = args.llm_auth_method
-        if hasattr(args, "llm_oauth_provider") and args.llm_oauth_provider:
-            overrides["oauth_provider"] = args.llm_oauth_provider
         oauth_option_args = getattr(args, "llm_oauth_option", None)
         if oauth_option_args:
             overrides["oauth_options"] = parse_oauth_option_args(oauth_option_args)

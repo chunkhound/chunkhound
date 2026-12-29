@@ -94,50 +94,29 @@ class JsonMapping(BaseMapping):
     ) -> str:
         """Extract name from captures for this concept."""
 
-        # Convert bytes to string for JSON parsing
-        source = content.decode("utf-8")
+        node = captures.get("definition")
+        if node is None:
+            return "unnamed"
 
-        try:
-            data = json.loads(source)
+        fallback = (
+            f"{node.type}_block"
+            if concept == UniversalConcept.BLOCK
+            else "json_definition"
+        )
+        return self._key_path(node, content) or fallback
 
-            if concept == UniversalConcept.DEFINITION:
-                # For JSON objects with identifiable keys
-                if isinstance(data, dict):
-                    # Look for common naming patterns
-                    for key in ["name", "id", "title", "key", "label"]:
-                        if key in data and isinstance(data[key], str):
-                            return f"definition_{data[key]}"
-
-                    # Use first key as name
-                    first_key = next(iter(data.keys()), None)
-                    if first_key:
-                        return f"definition_{first_key}"
-
-                elif isinstance(data, list) and data:
-                    # For arrays, use first element if it has a name
-                    first_item = data[0]
-                    if isinstance(first_item, dict):
-                        for key in ["name", "id", "title"]:
-                            if key in first_item and isinstance(first_item[key], str):
-                                return f"array_{first_item[key]}"
-                    return "array_definition"
-
-                return "json_definition"
-
-            elif concept == UniversalConcept.BLOCK:
-                if isinstance(data, dict):
-                    return "object_block"
-                elif isinstance(data, list):
-                    return "array_block"
-                return "json_block"
-
-            elif concept == UniversalConcept.STRUCTURE:
-                return "json_document"
-
-        except json.JSONDecodeError:
-            pass
-
-        return "unnamed"
+    def _key_path(self, node: Node, content: bytes) -> str:
+        """Dotted path of the keys that lead to a node, such as ``scripts.build``."""
+        keys: list[str] = []
+        current: Node | None = node
+        while current is not None:
+            if current.type == "pair":
+                key = current.child_by_field_name("key")
+                if key is not None:
+                    text = self.get_node_text(key, content)
+                    keys.append(text.removeprefix('"').removesuffix('"'))
+            current = current.parent
+        return ".".join(reversed(keys))
 
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
