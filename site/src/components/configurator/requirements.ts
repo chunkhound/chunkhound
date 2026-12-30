@@ -18,6 +18,7 @@ import {
   FLUENCE_SVG,
   HARYAI_SVG,
   VOIGHT_SVG,
+  NODECODE_SVG,
   ANTHROPIC_SVG,
   API_ROUTE_SVG,
   ATLASCLOUD_SVG,
@@ -391,5 +392,11 @@ export const requirements = {
     label: "Voight API key",
     provider: "voight",
     svg: VOIGHT_SVG,
+  }),
+  nodecodeApiKey: apiKeyRequirement({
+    id: "nodecode-api-key",
+    label: "Nodecode API key",
+    provider: "nodecode",
+    svg: NODECODE_SVG,
   }),
 } satisfies Record<string, ConfiguratorRequirement>;
