@@ -1570,7 +1570,13 @@ mod chunk_diff_write_tests {
                 None,
             ))
             .expect("seed");
-        let file_id = backend.read_file_states().expect("states")[0].id;
+        // Read through the backend's open connection; `read_file_states()`
+        // opens a second raw DuckDB connection to the same file, which Windows
+        // refuses while this connection holds the database open.
+        let conn = backend.conn_or_err().expect("conn");
+        let file_id: i64 = conn
+            .query_row("SELECT id FROM files WHERE path = 'a.py'", [], |r| r.get(0))
+            .expect("file row");
         let rows = chunk_rows(backend);
         assert_eq!(rows.len(), 3);
         let id_of = |code: &str| rows.iter().find(|(_, c)| c == code).unwrap().0;
@@ -1671,7 +1677,11 @@ mod chunk_diff_write_tests {
             embedding_rows(&backend).is_empty(),
             "deleted chunk embeddings must not linger"
         );
-        assert_eq!(backend.read_file_states().expect("states").len(), 1);
+        let conn = backend.conn_or_err().expect("conn");
+        let file_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .expect("file rows");
+        assert_eq!(file_rows, 1);
     }
 
     #[test]
