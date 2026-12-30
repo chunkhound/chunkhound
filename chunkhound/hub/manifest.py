@@ -101,8 +101,8 @@ class Manifest(WireModel):
     manifest_version: Literal[2]
     project_id: str = ""
     # Diagnostic only: publishers may send any JSON value (#442's examples use
-    # {"layout": "single"}). The client logs it through safe_label and never
-    # interprets it.
+    # {"layout": "single"}). Nothing reads it yet; log it only through
+    # safe_label, and never interpret it.
     index_root: JsonValue = None
     updated_at: str = ""
     embeddings: list[Variant]

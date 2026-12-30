@@ -1321,4 +1321,4 @@ The `hub` section configures pulling a prebuilt index from a hub. No command use
 
 {{CONFIG_TABLE:hub}}
 
-Each option can also be set with `CHUNKHOUND_HUB__URL`, `CHUNKHOUND_HUB__DOWNLOAD_TIMEOUT_SECONDS` and `CHUNKHOUND_HUB__ARCHIVE_LIMITS__<LIMIT>` (for example `CHUNKHOUND_HUB__ARCHIVE_LIMITS__MAX_MEMBERS`).
+Each option can also be set with `CHUNKHOUND_HUB__URL`, `CHUNKHOUND_HUB__DOWNLOAD_TIMEOUT_SECONDS`, `CHUNKHOUND_HUB__ALLOW_INSECURE_HTTP` and `CHUNKHOUND_HUB__ARCHIVE_LIMITS__<LIMIT>` (for example `CHUNKHOUND_HUB__ARCHIVE_LIMITS__MAX_MEMBERS`).

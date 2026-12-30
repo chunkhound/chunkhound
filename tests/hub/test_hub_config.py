@@ -100,3 +100,21 @@ def test_blank_hub_url_means_no_hub(
     monkeypatch.setenv("CHUNKHOUND_HUB__URL", "   ")
 
     assert Config(target_dir=proj).hub.url is None
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("true", True), ("0", False)])
+def test_insecure_http_opt_in_is_read_from_the_env(
+    proj: Path, monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
+) -> None:
+    monkeypatch.setenv("CHUNKHOUND_HUB__ALLOW_INSECURE_HTTP", raw)
+
+    assert Config(target_dir=proj).hub.allow_insecure_http is expected
+
+
+def test_env_insecure_http_opt_in_that_is_not_a_boolean_is_refused(
+    proj: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHUNKHOUND_HUB__ALLOW_INSECURE_HTTP", "sometimes")
+
+    with pytest.raises(ValidationError):
+        Config(target_dir=proj)

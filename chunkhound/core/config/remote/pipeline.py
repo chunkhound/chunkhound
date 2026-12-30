@@ -52,8 +52,11 @@ from .fetcher import url_scheme_ok
 # Discovery-layer self-registration seeds the on-disk value on the first
 # successful fetch and never overwrites it thereafter; see
 # _self_register_remote.
-# hub.url decides where a prebuilt index is downloaded from, so it stays
-# with the operator; the other hub settings are budgets remote may tune.
+# hub.url decides where a prebuilt index is downloaded from,
+# hub.allow_insecure_http whether that may happen over cleartext http or to a
+# private address, and hub.archive_limits how much an archive may unpack to
+# (raising them weakens the zip-bomb limits), so all three stay with the
+# operator. hub.download_timeout_seconds is a time budget remote may tune.
 REFUSED_PATHS: tuple[str, ...] = (
     "database.path",
     "target_dir",
@@ -62,6 +65,8 @@ REFUSED_PATHS: tuple[str, ...] = (
     "global_config_file",
     "config_file",
     "hub.url",
+    "hub.allow_insecure_http",
+    "hub.archive_limits",
 )
 
 
