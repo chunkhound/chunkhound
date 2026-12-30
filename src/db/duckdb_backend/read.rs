@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use duckdb::Connection;
 
-use super::DuckDbHnswBackend;
+use super::{placeholders, DuckDbHnswBackend};
 use crate::error::DbError;
 use crate::types::{DbChunkEntry, DbFileEntry};
 
@@ -82,12 +82,10 @@ pub(super) fn read_file_chunks(
     };
     let mut entries = Vec::new();
     for batch in file_ids.chunks(DuckDbHnswBackend::DELETE_BATCH) {
-        let placeholders = std::iter::repeat_n("?", batch.len())
-            .collect::<Vec<_>>()
-            .join(",");
+        let ph = placeholders(batch.len());
         let sql = format!(
             "SELECT id, file_id, code, start_line, end_line, start_byte, end_byte \
-             FROM chunks WHERE file_id IN ({placeholders}) \
+             FROM chunks WHERE file_id IN ({ph}) \
              ORDER BY file_id, start_line, start_byte"
         );
         let params: Vec<duckdb::types::Value> = batch

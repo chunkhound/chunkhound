@@ -647,7 +647,10 @@ impl IndexingPipeline {
             // starts, so the embed thread can match parsed chunks against them
             // and skip re-embedding the ones that did not change. A failed read
             // is treated as a database availability failure, like a failed
-            // `read_file_states` in the diff phase.
+            // `read_file_states` in the diff phase. The snapshot is taken once,
+            // before the threads start: a concurrent writer before the store
+            // phase can make it stale (duplicate inserts) — the same race as
+            // Python's realtime path.
             let chunk_diff_baseline: Option<std::collections::HashMap<String, Vec<DbChunkEntry>>> =
                 if self.config.chunk_diff {
                     let mut ids: Vec<i64> = Vec::new();

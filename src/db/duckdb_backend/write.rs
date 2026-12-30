@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use duckdb::Connection;
 
-use super::DuckDbHnswBackend;
+use super::{placeholders, DuckDbHnswBackend};
 use crate::cancellation::StopToken;
 use crate::error::DbError;
 use crate::types::{BatchResult, ChunkRecord, DbWriterBatch, FileRecord};
@@ -61,6 +61,42 @@ impl DuckDbHnswBackend {
         // so they keep the full UPDATE unchanged.
         let keep_existing_chunks = file.replaced_chunk_ids.is_some();
 
+        // The UPDATE below has four call shapes (id+path fast path and id-only
+        // slow path, each with/without `language`); build the SQL and the
+        // leading params once, varying only the WHERE clause and trailing ids.
+        let language_clause = if keep_existing_chunks {
+            ""
+        } else {
+            "language = ?, "
+        };
+        let update_sql = |where_clause: &str| {
+            format!(
+                "UPDATE files SET size = ?, modified_time = CASE WHEN ? IS NOT NULL THEN to_timestamp(?) ELSE NULL END, content_hash = ?, {language_clause}skip_reason = ?, updated_at = now() WHERE {where_clause}"
+            )
+        };
+        let opt_text = |value: &Option<String>| {
+            value.as_ref().map_or(duckdb::types::Value::Null, |s| {
+                duckdb::types::Value::Text(s.clone())
+            })
+        };
+        let update_params = |tail: Vec<duckdb::types::Value>| {
+            let mut params = vec![
+                file.size_bytes
+                    .map_or(duckdb::types::Value::Null, duckdb::types::Value::BigInt),
+                file.mtime
+                    .map_or(duckdb::types::Value::Null, duckdb::types::Value::Double),
+                file.mtime
+                    .map_or(duckdb::types::Value::Null, duckdb::types::Value::Double),
+                opt_text(&file.content_hash),
+            ];
+            if !keep_existing_chunks {
+                params.push(opt_text(&file.language));
+            }
+            params.push(opt_text(&file.skip_reason));
+            params.extend(tail);
+            params
+        };
+
         // Fast path: the diff phase already knows this file's DB id (incremental re-index).
         // Skip the SELECT and go straight to UPDATE — but require the id to still match
         // this exact path and to have actually matched a row before trusting it. A stale
@@ -70,17 +106,13 @@ impl DuckDbHnswBackend {
         // chunks to an unrelated file's row. On a mismatch, fall through to the
         // path-keyed slow path below instead of trusting the stale id.
         if let Some(id) = file.existing_file_id {
-            let rows_updated = if keep_existing_chunks {
-                conn.execute(
-                    "UPDATE files SET size = ?, modified_time = CASE WHEN ? IS NOT NULL THEN to_timestamp(?) ELSE NULL END, content_hash = ?, skip_reason = ?, updated_at = now() WHERE id = ? AND path = ?",
-                    duckdb::params![file.size_bytes, file.mtime, file.mtime, file.content_hash, file.skip_reason, id, file.path],
-                )?
-            } else {
-                conn.execute(
-                    "UPDATE files SET size = ?, modified_time = CASE WHEN ? IS NOT NULL THEN to_timestamp(?) ELSE NULL END, content_hash = ?, language = ?, skip_reason = ?, updated_at = now() WHERE id = ? AND path = ?",
-                    duckdb::params![file.size_bytes, file.mtime, file.mtime, file.content_hash, file.language, file.skip_reason, id, file.path],
-                )?
-            };
+            let rows_updated = conn.execute(
+                &update_sql("id = ? AND path = ?"),
+                duckdb::params_from_iter(update_params(vec![
+                    duckdb::types::Value::BigInt(id),
+                    duckdb::types::Value::Text(file.path.clone()),
+                ])),
+            )?;
             if rows_updated == 1 {
                 return Ok(id);
             }
@@ -97,17 +129,10 @@ impl DuckDbHnswBackend {
             .ok();
 
         if let Some(id) = existing_id {
-            if keep_existing_chunks {
-                conn.execute(
-                    "UPDATE files SET size = ?, modified_time = CASE WHEN ? IS NOT NULL THEN to_timestamp(?) ELSE NULL END, content_hash = ?, skip_reason = ?, updated_at = now() WHERE id = ?",
-                    duckdb::params![file.size_bytes, file.mtime, file.mtime, file.content_hash, file.skip_reason, id],
-                )?;
-            } else {
-                conn.execute(
-                    "UPDATE files SET size = ?, modified_time = CASE WHEN ? IS NOT NULL THEN to_timestamp(?) ELSE NULL END, content_hash = ?, language = ?, skip_reason = ?, updated_at = now() WHERE id = ?",
-                    duckdb::params![file.size_bytes, file.mtime, file.mtime, file.content_hash, file.language, file.skip_reason, id],
-                )?;
-            }
+            conn.execute(
+                &update_sql("id = ?"),
+                duckdb::params_from_iter(update_params(vec![duckdb::types::Value::BigInt(id)])),
+            )?;
             Ok(id)
         } else {
             let id: i64 = conn.query_row(
@@ -328,9 +353,7 @@ impl DuckDbHnswBackend {
         let result = (|| -> Result<(), DbError> {
             for batch in paths.chunks(Self::DELETE_BATCH) {
                 stop.check()?;
-                let ph = std::iter::repeat_n("?", batch.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let ph = placeholders(batch.len());
                 let params: Vec<duckdb::types::Value> = batch
                     .iter()
                     .map(|p| duckdb::types::Value::Text(p.clone()))
@@ -370,9 +393,7 @@ impl DuckDbHnswBackend {
         let mut removed = 0u64;
         for batch in paths.chunks(Self::DELETE_BATCH) {
             stop.check()?;
-            let ph = std::iter::repeat_n("?", batch.len())
-                .collect::<Vec<_>>()
-                .join(",");
+            let ph = placeholders(batch.len());
             let params: Vec<duckdb::types::Value> = batch
                 .iter()
                 .map(|p| duckdb::types::Value::Text(p.clone()))
@@ -439,9 +460,7 @@ impl DuckDbHnswBackend {
         let candidate_ids: Vec<i64> = legacy.iter().filter_map(|f| f.existing_file_id).collect();
         let mut id_to_path: HashMap<i64, String> = HashMap::new();
         if !candidate_ids.is_empty() {
-            let ph = std::iter::repeat_n("?", candidate_ids.len())
-                .collect::<Vec<_>>()
-                .join(",");
+            let ph = placeholders(candidate_ids.len());
             let params: Vec<duckdb::types::Value> = candidate_ids
                 .iter()
                 .map(|&id| duckdb::types::Value::BigInt(id))
@@ -481,9 +500,7 @@ impl DuckDbHnswBackend {
         let mut diff_row_ids: HashMap<String, i64> = HashMap::new();
         if !chunk_diff.is_empty() {
             let paths: Vec<String> = chunk_diff.iter().map(|f| f.path.clone()).collect();
-            let ph = std::iter::repeat_n("?", paths.len())
-                .collect::<Vec<_>>()
-                .join(",");
+            let ph = placeholders(paths.len());
             let params: Vec<duckdb::types::Value> = paths
                 .iter()
                 .map(|p| duckdb::types::Value::Text(p.clone()))
@@ -504,16 +521,9 @@ impl DuckDbHnswBackend {
             .iter()
             .filter_map(|f| diff_row_ids.get(&f.path).copied())
             .collect();
-        let has_work = !by_id.is_empty()
-            || !by_path.is_empty()
-            || chunk_diff.iter().any(|f| {
-                diff_row_ids.contains_key(&f.path)
-                    && f.replaced_chunk_ids
-                        .as_ref()
-                        .map(|ids| !ids.is_empty())
-                        .unwrap_or(false)
-            })
-            || !diff_dirty_ids.is_empty();
+        // `diff_dirty_ids` is non-empty whenever any chunk-diff file has a
+        // row, so it alone covers the chunk-diff dirty-marker work.
+        let has_work = !by_id.is_empty() || !by_path.is_empty() || !diff_dirty_ids.is_empty();
 
         if !has_work {
             return Ok(());
@@ -526,9 +536,7 @@ impl DuckDbHnswBackend {
         conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<(), DbError> {
             if !by_id.is_empty() {
-                let ph = std::iter::repeat_n("?", by_id.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let ph = placeholders(by_id.len());
                 let params: Vec<duckdb::types::Value> = by_id
                     .iter()
                     .map(|&id| duckdb::types::Value::BigInt(id))
@@ -556,9 +564,7 @@ impl DuckDbHnswBackend {
                 )?;
             }
             if !by_path.is_empty() {
-                let ph = std::iter::repeat_n("?", by_path.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let ph = placeholders(by_path.len());
                 let params: Vec<duckdb::types::Value> = by_path
                     .iter()
                     .map(|p| duckdb::types::Value::Text(p.clone()))
@@ -596,9 +602,7 @@ impl DuckDbHnswBackend {
             // the file and re-inserts whatever chunks are missing), then
             // delete only the listed chunk ids for that file row.
             if !diff_dirty_ids.is_empty() {
-                let ph = std::iter::repeat_n("?", diff_dirty_ids.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let ph = placeholders(diff_dirty_ids.len());
                 let params: Vec<duckdb::types::Value> = diff_dirty_ids
                     .iter()
                     .map(|&id| duckdb::types::Value::BigInt(id))
@@ -622,9 +626,7 @@ impl DuckDbHnswBackend {
                     continue;
                 }
                 for batch_ids in ids.chunks(Self::DELETE_BATCH) {
-                    let ph = std::iter::repeat_n("?", batch_ids.len())
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let ph = placeholders(batch_ids.len());
                     let mut params: Vec<duckdb::types::Value> =
                         Vec::with_capacity(batch_ids.len() + 1);
                     params.push(duckdb::types::Value::BigInt(file_id));

@@ -178,6 +178,12 @@ fn fits_chars(slice: &[char]) -> bool {
 }
 
 fn fits(content: &str) -> bool {
+    // Fast path: byte length <= MAX_CHUNK_SIZE bounds both the char count
+    // (hence the non-whitespace count) and the token estimate under their
+    // limits, so the common small chunk skips the Vec<char> allocation.
+    if content.len() <= MAX_CHUNK_SIZE {
+        return true;
+    }
     let chars: Vec<char> = content.chars().collect();
     fits_chars(&chars)
 }
@@ -405,6 +411,12 @@ pub(crate) fn validate_and_split_chunks(chunks: Vec<NewChunk>) -> Vec<NewChunk> 
                 code: part.content,
                 start_line: Some(part.start_line),
                 end_line: Some(part.end_line),
+                // Byte offsets are dropped here, exactly as Python's
+                // `universal_to_chunk` does for split parts. Stored split
+                // chunks therefore have NULL byte offsets while a freshly
+                // parsed oversize chunk carries Some(..), so the two never
+                // match in `plan_chunk_diff`: split chunks are re-split and
+                // re-embedded on every save. Parity with Python, not a bug.
                 start_byte: None,
                 end_byte: None,
                 language: chunk.language.clone(),

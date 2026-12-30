@@ -20,6 +20,11 @@ mod write;
 
 pub(crate) use read::check_disk_usage_limit;
 
+/// `n` comma-separated `?` bind placeholders for an `IN (...)` list.
+pub(super) fn placeholders(n: usize) -> String {
+    std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
+}
+
 /// Compaction leftovers that recovery inspects, next to the live file.
 pub(crate) const RECOVERY_CANDIDATE_SUFFIXES: [&str; 4] =
     [".compact_backup", ".compact_new", ".old", ".compact"];
