@@ -83,3 +83,79 @@ class Widget {
         assert any(
             c.chunk_type == ChunkType.ENUM and c.symbol == "Color" for c in chunks
         ), sorted(c.symbol for c in chunks)
+
+
+class TestPowerShellTopLevelCode:
+    """Most .ps1 files are scripts: their code is outside any function."""
+
+    def test_script_code_is_indexed(self):
+        content = """#Requires -Version 7
+param(
+    [string]$Environment = 'staging'
+)
+
+Import-Module Az.Accounts
+. ./helpers.ps1
+$ErrorActionPreference = 'Stop'
+Connect-AzAccount -Subscription $Environment
+Get-AzResourceGroup | ForEach-Object {
+    Write-Host $_.Name
+}
+if ($Environment -eq 'prod') {
+    Publish-AzWebApp -Name shop
+}
+foreach ($slot in 'blue', 'green') { Restart-Slot $slot }
+for ($i = 0; $i -lt 3; $i++) { Step-Release $i }
+while (Test-Busy) { Start-Sleep 1 }
+do { Wait-Poll } until ($done)
+switch ($Environment) { 'prod' { Send-Notice } }
+try { Invoke-Migration } catch { Write-Error $_ } finally { Close-Session }
+trap { Write-Error $_ }
+exit 0
+"""
+        indexed = "\n".join(c.code for c in parse_powershell(content))
+        missing = [line for line in content.splitlines() if line not in indexed]
+        assert missing == []
+
+    def test_statements_are_named(self):
+        # Long enough that the statements stay in chunks of their own
+        entries = "\n".join(f"    Setting{i} = 'value number {i}'" for i in range(40))
+        steps = "\n".join(f"    Publish-Part{i} -Verbose" for i in range(60))
+        content = f"""$Settings = @{{
+{entries}
+}}
+Invoke-Build {{
+{steps}
+}}
+if ($Deploy) {{
+{steps}
+}}
+"""
+        blocks = {
+            c.symbol
+            for c in parse_powershell(content)
+            if c.chunk_type == ChunkType.BLOCK
+        }
+        assert any(s.startswith("Settings") for s in blocks), blocks
+        assert any(s.startswith("Invoke-Build") for s in blocks), blocks
+        assert any(s.startswith("statement_line_") for s in blocks), blocks
+
+    def test_functions_are_not_indexed_twice(self):
+        content = """function Get-Foo {
+    Write-Output 'inside the function'
+}
+
+if ($IsWindows) {
+    function Get-Home {
+        Write-Output 'inside the nested function'
+    }
+}
+
+Get-Foo
+"""
+        chunks = parse_powershell(content)
+        symbols = {c.symbol for c in chunks if c.chunk_type == ChunkType.FUNCTION}
+        assert {"Get-Foo", "Get-Home"} <= symbols
+        indexed = "\n".join(c.code for c in chunks)
+        assert indexed.count("inside the function") == 1
+        assert indexed.count("inside the nested function") == 1

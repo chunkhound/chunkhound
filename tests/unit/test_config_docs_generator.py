@@ -95,7 +95,6 @@ def test_advertised_llm_providers_are_not_removed_providers() -> None:
         "utility_provider",
         "synthesis_provider",
         "map_hyde_provider",
-        "autodoc_cleanup_provider",
     ):
         row = re.search(rf"^\| `{field}` \| (.*)$", table, flags=re.MULTILINE)
         assert row, field

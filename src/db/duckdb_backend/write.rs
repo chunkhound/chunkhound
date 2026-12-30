@@ -5,6 +5,7 @@ use std::time::Instant;
 use duckdb::Connection;
 
 use super::DuckDbHnswBackend;
+use crate::cancellation::StopToken;
 use crate::error::DbError;
 use crate::types::{BatchResult, ChunkRecord, DbWriterBatch, FileRecord};
 
@@ -267,10 +268,26 @@ impl DuckDbHnswBackend {
         conn: &Connection,
         paths: &[String],
         known_dims: &HashSet<u32>,
-    ) -> Result<(), DbError> {
+    ) -> Result<u64, DbError> {
+        Self::delete_paths_cancellable(conn, paths, known_dims, &StopToken::default())
+    }
+
+    /// Like [`Self::delete_paths`], returning how many `files` rows were
+    /// actually removed and honouring `stop` between delete batches so a
+    /// shutdown can abort a large delete instead of blocking the join.
+    ///
+    /// A cancellation observed in Phase 1 rolls the transaction back; one seen
+    /// in Phase 2 may leave the file-row deletes already executed applied.
+    fn delete_paths_cancellable(
+        conn: &Connection,
+        paths: &[String],
+        known_dims: &HashSet<u32>,
+        stop: &StopToken,
+    ) -> Result<u64, DbError> {
         if paths.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
+        stop.check()?;
         let emb_tables: Vec<(String, u32)> = known_dims
             .iter()
             .map(|&dims| (Self::embedding_table_name(dims), dims))
@@ -284,6 +301,7 @@ impl DuckDbHnswBackend {
         conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<(), DbError> {
             for batch in paths.chunks(Self::DELETE_BATCH) {
+                stop.check()?;
                 let ph = std::iter::repeat_n("?", batch.len())
                     .collect::<Vec<_>>()
                     .join(",");
@@ -323,7 +341,9 @@ impl DuckDbHnswBackend {
         // chunk deletes were in the same transaction as the files delete, the engine
         // would still see the (not-yet-committed) chunks referencing the file and
         // reject the DELETE with a FK constraint error.
+        let mut removed = 0u64;
         for batch in paths.chunks(Self::DELETE_BATCH) {
+            stop.check()?;
             let ph = std::iter::repeat_n("?", batch.len())
                 .collect::<Vec<_>>()
                 .join(",");
@@ -331,12 +351,12 @@ impl DuckDbHnswBackend {
                 .iter()
                 .map(|p| duckdb::types::Value::Text(p.clone()))
                 .collect();
-            conn.execute(
+            removed += conn.execute(
                 &format!("DELETE FROM files WHERE path IN ({ph})"),
                 duckdb::params_from_iter(params),
-            )?;
+            )? as u64;
         }
-        Ok(())
+        Ok(removed)
     }
 
     // Pre-deletes chunks (and orphaned embeddings) for files about to be upserted.
@@ -546,6 +566,79 @@ impl DuckDbHnswBackend {
             embedding_pairs,
         })
     }
+}
+
+/// Normalize a directory prefix to the database's POSIX-relative key form.
+///
+/// Strips a leading `./` and any trailing `/`, so a prefix like `"a/"` matches
+/// the same rows as `"a"` instead of building a `"a//%"` pattern that matches
+/// nothing. Returns `None` for prefixes that cannot name a directory below the
+/// project root (empty, `"."`, absolute, or containing `..`) so the caller can
+/// reject them instead of silently deleting nothing.
+fn normalize_directory_prefix(raw: &str) -> Option<String> {
+    let mut normalized = raw;
+    while let Some(rest) = normalized.strip_prefix("./") {
+        normalized = rest;
+    }
+    let normalized = normalized.trim_end_matches('/');
+    if normalized.is_empty()
+        || normalized == "."
+        || normalized.starts_with('/')
+        || normalized.split('/').any(|segment| segment == "..")
+    {
+        return None;
+    }
+    Some(normalized.to_string())
+}
+
+/// Delete the given exact database paths plus every file row at or under each
+/// normalized POSIX-relative directory prefix. Returns the number of `files`
+/// rows actually removed and honours `stop` between delete batches.
+///
+/// Exact paths and prefix matches are resolved into one deduplicated target
+/// list and deleted in a single call, so the backend chunks and transacts once
+/// rather than per-caller-batch. A prefix that cannot name a directory below
+/// the project root (including the project root itself) is an error: skipping
+/// it with only a log line would let the caller report the batch as done while
+/// nothing was deleted.
+pub(super) fn delete_paths_and_prefixes(
+    backend: &mut DuckDbHnswBackend,
+    paths: &[String],
+    prefixes: &[String],
+    stop: &StopToken,
+) -> Result<u64, DbError> {
+    stop.check()?;
+    let mut targets: std::collections::BTreeSet<String> = paths.iter().cloned().collect();
+    if !prefixes.is_empty() {
+        let conn = backend.conn_or_err()?;
+        for raw in prefixes {
+            let Some(prefix) = normalize_directory_prefix(raw) else {
+                return Err(DbError::Other(format!(
+                    "delete_paths: directory prefix {raw:?} cannot be normalized to a key below \
+                     the project root"
+                )));
+            };
+            let escaped = prefix
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let like = format!("{escaped}/%");
+            let mut stmt =
+                conn.prepare(r"SELECT path FROM files WHERE path = ? OR path LIKE ? ESCAPE '\'")?;
+            let rows =
+                stmt.query_map(duckdb::params![prefix, like], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                targets.insert(row?);
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let matching: Vec<String> = targets.into_iter().collect();
+    let known_dims = backend.known_dims.clone();
+    let conn = backend.conn_or_err()?;
+    DuckDbHnswBackend::delete_paths_cancellable(conn, &matching, &known_dims, stop)
 }
 
 pub(super) fn prepare_write(
@@ -1109,5 +1202,137 @@ mod write_batches_in_one_txn_tests {
             .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
             .expect("count files");
         assert_eq!(files_count, 0, "empty slice must not touch the DB");
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+    use crate::db::DbBackend;
+
+    fn open_backend(db_path: String) -> DuckDbHnswBackend {
+        let mut backend = DuckDbHnswBackend::new(super::super::test_support::config(db_path));
+        backend.open().expect("open");
+        backend
+    }
+
+    fn remaining_paths(backend: &DuckDbHnswBackend) -> Vec<String> {
+        let conn = backend.conn_or_err().expect("conn");
+        let mut stmt = conn
+            .prepare("SELECT path FROM files ORDER BY path")
+            .expect("prepare");
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("query");
+        rows.map(|row| row.expect("row")).collect()
+    }
+
+    #[test]
+    fn normalize_directory_prefix_strips_slashes_and_rejects_root() {
+        assert_eq!(normalize_directory_prefix("a/"), Some("a".to_string()));
+        assert_eq!(
+            normalize_directory_prefix("./a/b//"),
+            Some("a/b".to_string())
+        );
+        assert_eq!(normalize_directory_prefix("a/b"), Some("a/b".to_string()));
+        assert_eq!(normalize_directory_prefix(""), None);
+        assert_eq!(normalize_directory_prefix("./"), None);
+        assert_eq!(normalize_directory_prefix("/"), None);
+        assert_eq!(normalize_directory_prefix("/abs/path"), None);
+        assert_eq!(normalize_directory_prefix("."), None);
+        assert_eq!(normalize_directory_prefix("../up"), None);
+        assert_eq!(normalize_directory_prefix("a/../b"), None);
+    }
+
+    #[test]
+    fn delete_paths_and_prefixes_counts_actual_rows_and_normalizes_prefixes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp
+            .path()
+            .join("delete.duckdb")
+            .to_string_lossy()
+            .into_owned();
+        let mut backend = open_backend(db_path);
+        for path in ["a.py", "b.py", "sub/c.py", "sub2/d.py"] {
+            backend
+                .write_batch(&super::super::test_support::single_file_batch(path))
+                .expect("seed row");
+        }
+
+        // "a.py" matches one row, "missing.py" none; the trailing-slash prefix
+        // "sub/" must normalize to "sub" and delete only sub/c.py, never
+        // sub2/d.py, and the count must be rows deleted (2), not input length.
+        let removed = backend
+            .delete_paths_and_prefixes(
+                &["a.py".to_string(), "missing.py".to_string()],
+                &["sub/".to_string()],
+                &StopToken::default(),
+            )
+            .expect("delete");
+        assert_eq!(removed, 2, "one exact row plus one row under the prefix");
+        assert_eq!(
+            remaining_paths(&backend),
+            vec!["b.py".to_string(), "sub2/d.py".to_string()]
+        );
+    }
+
+    #[test]
+    fn delete_paths_and_prefixes_honours_a_cancelled_token() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp
+            .path()
+            .join("cancel.duckdb")
+            .to_string_lossy()
+            .into_owned();
+        let mut backend = open_backend(db_path);
+        for path in ["a.py", "b.py"] {
+            backend
+                .write_batch(&super::super::test_support::single_file_batch(path))
+                .expect("seed row");
+        }
+
+        let stop = StopToken::default();
+        stop.cancel();
+        let error = backend
+            .delete_paths_and_prefixes(&["a.py".to_string()], &[], &stop)
+            .expect_err("a cancelled delete must not report success");
+        assert!(matches!(error, DbError::Cancelled));
+        assert_eq!(
+            remaining_paths(&backend),
+            vec!["a.py".to_string(), "b.py".to_string()],
+            "a cancelled delete must not remove rows"
+        );
+    }
+
+    #[test]
+    fn delete_paths_and_prefixes_rejects_the_project_root_prefix() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp
+            .path()
+            .join("root-prefix.duckdb")
+            .to_string_lossy()
+            .into_owned();
+        let mut backend = open_backend(db_path);
+        for path in ["a.py", "sub/b.py"] {
+            backend
+                .write_batch(&super::super::test_support::single_file_batch(path))
+                .expect("seed row");
+        }
+
+        // A deleted project root has no key to delete under. It must fail the
+        // delete instead of logging a warning and reporting zero rows deleted
+        // (which made the realtime batch report Done).
+        let error = backend
+            .delete_paths_and_prefixes(&[], &[".".to_string()], &StopToken::default())
+            .expect_err("the project root prefix must not be skipped silently");
+        assert!(
+            matches!(&error, DbError::Other(message) if message.contains("project root")),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(
+            remaining_paths(&backend),
+            vec!["a.py".to_string(), "sub/b.py".to_string()],
+            "a rejected prefix must not delete rows"
+        );
     }
 }

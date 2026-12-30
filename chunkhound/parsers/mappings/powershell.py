@@ -10,6 +10,7 @@ Handled constructs (real grammar node types):
 - class_method_definition -> METHOD
 - class_property_definition-> PROPERTY
 - enum_statement          -> ENUM
+- param block and statements outside any definition -> BLOCK
 """
 
 from typing import Any
@@ -17,7 +18,7 @@ from typing import Any
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
-from chunkhound.parsers.universal_engine import UniversalConcept
+from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
 
 from .base import BaseMapping
 
@@ -33,6 +34,21 @@ _KIND_BY_TYPE = {
     "class_property_definition": "property",
     "enum_statement": "enum",
 }
+
+# Statements that run when the script does
+_TOP_LEVEL_STATEMENT_TYPES = (
+    "pipeline",
+    "if_statement",
+    "switch_statement",
+    "foreach_statement",
+    "for_statement",
+    "while_statement",
+    "do_statement",
+    "try_statement",
+    "trap_statement",
+    "data_statement",
+    "flow_control_statement",
+)
 
 
 class PowerShellMapping(BaseMapping):
@@ -88,6 +104,12 @@ class PowerShellMapping(BaseMapping):
             (class_property_definition) @definition
             (enum_statement) @definition
             """
+        elif concept == UniversalConcept.BLOCK:
+            statements = " ".join(f"({t})" for t in _TOP_LEVEL_STATEMENT_TYPES)
+            return f"""
+            (program (param_block) @definition)
+            (program (statement_list [{statements}] @definition))
+            """
         elif concept == UniversalConcept.COMMENT:
             return """
             (comment) @definition
@@ -105,6 +127,8 @@ class PowerShellMapping(BaseMapping):
 
         if concept == UniversalConcept.DEFINITION:
             return self._extract_definition_name(node, source)
+        elif concept == UniversalConcept.BLOCK:
+            return self._extract_statement_name(node, source)
         elif concept == UniversalConcept.COMMENT:
             return f"comment_line_{node.start_point[0] + 1}"
         return "unnamed"
@@ -124,6 +148,8 @@ class PowerShellMapping(BaseMapping):
     ) -> dict[str, Any]:
         """Extract PowerShell-specific metadata (drives ChunkType routing)."""
         metadata: dict[str, Any] = {}
+        if concept == UniversalConcept.BLOCK:
+            metadata[TOP_LEVEL_STATEMENT] = True
         if concept != UniversalConcept.DEFINITION:
             return metadata
 
@@ -157,3 +183,21 @@ class PowerShellMapping(BaseMapping):
         if name_node:
             return self.get_node_text(name_node, source).strip()
         return self.get_fallback_name(node, "definition")
+
+    def _extract_statement_name(self, node: TSNode, source: str) -> str:
+        """Name a top-level statement by its command or assignment target."""
+        if node.type == "param_block":
+            return "param"
+
+        name_node = None
+        first = node.named_child(0) if node.type == "pipeline" else None
+        if first is not None and first.type == "assignment_expression":
+            name_node = self.find_child_by_type(first, "left_assignment_expression")
+        elif first is not None and first.type == "command":
+            name_node = self.find_child_by_type(
+                first, "command_name"
+            ) or self.find_child_by_type(first, "command_name_expr")
+
+        if name_node:
+            return self.get_node_text(name_node, source).strip().lstrip("$")
+        return f"statement_line_{node.start_point[0] + 1}"

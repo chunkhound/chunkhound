@@ -104,6 +104,9 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     _FILTERED_STATUS_INTERVAL_SECONDS = 0.5
     _WATCHDOG_SETUP_TIMEOUT_SECONDS = 5.0
     _MONITORING_READY_TIMEOUT_SECONDS = 10.0
+    # Upper bound on the off-loop stop wait for the opt-in Rust consumer (one
+    # second over RustRealtimeConsumer's own join bound).
+    _RUST_CONSUMER_STOP_TIMEOUT_SECONDS = 6.0
     _POLLING_STARTUP_SETTLE_SECONDS = 0.5
     # Retry budget shared by delete-conflict and compaction-busy retries.
     _MAX_RETRY_BUDGET = 5
@@ -267,6 +270,15 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._indexed_files: set[str] = set()
         self._removed_files: set[str] = set()
         self._stopping = False
+        # Opt-in Rust consumer. None unless the flag is "rust".
+        self.rust_consumer: Any | None = None
+        self._rust_consumer_lock = threading.Lock()
+        # Serializes the no-loop fallback in _record_resync_error, when there
+        # is no event loop thread to marshal a state update onto.
+        self._resync_fallback_lock = threading.Lock()
+        # Event loop captured by start(), used to schedule resync requests the
+        # native consumer worker raises from its own thread.
+        self._realtime_loop: asyncio.AbstractEventLoop | None = None
 
     def _create_watchman_sidecar(
         self,
@@ -324,6 +336,195 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         # Keep backend resolution patched through the legacy compatibility
         # module path, which is still what many tests and callers target.
         return default_realtime_backend_for_current_install()
+
+    def _rust_realtime_consumer_enabled(self) -> bool:
+        """True when the opt-in Rust consumer is selected for this run."""
+        indexing = getattr(self.config, "indexing", None)
+        return getattr(indexing, "realtime_consumer", "python") == "rust"
+
+    def _rust_consumer_snapshot(self) -> dict[str, Any] | None:
+        """The Rust consumer's status snapshot, or ``None`` when it is absent."""
+        consumer = self.rust_consumer
+        if consumer is None:
+            return None
+        try:
+            return dict(consumer.status())
+        except Exception:
+            return None
+
+    def _rust_consumer_running(self, snapshot: dict[str, Any] | None) -> bool:
+        """True when the Rust consumer is built and its worker is alive.
+
+        Used so an opted-in daemon never reads as ``uninitialized`` while the
+        Rust consumer is running.
+        """
+        if snapshot is None:
+            return False
+        return bool(snapshot.get("started")) and not snapshot.get("stopped")
+
+    def _rust_consumer_backlog(
+        self, snapshot: dict[str, Any] | None
+    ) -> dict[str, int] | None:
+        """Pending and in-flight counts from the Rust consumer, when present.
+
+        ``None`` means the consumer is absent (flag off); the caller keeps the
+        Python-only backlog exactly as today.
+        """
+        if snapshot is None:
+            return None
+        return {
+            "pending": int(snapshot.get("pending", 0) or 0),
+            "in_flight": int(snapshot.get("in_flight", 0) or 0),
+        }
+
+    def start_rust_consumer(self) -> Any | None:
+        """Build and start the opt-in Rust consumer for this ``start()`` run.
+
+        Constructed eagerly from ``start()`` (not lazily on the first producer
+        event), so a producer event that arrives after ``stop()`` can never
+        build a new consumer and leak its worker thread. Returns ``None`` when
+        the flag is off or the service is stopping.
+        """
+        if self._stopping or not self._rust_realtime_consumer_enabled():
+            return None
+        with self._rust_consumer_lock:
+            if self._stopping:
+                return None
+            if self.rust_consumer is None:
+                from .rust_consumer import RustRealtimeConsumer
+
+                provider = self.services.provider
+                consumer = RustRealtimeConsumer(
+                    services=self.services,
+                    config=self.config,
+                    project_root=provider.get_base_directory(),
+                    folder_discovery=self._collect_supported_files,
+                    resync_callback=self._schedule_rust_resync_request,
+                )
+                consumer.start()
+                self.rust_consumer = consumer
+            return self.rust_consumer
+
+    def ensure_rust_consumer(self) -> Any | None:
+        """Return the opt-in Rust consumer started by ``start()``, if any.
+
+        Never builds one: the consumer is created in :meth:`start_rust_consumer`
+        from ``start()`` and cleared by ``stop()``, so a late producer event
+        after ``stop()`` cannot spawn a consumer whose worker thread leaks.
+        Returns ``None`` when the flag is off, before ``start()``, or while the
+        service is stopping/stopped.
+        """
+        if self._stopping:
+            return None
+        return self.rust_consumer
+
+    def rust_consumer_submit(self) -> Any:
+        """Return the opt-in Rust consumer's ``submit_event``, or ``None``.
+
+        ``None`` means the flag is off (or the service is stopping) and the
+        caller must keep the Python path unchanged.
+        """
+        if not self._rust_realtime_consumer_enabled():
+            return None
+        consumer = self.ensure_rust_consumer()
+        if consumer is None:
+            return None
+        return consumer.submit_event
+
+    def submit_producer_event(self, event_type: str, file_path: Path) -> bool | None:
+        """Route one producer event to the Rust consumer when the flag is on.
+
+        Returns the Rust consumer's verdict (accepted) or ``None`` when the
+        consumer is off, in which case the caller must use the Python queue path
+        exactly as today. Records the queue result so the producer-side status
+        counters keep working (the watchdog path does the same through
+        ``SimpleEventHandler``).
+        """
+        submit = self.rust_consumer_submit()
+        if submit is None:
+            return None
+        accepted, reason = submit(str(event_type), file_path)
+        self._handle_queue_result(event_type, file_path, bool(accepted), reason)
+        return bool(accepted)
+
+    async def _enqueue_rust_resync(
+        self, reason: str, details: dict[str, Any] | None
+    ) -> None:
+        """Record and dispatch a resync request raised by the Rust consumer.
+
+        Runs on the service event loop, so the existing trailing-edge
+        coalescing (1 s) and retry backoff (5/15/45 s) in ``_dispatch_resync``
+        apply unchanged to overflow and loss-of-sync requests from Rust.
+        """
+        if reason == "event_queue_overflow":
+            message = (
+                "Realtime event queue overflow detected; entering reconciliation mode."
+            )
+            logger.warning(message)
+            self._set_warning(message)
+        await self.request_resync(reason, details)
+
+    def _schedule_rust_resync_request(
+        self, reason: str, details: dict[str, Any] | None = None
+    ) -> None:
+        """Thread-safe bridge from the native worker to ``request_resync``."""
+        loop = self._realtime_loop
+        if loop is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+        if loop is None or loop.is_closed():
+            message = "Realtime resync requested before service event loop started"
+            logger.warning(message)
+            self._record_resync_error(loop, message)
+            return
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                self._enqueue_rust_resync(reason, details), loop
+            )
+        except RuntimeError:
+            message = "Realtime resync requested after service event loop closed"
+            logger.warning(message)
+            self._record_resync_error(loop, message)
+            return
+
+        def _report_error(done: Any) -> None:
+            try:
+                done.result()
+            except Exception as error:
+                message = f"Realtime resync request failed: {error}"
+                logger.warning(message)
+                self._record_resync_error(loop, message)
+
+        future.add_done_callback(_report_error)
+
+    def _record_resync_error(
+        self, loop: asyncio.AbstractEventLoop | None, message: str
+    ) -> None:
+        """Record a resync failure from the loop thread whenever one is alive.
+
+        The native worker and done-callbacks can arrive off the loop thread, so
+        the state update is marshalled with ``call_soon_threadsafe`` unless this
+        already is the loop thread. When no live loop exists to marshal onto,
+        the update is serialized with an explicit lock.
+        """
+        if loop is not None and not loop.is_closed():
+            try:
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+                if running_loop is loop:
+                    self._set_error(message)
+                else:
+                    loop.call_soon_threadsafe(self._set_error, message)
+                return
+            except RuntimeError:
+                # The loop closed between the liveness check and the marshal.
+                pass
+        with self._resync_fallback_lock:
+            self._set_error(message)
 
     @staticmethod
     def _utc_now() -> str:
@@ -483,6 +684,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             },
             "event_pressure": cls._default_event_pressure_snapshot(),
             "pipeline": cls._default_pipeline_snapshot(),
+            "rust_consumer": None,
             "startup": RealtimeStartupStatusTracker.default_snapshot(startup_mode),
         }
         if configured_backend == "watchman":
@@ -637,13 +839,39 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         pipeline = self._build_pipeline_snapshot()
         status["pipeline"].update(pipeline)
         status["startup"] = self._startup_tracker.snapshot()
+        # Opt-in Rust consumer status. Absent (None) unless the flag is on
+        # and the consumer has been built. Read once, guarded, and pass the
+        # snapshot to the state derivation below so one status refresh cannot
+        # yield two different views within the same health snapshot.
+        rust_snapshot = self._rust_consumer_snapshot()
+        if rust_snapshot is not None:
+            status["rust_consumer"] = rust_snapshot
+            # The Rust buffer and overflow burst are the source of truth while
+            # the flag is on; mirror them into the common status shape.
+            if "event_buffer_len" in rust_snapshot:
+                status["event_queue"]["size"] = int(
+                    rust_snapshot.get("event_buffer_len") or 0
+                )
+            if "accepted_events" in rust_snapshot:
+                status["event_queue"]["accepted"] = int(
+                    rust_snapshot.get("accepted_events") or 0
+                )
+            if "dropped_events" in rust_snapshot:
+                status["event_queue"]["dropped"] = int(
+                    rust_snapshot.get("dropped_events") or 0
+                )
+            overflow = rust_snapshot.get("overflow")
+            if isinstance(overflow, dict):
+                status["event_queue"]["overflow"].update(overflow)
+            if rust_snapshot.get("last_error") and not status["last_error"]:
+                status["last_error"] = rust_snapshot["last_error"]
         # Read once, so the state and its hint cannot disagree within one read.
-        live_indexing_state, rust_hold_stall = self._derive_live_indexing_state(
-            pipeline
+        live_indexing_state, rust_hold_stall = (
+            self._derive_live_indexing_state_from_snapshot(pipeline, rust_snapshot)
         )
         status["live_indexing_state"] = live_indexing_state
         status["live_indexing_hint"] = self._derive_live_indexing_hint(
-            live_indexing_state, rust_hold_stall
+            live_indexing_state, rust_hold_stall, rust_snapshot
         )
         return status
 
@@ -883,14 +1111,28 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     def _derive_live_indexing_state(
         self, pipeline: dict[str, Any]
     ) -> tuple[str, tuple[float, str | None] | None]:
+        """Derive the live state from a fresh, guarded status snapshot."""
+        return self._derive_live_indexing_state_from_snapshot(
+            pipeline, self._rust_consumer_snapshot()
+        )
+
+    def _derive_live_indexing_state_from_snapshot(
+        self,
+        pipeline: dict[str, Any],
+        rust_snapshot: dict[str, Any] | None,
+    ) -> tuple[str, tuple[float, str | None] | None]:
         """Return the live state, and the stalled Rust hold when that is why.
 
         The database provider is read only once the service is neither
         degraded nor uninitialized, so those states never touch it.
         """
+        rust_error = (
+            rust_snapshot.get("last_error") if isinstance(rust_snapshot, dict) else None
+        )
         if (
             self._service_state == "degraded"
             or self._last_error is not None
+            or rust_error is not None
             or self._last_resync_error is not None
             or self._needs_resync
         ):
@@ -898,7 +1140,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if (
             self._effective_backend == "uninitialized"
             or not self.monitoring_ready.is_set()
-        ):
+        ) and not self._rust_consumer_running(rust_snapshot):
             return "uninitialized", None
 
         # Ahead of busy and idle: a hung initial scan holds with no backlog.
@@ -909,9 +1151,17 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if self._active_processing_count > 0:
             return "busy", None
 
+        # The Rust consumer's own buffer is the backlog when the flag is on:
+        # without it a Rust-only queue would read idle.
+        rust_backlog = self._rust_consumer_backlog(rust_snapshot)
+        if rust_backlog is not None and rust_backlog.get("in_flight", 0) > 0:
+            return "busy", None
+
         backlog_size = (
             self.event_queue.qsize() + self.file_queue.qsize() + len(self.pending_files)
         )
+        if rust_backlog is not None:
+            backlog_size += int(rust_backlog.get("pending", 0))
         if backlog_size <= 0:
             return "idle", None
         # A known owner is writing; the backlog waits for it, not on a stall.
@@ -966,18 +1216,28 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         )
         return progress if idle_seconds > ceiling else None
 
+    def _effective_overflow_state(self, snapshot: dict[str, Any] | None) -> str:
+        """Overflow state from the Rust snapshot when opted in, else Python's."""
+        if isinstance(snapshot, dict):
+            overflow = snapshot.get("overflow")
+            if isinstance(overflow, dict) and overflow.get("state"):
+                return str(overflow["state"])
+        return self._event_queue_overflow_state
+
     def _derive_live_indexing_hint(
         self,
         live_indexing_state: str,
         rust_hold_stall: tuple[float, str | None] | None,
+        rust_snapshot: dict[str, Any] | None,
     ) -> str:
         if live_indexing_state == "degraded":
-            if self._event_queue_overflow_state == "reconciling":
+            overflow_state = self._effective_overflow_state(rust_snapshot)
+            if overflow_state == "reconciling":
                 return (
                     "Live indexing is reconciling after internal event queue "
                     "overflow; inspect event_queue.overflow and resync.last_reason."
                 )
-            if self._event_queue_overflow_state == "failed":
+            if overflow_state == "failed":
                 return (
                     "Live indexing remains degraded after internal event queue "
                     "overflow; inspect event_queue.overflow and resync.last_error."
