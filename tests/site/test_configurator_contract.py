@@ -563,6 +563,7 @@ def test_vllm_generated_config_passes_research_validation(
         ("haryai", "haryai", "deepseek-flash"),
         ("voight", "voight", "qwen/qwen3.8-27b"),
         ("nodecode", "nodecode", "nodecode-cyber-v1"),
+        ("aiapi-network", "aiapi-network", "deepseek-v4.1-flash-1214"),
     ],
 )
 def test_every_supported_llm_preset_parses_through_backend_config(
@@ -755,6 +756,7 @@ console.log(JSON.stringify(llmProviders.map((provider) => ({
         "haryai": "deepseek-flash",
         "voight": "qwen/qwen3.8-27b",
         "nodecode": "nodecode-cyber-v1",
+        "aiapi-network": "deepseek-v4.1-flash-1214",
         "ollama-llm": "qwen3-coder:30b",
         "vllm-llm": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "opencode-cli": "opencode/deepseek-v4.1-flash",
