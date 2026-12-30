@@ -2,11 +2,15 @@
 
 from pathlib import Path
 
-from chunkhound.core.types.common import Language
+import pytest
+
+from chunkhound.core.models.chunk import Chunk
+from chunkhound.core.types.common import FileId, Language
 from chunkhound.parsers.parser_factory import (
     create_parser_for_language,
     get_parser_factory,
 )
+from chunkhound.utils.normalization import normalize_content
 
 
 class TestSvelteLanguageDetection:
@@ -276,3 +280,88 @@ class TestSvelteEndToEnd:
             'context="module"' not in regular_attrs
             and "context='module'" not in regular_attrs
         )
+
+
+COMPONENT = """<!-- café ☕ -->
+<script module>
+  export const prerender = true;
+</script>
+
+<script
+  lang="ts"
+>
+  import { onMount } from "svelte";
+
+  const query = "SELECT id, name FROM users WHERE city = 'Zürich'";
+  function greet(name: string) {
+    return `grüß ${name}`;
+  }
+</script>
+
+<h1>{greet("日本語")}</h1>
+
+<style lang="scss">
+  h1 { content: "é"; }
+</style>
+
+<p>after the style block</p>
+"""
+
+
+class TestSvelteSourceSpans:
+    """Lines and byte offsets of every chunk point at its text in the file."""
+
+    def _parse(self, path: Path, text: str) -> list[Chunk]:
+        path.write_bytes(text.encode("utf-8"))
+        chunks = create_parser_for_language(Language.SVELTE).parse_file(path, FileId(1))
+
+        # Files are parsed with LF line endings, so offsets count bytes of that text
+        source = path.read_text(encoding="utf-8")
+        raw = source.encode("utf-8")
+        lines = source.split("\n")
+        for chunk in chunks:
+            where = f"{chunk.symbol}:{chunk.start_line}-{chunk.end_line}"
+            assert chunk.start_byte is not None and chunk.end_byte is not None, where
+            code = normalize_content(chunk.code)
+            assert raw[chunk.start_byte : chunk.end_byte].decode() == code, where
+            covered = "\n".join(lines[chunk.start_line - 1 : chunk.end_line])
+            assert code in covered, where
+        return chunks
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_every_section(self, tmp_path: Path, newline: str) -> None:
+        chunks = self._parse(
+            tmp_path / "Greet.svelte", COMPONENT.replace("\n", newline)
+        )
+
+        starts = {
+            text: chunk.start_line
+            for chunk in chunks
+            for text in ("prerender", "onMount", "<h1>", "h1 {", "<p>after")
+            if text in chunk.code
+        }
+        assert starts == {
+            "prerender": 3,
+            "onMount": 9,
+            "<h1>": 17,
+            "h1 {": 20,
+            "<p>after": 23,
+        }
+        assert any(
+            chunk.metadata.get("chunk_type_hint") == "embedded_sql" for chunk in chunks
+        )
+
+    def test_split_template(self, tmp_path: Path) -> None:
+        # One long line sends the template through the splitter's character-based path
+        path_data = " ".join(f"M{i} {i * 7}" for i in range(400))
+        items = "\n".join(f"  <li>élément {i}</li>" for i in range(60))
+        chunks = self._parse(
+            tmp_path / "Icon.svelte",
+            f'<script>\n  let a = 1;\n</script>\n\n<svg>\n  <path d="{path_data}" />\n'
+            f"</svg>\n<ul>\n{items}\n</ul>\n",
+        )
+
+        template = [c for c in chunks if c.metadata["svelte_section"] == "template"]
+        assert len(template) > 2
+        assert template[0].start_line == 5
+        assert template[-1].end_line == 69
