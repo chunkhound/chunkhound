@@ -235,6 +235,43 @@ class TestObjCProperties:
         )
 
 
+class TestObjCPropertyNames:
+    """A @property chunk carries the declared name and its attributes."""
+
+    @pytest.mark.parametrize(
+        ("declaration", "name", "attributes"),
+        [
+            (
+                "@property (nonatomic, copy) NSString *title;",
+                "title",
+                ["nonatomic", "copy"],
+            ),
+            ("@property BOOL done;", "done", None),
+            (
+                "@property (nonatomic, copy) void (^onDone)(BOOL success);",
+                "onDone",
+                ["nonatomic", "copy"],
+            ),
+            ("@property (weak) id<Delegate> delegate;", "delegate", ["weak"]),
+            ("@property (strong) NSArray<NSString *> *items;", "items", ["strong"]),
+            (
+                "@property (getter=isOn) BOOL on;",
+                "on",
+                ["getter=isOn"],
+            ),
+            ("@property CGFloat width, height;", "width, height", None),
+        ],
+    )
+    def test_property_name_and_attributes(self, declaration, name, attributes):
+        code = f"@interface Task : NSObject\n{declaration}\n@end\n"
+
+        chunks = parse_objc(code)
+
+        props = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert [c.symbol for c in props] == [name]
+        assert (props[0].metadata or {}).get("attributes") == attributes
+
+
 class TestObjCComments:
     """Test parsing of Objective-C comments."""
 
