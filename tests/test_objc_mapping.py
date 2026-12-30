@@ -395,6 +395,73 @@ class TestObjCModernLiterals:
         )
 
 
+class TestObjCImportsAndCCode:
+    """Imports and C code of an Objective-C file are indexed like the classes."""
+
+    def test_imports_and_c_definitions(self):
+        code = """\
+#import "Session.h"
+#import <Foundation/Foundation.h>
+@import UIKit;
+
+typedef void (^SessionHandler)(NSError *error);
+
+struct Point3 {
+    float x, y, z;
+};
+
+static NSString *const kSessionName = @"session";
+
+@implementation Session
+
+static void LogSession(void) {
+    NSLog(@"session");
+}
+
+- (void)start {
+    int local = 2;
+    LogSession();
+}
+
+@end
+
+static NSString *SessionDescription(int state) {
+    return [NSString stringWithFormat:@"state %d", state];
+}
+"""
+        observed = {(c.chunk_type, c.symbol, int(c.start_line)) for c in parse_objc(code)}
+
+        assert observed == {
+            (
+                ChunkType.IMPORT,
+                "import_Session.h_import_Foundation/Foundation.h_import_UIKit",
+                1,
+            ),
+            (ChunkType.TYPE_ALIAS, "SessionHandler", 5),
+            (ChunkType.CLASS, "Point3", 7),
+            (ChunkType.VARIABLE, "kSessionName", 11),
+            (ChunkType.FUNCTION, "LogSession", 15),
+            (ChunkType.METHOD, "-start", 19),
+            (ChunkType.FUNCTION, "SessionDescription", 26),
+        }
+
+    @pytest.mark.parametrize(
+        "macro", ["NS_ENUM", "NS_OPTIONS", "NS_CLOSED_ENUM", "NS_ERROR_ENUM", "CF_ENUM"]
+    )
+    def test_enum_macro_does_not_hide_the_code_after_it(self, macro):
+        enum = f"typedef {macro}(NSInteger, State) {{\n    StateIdle = 0,\n    StateOn,\n}};"
+        code = f"{enum}\n\nstatic int activeSessions;\n"
+
+        chunks = parse_objc(code)
+
+        assert [(c.chunk_type, c.symbol) for c in chunks] == [
+            (ChunkType.ENUM, "State"),
+            (ChunkType.VARIABLE, "activeSessions"),
+        ]
+        # The chunk has the text of the file, not what the parser was shown
+        assert chunks[0].code.rstrip(";") == enum.rstrip(";")
+
+
 class TestObjCPropertySynthesis:
     """Test parsing of @synthesize and @dynamic directives."""
 
