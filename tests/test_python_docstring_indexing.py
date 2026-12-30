@@ -92,6 +92,11 @@ async def test_function_docstring_indexed(test_services, temp_db_dir):
 
     # Verify function docstring was indexed
     assert len(results) > 0, "Function docstring should be indexed"
+    assert any(
+        "UNIQUE_FUNCTION_MARKER_DEF456" in r["content"]
+        and "def my_function" in r["content"]
+        for r in results
+    ), "Marker should appear in the chunk containing the function"
 
 
 async def test_class_docstring_indexed(test_services, temp_db_dir):
@@ -116,6 +121,10 @@ async def test_class_docstring_indexed(test_services, temp_db_dir):
 
     # Verify class docstring was indexed
     assert len(results) > 0, "Class docstring should be indexed"
+    assert any(
+        "UNIQUE_CLASS_MARKER_GHI789" in r["content"] and "class MyClass" in r["content"]
+        for r in results
+    ), "Marker should appear in the chunk containing the class"
 
 
 async def test_async_function_docstring_indexed(test_services, temp_db_dir):
@@ -137,6 +146,11 @@ async def test_async_function_docstring_indexed(test_services, temp_db_dir):
 
     # Verify async function docstring was indexed
     assert len(results) > 0, "Async function docstring should be indexed"
+    assert any(
+        "UNIQUE_ASYNC_MARKER_JKL012" in r["content"]
+        and "async def async_function" in r["content"]
+        for r in results
+    ), "Marker should appear in the chunk containing the async function"
 
 
 async def test_multiline_docstring_indexed(test_services, temp_db_dir):
@@ -237,6 +251,16 @@ def function():
     assert len(doc_results) > 0, "Module docstring should be indexed"
     assert len(comment_results) > 0, "Regular comments should still be indexed"
     assert len(func_doc_results) > 0, "Function docstring should be indexed"
+    assert any("DOCSTRING_MARKER_PQR678" in r["content"] for r in doc_results), (
+        "Module docstring marker should appear in a result chunk"
+    )
+    assert any("COMMENT_MARKER_STU901" in r["content"] for r in comment_results), (
+        "Comment marker should appear in a result chunk"
+    )
+    assert any(
+        "FUNCTION_DOC_MARKER_VWX234" in r["content"] and "def function" in r["content"]
+        for r in func_doc_results
+    ), "Marker should appear in the chunk containing the function"
 
 
 async def test_triple_quote_variations(test_services, temp_db_dir):
@@ -264,6 +288,13 @@ def function():
 
     assert len(single_results) > 0, "Single-quote docstrings should be indexed"
     assert len(double_results) > 0, "Double-quote docstrings should be indexed"
+    assert any("SINGLE_QUOTE_MARKER_YZA567" in r["content"] for r in single_results), (
+        "Single-quote docstring marker should appear in a result chunk"
+    )
+    assert any(
+        "DOUBLE_QUOTE_MARKER_BCD890" in r["content"] and "def function" in r["content"]
+        for r in double_results
+    ), "Marker should appear in the chunk containing the function"
 
 
 async def test_empty_file_no_docstring(test_services, temp_db_dir):
@@ -281,3 +312,6 @@ def function():
     # Search should return results for the comment but not crash
     results = test_services.provider.search_chunks_regex("Just a comment")
     assert len(results) > 0, "Comments should be indexed even without docstrings"
+    assert any("Just a comment" in r["content"] for r in results), (
+        "Comment text should appear in a result chunk"
+    )
