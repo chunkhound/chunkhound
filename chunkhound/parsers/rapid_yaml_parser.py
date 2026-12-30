@@ -9,12 +9,18 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
 
 from chunkhound.core.models.chunk import Chunk
-from chunkhound.core.types.common import ChunkType, FileId, Language
+from chunkhound.core.types.common import (
+    ByteOffset,
+    ChunkType,
+    FileId,
+    Language,
+    LineNumber,
+)
 from chunkhound.interfaces.language_parser import LanguageParser, ParseResult
 from chunkhound.parsers.chunk_splitter import (
     CASTConfig,
@@ -22,7 +28,11 @@ from chunkhound.parsers.chunk_splitter import (
     universal_to_chunk,
 )
 from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
-from chunkhound.parsers.universal_parser import UniversalParser
+from chunkhound.parsers.universal_parser import (
+    UniversalParser,
+    _resolve_byte_range,
+    _SourceText,
+)
 from chunkhound.parsers.yaml_template_sanitizer import sanitize_helm_templates
 from chunkhound.utils.chunk_deduplication import deduplicate_chunks
 
@@ -197,6 +207,8 @@ class RapidYamlParser(LanguageParser):
                 perf=perf,
                 cast_config=self._cast_config,
                 file_path=file_path,
+                source_content=content,
+                source_lines=sanitized.source_lines,
             )
             chunks = builder.build_chunks()
             # Accumulate perf
@@ -653,6 +665,8 @@ class _RapidYamlChunkBuilder:
         perf: _RymlPerf | None = None,
         cast_config: CASTConfig | None = None,
         file_path: Path | None = None,
+        source_content: str | None = None,
+        source_lines: Sequence[int] = (),
     ) -> None:
         self.ryml = ryml_module
         self.tree = tree
@@ -665,6 +679,16 @@ class _RapidYamlChunkBuilder:
         self.locator = _LineLocator(content, perf=self.perf)
         self._decoder = ryml_module.u
         self.chunk_splitter = ChunkSplitter(cast_config or CASTConfig())
+        # Lines and byte offsets of chunks point into the file as read, not
+        # into the sanitized text that ryml parses
+        if source_content is None:
+            source_content = content
+        self.source = _SourceText(source_content)
+        self._lines_match_source = source_content == content
+        # Line in the file of each line of content, when the two differ
+        self._source_lines = (
+            tuple(source_lines) if len(source_lines) == len(self.lines) else ()
+        )
 
     def build_chunks(self) -> list[Chunk]:
         self.tree.clear()
@@ -775,14 +799,57 @@ class _RapidYamlChunkBuilder:
 
         # Convert each validated chunk to Chunk
         return [
-            universal_to_chunk(
+            self._in_source(
+                universal_to_chunk(
+                    uc,
+                    file_path=self.file_path,
+                    file_id=self.file_id,
+                    language=Language.YAML,
+                ),
                 uc,
-                file_path=self.file_path,
-                file_id=self.file_id,
-                language=Language.YAML,
             )
             for uc in validated_chunks
         ]
+
+    def _in_source(self, chunk: Chunk, uc: UniversalChunk) -> Chunk:
+        """Point a chunk's line range and byte offsets at the file as read.
+
+        ryml parses the sanitized text, whose lines differ from the file's
+        when the Helm template sanitizer rewrote it. Offsets are left unset for
+        text the sanitizer changed, as it isn't in the file: an offset that
+        points at other text is worse than none.
+        """
+        if self._lines_match_source:
+            start_byte, end_byte = _resolve_byte_range(self.source, uc)
+            return replace(chunk, start_byte=start_byte, end_byte=end_byte)
+        if self._source_lines:
+            start, end = self._to_source_lines(uc.start_line, uc.end_line)
+            uc = replace(uc, start_line=start, end_line=end)
+            chunk = replace(
+                chunk, start_line=LineNumber(start), end_line=LineNumber(end)
+            )
+            span = self.source.locate(uc)
+        else:
+            return chunk
+        if span is None:
+            return chunk
+        return replace(
+            chunk,
+            start_byte=ByteOffset(self.source.byte_offset(span[0])),
+            end_byte=ByteOffset(self.source.byte_offset(span[1])),
+        )
+
+    def _to_source_lines(self, start_line: int, end_line: int) -> tuple[int, int]:
+        """Lines in the file that a range of sanitized lines came from."""
+        lines = self._source_lines
+        first = min(max(start_line, 1), len(lines))
+        last = min(max(end_line, first), len(lines))
+        start, end = lines[first - 1], lines[last - 1]
+        # A rewrite may fold several file lines into one: the range ends just
+        # before the file line of the next sanitized line
+        if last < len(lines):
+            end = max(end, lines[last] - 1)
+        return start, end
 
     def _list_marker(self, node: int) -> str:
         """Return the "- " markers in front of node if it opens a list item."""

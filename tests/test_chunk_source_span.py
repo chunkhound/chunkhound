@@ -135,3 +135,73 @@ def test_split_text_paragraph_preserves_byte_offsets(tmp_path: Path) -> None:
     assert len(chunks) > 1
     assert all(c.start_byte is not None and c.end_byte is not None for c in chunks)
     _assert_spans_match(path, chunks)
+
+
+YAML_FILES = sorted(
+    [
+        *(REPO / ".github").rglob("*.yml"),
+        *(REPO / "tests" / "fixtures" / "yaml").glob("*.yaml"),
+    ]
+)
+
+
+@pytest.mark.parametrize(
+    "path", YAML_FILES, ids=lambda p: str(p.relative_to(REPO)).replace("\\", "/")
+)
+def test_yaml_chunks_are_their_source_lines(path: Path) -> None:
+    # Every YAML chunk had NULL offsets (#837)
+    chunks = _parse(path, Language.YAML)
+    # Text with template placeholders (GitHub's ${{ }} included) is not in the file
+    rewritten = [c for c in chunks if "__CH_TPL_" in c.code]
+    assert all(c.start_byte is None and c.end_byte is None for c in rewritten)
+    _assert_spans_match(path, [c for c in chunks if c not in rewritten])
+
+
+def test_yaml_offsets_count_bytes_of_non_ascii_text(tmp_path: Path) -> None:
+    path = tmp_path / "i18n.yaml"
+    path.write_text(
+        "greeting:\n  de: Grüße\n  ja: こんにちは\nfarewell: adiós\n",
+        encoding="utf-8",
+    )
+    chunks = _parse(path, Language.YAML)
+    _assert_spans_match(path, chunks)
+    farewell = next(c for c in chunks if c.symbol == "farewell")
+    text = path.read_text(encoding="utf-8")
+    # Bytes, not characters: the lines above hold multi-byte characters
+    assert farewell.start_byte == len(text[: text.index("farewell")].encode())
+    assert farewell.start_byte != text.index("farewell")
+
+
+def test_yaml_offsets_with_crlf_line_endings(tmp_path: Path) -> None:
+    path = tmp_path / "crlf.yaml"
+    path.write_bytes(
+        b"server:\r\n  host: example.org\r\n  port: 8080\r\nname: crlf\r\n"
+    )
+    _assert_spans_match(path, _parse(path, Language.YAML))
+
+
+def test_yaml_offsets_of_a_rewritten_helm_template(tmp_path: Path) -> None:
+    path = tmp_path / "deployment.yaml"
+    path.write_text(
+        "{{- if .Values.enabled }}\n"
+        "metadata:\n"
+        '  labels: {{- include "demo.labels" . | nindent 4 }}\n'
+        "  annotations:\n"
+        "    note: static\n"
+        "{{- end }}\n",
+        encoding="utf-8",
+    )
+    raw = path.read_text(encoding="utf-8").encode("utf-8")
+    chunks = _parse(path, Language.YAML)
+    located = [c for c in chunks if c.start_byte is not None]
+    assert located
+    for chunk in chunks:
+        code = normalize_content(chunk.code)
+        if chunk.start_byte is None:
+            # Only text the sanitizer rewrote may go without offsets
+            assert code.encode("utf-8") not in raw, chunk.symbol
+        else:
+            stored = raw[chunk.start_byte : chunk.end_byte].decode("utf-8")
+            assert stored == code, chunk.symbol
+    # Line ranges are the file's lines, not the sanitized text's
+    _assert_spans_match(path, located)
