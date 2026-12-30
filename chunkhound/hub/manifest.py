@@ -6,16 +6,24 @@ from the local configuration. Nothing calls this module yet.
 """
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    field_validator,
+)
 
 from chunkhound.core.config.config import Config
 from chunkhound.core.config.embedding_factory import EmbeddingProviderFactory
 from chunkhound.core.embedding_dimensions import configured_embedding_dims
 from chunkhound.core.index_format import INDEX_FORMAT_VERSION
 from chunkhound.hub.errors import HubUnavailable, safe_label
+from chunkhound.utils.text_sanitization import sanitize_error_text
 
 
 @dataclass(frozen=True)
@@ -92,7 +100,10 @@ class Manifest(WireModel):
 
     manifest_version: Literal[2]
     project_id: str = ""
-    index_root: Any = None
+    # Diagnostic only: publishers may send any JSON value (#442's examples use
+    # {"layout": "single"}). The client logs it through safe_label and never
+    # interprets it.
+    index_root: JsonValue = None
     updated_at: str = ""
     embeddings: list[Variant]
 
@@ -152,7 +163,14 @@ def configured_key(config: Config) -> MatchKey:
         )
     except HubUnavailable:
         raise
-    except Exception:
+    except Exception as exc:
+        # The cause can name the provider setup, so it goes to the debug log
+        # (redacted) rather than into the error the caller shows.
+        logger.debug(
+            "Cannot resolve the configured embedding identity: {}: {}",
+            type(exc).__name__,
+            safe_label(sanitize_error_text(str(exc))),
+        )
         raise HubUnavailable(
             "Cannot resolve configured embedding identity offline"
         ) from None

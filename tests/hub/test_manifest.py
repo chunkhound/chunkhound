@@ -25,7 +25,7 @@ SHA_B = "b" * 64
 EXAMPLE_MANIFEST = {
     "manifest_version": 2,
     "project_id": "example/project",
-    "index_root": {"repo": "https://github.com/example/project", "path": "."},
+    "index_root": {"layout": "single"},
     "updated_at": "2026-12-28T10:00:00Z",
     "embeddings": [
         {

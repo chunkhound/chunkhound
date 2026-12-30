@@ -34,6 +34,16 @@ class HubAuthorizationError(RuntimeError):
     """Hub authorization state could not be verified safely; do not fall back."""
 
 
+# Failures after which a pull stops instead of falling back to local indexing.
+# HubReaderCloseError joins this tuple once DatabaseOwnership lands (#766).
+FATAL_HUB_ERRORS: tuple[type[Exception], ...] = (
+    HubAuthorizationError,
+    HubDatabaseMismatch,
+    HubInstallationInterrupted,
+    HubLocalStateError,
+)
+
+
 def safe_label(value: object) -> str:
     """Render a value for logs, redacting anything that looks like a URL or query."""
     text = json.dumps(value, ensure_ascii=True, default=str)
