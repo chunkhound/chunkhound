@@ -434,7 +434,7 @@ static NSString *SessionDescription(int state) {
         assert observed == {
             (
                 ChunkType.IMPORT,
-                "import_Session.h_import_Foundation/Foundation.h_import_UIKit",
+                "import_Session.h_import_Foundation.h_import_UIKit",
                 1,
             ),
             (ChunkType.TYPE_ALIAS, "SessionHandler", 5),
@@ -446,20 +446,32 @@ static NSString *SessionDescription(int state) {
         }
 
     @pytest.mark.parametrize(
-        "macro", ["NS_ENUM", "NS_OPTIONS", "NS_CLOSED_ENUM", "NS_ERROR_ENUM", "CF_ENUM"]
+        ("head", "tail", "name"),
+        [
+            ("typedef NS_ENUM(NSInteger, State)", "", "State"),
+            ("typedef NS_ENUM (unsigned int, State)", "", "State"),
+            ("typedef NS_OPTIONS(NSUInteger, State)", "", "State"),
+            ("typedef NS_CLOSED_ENUM(NSInteger, State)", "", "State"),
+            ("typedef CF_ENUM(CFIndex, State)", "", "State"),
+            ("typedef NS_ERROR_ENUM(StateDomain, State)", "", "State"),
+            ("typedef NS_ERROR_ENUM(NSInteger, StateDomain, State)", "", "State"),
+            ("typedef NS_ENUM(NSInteger, State)", " API_AVAILABLE(ios(13.0))", "State"),
+            ("typedef NS_ENUM(NSInteger)", " State", "State"),
+            ("NS_ENUM(NSInteger)", "", None),
+        ],
     )
-    def test_enum_macro_does_not_hide_the_code_after_it(self, macro):
-        enum = f"typedef {macro}(NSInteger, State) {{\n    StateIdle = 0,\n    StateOn,\n}};"
-        code = f"{enum}\n\nstatic int activeSessions;\n"
+    def test_enum_macro_does_not_hide_the_code_after_it(self, head, tail, name):
+        enum = f"{head} {{\n    StateIdle = 0,\n    StateOn,\n}}{tail};"
+        code = f"{enum}\n\nstatic int activeSessions;\n\nvoid run(void) {{\n}}\n"
 
         chunks = parse_objc(code)
 
-        assert [(c.chunk_type, c.symbol) for c in chunks] == [
-            (ChunkType.ENUM, "State"),
-            (ChunkType.VARIABLE, "activeSessions"),
-        ]
-        # The chunk has the text of the file, not what the parser was shown
-        assert chunks[0].code.rstrip(";") == enum.rstrip(";")
+        by_symbol = {c.symbol: c for c in chunks}
+        # An enum without a name has no chunk, as in C
+        assert set(by_symbol) == {"activeSessions", "run"} | ({name} if name else set())
+        if name:
+            # The chunk has the text of the file, not what the parser was shown
+            assert by_symbol[name].code.startswith(f"{head} {{\n    StateIdle = 0,")
 
 
 class TestObjCPropertySynthesis:

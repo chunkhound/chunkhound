@@ -21,7 +21,7 @@ from ._shared.c_declarators import (
     FILE_SCOPE_DECLARATIONS,
     LOCAL_CONSTANTS,
     declared_names,
-    function_declarator,
+    definition_kind,
 )
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
@@ -30,10 +30,11 @@ if TYPE_CHECKING:
 
 from tree_sitter import Node as TSNode
 
-# typedef NS_ENUM(NSInteger, Name) {, also NS_OPTIONS, NS_CLOSED_ENUM, CF_ENUM, ...
+# typedef NS_ENUM(NSInteger, Name) { and the same with NS_OPTIONS, NS_CLOSED_ENUM,
+# CF_ENUM, ... The name is the last argument. Without one, the enum has no name.
 _ENUM_MACRO_RE = re.compile(
-    r"\btypedef(?P<macro>\s+(?:NS|CF)_(?:\w+_)?(?:ENUM|OPTIONS)\s*\(\s*\w+\s*,\s*)"
-    r"\w+(?P<close>\s*\))(?=\s*\{)",
+    r"(?P<typedef>\btypedef\s+)?\b(?:NS|CF)_(?:\w+_)?(?:ENUM|OPTIONS)\s*"
+    r"\((?:[\w\s]+,)*(?P<last>[\w\s]+)\)(?=\s*\{)",
     re.ASCII,
 )
 
@@ -41,11 +42,13 @@ _ENUM_MACRO_RE = re.compile(
 def _enum_macro_to_enum(match: re.Match[str]) -> str:
     """Rewrite the macro to ``enum Name``, with every character in its place."""
     text = match.group()
-    start = match.start()
-    name = text[match.end("macro") - start : match.start("close") - start]
-    macro = re.sub(r"\S", " ", match.group("macro"))
-    close = re.sub(r"\S", " ", match.group("close"))
-    return "enum".ljust(len("typedef")) + macro + name + close
+    typedef = match.group("typedef") or ""
+    blank = re.sub(r"\S", " ", text)
+    last = match.start("last") - match.start()
+    if "," not in text:
+        # typedef NS_ENUM(NSInteger) { ... } Name;
+        return typedef + "enum" + blank[len(typedef) + len("enum") :]
+    return "enum" + blank[len("enum") : last] + match.group("last") + " "
 
 
 class ObjCMapping(BaseMapping):
@@ -592,6 +595,10 @@ class ObjCMapping(BaseMapping):
                     return self.get_node_text(name_node, source).strip()
                 if names := declared_names(def_node):
                     return ", ".join(names)
+                # enum State { ... } API_AVAILABLE(ios(13.0)); declares no variable
+                declared = def_node.child_by_field_name("type")
+                if declared and (name_node := declared.child_by_field_name("name")):
+                    return self.get_node_text(name_node, source).strip()
 
             return "unnamed_definition"
 
@@ -604,8 +611,9 @@ class ObjCMapping(BaseMapping):
 
         elif concept == UniversalConcept.IMPORT:
             if "import_path" in captures:
+                # Short, as the names of merged imports are joined
                 path = self.get_node_text(captures["import_path"], source)
-                return "import_" + path.strip().strip('<>"')
+                return "import_" + path.strip().strip('<>"').rsplit("/", 1)[-1]
             return "unnamed_import"
 
         return "unnamed"
@@ -755,19 +763,10 @@ class ObjCMapping(BaseMapping):
                     # One chunk per directive, for the same reason as ivars.
                     metadata["prevent_merge_across_concepts"] = True
 
-                # For C code
-                elif def_node.type == "function_definition" or (
-                    def_node.type == "declaration" and function_declarator(def_node)
-                ):
-                    metadata["kind"] = "function"
-                elif def_node.type == "declaration":
-                    metadata["kind"] = "variable"
-                elif def_node.type in ("preproc_def", "preproc_function_def"):
-                    metadata["kind"] = "macro"
-                elif def_node.type == "type_definition":
-                    metadata["kind"] = "typedef"
-                elif def_node.type.endswith("_specifier"):
-                    metadata["kind"] = def_node.type.removesuffix("_specifier")
+                # For functions, variables, types and macros that are plain C, the
+                # same kinds as in a C file
+                elif kind := definition_kind(def_node):
+                    metadata["kind"] = kind
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:

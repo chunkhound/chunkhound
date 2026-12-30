@@ -16,8 +16,8 @@ from chunkhound.parsers.mappings._shared.c_declarators import (
     LOCAL_CONSTANTS,
     constants,
     declared_names,
+    definition_kind,
     definition_type,
-    function_declarator,
     parameters,
     return_type,
 )
@@ -481,33 +481,17 @@ class CMapping(BaseMapping):
             if def_node:
                 node_type = definition_type(def_node)
                 metadata["node_type"] = node_type
+                if kind := definition_kind(def_node):
+                    metadata["kind"] = kind
 
                 # For functions, extract parameters and return type
-                if node_type == "function_definition" or (
-                    node_type == "declaration" and function_declarator(def_node)
-                ):
-                    metadata["kind"] = "function"
+                if kind == "function":
                     metadata["parameters"] = parameters(def_node)
                     if returned := return_type(def_node):
                         metadata["return_type"] = returned
 
-                elif node_type == "declaration":
-                    metadata["kind"] = "variable"
-
-                elif node_type in ("preproc_def", "preproc_function_def"):
-                    metadata["kind"] = "macro"
-
-                # For struct/union/enum, extract type kind
-                elif node_type in (
-                    "struct_specifier",
-                    "union_specifier",
-                    "enum_specifier",
-                ):
-                    metadata["kind"] = node_type.replace("_specifier", "")
-
                 # For typedefs, extract underlying type
-                elif node_type == "type_definition":
-                    metadata["kind"] = "typedef"
+                elif kind == "typedef":
                     underlying_type = self._extract_typedef_underlying_type(
                         def_node, source
                     )
