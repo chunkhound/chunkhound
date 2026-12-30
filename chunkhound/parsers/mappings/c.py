@@ -159,22 +159,8 @@ class CMapping(BaseMapping):
         Returns:
             Function name or fallback name if extraction fails
         """
-        if node is None:
-            return self.get_fallback_name(node, "function")
-
-        # Look for identifier nodes in the declarator hierarchy
-        for child in self.walk_tree(node):
-            if child and child.type == "identifier":
-                # Make sure this identifier is part of the function declarator
-                parent = child.parent
-                while parent and parent != node:
-                    if parent.type == "function_declarator":
-                        name = self.get_node_text(child, source).strip()
-                        if name:
-                            return name
-                        break
-                    parent = parent.parent
-
+        if node is not None and (names := declared_names(node)):
+            return ", ".join(names)
         return self.get_fallback_name(node, "function")
 
     def extract_class_name(self, node: TSNode | None, source: str) -> str:
@@ -205,35 +191,6 @@ class CMapping(BaseMapping):
                 return name
 
         return self.get_fallback_name(node, "struct")
-
-    def extract_parameters(self, node: TSNode | None, source: str) -> list[str]:
-        """Extract parameter names and types from a C function node.
-
-        Args:
-            node: Tree-sitter function definition node
-            source: Source code string
-
-        Returns:
-            List of parameter declarations
-        """
-        if node is None:
-            return []
-
-        parameters: list[str] = []
-
-        # Find the parameter_list node
-        for child in self.walk_tree(node):
-            if child and child.type == "parameter_list":
-                # Walk through parameter declarations
-                for param_node in self.find_children_by_type(
-                    child, "parameter_declaration"
-                ):
-                    param_text = self.get_node_text(param_node, source).strip()
-                    if param_text and param_text not in ("(", ")", ","):
-                        parameters.append(param_text)
-                break
-
-        return parameters
 
     def extract_preprocessor_name(self, node: TSNode | None, source: str) -> str:
         """Extract name from a preprocessor directive.
