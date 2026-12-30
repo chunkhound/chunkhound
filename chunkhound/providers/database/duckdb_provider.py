@@ -43,6 +43,10 @@ from chunkhound.providers.database.duckdb.file_repository import DuckDBFileRepos
 from chunkhound.utils.duckdb_paths import duckdb_compaction_paths
 from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.like_utils import escape_like_pattern
+from chunkhound.providers.database.ownership import (
+    DatabaseOwnership,
+    acquire_database_ownership,
+)
 from chunkhound.providers.database.serial_database_provider import (
     SerialDatabaseProvider,
 )
@@ -269,6 +273,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
         # Initialize connection manager (will be simplified later)
         self._connection_manager = DuckDBConnectionManager(db_path, config)
+        # The shared lease held while the database is open (ownership.py)
+        self._ownership: DatabaseOwnership | None = None
 
         # Initialize file repository with provider reference for transaction awareness
         self._file_repository = DuckDBFileRepository(self._connection_manager, self)
@@ -402,16 +408,39 @@ class DuckDBProvider(SerialDatabaseProvider):
                 allow_claim_if_missing=False,
             )
 
-            # Initialize connection manager FIRST - this handles WAL validation
-            self._connection_manager.connect()
+            # Hold a shared lease while the database is open, so a hub install
+            # cannot replace it. Shared leases never block each other, the Rust
+            # pipeline's included. It is taken after compaction recovery (see
+            # DuckDBConnectionManager.connect) and kept across a reopen after a
+            # compaction.
+            acquired = False
 
-            # The parent opens the executor's connection
+            def take_ownership() -> None:
+                nonlocal acquired
+                if (
+                    self._ownership is None
+                    and not self._connection_manager.is_memory_db
+                ):
+                    self._ownership = acquire_database_ownership(
+                        self._connection_manager.db_path
+                    )
+                    acquired = True
+
             try:
-                super()._open()
+                # Initialize connection manager FIRST - this handles WAL validation
+                self._connection_manager.connect(before_open=take_ownership)
+
+                # The parent opens the executor's connection
+                try:
+                    super()._open()
+                except BaseException:
+                    # Release the half-open connection, so a retry starts clean
+                    # and a failed open does not keep holding the database file.
+                    self._connection_manager.disconnect(skip_checkpoint=True)
+                    raise
             except BaseException:
-                # Release the half-open connection, so a retry starts clean
-                # and a failed open does not keep holding the database file.
-                self._connection_manager.disconnect(skip_checkpoint=True)
+                if acquired:
+                    self._release_ownership()
                 raise
 
         except DatabaseTemporarilyUnavailableError:
@@ -598,6 +627,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 failures.append(f"connection manager: {e}")
 
         if failures:
+            # The database may still be open, so its lease stays held.
             raise DatabaseError(
                 operation="release_for_rust_pipeline",
                 reason=(
@@ -606,6 +636,12 @@ class DuckDBProvider(SerialDatabaseProvider):
                     f"{'; '.join(failures)}"
                 ),
             )
+        # Every Python connection is closed: the Rust run takes its own shared
+        # lease. Releasing ours lets reconnect() recover a Rust compaction that
+        # was cut short, which needs the exclusive lease; reconnect() takes ours
+        # again afterwards.
+        self._release_ownership()
+        self._readiness.reset()
 
     def disconnect(self, skip_checkpoint: bool = False) -> None:
         """Close database connection with optional checkpointing - delegate to connection manager."""
@@ -613,10 +649,19 @@ class DuckDBProvider(SerialDatabaseProvider):
             # Call parent disconnect
             super().disconnect(skip_checkpoint)
         finally:
-            # Disconnect connection manager for backward compatibility
-            self._connection_manager.disconnect(
-                skip_checkpoint=True
-            )  # Skip checkpoint since we did it in executor
+            try:
+                # Disconnect connection manager for backward compatibility
+                self._connection_manager.disconnect(
+                    skip_checkpoint=True
+                )  # Skip checkpoint since we did it in executor
+            finally:
+                # Every connection is closed; let a hub install proceed.
+                self._release_ownership()
+
+    def _release_ownership(self) -> None:
+        ownership, self._ownership = self._ownership, None
+        if ownership is not None:
+            ownership.close()
 
     def _executor_disconnect(
         self, conn: Any, state: dict[str, Any], skip_checkpoint: bool
