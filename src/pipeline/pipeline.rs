@@ -1177,7 +1177,7 @@ impl IndexingPipeline {
             // own and the paths are already gone from disk, so a partial set is safe.
             let t_cleanup = Instant::now();
             let mut files_removed = 0u64;
-            for paths in delete_paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
+            for paths in delete_paths.chunks(DuckDbHnswBackend::IN_LIST_BATCH) {
                 if stop.is_cancelled() {
                     break;
                 }
@@ -1374,13 +1374,23 @@ impl IndexingPipeline {
     /// config, timeout) never reach the Python realtime chunk planner either,
     /// so they leave existing chunks and embeddings in place: parity pinned by
     /// the differential tests.
+    ///
+    /// The file row still goes through the store phase with this run's
+    /// `content_hash`/`skip_reason` (and empty `chunks`, no replaced ids).
+    /// That is deliberate, not a copied quirk: for parser skips it matches
+    /// Python's `record_skipped_file` upsert, which rewrites hash (NULL for
+    /// skip tokens) and skip_reason while leaving chunks in place so change
+    /// detection bypasses the file next run; for parse errors it preserves
+    /// the pre-existing Rust bulk behaviour of persisting an error row (see
+    /// `build_db_batch`) so the diff phase does not rediscover the file
+    /// forever. Chunk-diff mode only adds the keep-existing-chunks part.
     fn apply_chunk_diff(
         parsed: &mut [super::types::ParsedFile],
         baseline: &std::collections::HashMap<String, Vec<DbChunkEntry>>,
     ) {
         let empty: &[DbChunkEntry] = &[];
         for pf in parsed.iter_mut() {
-            if pf.error.is_some() || pf.parser_skip {
+            if pf.keep_existing_chunks {
                 pf.chunks = Vec::new();
                 pf.replaced_chunk_ids = Some(Vec::new());
                 continue;
@@ -1533,7 +1543,7 @@ impl IndexingPipeline {
                     content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
                     chunks: Vec::new(),
                     skip_reason: Some(Self::truncate_skip_reason(&format!("parse_error: {err}"))),
-                    parser_skip: true,
+                    keep_existing_chunks: true,
                     replaced_chunk_ids: None,
                     error: Some(err),
                 });
@@ -1557,7 +1567,7 @@ impl IndexingPipeline {
                         content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
                         chunks: Vec::new(),
                         skip_reason: Some("parse_error: invalid chunk list".into()),
-                        parser_skip: true,
+                        keep_existing_chunks: true,
                         replaced_chunk_ids: None,
                         error: Some("invalid chunk list".into()),
                     });
@@ -1573,7 +1583,7 @@ impl IndexingPipeline {
             // empty) or any file that wasn't in the precomputed map.
             let (file_size, mtime) = Self::disk_stats_or_stat(path, disk_stats);
             let language = if lang.is_empty() { None } else { Some(lang) };
-            let parser_skip = callback_skip.is_some();
+            let keep_existing_chunks = callback_skip.is_some();
             let skip_reason = if let Some(reason) = callback_skip {
                 Some(Self::truncate_skip_reason(&reason))
             } else if chunks.is_empty() && language.is_none() {
@@ -1601,7 +1611,7 @@ impl IndexingPipeline {
                 },
                 chunks,
                 skip_reason,
-                parser_skip,
+                keep_existing_chunks,
                 replaced_chunk_ids: None,
                 error: None,
             });

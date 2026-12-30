@@ -162,9 +162,13 @@ fn non_whitespace_chars(slice: &[char]) -> usize {
     slice.iter().filter(|c| !py_is_space(**c)).count()
 }
 
-/// `estimate_tokens_chunking(text)`: `max(1, len(text) // 3)` over code points,
-/// and 0 for empty text.
-fn estimate_tokens(len: usize) -> usize {
+/// Python `ChunkSplitter.estimate_tokens_chunking`: `max(1, len(text) // 3)`
+/// over code points, and 0 for empty text. Deliberately *not* the same
+/// formula as `crate::embed::estimate_tokens` (UTF-8 byte length
+/// `div_ceil(3)`, used for provider batching): this one is Python parity
+/// for the splitter's token limit, where Python counts characters with
+/// floor division. Named `_chunking` to keep the two from being conflated.
+fn estimate_tokens_chunking(len: usize) -> usize {
     if len == 0 {
         0
     } else {
@@ -174,7 +178,7 @@ fn estimate_tokens(len: usize) -> usize {
 
 fn fits_chars(slice: &[char]) -> bool {
     non_whitespace_chars(slice) <= MAX_CHUNK_SIZE
-        && estimate_tokens(slice.len()) <= SAFE_TOKEN_LIMIT
+        && estimate_tokens_chunking(slice.len()) <= SAFE_TOKEN_LIMIT
 }
 
 fn fits(content: &str) -> bool {
@@ -653,7 +657,7 @@ mod tests {
         let code = format!("{}{}", "a", " ".repeat(19_000));
         let chars: Vec<char> = code.chars().collect();
         assert!(non_whitespace_chars(&chars) <= MAX_CHUNK_SIZE);
-        assert!(estimate_tokens(chars.len()) > SAFE_TOKEN_LIMIT);
+        assert!(estimate_tokens_chunking(chars.len()) > SAFE_TOKEN_LIMIT);
         let out = validate_and_split_chunks(vec![chunk_with_code(&code, 1, 1)]);
         assert!(out.len() >= 2, "expected split, got {}", out.len());
         for part in &out {

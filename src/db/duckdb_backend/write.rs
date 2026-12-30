@@ -16,10 +16,10 @@ struct BatchInner {
 }
 
 impl DuckDbHnswBackend {
-    /// Batch size for path-based DELETE operations (delete_paths, pre_delete_for_upsert).
-    /// 500 paths per batch balances SQL round-trip overhead vs memory usage for IN-list
-    /// parameter binding.
-    pub(crate) const DELETE_BATCH: usize = 500;
+    /// Batch size for IN-list bind parameters, shared by reads and writes
+    /// (delete_paths, pre_delete_for_upsert, read_file_chunks). 500 per batch
+    /// balances SQL round-trip overhead vs memory usage for IN-list binding.
+    pub(crate) const IN_LIST_BATCH: usize = 500;
 
     fn collect_dims_and_count(batch: &DbWriterBatch) -> (HashSet<u32>, usize) {
         let mut dims = HashSet::new();
@@ -310,6 +310,33 @@ impl DuckDbHnswBackend {
         Ok(total)
     }
 
+    /// Delete the chunks selected by `chunk_where` (a WHERE fragment against
+    /// the `chunks` table, e.g. `file_id IN (?)`) together with their
+    /// embedding rows in every known dimension table. Embeddings go first:
+    /// embeddings_N has no FK to chunks, so deleting chunks first would
+    /// leave ghost embedding rows. `params` binds both statements (the same
+    /// placeholders appear in each).
+    fn delete_chunks_and_embeddings(
+        conn: &Connection,
+        emb_tables: &[(String, u32)],
+        chunk_where: &str,
+        params: Vec<duckdb::types::Value>,
+    ) -> Result<(), DbError> {
+        for (table_name, _dims) in emb_tables {
+            conn.execute(
+                &format!(
+                    "DELETE FROM \"{table_name}\" WHERE chunk_id IN (SELECT id FROM chunks WHERE {chunk_where})"
+                ),
+                duckdb::params_from_iter(params.clone()),
+            )?;
+        }
+        conn.execute(
+            &format!("DELETE FROM chunks WHERE {chunk_where}"),
+            duckdb::params_from_iter(params),
+        )?;
+        Ok(())
+    }
+
     // delete_paths (explicit path removals from the caller) run outside the transaction
     // to avoid the DuckDB limitation where ON CONFLICT DO UPDATE on a FK parent row
     // is rejected inside an explicit transaction even after child rows are deleted.
@@ -351,27 +378,18 @@ impl DuckDbHnswBackend {
         // with each other (no ghost emb rows if the process crashes mid-batch).
         conn.execute_batch("BEGIN")?;
         let result = (|| -> Result<(), DbError> {
-            for batch in paths.chunks(Self::DELETE_BATCH) {
+            for batch in paths.chunks(Self::IN_LIST_BATCH) {
                 stop.check()?;
                 let ph = placeholders(batch.len());
                 let params: Vec<duckdb::types::Value> = batch
                     .iter()
                     .map(|p| duckdb::types::Value::Text(p.clone()))
                     .collect();
-                let chunk_subquery = format!(
-                    "SELECT id FROM chunks WHERE file_id IN (SELECT id FROM files WHERE path IN ({ph}))"
-                );
-                for (table_name, _dims) in &emb_tables {
-                    conn.execute(
-                        &format!(
-                            "DELETE FROM \"{table_name}\" WHERE chunk_id IN ({chunk_subquery})"
-                        ),
-                        duckdb::params_from_iter(params.clone()),
-                    )?;
-                }
-                conn.execute(
-                    &format!("DELETE FROM chunks WHERE file_id IN (SELECT id FROM files WHERE path IN ({ph}))"),
-                    duckdb::params_from_iter(params),
+                Self::delete_chunks_and_embeddings(
+                    conn,
+                    &emb_tables,
+                    &format!("file_id IN (SELECT id FROM files WHERE path IN ({ph}))"),
+                    params,
                 )?;
             }
             Ok(())
@@ -391,7 +409,7 @@ impl DuckDbHnswBackend {
         // would still see the (not-yet-committed) chunks referencing the file and
         // reject the DELETE with a FK constraint error.
         let mut removed = 0u64;
-        for batch in paths.chunks(Self::DELETE_BATCH) {
+        for batch in paths.chunks(Self::IN_LIST_BATCH) {
             stop.check()?;
             let ph = placeholders(batch.len());
             let params: Vec<duckdb::types::Value> = batch
@@ -549,18 +567,11 @@ impl DuckDbHnswBackend {
                     ),
                     duckdb::params_from_iter(params.clone()),
                 )?;
-                for (table_name, _dims) in &emb_tables {
-                    conn.execute(
-                        &format!(
-                            "DELETE FROM \"{table_name}\" WHERE chunk_id IN \
-                             (SELECT id FROM chunks WHERE file_id IN ({ph}))"
-                        ),
-                        duckdb::params_from_iter(params.clone()),
-                    )?;
-                }
-                conn.execute(
-                    &format!("DELETE FROM chunks WHERE file_id IN ({ph})"),
-                    duckdb::params_from_iter(params),
+                Self::delete_chunks_and_embeddings(
+                    conn,
+                    &emb_tables,
+                    &format!("file_id IN ({ph})"),
+                    params,
                 )?;
             }
             if !by_path.is_empty() {
@@ -576,24 +587,11 @@ impl DuckDbHnswBackend {
                     ),
                     duckdb::params_from_iter(params.clone()),
                 )?;
-                let chunk_subquery = format!(
-                    "SELECT id FROM chunks WHERE file_id IN \
-                     (SELECT id FROM files WHERE path IN ({ph}))"
-                );
-                for (table_name, _dims) in &emb_tables {
-                    conn.execute(
-                        &format!(
-                            "DELETE FROM \"{table_name}\" WHERE chunk_id IN ({chunk_subquery})"
-                        ),
-                        duckdb::params_from_iter(params.clone()),
-                    )?;
-                }
-                conn.execute(
-                    &format!(
-                        "DELETE FROM chunks WHERE file_id IN \
-                         (SELECT id FROM files WHERE path IN ({ph}))"
-                    ),
-                    duckdb::params_from_iter(params),
+                Self::delete_chunks_and_embeddings(
+                    conn,
+                    &emb_tables,
+                    &format!("file_id IN (SELECT id FROM files WHERE path IN ({ph}))"),
+                    params,
                 )?;
             }
             // Chunk-diff files: dirty marker first (same crash-consistency
@@ -615,35 +613,29 @@ impl DuckDbHnswBackend {
                     duckdb::params_from_iter(params),
                 )?;
             }
-            for file in &chunk_diff {
+            // `chunk_diff` was filtered to `Some(replaced_chunk_ids)` above;
+            // filter_map carries the ids alongside so no dead branch remains.
+            for (file, ids) in chunk_diff
+                .iter()
+                .filter_map(|f| f.replaced_chunk_ids.as_ref().map(|ids| (f, ids)))
+            {
                 let Some(&file_id) = diff_row_ids.get(&file.path) else {
-                    continue;
-                };
-                let Some(ids) = file.replaced_chunk_ids.as_ref() else {
                     continue;
                 };
                 if ids.is_empty() {
                     continue;
                 }
-                for batch_ids in ids.chunks(Self::DELETE_BATCH) {
+                for batch_ids in ids.chunks(Self::IN_LIST_BATCH) {
                     let ph = placeholders(batch_ids.len());
                     let mut params: Vec<duckdb::types::Value> =
                         Vec::with_capacity(batch_ids.len() + 1);
                     params.push(duckdb::types::Value::BigInt(file_id));
                     params.extend(batch_ids.iter().map(|&id| duckdb::types::Value::BigInt(id)));
-                    let chunk_subquery =
-                        format!("SELECT id FROM chunks WHERE file_id = ? AND id IN ({ph})");
-                    for (table_name, _dims) in &emb_tables {
-                        conn.execute(
-                            &format!(
-                                "DELETE FROM \"{table_name}\" WHERE chunk_id IN ({chunk_subquery})"
-                            ),
-                            duckdb::params_from_iter(params.clone()),
-                        )?;
-                    }
-                    conn.execute(
-                        &format!("DELETE FROM chunks WHERE file_id = ? AND id IN ({ph})"),
-                        duckdb::params_from_iter(params),
+                    Self::delete_chunks_and_embeddings(
+                        conn,
+                        &emb_tables,
+                        &format!("file_id = ? AND id IN ({ph})"),
+                        params,
                     )?;
                 }
             }
@@ -1488,6 +1480,27 @@ mod chunk_diff_write_tests {
     use super::*;
     use crate::db::DbBackend;
 
+    fn chunk_with_dims(code: &str, start_line: i64, emb: f32, dims: usize) -> ChunkRecord {
+        let mut record = chunk(code, start_line, emb);
+        record.embedding = Some(vec![emb; dims]);
+        record
+    }
+
+    fn embedding_chunk_ids(backend: &DuckDbHnswBackend, dims: u32) -> Vec<i64> {
+        let conn = backend.conn_or_err().expect("conn");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT chunk_id FROM embeddings_{dims} ORDER BY chunk_id"
+            ))
+            .expect("prepare emb");
+        let rows = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .expect("query emb")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect emb");
+        rows
+    }
+
     fn chunk(code: &str, start_line: i64, emb: f32) -> ChunkRecord {
         ChunkRecord {
             chunk_type: "function".into(),
@@ -1810,5 +1823,122 @@ mod chunk_diff_write_tests {
             assert!(!rows.iter().any(|(id, _)| *id == old_id));
         }
         assert_eq!(embedding_rows(&backend).len(), 2);
+    }
+
+    #[test]
+    fn chunk_diff_replaced_id_of_another_file_is_not_deleted() {
+        // The targeted delete is scoped by (file_id, id): a stale replaced id
+        // that belongs to a different file must neither delete that chunk nor
+        // its embedding row.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("t.duckdb").to_string_lossy().into_owned();
+        let mut backend = open_backend(db_path);
+        let (file_id, _ids) = seed_three_chunks(&mut backend);
+        backend
+            .write_batch(&file_batch(
+                "b.py",
+                None,
+                vec![chunk("other", 1, 7.5)],
+                None,
+            ))
+            .expect("seed b");
+        let other_id = chunk_rows(&backend)
+            .iter()
+            .find(|(_, c)| c == "other")
+            .unwrap()
+            .0;
+
+        let batch = file_batch(
+            "a.py",
+            Some(file_id),
+            vec![chunk("delta", 4, 9.5)],
+            Some(vec![other_id]),
+        );
+        backend.write_batch(&batch).expect("chunk diff write");
+
+        let rows = chunk_rows(&backend);
+        let codes: Vec<&str> = rows.iter().map(|(_, c)| c.as_str()).collect();
+        assert_eq!(
+            codes,
+            vec!["alpha", "beta", "delta", "gamma", "other"],
+            "another file's chunk must survive a.py's chunk-diff write"
+        );
+        assert!(rows.iter().any(|(id, c)| *id == other_id && c == "other"));
+        assert!(
+            embedding_chunk_ids(&backend, 4).contains(&other_id),
+            "another file's embedding row must survive too"
+        );
+    }
+
+    #[test]
+    fn chunk_diff_delete_removes_embeddings_across_dimension_tables() {
+        // One chunk-diff batch touches files whose embeddings live in
+        // different embeddings_N tables (dims 4 and 8); replacing a chunk in
+        // each must remove its embedding row from its own table, leaving no
+        // ghosts in either, while kept chunks retain theirs.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("t.duckdb").to_string_lossy().into_owned();
+        let mut backend = open_backend(db_path);
+        let (file_id, ids) = seed_three_chunks(&mut backend);
+        let (alpha_id, beta_id, gamma_id) = (ids[0], ids[1], ids[2]);
+        backend
+            .write_batch(&file_batch(
+                "c.py",
+                None,
+                vec![
+                    chunk_with_dims("one", 1, 8.5, 8),
+                    chunk_with_dims("two", 2, 9.5, 8),
+                ],
+                None,
+            ))
+            .expect("seed c");
+        let conn = backend.conn_or_err().expect("conn");
+        let c_file_id: i64 = conn
+            .query_row("SELECT id FROM files WHERE path = 'c.py'", [], |r| r.get(0))
+            .expect("c file row");
+        let c_rows = chunk_rows(&backend);
+        let one_id = c_rows.iter().find(|(_, c)| c == "one").unwrap().0;
+        let two_id = c_rows.iter().find(|(_, c)| c == "two").unwrap().0;
+        assert_eq!(embedding_chunk_ids(&backend, 8), vec![one_id, two_id]);
+
+        let mut batch = file_batch(
+            "a.py",
+            Some(file_id),
+            vec![chunk("delta", 4, 9.5)],
+            Some(vec![beta_id]),
+        );
+        batch.files.push(
+            file_batch(
+                "c.py",
+                Some(c_file_id),
+                vec![chunk_with_dims("three", 3, 10.5, 8)],
+                Some(vec![one_id]),
+            )
+            .files
+            .into_iter()
+            .next()
+            .expect("c file record"),
+        );
+        backend.write_batch(&batch).expect("multi-dim chunk diff");
+
+        let rows = chunk_rows(&backend);
+        let codes: Vec<&str> = rows.iter().map(|(_, c)| c.as_str()).collect();
+        assert_eq!(codes, vec!["alpha", "delta", "gamma", "three", "two"]);
+        let delta_id = rows.iter().find(|(_, c)| c == "delta").unwrap().0;
+        let three_id = rows.iter().find(|(_, c)| c == "three").unwrap().0;
+        let mut emb4 = vec![alpha_id, gamma_id, delta_id];
+        emb4.sort_unstable();
+        assert_eq!(
+            embedding_chunk_ids(&backend, 4),
+            emb4,
+            "replaced chunk's dims-4 embedding must be gone, kept ones remain"
+        );
+        let mut emb8 = vec![two_id, three_id];
+        emb8.sort_unstable();
+        assert_eq!(
+            embedding_chunk_ids(&backend, 8),
+            emb8,
+            "replaced chunk's dims-8 embedding must be gone, kept ones remain"
+        );
     }
 }

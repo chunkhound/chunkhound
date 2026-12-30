@@ -27,6 +27,7 @@ import os
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -41,7 +42,7 @@ import pytest
 pytest.importorskip("chunkhound_native")
 
 
-def _native():
+def _native() -> Any:
     """Return the live ``chunkhound_native`` module from sys.modules."""
     return sys.modules["chunkhound_native"]
 
@@ -521,6 +522,19 @@ def test_differential_skipped_file_keeps_existing_chunks_like_python(
         assert skip_rs.chunk_keys == initial.chunk_keys
         assert skip_py.embed_count == 0
         assert skip_rs.embed_count == 0
+        # Both paths also record the skip row (hash NULL + skip_reason) while
+        # leaving the chunks in place — that upsert is what makes change
+        # detection bypass the file next run (Python `record_skipped_file`).
+        for db_path in (scenario.py.db_path, scenario.rs.db_path):
+            con = duckdb.connect(str(db_path))
+            try:
+                row = con.execute(
+                    "SELECT content_hash, skip_reason FROM files "
+                    "WHERE path = 'config.json'"
+                ).fetchone()
+            finally:
+                con.close()
+            assert row == (None, "large_config_file"), (db_path, row)
         assert scenario.kept_py == scenario.kept_rs == {
             _chunk_key(row) for row in initial.rows
         }
@@ -622,7 +636,9 @@ def test_chunk_size_validation_matches_python_splitter(
         "language": "python",
     }
 
-    def fake_parse_batch(file_paths: list[str], parse_config: Any = None):
+    def fake_parse_batch(
+        file_paths: list[str], parse_config: Any = None
+    ) -> list[tuple[str, list[dict[str, Any]], None, None]]:
         return [("python", [dict(chunk_dict)], None, None) for _ in file_paths]
 
     pipeline = _native().IndexingPipeline(
@@ -719,67 +735,18 @@ def test_bulk_path_still_replaces_every_chunk_and_reembeds_all(
         scenario.close()
 
 
-# ── realtime consumer wiring ───────────────────────────────────────
-
-
-def test_realtime_run_batch_requests_chunk_diff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake_run_rust_pipeline_sync(files, **kwargs):
-        captured["files"] = files
-        captured.update(kwargs)
-        return {"errors": []}
-
-    monkeypatch.setattr(
-        "chunkhound.services.realtime.rust_consumer.run_rust_pipeline_sync",
-        fake_run_rust_pipeline_sync,
-    )
-
-    class _FakeProvider:
-        db_path = tmp_path / "chunks.db"
-
-        def set_rust_pipeline_in_progress(self, active: bool) -> None:
-            self.flag = active
-
-        def release_for_rust_pipeline(self) -> None:
-            self.released = True
-
-        def connect(self) -> None:
-            self.reconnected = True
-
-    provider = _FakeProvider()
-    consumer = RustRealtimeConsumer(
-        services=SimpleNamespace(provider=provider),
-        config=SimpleNamespace(embeddings_disabled=False),
-        project_root=tmp_path,
-    )
-    target = tmp_path / "a.py"
-    target.write_text("def f():\n    return 1\n")
-    outcome = consumer._run_batch(
-        {
-            "files_to_change": [str(target)],
-            "files_to_delete": [],
-            "dirs_to_delete": [],
-        }
-    )
-    assert outcome == "done"
-    assert captured["chunk_diff"] is True
-    assert captured["do_cleanup"] is False
-    assert provider.released and provider.reconnected
-
-
 # ── realtime consumer end-to-end (native OpenAI adapter + loopback) ─
 
 
 def _wait_until(
-    predicate,
+    predicate: Callable[[], bool],
     *,
     timeout: float = 15.0,
     interval: float = 0.05,
     message: str = "condition",
 ) -> None:
+    # Poll on the actual condition (not a fixed sleep): the timeout is only
+    # a cap for a genuine hang, the 50ms interval just bounds CPU spin.
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while time.monotonic() < deadline:
