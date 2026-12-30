@@ -31,6 +31,22 @@ from chunkhound.parsers.mappings._shared.js_query_patterns import (
 from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+# Interfaces, type aliases and abstract classes at the top level of a file, a
+# `declare` statement or a module/namespace body. An exported one is part of its
+# export_statement chunk, and one inside a function is part of the function.
+_TYPE_DECLARATION = """[
+    (interface_declaration name: (type_identifier) @name)
+    (type_alias_declaration name: (type_identifier) @name)
+    (abstract_class_declaration name: (type_identifier) @name)
+] @definition"""
+UNEXPORTED_TYPE_DECLARATIONS = f"""
+(program {_TYPE_DECLARATION})
+(ambient_declaration {_TYPE_DECLARATION})
+(ambient_declaration (statement_block {_TYPE_DECLARATION}))
+(module (statement_block {_TYPE_DECLARATION}))
+(internal_module (statement_block {_TYPE_DECLARATION}))
+"""
+
 
 class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
     """TypeScript language mapping for tree-sitter parsing.
@@ -62,6 +78,24 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
         would shadow JSFamilyExtraction.extract_constants otherwise.
         """
         return JSFamilyExtraction.extract_constants(self, concept, captures, content)
+
+    def extract_metadata(
+        self,
+        concept: "UniversalConcept",
+        captures: dict[str, TSNode],
+        content: bytes,
+    ) -> dict[str, Any]:
+        """Add TypeScript's type declarations to the JS-family metadata."""
+        meta = JSFamilyExtraction.extract_metadata(self, concept, captures, content)
+        definition = captures.get("definition")
+        if definition is not None and definition.type in {
+            "interface_declaration",
+            "type_alias_declaration",
+        }:
+            # Often short and right above the function that uses it. A merged
+            # chunk would carry the type's name and hide the function's.
+            meta["prevent_merge_across_concepts"] = True
+        return meta
 
     def get_function_query(self) -> str:
         """Get tree-sitter query pattern for TypeScript function definitions.
@@ -142,6 +176,7 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
                 ; Top-level export (default or named), not a re-export
                 (export_statement !source) @definition
                 """,
+                    UNEXPORTED_TYPE_DECLARATIONS,
                     GENERATOR_FUNCTION_DECLARATION,
                     LEXICAL_DECLARATION_CONFIG,
                     # Top-level function/arrow declarators

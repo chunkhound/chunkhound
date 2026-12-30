@@ -594,3 +594,70 @@ async def test_run_rust_pipeline_does_not_touch_a_sibling_runs_embed_cache(
     finally:
         if not sibling_loop.is_closed():
             sibling_loop.close()
+
+
+@pytest.mark.asyncio
+async def test_rust_pipeline_cancellation_propagates_unwrapped(
+    tmp_path: Path, fake_native_pipeline: _FakeNativePipeline
+) -> None:
+    """A cancelled native run surfaces as-is, not wrapped in RustPipelineError.
+
+    The opt-in realtime consumer maps this exception name to its "cancelled"
+    outcome, so the bridge must let it through unchanged.
+    """
+    from chunkhound import pipeline_bridge
+
+    class PipelineCancelledError(Exception):
+        pass
+
+    fake_native_pipeline.instance.run.side_effect = PipelineCancelledError("stopped")
+
+    with pytest.raises(PipelineCancelledError):
+        await pipeline_bridge.run_rust_pipeline(
+            files_to_process=[],
+            cleanup_scope=None,
+            db_path=tmp_path,
+            project_root=tmp_path,
+            skip_embeddings=True,
+            config=SimpleNamespace(
+                database=SimpleNamespace(), indexing=SimpleNamespace(), embedding=None
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_cancellation_token_only_forwarded_when_given(
+    tmp_path: Path, fake_native_pipeline: _FakeNativePipeline
+) -> None:
+    """Bulk callers omit the keyword; the realtime consumer forwards it."""
+    from chunkhound import pipeline_bridge
+
+    config = SimpleNamespace(
+        database=SimpleNamespace(), indexing=SimpleNamespace(), embedding=None
+    )
+    await pipeline_bridge.run_rust_pipeline(
+        files_to_process=[],
+        cleanup_scope=None,
+        db_path=tmp_path,
+        project_root=tmp_path,
+        skip_embeddings=True,
+        config=config,
+    )
+    assert (
+        "cancellation_token" not in fake_native_pipeline.instance.run.call_args.kwargs
+    )
+
+    token = object()
+    await pipeline_bridge.run_rust_pipeline(
+        files_to_process=[],
+        cleanup_scope=None,
+        db_path=tmp_path,
+        project_root=tmp_path,
+        skip_embeddings=True,
+        config=config,
+        cancellation_token=token,
+    )
+    assert (
+        fake_native_pipeline.instance.run.call_args.kwargs["cancellation_token"]
+        is token
+    )

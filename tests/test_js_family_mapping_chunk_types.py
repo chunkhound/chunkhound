@@ -98,3 +98,78 @@ def test_generator_in_vue_script_is_a_named_function():
     parser = ParserFactory().create_parser(Language.VUE)
     chunks = parser.parse_content(code, "List.vue", FileId(1))
     assert ("pages", ChunkType.FUNCTION) in {(c.symbol, c.chunk_type) for c in chunks}
+
+
+@pytest.mark.parametrize("language", [Language.TYPESCRIPT, Language.TSX])
+@pytest.mark.parametrize(
+    ("code", "symbol", "chunk_type"),
+    [
+        ("interface User {\n  id: number;\n}", "User", ChunkType.INTERFACE),
+        ('type Role = "admin" | "viewer";', "Role", ChunkType.TYPE_ALIAS),
+        (
+            "abstract class Store {\n  abstract load(): void;\n}",
+            "Store",
+            ChunkType.CLASS,
+        ),
+    ],
+)
+def test_ts_type_declaration_without_export_is_indexed(
+    language, code, symbol, chunk_type
+):
+    parser = ParserFactory().create_parser(language)
+
+    chunks = parser.parse_content(code, "f", FileId(1))
+    assert [(c.symbol, c.chunk_type, c.code) for c in chunks] == [
+        (symbol, chunk_type, code)
+    ]
+
+    # An exported declaration still gives one chunk, not a second one inside it.
+    exported = parser.parse_content(f"export {code}", "f", FileId(1))
+    assert [c.code for c in exported] == [f"export {code}"]
+
+
+@pytest.mark.parametrize("language", [Language.TYPESCRIPT, Language.TSX])
+@pytest.mark.parametrize(
+    ("code", "symbols"),
+    [
+        ('declare module "pay" {\n  interface Order {\n    id: 1;\n  }\n}', ["Order"]),
+        ("declare global {\n  interface Window {\n    app: 1;\n  }\n}", ["Window"]),
+        ("namespace Pay {\n  type Id = string;\n}", ["Id"]),
+        ("declare type Id = string;", ["Id"]),
+        ("function f() {\n  type Local = 1;\n  return 1;\n}", ["f"]),
+    ],
+)
+def test_ts_nested_type_declarations(language, code, symbols):
+    parser = ParserFactory().create_parser(language)
+    chunks = parser.parse_content(code, "types.d.ts", FileId(1))
+    assert [c.symbol for c in chunks] == symbols
+
+
+def test_ts_types_do_not_take_over_the_name_of_the_code_below():
+    code = """interface Props {
+  label: string;
+}
+type Size = "s" | "m";
+function Button(props: Props) {
+  return props.label;
+}
+"""
+    chunks = (
+        ParserFactory()
+        .create_parser(Language.TSX)
+        .parse_content(code, "Button.tsx", FileId(1))
+    )
+    assert [c.symbol for c in chunks] == ["Props", "Size", "Button"]
+
+
+def test_ts_abstract_class_merges_with_its_neighbours_like_a_class():
+    parser = ParserFactory().create_parser(Language.TYPESCRIPT)
+
+    def parse(head):
+        code = f"{head} Store {{}}\nfunction open() {{\n  return 1;\n}}\n"
+        chunks = parser.parse_content(code, "store.ts", FileId(1))
+        return [
+            (c.symbol, c.chunk_type, c.code.removeprefix("abstract ")) for c in chunks
+        ]
+
+    assert parse("abstract class") == parse("class")

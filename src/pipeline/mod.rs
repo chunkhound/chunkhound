@@ -10,5 +10,5 @@ mod report;
 mod types;
 
 pub(crate) use parse_call_config::ParseCallConfig;
-pub(crate) use pipeline::IndexingPipeline;
+pub(crate) use pipeline::{delete_indexed_paths, IndexingPipeline};
 pub(crate) use report::PipelineReport;

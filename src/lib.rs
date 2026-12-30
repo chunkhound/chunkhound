@@ -13,6 +13,11 @@ mod types;
 
 mod ignore_matcher;
 mod pipeline;
+// Milestone 2 wires the realtime consumer to Python (see `RustRealtimeConsumer`,
+// registered in `lib.rs`). The module still carries a few items only the tests
+// reach, so keep the allow scoped here rather than crate-wide.
+#[allow(dead_code)]
+mod realtime;
 
 use crate::error::ScanError;
 use crate::ignore_matcher::matcher::{Backend, IgnoreMatcher, RepoPresence};
@@ -889,8 +894,10 @@ fn chunkhound_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .get_type_bound::<cancellation::PipelineCancelledError>(),
     )?;
     m.add_class::<pipeline::IndexingPipeline>()?;
+    m.add_function(wrap_pyfunction!(pipeline::delete_indexed_paths, m)?)?;
     m.add_class::<pipeline::PipelineReport>()?;
     m.add_class::<pipeline::ParseCallConfig>()?;
+    m.add_class::<realtime::RustRealtimeConsumer>()?;
     m.add_class::<analytics::AnalyticsRecorder>()?;
     database_coordination::python::register(m)?;
 

@@ -30,6 +30,7 @@ from chunkhound.watchman_runtime.loader import (
 )
 from tests.utils.windows_compat import (
     create_windows_directory_junction,
+    get_fs_event_timeout,
     realtime_backend_for_tests,
     remove_windows_directory_junction,
     wait_for_indexed,
@@ -2986,7 +2987,13 @@ class TestRealtimeFunctional:
         good_file = watch_dir / "good_file.py"
         good_file.write_text("def good_function(): pass")
 
-        await asyncio.sleep(2.0)
+        # Confirm the healthy follow-up file is indexed after the earlier error
+        found = await wait_for_indexed(
+            service.services.provider, good_file, timeout=get_fs_event_timeout()
+        )
+        assert found, (
+            "Healthy follow-up file should be indexed after a processing error"
+        )
 
         # Main goal: service should still be alive
         stats = await service.get_stats()

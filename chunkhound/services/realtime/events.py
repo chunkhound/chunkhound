@@ -175,18 +175,20 @@ def _enqueue_realtime_event(
 
 
 def forward_to_loop(
-    loop: asyncio.AbstractEventLoop, callback: Callable[[str, Path], None]
-) -> Callable[[str, Path], None]:
+    loop: asyncio.AbstractEventLoop, callback: Callable[..., None]
+) -> Callable[..., None]:
     """Run an observer-thread event callback on the service's event loop.
 
     The event loop owns the service's event counters, event-pressure state and
     status snapshots; the watchdog observer calls back from its own thread.
     call_soon_threadsafe runs callbacks in the order they were scheduled, so a
-    source event is still recorded before the queueing of the same event.
+    source event is still recorded before the queueing of the same event. Any
+    positional or keyword arguments are forwarded unchanged, so callbacks with
+    wider signatures (e.g. the queue-result bookkeeping) ride the same path.
     """
 
-    def forward(event_type: str, file_path: Path) -> None:
-        loop.call_soon_threadsafe(callback, event_type, file_path)
+    def forward(*args: Any, **kwargs: Any) -> None:
+        loop.call_soon_threadsafe(callback, *args, **kwargs)
 
     return forward
 
@@ -233,6 +235,7 @@ class SimpleEventHandler:
         filtered_event_callback: Callable[[str, Path], None] | None = None,
         admission_callback: AdmissionCallback | None = None,
         events_lost_callback: Callable[[], None] | None = None,
+        submit_callback: Callable[[str, Path], tuple[bool, str | None]] | None = None,
     ):
         self.event_queue = event_queue
         self.config = config
@@ -242,6 +245,22 @@ class SimpleEventHandler:
         self._filtered_event_callback = filtered_event_callback
         self._admission_callback = admission_callback
         self._events_lost_callback = events_lost_callback
+        # With the Rust consumer opted in, events are handed to the
+        # native `submit_event` directly from the observer thread, so the
+        # `loop.call_soon_threadsafe` hop the asyncio queue needs disappears.
+        # None (the default) keeps today's Python-queue path unchanged.
+        self._submit_callback = submit_callback
+        # After submit_callback the observer thread must not touch loop-owned
+        # state directly: when a loop is available the queue-result bookkeeping
+        # is forwarded through forward_to_loop so it runs on the owning loop.
+        # The asyncio-queue path only runs when submit_callback is None, so
+        # wrapping here cannot double-hop it.
+        if (
+            submit_callback is not None
+            and loop is not None
+            and queue_result_callback is not None
+        ):
+            self._queue_result_callback = forward_to_loop(loop, queue_result_callback)
         if root_path is not None:
             self._root = root_path.resolve()
         else:
@@ -375,6 +394,25 @@ class SimpleEventHandler:
 
     def _queue_event(self, event_type: str, file_path: Path) -> None:
         """Queue an event for async processing."""
+        # Rust consumer opted in: hand the event straight to the native
+        # `submit_event`. It is thread-safe and needs no event loop, so the
+        # observer thread calls it directly — no `call_soon_threadsafe`, no
+        # asyncio queue. The callback returns (accepted, reason) and records the
+        # queue result itself so producer-side status counters keep working.
+        if self._submit_callback is not None:
+            try:
+                accepted, reason = self._submit_callback(str(event_type), file_path)
+            except Exception as error:
+                logger.warning(
+                    f"Failed to submit {event_type} event for {file_path}: {error}"
+                )
+                self._record_queue_result(
+                    event_type, file_path, False, type(error).__name__
+                )
+                return
+            self._record_queue_result(event_type, file_path, accepted, reason)
+            return
+
         if not self.loop or self.loop.is_closed() or self.event_queue is None:
             self._record_queue_result(event_type, file_path, False, "loop_unavailable")
             return
