@@ -25,6 +25,17 @@ VAR_DECLARATION_CONFIG = """
 ) @definition
 """
 
+# const/let/var at the top level with any other value, such as express(),
+# new PrismaClient() or z.object({...}), or without one. A query can't exclude
+# node types, so extract_content() skips what the patterns above, the function
+# declarators and TOP_LEVEL_IMPORTS capture, and the results of IIFEs.
+TOP_LEVEL_VARIABLES = """
+; Top-level const/let/var with a computed value
+(program
+    [(lexical_declaration) (variable_declaration)] @definition @top_level_variable
+)
+"""
+
 # function* name() {} (any scope, like function_declaration)
 GENERATOR_FUNCTION_DECLARATION = """
 ; Generator functions, sync and async

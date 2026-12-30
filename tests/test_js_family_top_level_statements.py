@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from chunkhound.core.types.common import Language
+from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.parsers.parser_factory import ParserFactory
 
 
@@ -143,3 +143,75 @@ def test_call_statements_do_not_merge_across_definitions(filename, language):
 )
 def test_call_statement_names(filename, language, code, name):
     assert [c.symbol for c in _parse(code, filename, language)] == [name]
+
+
+JS_FAMILY = [
+    ("app.ts", Language.TYPESCRIPT),
+    ("app.tsx", Language.TSX),
+    ("app.js", Language.JAVASCRIPT),
+    ("app.jsx", Language.JSX),
+]
+
+VARIABLES = """\
+const app = express();
+const prisma = new PrismaClient({
+  log: ["query"],
+});
+let total = 1 + 2, server;
+const { data, error: failure, page = 1 } = await load();
+const [first, ...others] = names;
+function start() {
+  app.listen(3000);
+}
+"""
+
+
+@pytest.mark.parametrize(("filename", "language"), JS_FAMILY)
+def test_variables_with_a_computed_value_are_indexed(filename, language):
+    chunks = _parse(VARIABLES, filename, language)
+
+    # Each has its own chunk. One merged with start() would hide its name.
+    assert [(c.chunk_type, c.symbol, c.start_line, c.end_line) for c in chunks] == [
+        (ChunkType.VARIABLE, "app", 1, 1),
+        (ChunkType.VARIABLE, "prisma", 2, 4),
+        (ChunkType.VARIABLE, "total, server", 5, 5),
+        (ChunkType.VARIABLE, "data, failure, page", 6, 6),
+        (ChunkType.VARIABLE, "first, others", 7, 7),
+        (ChunkType.FUNCTION, "start", 8, 10),
+    ]
+
+
+@pytest.mark.parametrize(("filename", "language"), JS_FAMILY)
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "const limit = 5;",
+        "const options = { a: make() };",
+        "const add = (a, b) => a + b;",
+        'const fs = require("fs");',
+        'const { join } = require("path").posix;',
+        "export const router = Router();",
+    ],
+)
+def test_other_variables_are_still_indexed_once(statement, filename, language):
+    chunks = _parse(f"{statement}\n", filename, language)
+    assert len(chunks) == 1
+
+
+@pytest.mark.parametrize(("filename", "language"), JS_FAMILY)
+def test_function_and_computed_value_in_one_statement(filename, language):
+    code = "const load = () => {\n  return 1;\n}, value = load();\n"
+    chunks = _parse(code, filename, language)
+    assert any("value = load()" in c.code for c in chunks)
+    assert "load" in {c.symbol for c in chunks}
+
+
+def test_variables_in_functions_are_part_of_the_function():
+    code = "function run() {\n  const app = express();\n  return app;\n}\n"
+    assert [c.symbol for c in _parse(code, "a.ts", Language.TYPESCRIPT)] == ["run"]
+
+
+def test_bundle_in_an_iife_is_not_indexed_twice():
+    code = "var Lib = function () {\n  function run() {\n    go();\n  }\n}();\n"
+    chunks = _parse(code, "lib.js", Language.JAVASCRIPT)
+    assert [c.symbol for c in chunks] == ["run"]
