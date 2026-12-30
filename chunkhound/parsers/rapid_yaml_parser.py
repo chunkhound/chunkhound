@@ -369,7 +369,6 @@ class _LineLocator:
         first_line: str,
         depth: int,
         node_type: str = "KEYVAL",
-        parent_key: str | None = None,
         emitted_yaml: str | None = None,
         list_marker: str = "",
     ) -> tuple[int, int]:
@@ -379,7 +378,6 @@ class _LineLocator:
             first_line: First line of emitted YAML
             depth: Nesting depth of node
             node_type: Type of node (KEYVAL, KEYSEQ, KEYMAP)
-            parent_key: Optional parent key name for scoped search
             emitted_yaml: Full emitted YAML for multi-line context
             list_marker: "- " (once per list) if node is the first key of a list item
         """
@@ -410,11 +408,9 @@ class _LineLocator:
                     # Retry from beginning if not found
                     idx = self._find_by_context(context_lines, 0)
 
-        # Level 2: Single-line with parent scope awareness
-        if idx is None and parent_key and not list_marker:
-            idx = self._find_with_parent_scope(first_line, start_search, parent_key)
-
-        # Level 3: Node-type specific search (KEYSEQ special handling)
+        # Level 2: Node-type specific search (KEYSEQ special handling). Nodes come
+        # in document order and start_search is past the parent's line, so the
+        # first match is the node's own line, also if a sibling block repeats it
         if idx is None and list_marker:
             marked_line = list_marker + first_line
             idx = self._find_from(marked_line, start_search, node_type)
@@ -425,7 +421,7 @@ class _LineLocator:
             if idx is None and start_search > 0:
                 idx = self._find_from(first_line, 0, node_type)
 
-        # Level 4: Fallback counter
+        # Level 3: Fallback counter
         if idx is None:
             self.fallback_line += 1
             return self.fallback_line, self.fallback_line
@@ -585,50 +581,6 @@ class _LineLocator:
 
         return None
 
-    def _find_with_parent_scope(
-        self,
-        target_line: str,
-        start: int,
-        parent_key: str,
-    ) -> int | None:
-        """Find target_line within parent key's scope.
-
-        Strategy: Search for parent_key, then look for target_line after it
-        within the parent's indentation block.
-        """
-        stripped_target = target_line.strip()
-        parent_stripped = f"{parent_key}:"
-
-        # Find parent key starting from start position
-        parent_idx = None
-        for idx in range(max(0, start), len(self._stripped_lines)):
-            if self._stripped_lines[idx] == parent_stripped:
-                parent_idx = idx
-                break
-
-        if parent_idx is None:
-            return None
-
-        # Get parent indentation
-        parent_indent = self._indent_level(self.lines[parent_idx])
-
-        # Search for target_line within parent's block (higher indent)
-        for idx in range(parent_idx + 1, len(self.lines)):
-            line = self.lines[idx]
-            stripped = line.strip()
-
-            if not stripped:  # Skip blank lines
-                continue
-
-            indent = self._indent_level(line)
-            if indent <= parent_indent:  # Exited parent block
-                break
-
-            if stripped == stripped_target or stripped.startswith(stripped_target):
-                return idx
-
-        return None
-
     def _find_keyseq_item(self, target_line: str, start: int) -> int | None:
         """Find KEYSEQ list item starting from position.
 
@@ -729,13 +681,7 @@ class _RapidYamlChunkBuilder:
             else:
                 symbol = f"yaml_node_{node}"
 
-            # Get parent key from path for context-aware line location
-            # path[-1] is the current node, path[-2] is the actual parent
-            parent_key = path[-2] if len(path) >= 2 else None
-
-            chunks.extend(
-                self._create_chunk(node, node_type, symbol, depth, parent_key)
-            )
+            chunks.extend(self._create_chunk(node, node_type, symbol, depth))
 
         # Deduplicate chunks to prevent duplicate chunk IDs
         # (e.g., YAML files with repeated config values like "name: example-config")
@@ -749,7 +695,6 @@ class _RapidYamlChunkBuilder:
         node_type: str,
         symbol: str,
         depth: int,
-        parent_key: str | None = None,
     ) -> list[Chunk]:
         with _suppress_c_output():
             _t0 = perf_counter()
@@ -763,7 +708,6 @@ class _RapidYamlChunkBuilder:
             first_line=first_line,
             depth=depth,
             node_type=node_type,
-            parent_key=parent_key,
             emitted_yaml=normalized,
             list_marker=self._list_marker(node),
         )

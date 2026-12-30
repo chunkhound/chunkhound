@@ -151,6 +151,31 @@ def test_env_flag_disables_rapid_yaml(monkeypatch):
     os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
     reason="RapidYAML disabled via environment",
 )
+def test_repeated_lines_belong_to_their_own_parent():
+    pytest.importorskip("ryml")
+    parser = RapidYamlParser(_build_fallback_parser())
+
+    # The last line of web is repeated in db, below a parent of the same name
+    content = (
+        "web:\n"
+        "  deploy:\n"
+        "    mode: global\n"
+        "    replicas: 2\n"
+        "db:\n"
+        "  deploy:\n"
+        "    replicas: 2\n"
+    )
+
+    chunks = parser.parse_content(content, None, FileId(3))
+    lines = {c.symbol: int(c.start_line) for c in chunks}
+    assert lines["web.deploy.mode"] == 3
+    assert lines["web.deploy.replicas"] == 4
+
+
+@pytest.mark.skipif(
+    os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
+    reason="RapidYAML disabled via environment",
+)
 def test_rapid_yaml_parser_denylist_memo(tmp_path):
     try:
         import ryml  # noqa: F401
