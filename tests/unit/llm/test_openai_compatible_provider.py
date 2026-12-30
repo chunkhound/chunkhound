@@ -1289,6 +1289,112 @@ class TestStructuredOutputContract:
         assert wire["additionalProperties"] is False
         assert wire["required"] == ["title", "note"]
 
+    @pytest.mark.asyncio
+    async def test_complete_structured_typed_handles_default_factory_nulls(
+        self, mock_openai
+    ):
+        """Promoted nulls on Field(default_factory=...) invoke the factory."""
+        import json
+
+        from pydantic import BaseModel, Field
+
+        class Child(BaseModel):
+            name: str
+            items: list[str] = Field(default_factory=list)
+
+        class Payload(BaseModel):
+            title: str
+            tags: list[str] = Field(default_factory=list)
+            opt_tags: list[str] | None = Field(default_factory=list)
+            note: str = "default"
+            child: Child = Field(default_factory=lambda: Child(name="fallback"))
+            children: list[Child] = Field(default_factory=list)
+
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "title": "ok",
+                    "tags": None,
+                    "opt_tags": None,
+                    "note": "default",
+                    "child": None,
+                    "children": [{"name": "c1", "items": None}],
+                }
+            )
+        )
+        provider = _provider(supports_structured_outputs=True)
+
+        parsed = await provider.complete_structured_typed("?", Payload)
+
+        assert parsed == Payload(
+            title="ok",
+            tags=[],
+            opt_tags=None,
+            note="default",
+            child=Child(name="fallback", items=[]),
+            children=[Child(name="c1", items=[])],
+        )
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["properties"]["tags"]["type"] == ["array", "null"]
+        assert wire["properties"]["note"]["type"] == "string"
+
+        # Non-null values pass through unchanged.
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "title": "ok",
+                    "tags": ["a"],
+                    "opt_tags": ["b"],
+                    "note": "custom",
+                    "child": {"name": "c0", "items": ["x"]},
+                    "children": [],
+                }
+            )
+        )
+        populated = await provider.complete_structured_typed("?", Payload)
+        assert populated == Payload(
+            title="ok",
+            tags=["a"],
+            opt_tags=["b"],
+            note="custom",
+            child=Child(name="c0", items=["x"]),
+            children=[],
+        )
+
+        # Required fields still reject null.
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "title": None,
+                    "tags": None,
+                    "opt_tags": None,
+                    "note": "default",
+                    "child": None,
+                    "children": None,
+                }
+            )
+        )
+        with pytest.raises(RuntimeError, match="schema validation failed at title"):
+            await provider.complete_structured_typed("?", Payload)
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_rejects_null_for_originally_required_properties(
+        self, mock_openai
+    ):
+        """All-required caller schemas (e.g. autodoc IA, gap detection) reject null."""
+        from chunkhound.autodoc.ia import _site_ia_schema
+
+        ia_schema = _site_ia_schema()
+        mock_openai.return_value = self._make_resp('{"nav": null, "glossary": []}')
+        provider = _provider(supports_structured_outputs=True)
+
+        with pytest.raises(RuntimeError, match="schema validation failed at nav"):
+            await provider.complete_structured("?", json_schema=ia_schema)
+
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["properties"]["nav"]["type"] == "object"
+        assert wire["properties"]["glossary"]["type"] == "array"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured", [False, True], ids=["text", "structured"])

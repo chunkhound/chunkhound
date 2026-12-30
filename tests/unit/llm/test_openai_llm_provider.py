@@ -543,6 +543,44 @@ class TestOpenAILLMProvider:
         ] == ["query"]
 
     @pytest.mark.asyncio
+    async def test_responses_complete_structured_typed_handles_default_factory_nulls(
+        self, mock_openai_client
+    ):
+        """Responses API typed structured output invokes default_factory on null."""
+        from pydantic import BaseModel, Field
+
+        class TypedResult(BaseModel):
+            title: str
+            tags: list[str] = Field(default_factory=list)
+            opt_tags: list[str] | None = Field(default_factory=list)
+
+        mock_resp = AsyncMock()
+        mock_resp.output = [
+            AsyncMock(
+                type="message",
+                content=[
+                    AsyncMock(
+                        type="output_text",
+                        text='{"title": "ok", "tags": null, "opt_tags": null}',
+                    )
+                ],
+            )
+        ]
+        mock_resp.usage = AsyncMock(input_tokens=10, output_tokens=20, total_tokens=30)
+        mock_resp.status = "completed"
+        mock_openai_client.responses.create.return_value = mock_resp
+
+        provider = OpenAILLMProvider(api_key="sk-test", model="gpt-5")
+        parsed = await provider.complete_structured_typed("Generate", TypedResult)
+
+        assert parsed == TypedResult(title="ok", tags=[], opt_tags=None)
+        wire = mock_openai_client.responses.create.call_args[1]["text"]["format"][
+            "schema"
+        ]
+        assert wire["required"] == ["title", "tags", "opt_tags"]
+        assert wire["properties"]["tags"]["type"] == ["array", "null"]
+
+    @pytest.mark.asyncio
     async def test_structured_opt_out_uses_prompt_fallback_without_native_schema(
         self, mock_openai_client
     ):

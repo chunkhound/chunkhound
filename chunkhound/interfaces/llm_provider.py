@@ -24,8 +24,52 @@ _LOGGED_ADDITIONAL_PROPERTIES: OrderedDict[tuple[str, str], None] = OrderedDict(
 _MAX_ADDITIONAL_PROPERTIES_LOG_CACHE = 64
 
 
-def _is_schema_nullable(schema: dict[str, Any]) -> bool:
+def _has_non_null_default(schema: dict[str, Any]) -> bool:
+    """Return True when a schema node declares a non-null JSON Schema default."""
+    return "default" in schema and schema["default"] is not None
+
+
+def _resolve_schema_ref(
+    schema: dict[str, Any],
+    root_schema: dict[str, Any],
+    seen_refs: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Resolve local ``#/$defs/...`` or ``#/definitions/...`` references."""
+    current = schema
+    ref = current.get("$ref")
+    while isinstance(ref, str):
+        if ref in seen_refs:
+            return current
+        target: Any = None
+        for prefix, container_key in (
+            ("#/$defs/", "$defs"),
+            ("#/definitions/", "definitions"),
+        ):
+            if ref.startswith(prefix):
+                container = root_schema.get(container_key)
+                if isinstance(container, dict):
+                    target = container.get(ref[len(prefix) :])
+                break
+        if not isinstance(target, dict):
+            return current
+        seen_refs = seen_refs | {ref}
+        current = target
+        ref = current.get("$ref")
+    return current
+
+
+def _is_schema_nullable(
+    schema: dict[str, Any],
+    root_schema: dict[str, Any] | None = None,
+    seen_refs: frozenset[str] = frozenset(),
+) -> bool:
     """Return True when a JSON schema node already accepts null."""
+    if root_schema is not None:
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref not in seen_refs:
+            resolved = _resolve_schema_ref(schema, root_schema, seen_refs)
+            if resolved is not schema:
+                return _is_schema_nullable(resolved, root_schema, seen_refs | {ref})
     schema_type = schema.get("type")
     type_allows_null = schema_type == "null" or (
         isinstance(schema_type, list) and "null" in schema_type
@@ -45,10 +89,167 @@ def _is_schema_nullable(schema: dict[str, Any]) -> bool:
         branches = schema.get(union_key)
         if isinstance(branches, list):
             return any(
-                isinstance(branch, dict) and _is_schema_nullable(branch)
+                isinstance(branch, dict)
+                and _is_schema_nullable(branch, root_schema, seen_refs)
                 for branch in branches
             )
     return False
+
+
+def _branch_matches_object(
+    value: dict[str, Any],
+    branch: dict[str, Any],
+    root_schema: dict[str, Any],
+) -> bool:
+    """Return True when ``value`` is consistent with an object union branch."""
+    props = branch.get("properties")
+    if not isinstance(props, dict) or not set(value).issubset(props):
+        return False
+    existing_required = branch.get("required")
+    if isinstance(existing_required, list):
+        for req_key in existing_required:
+            if not isinstance(req_key, str):
+                continue
+            if req_key not in value:
+                return False
+            prop_schema = props.get(req_key)
+            if (
+                value[req_key] is None
+                and isinstance(prop_schema, dict)
+                and not _is_schema_nullable(prop_schema, root_schema)
+            ):
+                return False
+    for key, prop_schema in props.items():
+        if key in value and isinstance(prop_schema, dict):
+            if "const" in prop_schema and value[key] != prop_schema["const"]:
+                return False
+            enum_values = prop_schema.get("enum")
+            if isinstance(enum_values, list) and value[key] not in enum_values:
+                return False
+    return True
+
+
+def _strip_promoted_nulls(
+    value: Any,
+    schema: dict[str, Any],
+    root_schema: dict[str, Any] | None = None,
+) -> Any:
+    """Strip ``None`` for optional non-nullable properties widened by strict mode.
+
+    OpenAI strict mode promotes every optional property into ``required`` and
+    widens properties without a non-null JSON Schema ``default`` (including
+    Pydantic ``Field(default_factory=...)`` fields) to nullable. Stripping
+    those ``None`` entries before ``BaseModel.model_validate`` lets Pydantic
+    invoke each field's ``default_factory`` instead of raising
+    ``ValidationError``, while preserving explicit ``None`` for genuinely
+    nullable fields and required fields.
+    """
+    root = schema if root_schema is None else root_schema
+    node = _resolve_schema_ref(schema, root)
+
+    if isinstance(value, dict):
+        if not isinstance(node.get("properties"), dict):
+            for union_key in ("anyOf", "oneOf"):
+                branches = node.get(union_key)
+                if not isinstance(branches, list):
+                    continue
+                object_branches = [
+                    resolved
+                    for branch in branches
+                    if isinstance(branch, dict)
+                    and isinstance(
+                        (resolved := _resolve_schema_ref(branch, root)).get(
+                            "properties"
+                        ),
+                        dict,
+                    )
+                ]
+                if len(object_branches) == 1:
+                    node = object_branches[0]
+                    break
+                if len(object_branches) > 1:
+                    matching = [
+                        branch
+                        for branch in object_branches
+                        if _branch_matches_object(value, branch, root)
+                    ]
+                    if len(matching) == 1:
+                        node = matching[0]
+                        break
+
+        properties = node.get("properties")
+        if not isinstance(properties, dict):
+            return value
+        existing_required = node.get("required")
+        required = (
+            {k for k in existing_required if isinstance(k, str)}
+            if isinstance(existing_required, list)
+            else set()
+        )
+        cleaned: dict[str, Any] = {}
+        for prop_name, prop_value in value.items():
+            prop_schema = properties.get(prop_name)
+            if (
+                prop_value is None
+                and isinstance(prop_schema, dict)
+                and prop_name not in required
+                and not _has_non_null_default(prop_schema)
+                and not _is_schema_nullable(prop_schema, root)
+            ):
+                continue
+            if isinstance(prop_schema, dict):
+                cleaned[prop_name] = _strip_promoted_nulls(
+                    prop_value, prop_schema, root
+                )
+            else:
+                cleaned[prop_name] = prop_value
+        return cleaned
+
+    if isinstance(value, list):
+        if "items" not in node and "prefixItems" not in node:
+            for union_key in ("anyOf", "oneOf"):
+                branches = node.get(union_key)
+                if not isinstance(branches, list):
+                    continue
+                array_branches = [
+                    resolved
+                    for branch in branches
+                    if isinstance(branch, dict)
+                    and (
+                        "items" in (resolved := _resolve_schema_ref(branch, root))
+                        or "prefixItems" in resolved
+                    )
+                ]
+                if len(array_branches) == 1:
+                    node = array_branches[0]
+                    break
+
+        prefix_items = node.get("prefixItems")
+        items = node.get("items")
+        if isinstance(prefix_items, list):
+            result_list: list[Any] = []
+            for idx, elem in enumerate(value):
+                if idx < len(prefix_items) and isinstance(prefix_items[idx], dict):
+                    result_list.append(
+                        _strip_promoted_nulls(elem, prefix_items[idx], root)
+                    )
+                elif isinstance(items, dict):
+                    result_list.append(_strip_promoted_nulls(elem, items, root))
+                else:
+                    result_list.append(elem)
+            return result_list
+        if isinstance(items, dict):
+            return [_strip_promoted_nulls(elem, items, root) for elem in value]
+        if isinstance(items, list):
+            return [
+                _strip_promoted_nulls(elem, items[idx], root)
+                if idx < len(items) and isinstance(items[idx], dict)
+                else elem
+                for idx, elem in enumerate(value)
+            ]
+        return value
+
+    return value
 
 
 def _make_schema_nullable(schema: dict[str, Any]) -> dict[str, Any]:
@@ -243,8 +444,8 @@ def normalize_schema_for_structured_outputs(
                 if prop_name not in seen:
                     ordered_required.append(prop_name)
                     seen.add(prop_name)
-                    if isinstance(prop_schema, dict) and not (
-                        "default" in prop_schema and prop_schema["default"] is not None
+                    if isinstance(prop_schema, dict) and not _has_non_null_default(
+                        prop_schema
                     ):
                         updated_properties[prop_name] = _make_schema_nullable(
                             prop_schema
@@ -512,6 +713,11 @@ class LLMProvider(ABC):
             system=system,
             max_completion_tokens=max_completion_tokens,
         )
+
+        # Strip None values for optional non-nullable properties that strict
+        # providers widen to nullable (e.g. Pydantic Field(default_factory=...))
+        # so model_validate invokes the model's default_factory.
+        result = _strip_promoted_nulls(result, schema)
 
         # Validate and return typed model
         return response_model.model_validate(result)
