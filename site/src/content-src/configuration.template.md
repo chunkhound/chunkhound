@@ -1314,3 +1314,11 @@ If either is missing, the MCP `fetchurl` tool is not registered (capability gati
 | `max_retries` | int (1–10) | 3 | Fetch attempts including the first. Uses exponential backoff with full jitter capped at 8s. Browser-transport death consumes an attempt slot and downgrades remaining attempts to `urllib`. |
 
 > **CLI vs MCP:** The three knobs above are exposed as `--fetchurl-*` flags on the CLI (`chunkhound fetchurl`). The MCP `fetchurl` tool accepts only `url` and `query` — knob overrides must come from config or `CHUNKHOUND_FETCHURL_*` env vars.
+
+## Hub
+
+The `hub` section configures pulling a prebuilt index from a hub. No command uses it yet.
+
+{{CONFIG_TABLE:hub}}
+
+Each option can also be set with `CHUNKHOUND_HUB__URL`, `CHUNKHOUND_HUB__DOWNLOAD_TIMEOUT_SECONDS` and `CHUNKHOUND_HUB__ARCHIVE_LIMITS__<LIMIT>` (for example `CHUNKHOUND_HUB__ARCHIVE_LIMITS__MAX_MEMBERS`).
