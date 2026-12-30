@@ -12,7 +12,7 @@ use super::report::PipelineReport;
 use crate::cancellation::{receive, send, PipelineCancellationToken, StopToken};
 use crate::db::{
     check_disk_usage_limit, create_backend, database_path_string, DbBackend, DbConfig,
-    DuckDbHnswBackend,
+    DuckDbHnswBackend, SINGLE_ROW_INSERT_BATCH_SIZE,
 };
 use crate::embed::{create_embed_fn, EmbedBatchFn};
 use crate::error::{DbError, PipelineError};
@@ -78,6 +78,58 @@ pub(crate) fn requested_db_file(db_path: &Path) -> PathBuf {
     }
 }
 
+/// Delete file rows (and their chunks/embeddings) by relative database key.
+///
+/// Milestone 2's small delete entry point on top of the backend's
+/// `delete_paths_and_prefixes` (the Rust name is [`delete_indexed_paths`];
+/// Python still imports it as `chunkhound_native.delete_paths`). The opt-in
+/// realtime consumer runs batches inside the database handover window, where
+/// Python's connection is released; this opens the database under the native
+/// lease, deletes the paths, and closes/checkpoints again. Returns the number
+/// of `files` rows actually removed.
+///
+/// `cancellation_token` is honoured before and inside the backend's delete
+/// loop: a cancelled delete raises `PipelineCancelledError` instead of
+/// reporting a partial delete as done.
+#[pyfunction]
+#[pyo3(name = "delete_paths", signature = (db_path, paths, directory_prefixes=None, cancellation_token=None))]
+pub(crate) fn delete_indexed_paths(
+    py: Python<'_>,
+    db_path: String,
+    paths: Vec<String>,
+    directory_prefixes: Option<Vec<String>>,
+    cancellation_token: Option<Py<PipelineCancellationToken>>,
+) -> PyResult<u64> {
+    let prefixes = directory_prefixes.unwrap_or_default();
+    if paths.is_empty() && prefixes.is_empty() {
+        return Ok(0);
+    }
+    let stop = cancellation_token
+        .as_ref()
+        .map(|token| token.borrow(py).stop.clone())
+        .unwrap_or_default();
+    let requested = requested_db_file(Path::new(&db_path));
+    let db_config = DbConfig {
+        db_path: requested.to_string_lossy().into_owned(),
+        compaction_threshold: None,
+        compaction_min_size_bytes: 0,
+        // Delete-only: this entry point never inserts a chunk.
+        insert_batch_size: SINGLE_ROW_INSERT_BATCH_SIZE,
+    };
+    let removed = py.allow_threads(move || -> Result<u64, DbError> {
+        let mut backend = create_backend(db_config);
+        backend.open()?;
+        let result = backend.delete_paths_and_prefixes(&paths, &prefixes, &stop);
+        let close_result = backend.close();
+        match (result, close_result) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Ok(removed), Ok(())) => Ok(removed),
+        }
+    })?;
+    Ok(removed)
+}
+
 /// Result of the store thread in the 3-stage streaming pipeline.
 struct StoreOutcome {
     chunks_written: u64,
@@ -136,7 +188,8 @@ impl IndexingPipeline {
     /// about to be rebuilt and as ``(1, 1)`` when the run changed no rows
     /// and they were left in place.
     #[pyo3(signature = (files, parse_batch_callback, embed_batch_callback=None, progress_callback=None, incremental=false, analytics_recorder=None, analytics_handle=0, cancellation_token=None))]
-    #[allow(clippy::too_many_arguments)] // Existing Python API plus a cancellation token.
+    // Existing Python API plus an optional cancellation token.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
         py: Python<'_>,
@@ -407,7 +460,8 @@ impl IndexingPipeline {
     /// DuckDB snapshot, `stat`, and xxh3 hashing run under `py.allow_threads`
     /// so the GIL is not held across that IO/CPU. Progress ticks re-acquire
     /// it via `emit_progress_gil`, same as parse/embed/store workers.
-    #[allow(clippy::too_many_arguments)] // Diff also borrows run control and cleanup state.
+    // Diff also borrows run control and cleanup state.
+    #[allow(clippy::too_many_arguments)]
     fn compute_diff_blocking(
         &self,
         py: Python<'_>,
@@ -548,7 +602,15 @@ impl IndexingPipeline {
     ///
     /// **Caller must release the GIL** before entering this method.
     /// Each thread re-acquires the GIL independently via ``Python::with_gil()``.
-    #[allow(clippy::too_many_arguments)] // Each stage thread owns or borrows its own inputs.
+    // Each parameter is moved or borrowed into a different one of the three
+    // spawned threads (parse/embed/store) with its own ownership needs
+    // (owned `Py<PyAny>` callbacks moved into one specific thread each,
+    // borrowed `&str`, owned collections consumed once) -- already collapsed
+    // where possible (`parse_config` bundles five scalars into one typed
+    // object, see `ParseCallConfig`'s doc comment). Grouping the rest into a
+    // struct would just move the same fields behind one more layer without
+    // reducing what each thread actually needs to take ownership of.
+    #[allow(clippy::too_many_arguments)]
     fn pipeline_parse_embed_store(
         &self,
         files: &[PathBuf],
@@ -1015,7 +1077,8 @@ impl IndexingPipeline {
     /// Own the store stage's backend through setup, prepared writes, index
     /// restoration and close. Called by the production store thread; accepting
     /// the database boundary here also lets contracts inject storage failures.
-    #[allow(clippy::too_many_arguments)] // Store stage: channel, progress, limits and run control.
+    // The store stage takes its channel, progress, limits and run control.
+    #[allow(clippy::too_many_arguments)]
     fn store_batches(
         mut backend: Box<dyn DbBackend>,
         db_path: String,
@@ -1313,7 +1376,13 @@ impl IndexingPipeline {
     }
 
     /// Call the Python batch callback and extract ParsedFile results.
-    #[allow(clippy::too_many_arguments)] // Distinct read-only lookups and borrows.
+    // `rel_keys` pushed this to 8 args — each is a distinct read-only lookup
+    // map produced once by the diff phase (new_hashes/disk_stats/rel_keys)
+    // or a borrowed callback/path slice; bundling them into a struct would
+    // just move the same fields behind one more layer without reducing what
+    // this function actually needs, matching the same tradeoff already made
+    // for `pipeline_parse_embed_store` and `embed_batch_parallel` below.
+    #[allow(clippy::too_many_arguments)]
     fn parse_one_batch(
         py: Python<'_>,
         cb: &Py<PyAny>,
@@ -1518,7 +1587,10 @@ impl IndexingPipeline {
     /// **Caller must release the GIL** before entering this method (via
     /// ``py.allow_threads()``).  Each rayon thread re-acquires the GIL
     /// independently via ``Python::with_gil()``.
-    #[allow(clippy::too_many_arguments)] // No `&self` here, so pool and batch size are arguments.
+    // `pool`/`embed_batch_size` were split out of `&self` so this fn can be
+    // called from a thread that doesn't hold `&IndexingPipeline` — that's
+    // the 8th argument; splitting further would obscure the parameter list.
+    #[allow(clippy::too_many_arguments)]
     fn embed_batch_parallel(
         pool: &rayon::ThreadPool,
         embed_batch_size: usize,
@@ -1757,7 +1829,10 @@ mod tests {
 
     impl FakeBackend {
         fn record(&self, operation: &'static str) -> Result<(), DbError> {
-            self.events.lock().unwrap().push(operation);
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(operation);
             if self.fail_at == Some(operation) || (operation == "close" && self.fail_close) {
                 Err(DbError::Other(format!("simulated {operation} failure")))
             } else {
@@ -1768,7 +1843,10 @@ mod tests {
 
     impl Drop for FakeBackend {
         fn drop(&mut self) {
-            self.events.lock().unwrap().push("drop-backend");
+            self.events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push("drop-backend");
         }
     }
 
@@ -1862,7 +1940,10 @@ mod tests {
         assert!(
             matches!(result, Err(DbError::Other(message)) if message == "simulated open failure")
         );
-        assert_eq!(*events.lock().unwrap(), ["open", "close", "drop-backend"]);
+        assert_eq!(
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
+            ["open", "close", "drop-backend"]
+        );
         assert!(!cleanup_ok.load(Ordering::Acquire));
     }
 
@@ -1877,7 +1958,7 @@ mod tests {
             matches!(result, Err(DbError::Other(message)) if message == "simulated drop-hnsw failure")
         );
         assert_eq!(
-            *events.lock().unwrap(),
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
             ["open", "drop-hnsw", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));
@@ -1896,7 +1977,7 @@ mod tests {
         assert!(
             matches!(result, Err(DbError::Other(message)) if message == "simulated restore-hnsw failure")
         );
-        let events = events.lock().unwrap();
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
         assert!(events.contains(&"restore-hnsw"));
         assert_eq!(*events.last().unwrap(), "drop-backend");
         assert!(!cleanup_ok.load(Ordering::Acquire));
@@ -1928,7 +2009,7 @@ mod tests {
             matches!(result, Err(DbError::Other(message)) if message == "simulated prepare failure")
         );
         assert_eq!(
-            *events.lock().unwrap(),
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
             ["open", "drop-hnsw", "prepare", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));
@@ -1941,7 +2022,7 @@ mod tests {
         let cleanup_ok = AtomicBool::new(true);
         let outcome = run_store(backend, true, &cleanup_ok).unwrap();
         assert_eq!((outcome.chunks_written, outcome.embeddings_written), (1, 1));
-        let events = events.lock().unwrap();
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
         let position = |name| events.iter().position(|event| *event == name).unwrap();
         assert!(position("restore-hnsw") < position("close"));
         assert!(cleanup_ok.load(Ordering::Acquire));
@@ -1956,7 +2037,10 @@ mod tests {
         let cleanup_ok = AtomicBool::new(true);
         let outcome = run_store_with(backend, true, &cleanup_ok, &stop).unwrap();
         assert_eq!(outcome.chunks_written, 0);
-        assert_eq!(*events.lock().unwrap(), ["close", "drop-backend"]);
+        assert_eq!(
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
+            ["close", "drop-backend"]
+        );
         assert!(cleanup_ok.load(Ordering::Acquire));
     }
 
@@ -1969,7 +2053,7 @@ mod tests {
         let cleanup_ok = AtomicBool::new(true);
         let outcome = run_store_with(backend, true, &cleanup_ok, &stop).unwrap();
         assert_eq!(outcome.chunks_written, 1);
-        let events = events.lock().unwrap();
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
         let position = |name| events.iter().position(|event| *event == name).unwrap();
         assert!(position("write") < position("restore-hnsw"));
         assert!(position("restore-hnsw") < position("close"));
@@ -1997,7 +2081,10 @@ mod tests {
             } else {
                 vec!["open", "needs_compaction", "close", "drop-backend"]
             };
-            assert_eq!(*events.lock().unwrap(), expected_events);
+            assert_eq!(
+                *events.lock().unwrap_or_else(|e| e.into_inner()),
+                expected_events
+            );
             assert!(!cleanup_ok.load(Ordering::Acquire));
         }
     }
@@ -2044,7 +2131,7 @@ mod tests {
             matches!(result, Err(DbError::Other(message)) if message == "simulated needs_compaction failure")
         );
         assert_eq!(
-            *events.lock().unwrap(),
+            *events.lock().unwrap_or_else(|e| e.into_inner()),
             ["open", "needs_compaction", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));

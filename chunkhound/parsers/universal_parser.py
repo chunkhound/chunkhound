@@ -177,6 +177,20 @@ class _SourceText:
         return self._byte_starts[line] + len(before.encode("utf-8"))
 
 
+def _resolve_byte_range(
+    source: _SourceText | None, uc: UniversalChunk
+) -> tuple[ByteOffset | None, ByteOffset | None]:
+    """Return UTF-8 (start_byte, end_byte) for ``uc`` within ``source``."""
+    if not source:
+        return None, None
+    # Text a mapping rewrote is not in the source: use its whole lines.
+    span = source.locate(uc) or source.lines_span(uc.start_line, uc.end_line)
+    return (
+        ByteOffset(source.byte_offset(span[0])),
+        ByteOffset(source.byte_offset(span[1])),
+    )
+
+
 def _join_chunks(
     first: UniversalChunk, second: UniversalChunk, source: _SourceText
 ) -> tuple[str, int, int]:
@@ -1003,15 +1017,7 @@ class UniversalParser:
             chunk_type = self._map_concept_to_chunk_type(uc.concept, uc.metadata)
 
             # Calculate byte offsets if possible
-            start_byte = None
-            end_byte = None
-            if source:
-                # Text a mapping rewrote is not in the source: use its whole lines.
-                span = source.locate(uc) or source.lines_span(
-                    uc.start_line, uc.end_line
-                )
-                start_byte = ByteOffset(source.byte_offset(span[0]))
-                end_byte = ByteOffset(source.byte_offset(span[1]))
+            start_byte, end_byte = _resolve_byte_range(source, uc)
 
             chunk = Chunk(
                 symbol=uc.name,
@@ -1167,8 +1173,41 @@ class UniversalParser:
         Returns:
             List of text chunks
         """
-        chunks = []
+        chunks: list[Chunk] = []
+        source = _SourceText(content) if content else None
         lines = content.split("\n")
+
+        def _flush_paragraph(
+            paragraph_lines: list[str], start_line: int, end_line: int
+        ) -> None:
+            if not paragraph_lines:
+                return
+            paragraph_content = "\n".join(paragraph_lines)
+            metrics = ChunkMetrics.from_content(paragraph_content)
+            if metrics.non_whitespace_chars < self.cast_config.min_chunk_size:
+                return
+            validated = self.chunk_splitter.validate_text_content(
+                content=paragraph_content,
+                name=f"paragraph_{start_line}",
+                start_line=start_line,
+                end_line=end_line,
+            )
+            for vc in validated:
+                start_byte, end_byte = _resolve_byte_range(source, vc)
+                chunks.append(
+                    Chunk(
+                        symbol=vc.name,
+                        start_line=LineNumber(vc.start_line),
+                        end_line=LineNumber(vc.end_line),
+                        code=vc.content,
+                        chunk_type=ChunkType.PARAGRAPH,
+                        file_id=file_id or FileId(0),
+                        language=Language.TEXT,
+                        file_path=FilePath(str(file_path)) if file_path else None,
+                        start_byte=start_byte,
+                        end_byte=end_byte,
+                    )
+                )
 
         # Simple paragraph-based chunking for text
         current_paragraph: list[str] = []
@@ -1181,44 +1220,13 @@ class UniversalParser:
                     current_start_line = line_num
                 current_paragraph.append(line)
             else:  # Empty line - end current paragraph
-                if current_paragraph:
-                    paragraph_content = "\n".join(current_paragraph)
-
-                    # Only create chunk if it meets minimum size
-                    metrics = ChunkMetrics.from_content(paragraph_content)
-                    if metrics.non_whitespace_chars >= self.cast_config.min_chunk_size:
-                        chunks.extend(
-                            self.chunk_splitter.validate_and_convert_text(
-                                content=paragraph_content,
-                                name=f"paragraph_{current_start_line}",
-                                start_line=current_start_line,
-                                end_line=line_num - 1,
-                                file_path=file_path,
-                                file_id=file_id,
-                                language=Language.TEXT,
-                            )
-                        )
-
-                    current_paragraph = []
+                _flush_paragraph(current_paragraph, current_start_line, line_num - 1)
+                current_paragraph = []
 
             line_num += 1
 
         # Don't forget the last paragraph
-        if current_paragraph:
-            paragraph_content = "\n".join(current_paragraph)
-            metrics = ChunkMetrics.from_content(paragraph_content)
-            if metrics.non_whitespace_chars >= self.cast_config.min_chunk_size:
-                chunks.extend(
-                    self.chunk_splitter.validate_and_convert_text(
-                        content=paragraph_content,
-                        name=f"paragraph_{current_start_line}",
-                        start_line=current_start_line,
-                        end_line=line_num - 1,
-                        file_path=file_path,
-                        file_id=file_id,
-                        language=Language.TEXT,
-                    )
-                )
+        _flush_paragraph(current_paragraph, current_start_line, line_num - 1)
 
         # Update statistics
         self._total_files_parsed += 1

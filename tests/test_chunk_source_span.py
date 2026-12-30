@@ -101,6 +101,42 @@ def test_leading_blank_lines_count(tmp_path: Path) -> None:
     assert min(chunk.start_line for chunk in chunks) == 4
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_text_chunks_record_byte_offsets_across_line_endings_and_non_ascii(
+    tmp_path: Path, newline: str
+) -> None:
+    # Each paragraph exceeds default min_chunk_size (50 non-whitespace chars).
+    p1 = (
+        "First paragraph with caf\u00e9 \u2615 and \u65e5\u672c\u8a9e "
+        "characters across multiple words."
+    )
+    p2 = (
+        "Second paragraph line one with enough characters to index properly."
+        + newline
+        + "Second paragraph line two with \u00fcmlaut and more text here."
+    )
+    path = tmp_path / "notes.txt"
+    path.write_bytes((newline + p1 + newline + newline + p2 + newline).encode("utf-8"))
+
+    chunks = _parse(path, Language.TEXT)
+    assert len(chunks) == 2
+    assert all(c.start_byte is not None and c.end_byte is not None for c in chunks)
+    _assert_spans_match(path, chunks)
+
+
+def test_split_text_paragraph_preserves_byte_offsets(tmp_path: Path) -> None:
+    lines = [
+        f"Paragraph line {i}: caf\u00e9 \u2615 {'word ' * 12}end." for i in range(40)
+    ]
+    path = tmp_path / "long.txt"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    chunks = _parse(path, Language.TEXT)
+    assert len(chunks) > 1
+    assert all(c.start_byte is not None and c.end_byte is not None for c in chunks)
+    _assert_spans_match(path, chunks)
+
+
 YAML_FILES = sorted(
     [
         *(REPO / ".github").rglob("*.yml"),

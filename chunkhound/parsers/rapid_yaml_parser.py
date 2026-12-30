@@ -28,7 +28,11 @@ from chunkhound.parsers.chunk_splitter import (
     universal_to_chunk,
 )
 from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
-from chunkhound.parsers.universal_parser import UniversalParser, _SourceText
+from chunkhound.parsers.universal_parser import (
+    UniversalParser,
+    _resolve_byte_range,
+    _SourceText,
+)
 from chunkhound.parsers.yaml_template_sanitizer import sanitize_helm_templates
 from chunkhound.utils.chunk_deduplication import deduplicate_chunks
 
@@ -815,12 +819,10 @@ class _RapidYamlChunkBuilder:
         text the sanitizer changed, as it isn't in the file: an offset that
         points at other text is worse than none.
         """
-        span: tuple[int, int] | None
         if self._lines_match_source:
-            span = self.source.locate(uc) or self.source.lines_span(
-                uc.start_line, uc.end_line
-            )
-        elif self._source_lines:
+            start_byte, end_byte = _resolve_byte_range(self.source, uc)
+            return replace(chunk, start_byte=start_byte, end_byte=end_byte)
+        if self._source_lines:
             start, end = self._to_source_lines(uc.start_line, uc.end_line)
             uc = replace(uc, start_line=start, end_line=end)
             chunk = replace(
