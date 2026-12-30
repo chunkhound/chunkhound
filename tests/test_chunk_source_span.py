@@ -99,3 +99,52 @@ def test_leading_blank_lines_count(tmp_path: Path) -> None:
     chunks = _parse(path, Language.PYTHON)
     _assert_spans_match(path, chunks)
     assert min(chunk.start_line for chunk in chunks) == 4
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_text_paragraph_chunks_have_byte_offsets(
+    tmp_path: Path, line_ending: str
+) -> None:
+    first = (
+        "Café owners in Zürich serve naïve visitors from São Paulo\n"
+        "and keep a façade of calm while the piñata hangs overhead."
+    )
+    second = (
+        "Résumés from Łódź and København mention jalapeño recipes,\n"
+        "crème brûlée, and the occasional piña colada by the sea."
+    )
+    content = f"{first}\n\n{second}\n"
+    path = tmp_path / "notes.txt"
+    path.write_bytes(content.replace("\n", line_ending).encode("utf-8"))
+
+    chunks = _parse(path, Language.TEXT)
+
+    assert [chunk.code for chunk in chunks] == [first, second]
+    # Files are parsed with LF line endings, so offsets count bytes of
+    # that text even when the file on disk uses CRLF.
+    raw = content.encode("utf-8")
+    for chunk in chunks:
+        assert chunk.start_byte is not None
+        assert chunk.end_byte is not None
+        assert raw[chunk.start_byte : chunk.end_byte].decode("utf-8") == chunk.code
+    assert chunks[0].start_byte == 0
+    assert chunks[1].start_byte == len(f"{first}\n\n".encode("utf-8"))
+
+
+def test_split_text_paragraph_parts_have_byte_offsets(tmp_path: Path) -> None:
+    lines = [
+        f"Line {n} of a very long paragraph about café culture in Zürich."
+        for n in range(40)
+    ]
+    content = "\n".join(lines) + "\n"
+    path = tmp_path / "long.txt"
+    path.write_text(content, encoding="utf-8")
+
+    chunks = _parse(path, Language.TEXT)
+
+    assert len(chunks) > 1
+    raw = content.encode("utf-8")
+    for chunk in chunks:
+        assert chunk.start_byte is not None
+        assert chunk.end_byte is not None
+        assert raw[chunk.start_byte : chunk.end_byte].decode("utf-8") == chunk.code

@@ -1167,8 +1167,54 @@ class UniversalParser:
         Returns:
             List of text chunks
         """
-        chunks = []
+        chunks: list[Chunk] = []
         lines = content.split("\n")
+        source = _SourceText(content)
+
+        def add_paragraph(
+            paragraph_lines: list[str], start_line: int, end_line: int
+        ) -> None:
+            paragraph_content = "\n".join(paragraph_lines)
+
+            # Only create chunk if it meets minimum size
+            metrics = ChunkMetrics.from_content(paragraph_content)
+            if metrics.non_whitespace_chars < self.cast_config.min_chunk_size:
+                return
+
+            paragraph_chunks = self.chunk_splitter.validate_and_convert_text(
+                content=paragraph_content,
+                name=f"paragraph_{start_line}",
+                start_line=start_line,
+                end_line=end_line,
+                file_path=file_path,
+                file_id=file_id,
+                language=Language.TEXT,
+            )
+
+            # The paragraph is an exact slice of the source starting at its
+            # first line, and split parts keep their order within it, so
+            # each part can be located sequentially from the previous one.
+            paragraph_start = source.lines_span(start_line, end_line)[0]
+            cursor = 0
+            for chunk in paragraph_chunks:
+                local_start = paragraph_content.find(chunk.code, cursor)
+                if local_start < 0:
+                    # Splitter rewrote the text: use its whole lines, as
+                    # _convert_to_chunks does for other languages.
+                    span = source.lines_span(chunk.start_line, chunk.end_line)
+                else:
+                    span = (
+                        paragraph_start + local_start,
+                        paragraph_start + local_start + len(chunk.code),
+                    )
+                    cursor = local_start + len(chunk.code)
+                chunks.append(
+                    replace(
+                        chunk,
+                        start_byte=ByteOffset(source.byte_offset(span[0])),
+                        end_byte=ByteOffset(source.byte_offset(span[1])),
+                    )
+                )
 
         # Simple paragraph-based chunking for text
         current_paragraph: list[str] = []
@@ -1182,43 +1228,14 @@ class UniversalParser:
                 current_paragraph.append(line)
             else:  # Empty line - end current paragraph
                 if current_paragraph:
-                    paragraph_content = "\n".join(current_paragraph)
-
-                    # Only create chunk if it meets minimum size
-                    metrics = ChunkMetrics.from_content(paragraph_content)
-                    if metrics.non_whitespace_chars >= self.cast_config.min_chunk_size:
-                        chunks.extend(
-                            self.chunk_splitter.validate_and_convert_text(
-                                content=paragraph_content,
-                                name=f"paragraph_{current_start_line}",
-                                start_line=current_start_line,
-                                end_line=line_num - 1,
-                                file_path=file_path,
-                                file_id=file_id,
-                                language=Language.TEXT,
-                            )
-                        )
-
+                    add_paragraph(current_paragraph, current_start_line, line_num - 1)
                     current_paragraph = []
 
             line_num += 1
 
         # Don't forget the last paragraph
         if current_paragraph:
-            paragraph_content = "\n".join(current_paragraph)
-            metrics = ChunkMetrics.from_content(paragraph_content)
-            if metrics.non_whitespace_chars >= self.cast_config.min_chunk_size:
-                chunks.extend(
-                    self.chunk_splitter.validate_and_convert_text(
-                        content=paragraph_content,
-                        name=f"paragraph_{current_start_line}",
-                        start_line=current_start_line,
-                        end_line=line_num - 1,
-                        file_path=file_path,
-                        file_id=file_id,
-                        language=Language.TEXT,
-                    )
-                )
+            add_paragraph(current_paragraph, current_start_line, line_num - 1)
 
         # Update statistics
         self._total_files_parsed += 1
