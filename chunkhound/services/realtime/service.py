@@ -268,8 +268,11 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._indexed_files: set[str] = set()
         self._removed_files: set[str] = set()
         self._stopping = False
-        # Opt-in Rust consumer. None unless the flag is "rust".
+        # Rust consumer (the default since Milestone 4a). None when
+        # ``realtime_consumer = "python"`` or when the native consumer could
+        # not be built, in which case the producer uses the Python queue path.
         self.rust_consumer: Any | None = None
+        self._rust_consumer_start_error: str | None = None
         self._rust_consumer_lock = threading.Lock()
         # Serializes the no-loop fallback in _record_resync_error, when there
         # is no event loop thread to marshal a state update onto.
@@ -336,9 +339,14 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         return default_realtime_backend_for_current_install()
 
     def _rust_realtime_consumer_enabled(self) -> bool:
-        """True when the opt-in Rust consumer is selected for this run."""
+        """True when the Rust consumer is selected for this run.
+
+        Default since Milestone 4a: an absent flag (duck-typed configs that
+        predate the field) also selects Rust. Only an explicit ``"python"``
+        keeps the legacy asyncio consumer.
+        """
         indexing = getattr(self.config, "indexing", None)
-        return getattr(indexing, "realtime_consumer", "python") == "rust"
+        return getattr(indexing, "realtime_consumer", "rust") == "rust"
 
     def _rust_consumer_snapshot(self) -> dict[str, Any] | None:
         """The Rust consumer's status snapshot, or ``None`` when it is absent."""
@@ -389,17 +397,38 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             if self._stopping:
                 return None
             if self.rust_consumer is None:
-                from .rust_consumer import RustRealtimeConsumer
+                try:
+                    from .rust_consumer import RustRealtimeConsumer
 
-                provider = self.services.provider
-                consumer = RustRealtimeConsumer(
-                    services=self.services,
-                    config=self.config,
-                    project_root=provider.get_base_directory(),
-                    folder_discovery=self._collect_supported_files,
-                    resync_callback=self._schedule_rust_resync_request,
-                )
-                consumer.start()
+                    provider = self.services.provider
+                    # Batch flush triggers (100 files / 10s) stay wrapper
+                    # defaults, mirroring the Python consumer's hardcoded
+                    # timing constants — there are no user config handles
+                    # for them on either side.
+                    consumer = RustRealtimeConsumer(
+                        services=self.services,
+                        config=self.config,
+                        project_root=provider.get_base_directory(),
+                        folder_discovery=self._collect_supported_files,
+                        resync_callback=self._schedule_rust_resync_request,
+                        on_batch_completed=self._on_rust_batch_completed,
+                    )
+                    consumer.start()
+                except Exception as error:
+                    # The native extension is unavailable (not built, or an
+                    # incompatible build). Rust is the default, so a daemon
+                    # must not fail to start over it: record the failure for
+                    # status and leave ``rust_consumer`` as None, which makes
+                    # every producer path fall back to the Python queue.
+                    self._rust_consumer_start_error = (
+                        str(error) or type(error).__name__
+                    )
+                    logger.warning(
+                        "realtime rust consumer unavailable, "
+                        f"falling back to python consumer: {error}"
+                    )
+                    return None
+                self._rust_consumer_start_error = None
                 self.rust_consumer = consumer
             return self.rust_consumer
 
@@ -461,6 +490,47 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             logger.warning(message)
             self._set_warning(message)
         await self.request_resync(reason, details)
+
+    def _on_rust_batch_completed(self, batch: dict[str, Any], outcome: str) -> None:
+        """Thread-safe bridge from the Rust worker to the file-tracking sets.
+
+        Keeps ``wait_for_file_indexed`` / ``wait_for_file_removed`` working
+        under the Rust consumer (Milestone 4a): a completed change records
+        the path indexed, a completed delete records it removed, and a
+        failed run records it failed — the same records the Python consumer
+        maintained per file. Folder-expansion contents are not in the batch
+        dict (only their folder prefix is), so waits on those files fall
+        back to their caller's timeout, as they did before.
+        """
+        loop = self._realtime_loop
+        if loop is None or loop.is_closed():
+            return
+
+        async def _apply() -> None:
+            async with self._file_condition:
+                if outcome == "done":
+                    for path in batch.get("files_to_change", []):
+                        normalized = normalize_file_path(path)
+                        self._indexed_files.add(normalized)
+                        self._removed_files.discard(normalized)
+                        self.failed_files.discard(normalized)
+                    for path in batch.get("files_to_delete", []):
+                        normalized = normalize_file_path(path)
+                        self._removed_files.add(normalized)
+                        self._indexed_files.discard(normalized)
+                        self.failed_files.discard(normalized)
+                elif outcome == "failed":
+                    for key in ("files_to_change", "files_to_delete"):
+                        for path in batch.get(key, []):
+                            self.failed_files.add(normalize_file_path(path))
+                else:
+                    return
+                self._file_condition.notify_all()
+
+        try:
+            asyncio.run_coroutine_threadsafe(_apply(), loop)
+        except RuntimeError:  # pragma: no cover - loop closed mid-shutdown
+            return
 
     def _schedule_rust_resync_request(
         self, reason: str, details: dict[str, Any] | None = None
@@ -683,6 +753,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "event_pressure": cls._default_event_pressure_snapshot(),
             "pipeline": cls._default_pipeline_snapshot(),
             "rust_consumer": None,
+            "database_held_by": None,
             "startup": RealtimeStartupStatusTracker.default_snapshot(startup_mode),
         }
         if configured_backend == "watchman":
@@ -863,6 +934,69 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 status["event_queue"]["overflow"].update(overflow)
             if rust_snapshot.get("last_error") and not status["last_error"]:
                 status["last_error"] = rust_snapshot["last_error"]
+            # Milestone 4a full status model: while the Rust consumer runs,
+            # the common backlog shapes describe its pending work, not the
+            # (idle) Python queues. The `embed` operation is gone because
+            # embedding happens inside the batch run, and `event_pressure`
+            # reported a Python-consumer internal, so it is dropped.
+            rust_state = str(rust_snapshot.get("state") or "")
+            pending = int(rust_snapshot.get("pending", 0) or 0)
+            pending_folders = int(rust_snapshot.get("pending_folders", 0) or 0)
+            status["queue_size"] = pending
+            status["pending_files"] = pending
+            status["failed_files"] = int(rust_snapshot.get("failed", 0) or 0)
+            pending_mutations = status["pending_mutations"]
+            pending_mutations.update(
+                {
+                    "total": pending + pending_folders,
+                    "unique_paths": pending,
+                    "counts_by_operation": {
+                        "change": int(
+                            rust_snapshot.get("pending_changes", 0) or 0
+                        ),
+                        "delete": int(
+                            rust_snapshot.get("pending_deletes", 0) or 0
+                        ),
+                        "dir_reconcile": pending_folders,
+                    },
+                    "oldest_pending_age_seconds": (
+                        int(rust_snapshot["oldest_pending_age_seconds"])
+                        if isinstance(
+                            rust_snapshot.get("oldest_pending_age_seconds"),
+                            (int, float),
+                        )
+                        else None
+                    ),
+                }
+            )
+            pending_mutations["recovery_phase"], pending_mutations[
+                "resync_reason"
+            ] = self._pending_mutation_recovery_phase(
+                pending + pending_folders
+            )
+            status["pipeline"]["suppressed_duplicate_count"] = int(
+                rust_snapshot.get("suppressed_duplicates", 0) or 0
+            )
+            status.pop("event_pressure", None)
+            # A running batch holds the database for an expected, short
+            # window (the Rust pipeline handover). Report it as such; it is
+            # not degradation, and ``query_ready`` is unaffected (see
+            # ``derive_daemon_status``).
+            status["database_held_by"] = (
+                "realtime_batch"
+                if rust_state in {"running", "releasing"}
+                else None
+            )
+        elif self._rust_consumer_start_error is not None:
+            # Rust is selected but the native consumer could not be built;
+            # the Python consumer is serving. Say so instead of reporting
+            # the consumer as merely absent.
+            status["rust_consumer"] = {
+                "state": "unavailable",
+                "started": False,
+                "stopped": True,
+                "last_error": self._rust_consumer_start_error,
+            }
         # Read once, so the state and its hint cannot disagree within one read.
         live_indexing_state, rust_hold_stall = (
             self._derive_live_indexing_state_from_snapshot(pipeline, rust_snapshot)

@@ -879,8 +879,9 @@ class RealtimeStartupMixin:
             # Called on the watchdog thread; the service state lives on the loop.
             loop.call_soon_threadsafe(self._record_inotify_overflow)
 
-        # With the Rust consumer opted in, events are handed to `submit_event`
-        # directly (thread-safe, no loop hop); otherwise the asyncio queue path
+        # With the Rust consumer selected (the default), events are handed
+        # to `submit_event` directly (thread-safe, no loop hop); otherwise
+        # the asyncio queue path
         # is unchanged. `submit_event` records the queue result itself, so the
         # producer-side status counters keep working either way. The consumer
         # was built in start(); ensure_rust_consumer() returns None while the

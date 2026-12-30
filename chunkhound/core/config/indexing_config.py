@@ -286,13 +286,13 @@ class IndexingConfig(BaseModel):
         description="Realtime backend for filesystem monitoring: watchman|watchdog|polling",
     )
 
-    # Which realtime indexing consumer runs the change batches. "python" (the
-    # default) is today's asyncio consumer; "rust" routes events to the native
-    # consumer (Milestone 2 of the realtime-indexing-to-Rust plan). Opt-in only
-    # until the default switch (Milestone 4a).
+    # Which realtime indexing consumer runs the change batches. "rust" (the
+    # default since Milestone 4a of the realtime-indexing-to-Rust plan) routes
+    # events to the native consumer; "python" selects the legacy asyncio
+    # consumer and remains the rollback path until Milestone 4b.
     realtime_consumer: Literal["python", "rust"] = Field(
-        default="python",
-        description="Realtime indexing consumer: python (default) | rust (opt-in)",
+        default="rust",
+        description="Realtime indexing consumer: rust (default) | python (rollback)",
     )
 
     # When true, also load the CH root's .gitignore as a global overlay in addition
@@ -521,7 +521,7 @@ class IndexingConfig(BaseModel):
                     val,
                 )
 
-        # Realtime consumer selection (Milestone 2). Opt-in; default is python.
+        # Realtime consumer selection (Milestone 2; default rust since 4a).
         if rconsumer := os.getenv("CHUNKHOUND_INDEXING__REALTIME_CONSUMER"):
             val = rconsumer.strip().lower()
             if val in ("python", "rust"):
@@ -529,6 +529,7 @@ class IndexingConfig(BaseModel):
                     Literal["python", "rust"],
                     val,
                 )
+
 
         # Exclude mode (combined | config_only | gitignore_only)
         if em := os.getenv("CHUNKHOUND_INDEXING__EXCLUDE_MODE"):

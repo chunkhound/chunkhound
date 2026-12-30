@@ -60,6 +60,12 @@ class TestMCPIntegration:
                 "include": ["*.py", "*.js"],
                 "exclude": ["*.log"],
                 "realtime_backend": realtime_backend_for_tests(),
+                # These tests were written against the Python consumer's
+                # per-file latency (fs-event timeouts << the Rust batch
+                # window). Pin the rollback consumer explicitly now that
+                # Rust is the default (M4a); Rust-default end-to-end
+                # coverage lives in tests/realtime/.
+                "realtime_consumer": "python",
             },
         )
 

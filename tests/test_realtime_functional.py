@@ -120,6 +120,11 @@ class TestRealtimeFunctional:
                 "include": ["*.py", "*.js"],
                 "exclude": ["*.log"],
                 "realtime_backend": realtime_backend_for_tests(),
+                # This suite asserts Python-consumer internals (event
+                # pressure, Python overflow bursts, debounce state). Pin
+                # the rollback consumer explicitly now that Rust is the
+                # default (M4a); rewritten black-box / removed in M4b.
+                "realtime_consumer": "python",
             },
         )
 

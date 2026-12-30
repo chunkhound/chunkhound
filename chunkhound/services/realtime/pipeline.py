@@ -829,7 +829,7 @@ class RealtimePipelineMixin:
                 scope="included",
             )
             if reason == "queue_full":
-                # With the Rust consumer opted in, its core records the
+                # With the Rust consumer selected, its core records the
                 # overflow burst and raises the resync request. Starting a
                 # second Python resync request here would race the Rust one
                 # and, from a producer thread, is not loop-safe.

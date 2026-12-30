@@ -15,8 +15,10 @@ of the asyncio ``event_queue``; this class owns the worker's callbacks:
   that discovery reports an incomplete scan (a walk/stat error was tolerated),
   the deletes are skipped and the discovered files are still indexed.
 
-Default behavior is unchanged: nothing constructs this class unless
-``indexing.realtime_consumer`` is ``"rust"`` (the default is ``"python"``).
+This is the default consumer since Milestone 4a: it is constructed unless
+``indexing.realtime_consumer`` is ``"python"``. When the native extension
+cannot be built, the service leaves ``rust_consumer`` as ``None`` and the
+producer falls back to the Python queue path.
 """
 
 import threading
@@ -94,6 +96,7 @@ class RustRealtimeConsumer:
         max_wait_seconds: float = 10.0,
         poll_interval_seconds: float = 0.1,
         event_buffer_capacity: int | None = None,
+        on_batch_completed: Callable[[dict[str, Any], str], None] | None = None,
     ) -> None:
         self._services = services
         self._config = config
@@ -104,6 +107,11 @@ class RustRealtimeConsumer:
         self._max_wait_seconds = max_wait_seconds
         self._poll_interval_seconds = poll_interval_seconds
         self._event_buffer_capacity = event_buffer_capacity
+        # Invoked (on the native worker thread) after each batch run with
+        # the batch dict and its outcome string, so the service can maintain
+        # the same file-tracking records (`wait_for_file_indexed` /
+        # `wait_for_file_removed`) the Python consumer maintained.
+        self._on_batch_completed = on_batch_completed
         self._native: Any | None = None
         self._lock = threading.Lock()
         # True while a batch holds the database for the Rust run; surfaced in
@@ -184,6 +192,11 @@ class RustRealtimeConsumer:
         if native is None:
             return {"state": "uninitialized"}
         snapshot = dict(native.status())
+        # Epoch-second timestamps from the native snapshot become ISO8601,
+        # matching the rest of the health snapshot's timestamp fields.
+        for key in ("last_batch_started_at", "next_flush_at"):
+            if key in snapshot:
+                snapshot[key] = _iso_from_epoch(snapshot.get(key))
         overflow = snapshot.get("overflow")
         if isinstance(overflow, dict):
             overflow = dict(overflow)
@@ -245,6 +258,17 @@ class RustRealtimeConsumer:
         callback(reason, details)
 
     def _run_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
+        result = self._execute_batch(batch)
+        outcome = result.get("outcome") if isinstance(result, dict) else result
+        callback = self._on_batch_completed
+        if callback is not None:
+            try:
+                callback(batch, str(outcome))
+            except Exception as error:  # pragma: no cover - defensive
+                logger.debug(f"realtime rust consumer batch callback failed: {error}")
+        return result
+
+    def _execute_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
         """Run one batch and return its outcome or an error dictionary.
 
         The outcome is ``"done"``, ``"database_busy"``, ``"failed"``, or
