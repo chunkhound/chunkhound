@@ -14,7 +14,10 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:  # type-checkers only; avoid runtime hard dep
     import mcp.types as types  # noqa: F401
 
-from chunkhound.api.cli.parsers.common_arguments import add_remote_config_arguments
+from chunkhound.api.cli.parsers.common_arguments import (
+    add_remote_config_arguments,
+    add_update_check_argument,
+)
 from chunkhound.core import analytics as ch_analytics
 
 from .tools import TOOL_REGISTRY, execute_tool
@@ -409,6 +412,7 @@ def add_common_mcp_arguments(parser: Any) -> None:
     # Remote-configuration discovery flags — shared with the top-level CLI so
     # the two surfaces cannot drift on flag name / help text / default.
     add_remote_config_arguments(parser)
+    add_update_check_argument(parser)
 
     # Database arguments
     parser.add_argument("--db", type=str, help="Database path")

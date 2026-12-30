@@ -9,6 +9,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
@@ -49,6 +50,10 @@ _ANALYTICS_WRAPPED_COMMANDS = frozenset(
         "calibrate",
     }
 )
+
+
+# How long a terminal run may wait at exit for the PyPI check it started.
+_UPDATE_CHECK_EXIT_WAIT_SECONDS = 2.0
 
 
 def _analytics_action_fields(command: str, args: argparse.Namespace) -> dict:
@@ -159,6 +164,40 @@ def setup_logging(verbose: bool = False) -> None:
     # Without this bridge those messages are silently discarded because
     # ChunkHound uses loguru, not the stdlib logging module.
     _install_logging_to_loguru_bridge(verbose=verbose)
+
+
+def _update_notice(args: argparse.Namespace, config: Any) -> bool:
+    """Refresh the latest-release record and print a due notice to stderr.
+
+    The notice reads local records only. Never raises.
+
+    Returns:
+        Whether to give the PyPI check it started a moment at exit; without
+        that, a short command would end before every check does.
+    """
+    # The daemon owns the check for MCP; the proxy only forwards frames.
+    if args.command in ("mcp", "_daemon"):
+        return False
+    try:
+        from chunkhound.utils import update_check
+
+        enabled = update_check.is_enabled(config)
+        if update_check.is_check_disabled(enabled):
+            return False
+        fetch = update_check.start_background_fetch_if_stale(enabled)
+        json_output = (
+            getattr(args, "json", False)
+            or getattr(args, "output_format", None) == "json"
+        )
+        if json_output or not sys.stderr.isatty():
+            return False
+        version = update_check.reserve()
+        if version is not None:
+            print(f"\n{update_check.cli_notice_text(version)}\n", file=sys.stderr)
+        return fetch is not None
+    except Exception as e:
+        logger.debug(f"Update notice failed: {e}")
+        return False
 
 
 async def async_main() -> None:
@@ -280,6 +319,8 @@ async def async_main() -> None:
         analytics_recorder = None
         analytics_handle = 0
 
+    wait_for_update_check = _update_notice(args, config)
+
     try:
         if args.command == "index":
             # Dynamic import to avoid early chunkhound module loading
@@ -376,6 +417,10 @@ async def async_main() -> None:
         # propagates) -- a hard kill (SIGKILL) skips this entirely and relies
         # on the orphan sweep on a later run instead.
         ch_analytics.shutdown(analytics_recorder)
+        if wait_for_update_check:
+            from chunkhound.utils import update_check
+
+            update_check.join_fetch(_UPDATE_CHECK_EXIT_WAIT_SECONDS)
 
 
 def main() -> None:

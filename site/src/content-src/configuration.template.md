@@ -465,6 +465,33 @@ Uploads use one SigV4 `PutObject` per flush, `application/x-ndjson`, path-style 
 | Buffer directory cannot be created | Recorder disabled; the command still runs. |
 | Upload fails | Retries, then drops the file. |
 
+## Update Notifications
+
+ChunkHound tells you when a newer stable release is on PyPI. It never upgrades itself. It asks PyPI for the latest version at most once a day, in the background, and never delays or fails a command or tool call because of it. The request carries no information about you or your project.
+
+A new release is announced once. If you stay on the old version, the notice is repeated after 7 days, or after 1 day when it could not be delivered. The CLI and MCP share this record, so a notice in one also counts for the other.
+
+- **CLI**: the notice goes to stderr before the command's results, only in a terminal and never with JSON output. When a command started the daily check, it may wait up to 2 seconds for it before it exits.
+- **MCP**: clients that support form elicitation show a prompt on a tool call. Other clients show nothing.
+
+```text
+A new version of ChunkHound (X.Y.Z) is available. To update, run: uv tool upgrade chunkhound. Accept opens the release notes: https://github.com/chunkhound/chunkhound/releases/tag/vX.Y.Z
+```
+
+Accept opens the release notes in your browser when the server runs on your own machine (stdio or the local daemon); over HTTP or SSH it only closes the prompt. Declining or cancelling only closes the prompt.
+
+The command in the notice assumes ChunkHound was installed with `uv tool install chunkhound`. If you installed it another way, upgrade it with that tool instead.
+
+To turn the check and the notice off, use any one of these:
+
+- `"update_check": { "enabled": false }` in a config file
+- `CHUNKHOUND_UPDATE_CHECK__ENABLED=false`
+- `--no-update-check` on any command, including `mcp`. A daemon that is already running keeps the setting it started with.
+
+Both are always off when `CI` is set (to anything but `0` or `false`), for editable installs, and for development builds.
+
+{{CONFIG_TABLE:update_check}}
+
 ## Embedding Providers
 
 | Provider | Config Value | Env Var | Default Model | Notes |
@@ -860,6 +887,7 @@ Most environment variables use the `CHUNKHOUND_` prefix with `__` (double unders
 | `CHUNKHOUND_DATABASE__READ_ONLY` | Open DB read-only (`true`/`1`/`yes`) |
 | `CHUNKHOUND_REMOTE_CONFIG__URL` | URL to fetch remote configuration on startup (see [Remote Configuration](#remote-configuration)) |
 | `CHUNKHOUND_REMOTE_CONFIG__AUTH_HEADER` | Authorization header for the remote-config fetch; supports `${VAR}` interpolation against the environment at fetch time |
+| `CHUNKHOUND_UPDATE_CHECK__ENABLED` | Check PyPI for a newer release and show a notice (`true`/`1`/`yes`; any other value turns it off; default: true) |
 | `CHUNKHOUND_ANALYTICS__ENABLED` | Opt in to usage analytics (`true`/`1`/`yes`; default: false) |
 | `CHUNKHOUND_ANALYTICS__ANONYMIZE` | Identity mode: `full`, `hashed`, or `anonymous` (default: `full`) |
 | `CHUNKHOUND_ANALYTICS__SAVE_SENSITIVE_DATA` | Record query, question, and URL text verbatim (default: false) |

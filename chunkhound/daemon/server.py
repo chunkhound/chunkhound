@@ -45,6 +45,8 @@ class ChunkHoundDaemon(MCPServerBase):
     is proxy-to-daemon authentication, not MCP protocol.
     """
 
+    local_notice_transport = True
+
     def __init__(
         self,
         config: Config,

@@ -37,6 +37,7 @@ from .llm_config import LLMConfig
 from .mcp_config import MCPConfig, is_loopback_host
 from .remote_config import RemoteConfig
 from .research_config import ResearchConfig
+from .update_check_config import UpdateCheckConfig
 from .websearch_config import WebSearchConfig
 
 
@@ -142,6 +143,7 @@ class Config(BaseModel):
     websearch: WebSearchConfig = Field(default_factory=WebSearchConfig)
     remote_config: RemoteConfig | None = Field(default=None)
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
+    update_check: UpdateCheckConfig = Field(default_factory=UpdateCheckConfig)
     debug: bool = Field(default=False)
 
     # Private field to store the target directory from CLI args
@@ -526,6 +528,8 @@ class Config(BaseModel):
             config["remote_config"] = remote_config
         if analytics_config := AnalyticsConfig.load_from_env():
             config["analytics"] = analytics_config
+        if update_check_config := UpdateCheckConfig.load_from_env():
+            config["update_check"] = update_check_config
 
         return config
 
@@ -570,6 +574,8 @@ class Config(BaseModel):
             overrides["websearch"] = websearch_overrides
         if remote_config_overrides := RemoteConfig.extract_cli_overrides(args):
             overrides["remote_config"] = remote_config_overrides
+        if update_check_overrides := UpdateCheckConfig.extract_cli_overrides(args):
+            overrides["update_check"] = update_check_overrides
 
         return overrides
 

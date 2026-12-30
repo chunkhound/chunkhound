@@ -60,6 +60,8 @@ class StdioMCPServer(MCPServerBase):
     connection model. All initialization happens eagerly during startup.
     """
 
+    local_notice_transport = True
+
     def __init__(self, config: Config, args: Any = None):
         """Initialize stdio MCP server.
 
