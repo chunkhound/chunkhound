@@ -15,6 +15,7 @@ RATIONALE:
 - Single point of maintenance and testing
 """
 
+import io
 import re
 from pathlib import Path
 
@@ -22,10 +23,14 @@ from loguru import logger
 
 from chunkhound.core.types.common import Language
 
+# Upper bound on what content detection reads. License headers are a few KB; a data
+# dump on one huge line must not be loaded whole.
+CONTENT_DETECTION_MAX_BYTES = 1024 * 1024
+
 # An Objective-C directive starts its line and is followed by a name. A bare word
 # match would also hit MATLAB function handles such as cellfun(@class, x).
 _OBJC_DIRECTIVE = re.compile(
-    r"\s*(?:@(?:interface|implementation|protocol|class)\s+[A-Za-z_]|#\s*import\b)"
+    r"\s*(?:@(?:interface|implementation|protocol|class|import)\s+[A-Za-z_]|#\s*import\b)"
 )
 
 
@@ -96,11 +101,11 @@ def _detect_objc_vs_matlab(file_path: Path) -> Language:
     """Disambiguate .m files between Objective-C and MATLAB.
 
     Objective-C markers, at the start of a line:
-    - @interface, @implementation, @protocol, @class
+    - @interface, @implementation, @protocol, @class, @import
     - #import (ObjC convention; MATLAB uses %)
 
-    Reads up to the first marker, however far down it is: a license header alone
-    is often longer than 1KB.
+    Looks for a marker in the first CONTENT_DETECTION_MAX_BYTES: a license header
+    alone is often longer than 1KB.
 
     Default: MATLAB (more common in wild, predates ObjC .m usage)
 
@@ -111,14 +116,17 @@ def _detect_objc_vs_matlab(file_path: Path) -> Language:
         Language.OBJC or Language.MATLAB
     """
     try:
+        with open(file_path, "rb") as f:
+            head = io.BytesIO(f.read(CONTENT_DETECTION_MAX_BYTES))
+
         # utf-8-sig drops a BOM, which would hide a marker on the first line
-        with open(file_path, encoding="utf-8-sig", errors="ignore") as f:
-            for line in f:
-                if _OBJC_DIRECTIVE.match(line):
-                    logger.debug(
-                        f"Detected Objective-C in {file_path.name} via {line.strip()!r}"
-                    )
-                    return Language.OBJC
+        for line in io.TextIOWrapper(head, encoding="utf-8-sig", errors="ignore"):
+            if match := _OBJC_DIRECTIVE.match(line):
+                logger.debug(
+                    f"Detected Objective-C in {file_path.name} "
+                    f"via {match.group().strip()!r}"
+                )
+                return Language.OBJC
 
         # Default to MATLAB for .m files without Objective-C markers
         # Rationale: MATLAB predates Objective-C's .m extension usage

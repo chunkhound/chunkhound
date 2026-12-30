@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from chunkhound.core.detection import detect_language
+from chunkhound.core.detection.language_detector import CONTENT_DETECTION_MAX_BYTES
 from chunkhound.core.models.file import File
 from chunkhound.core.types.common import Language
 
@@ -245,7 +246,14 @@ plot(x, y);
 
     @pytest.mark.parametrize(
         "first_line",
-        ["#import <UIKit/UIKit.h>", "@implementation Client", "@class Client;"],
+        [
+            "#import <UIKit/UIKit.h>",
+            "@import Foundation;",
+            "@interface Client ()",
+            "@implementation Client",
+            "@protocol ClientDelegate <NSObject>",
+            "@class Client;",
+        ],
     )
     def test_detects_objc_after_long_license_header(self, tmp_path, first_line):
         """A license header longer than 1KB does not turn Objective-C into MATLAB."""
@@ -275,5 +283,14 @@ plot(x, y);
         """Function handles and comments are not Objective-C directives."""
         source = tmp_path / "types.m"
         source.write_text(code, encoding="utf-8")
+
+        assert detect_language(source) == Language.MATLAB
+
+    @pytest.mark.parametrize("filler", ["x", "% data\n"], ids=["one_line", "lines"])
+    def test_detection_stops_at_the_byte_cap(self, tmp_path, filler):
+        """A marker past the cap is not reached, so a huge file is not read whole."""
+        source = tmp_path / "dump.m"
+        padding = filler * (CONTENT_DETECTION_MAX_BYTES // len(filler) + 1)
+        source.write_text(f"{padding}\n@implementation Client\n", encoding="utf-8")
 
         assert detect_language(source) == Language.MATLAB
