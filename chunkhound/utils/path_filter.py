@@ -11,10 +11,8 @@ _FORBIDDEN_PATTERNS = ("..", "~", "*", "?", "[", "]", "\0", "\n", "\r")
 def normalize_path_filter(path_filter: str | None) -> str | None:
     """Validate and normalize a user-provided path filter.
 
-    Separators become ``/`` and leading slashes are removed. Directory filters
-    (no extension in the last segment) end with ``/``; file filters do not.
-    A file extension is a dot after the first character, so ``.github`` is a
-    directory while ``.eslintrc.js`` is a file.
+    Separators become ``/`` and leading slashes are removed. Only a trailing
+    slash supplied by the caller restricts matching to directories.
 
     Args:
         path_filter: User-provided path filter.
@@ -38,22 +36,16 @@ def normalize_path_filter(path_filter: str | None) -> str | None:
 
     normalized = normalized.replace("\\", "/").lstrip("/")
 
-    if normalized and not normalized.endswith("/"):
-        last = normalized.split("/")[-1]
-        if "." not in last[1:]:
-            normalized += "/"
-
     return normalized or None
 
 
 def path_matches_filter(file_path: str, normalized_filter: str) -> bool:
     """Return whether ``file_path`` matches a filter from normalize_path_filter.
 
-    Mirrors the database rule ``CONCAT('/', path) LIKE pattern``: directory
-    filters match a complete path-segment run anywhere (``%/dir/%``); file
-    filters must match the path suffix on a segment boundary (``%/file.py``).
+    Match whole segments anywhere in the path, including its last segment
+    unless the caller explicitly requested a directory.
     """
     candidate = "/" + file_path.replace("\\", "/").lstrip("/")
     if normalized_filter.endswith("/"):
         return f"/{normalized_filter}" in candidate
-    return candidate.endswith(f"/{normalized_filter}")
+    return f"/{normalized_filter}/" in candidate + "/"

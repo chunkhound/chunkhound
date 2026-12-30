@@ -3915,17 +3915,17 @@ class DuckDBProvider(SerialDatabaseProvider):
     def _build_path_like_pattern(normalized_path: str) -> str:
         """Build a LIKE pattern from a normalized path filter.
 
-        Directory patterns (trailing /) keep wildcards on both sides (%/dir/%).
-        File patterns are right-anchored (%/file.py) so module.py does not match
-        module.py.bak.
+        Match whole segments against a path padded with slashes. For an
+        explicit directory, require a character after its slash so the
+        padding alone cannot make a file look like a directory.
 
         Metacharacters (_, %) are escaped so they match literally rather than
         acting as single-character or any-sequence wildcards.
         """
         escaped = escape_like_pattern(normalized_path)
         if escaped.endswith("/"):
-            return f"%/{escaped}%"
-        return f"%/{escaped}"
+            return f"%/{escaped}_%"
+        return f"%/{escaped}/%"
 
     def search_semantic(
         self,
@@ -4036,7 +4036,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                     SELECT c.id AS chunk_id
                     FROM chunks c
                     JOIN files f ON c.file_id = f.id
-                    WHERE CONCAT('/', f.path) LIKE ? ESCAPE '\\'
+                    WHERE CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'
                 ),
                 candidates AS MATERIALIZED (
                     SELECT e.chunk_id, {similarity} AS similarity
@@ -4203,7 +4203,7 @@ class DuckDBProvider(SerialDatabaseProvider):
             params = [pattern]
 
             if normalized_path is not None:
-                where_conditions.append("CONCAT('/', f.path) LIKE ? ESCAPE '\\'")
+                where_conditions.append("CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'")
                 params.append(self._build_path_like_pattern(normalized_path))
 
             where_clause = " AND ".join(where_conditions)
@@ -4411,7 +4411,7 @@ class DuckDBProvider(SerialDatabaseProvider):
             path_condition = ""
             params: list[Any] = [target_embedding, provider, model, chunk_id]
             if normalized_path is not None:
-                path_condition = "AND CONCAT('/', f.path) LIKE ? ESCAPE '\\'"
+                path_condition = "AND CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'"
                 params.append(self._build_path_like_pattern(normalized_path))
 
             # Query for similar chunks (exclude the original chunk)
@@ -4523,7 +4523,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             if normalized_path is not None:
                 path_pattern = self._build_path_like_pattern(normalized_path)
-                path_condition = "AND CONCAT('/', f.path) LIKE ? ESCAPE '\\'"
+                path_condition = "AND CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'"
                 query_params.append(path_pattern)
             query_params.append(limit)
 

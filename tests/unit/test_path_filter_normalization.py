@@ -10,6 +10,7 @@ No database required — these are pure string functions.
 import pytest
 
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+from chunkhound.utils.path_filter import path_matches_filter
 
 
 def _normalize(path: str | None) -> str | None:
@@ -28,75 +29,49 @@ class TestNormalizeNoneOrEmpty:
         assert _normalize(value) is None
 
 
-class TestNormalizeClassifiesDirectories:
-    """Paths whose final component has no extension (or is a hidden dir) get
-    a trailing slash, making them directory patterns in LIKE queries.
-    """
+class TestNormalizeSegments:
+    """Only the caller can say whether a path must be a directory."""
 
     @pytest.mark.parametrize(
-        "path, expected",
+        "path",
         [
-            ("src", "src/"),
-            ("src/lib", "src/lib/"),
-            (".github", ".github/"),
-            (".github/workflows", ".github/workflows/"),
-            (".vscode", ".vscode/"),
-            ("/repo_a", "repo_a/"),
-            ("repo_a/", "repo_a/"),
+            "src",
+            "src/lib",
+            "src/Acme.Core",
+            ".github",
+            ".github/workflows",
+            ".vscode",
+            "repo_a/",
+            "module.py",
+            "utils.ts",
+            "src/main.ts",
+            "Makefile",
+            "my.file.tar.gz",
+            ".eslintrc.js",
+            ".eslintrc.json",
+            ".yamllint.yml",
+            "config/.secret.toml",
+            ".env",
+            ".gitignore",
+            ".dockerignore",
         ],
     )
-    def test_directory_paths_get_trailing_slash(self, path, expected):
-        assert _normalize(path) == expected
+    def test_preserves_segments_and_explicit_trailing_slash(self, path):
+        assert _normalize("/" + path) == path
 
 
-class TestNormalizeClassifiesFiles:
-    """Paths whose final component has a non-leading dot are treated as files
-    (no trailing slash), producing right-anchored LIKE patterns.
-    """
-
-    @pytest.mark.parametrize(
-        "path, expected",
-        [
-            ("module.py", "module.py"),
-            ("utils.ts", "utils.ts"),
-            ("src/main.ts", "src/main.ts"),
-            ("Makefile", "Makefile/"),
-            ("my.file.tar.gz", "my.file.tar.gz"),
-            (".eslintrc.js", ".eslintrc.js"),
-            (".eslintrc.json", ".eslintrc.json"),
-            (".yamllint.yml", ".yamllint.yml"),
-            ("config/.secret.toml", "config/.secret.toml"),
-        ],
-    )
-    def test_file_paths_have_no_trailing_slash(self, path, expected):
-        assert _normalize(path) == expected
-
-
-class TestNormalizeHiddenFilesWithoutExtension:
-    """Hidden files WITHOUT an extension (.env, .gitignore) start with a dot
-    but have no second dot, so they are conservatively classified as directories.
-    This is a documented trade-off: the primary use case is directory scoping,
-    and source code indexing rarely targets bare dotfiles.
-    """
-
-    @pytest.mark.parametrize(
-        "path, expected",
-        [
-            (".env", ".env/"),
-            (".gitignore", ".gitignore/"),
-            (".dockerignore", ".dockerignore/"),
-        ],
-    )
-    def test_hidden_dotfiles_classified_as_directories(self, path, expected):
-        assert _normalize(path) == expected
+def test_explicit_directory_does_not_match_a_file():
+    assert path_matches_filter("src/Makefile", "Makefile")
+    assert not path_matches_filter("src/Makefile", "Makefile/")
+    assert path_matches_filter("src/Makefile/docs.py", "Makefile/")
 
 
 class TestNormalizeBackslashes:
     @pytest.mark.parametrize(
         "path, expected",
         [
-            ("\\repo\\a", "repo/a/"),
-            ("repo\\a/b", "repo/a/b/"),
+            ("\\repo\\a", "repo/a"),
+            ("repo\\a/b", "repo/a/b"),
         ],
     )
     def test_backslashes_normalized_to_forward_slashes(self, path, expected):
@@ -123,37 +98,23 @@ class TestNormalizeRejectsDangerous:
             _normalize(f"src/{dangerous}/file.py")
 
 
-class TestBuildLikeDirectoryPatterns:
-    """Directory patterns (trailing /) get wildcards on both sides."""
-
+class TestBuildLikePatterns:
     @pytest.mark.parametrize(
         "path, expected",
         [
-            ("src/", "%/src/%"),
-            ("src/lib/", "%/src/lib/%"),
-            (".github/", "%/.github/%"),
+            ("src/", "%/src/_%"),
+            ("src/lib/", "%/src/lib/_%"),
+            (".github/", "%/.github/_%"),
+            ("module.py", "%/module.py/%"),
+            ("src/main.ts", "%/src/main.ts/%"),
+            ("my.file.tar.gz", "%/my.file.tar.gz/%"),
+            (".eslintrc.js", "%/.eslintrc.js/%"),
+            ("config/.secret.toml", "%/config/.secret.toml/%"),
+            ("src/Acme.Core", "%/src/Acme.Core/%"),
+            ("Makefile", "%/Makefile/%"),
         ],
     )
-    def test_directory_patterns_wildcarded_both_sides(self, path, expected):
-        assert _like(path) == expected
-
-
-class TestBuildLikeFilePatterns:
-    """File patterns (no trailing /) are right-anchored to prevent false
-    positives like module.py matching module.py.bak.
-    """
-
-    @pytest.mark.parametrize(
-        "path, expected",
-        [
-            ("module.py", "%/module.py"),
-            ("src/main.ts", "%/src/main.ts"),
-            ("my.file.tar.gz", "%/my.file.tar.gz"),
-            (".eslintrc.js", "%/.eslintrc.js"),
-            ("config/.secret.toml", "%/config/.secret.toml"),
-        ],
-    )
-    def test_file_patterns_right_anchored(self, path, expected):
+    def test_filter_matches_whole_segments(self, path, expected):
         assert _like(path) == expected
 
 
@@ -163,8 +124,8 @@ class TestBuildLikeSpecialChars:
     @pytest.mark.parametrize(
         "path, expected",
         [
-            ("scope_name/", "%/scope\\_name/%"),
-            ("test%dir/", "%/test\\%dir/%"),
+            ("scope_name/", "%/scope\\_name/_%"),
+            ("test%dir/", "%/test\\%dir/_%"),
         ],
     )
     def test_metacharacters_are_escaped(self, path, expected):
