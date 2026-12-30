@@ -6,6 +6,7 @@ Extends CSS parsing with SCSS-specific constructs:
 - @include               → BLOCK (inline call)
 - rule_set               → DEFINITION (selector string)
 - @media/@keyframes      → BLOCK
+- other at-rules         → BLOCK (@font-face, @page, @layer, ...)
 - @import/@use/@forward  → IMPORT
 - comment                → COMMENT
 """

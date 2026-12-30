@@ -413,10 +413,6 @@ def test_root_vars_tail_position_in_selector_list(css_parser):
     )
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
-
-
 @pytest.mark.parametrize("language", [Language.CSS, Language.SCSS])
 @pytest.mark.parametrize(
     ("code", "symbol"),
@@ -443,3 +439,17 @@ def test_nested_at_rule_stays_in_its_rule_set(css_parser):
     code = ".b { @apply px-4; }"
     chunks = css_parser.parse_content(code, "test.css", file_id=1)
     assert [(c.symbol, c.code) for c in chunks] == [(".b", code)]
+
+
+@pytest.mark.parametrize("language", [Language.CSS, Language.SCSS])
+def test_long_at_rule_name_is_marked_as_truncated(language):
+    """A cut at-rule name ends in "...", like a cut selector does."""
+    layers = ", ".join(f"layer{i}" for i in range(40))
+    code = f"@layer {layers};"
+    parser = ParserFactory().create_parser(language)
+    chunks = parser.parse_content(code, f"test.{language.value}", file_id=1)
+    assert [c.symbol for c in chunks] == [code[:60] + "..."]
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

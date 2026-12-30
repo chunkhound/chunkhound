@@ -74,7 +74,9 @@ def extract_at_rule_name(node: Node, content: bytes) -> str:
         if name == "@font-face":
             # Files often hold many @font-face rules; the line tells them apart.
             return f"@font-face_line{node.start_point[0] + 1}"
-        return name[:_MAX_SELECTOR_LEN]
+        if len(name) > _MAX_SELECTOR_LEN:
+            name = name[:_MAX_SELECTOR_LEN] + "..."
+        return name
     # Fallback for unexpected at-rule types; use @ prefix for naming consistency.
     at_name = node.type.replace("_statement", "")
     return f"@{at_name}_line{node.start_point[0] + 1}"
