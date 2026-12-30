@@ -376,6 +376,13 @@ impl RealtimeConsumerCore {
                     failed: true,
                 }
             }
+            RunOutcome::Cancelled => {
+                // A cancelled run is a clean shutdown, not a failure: do not
+                // requeue and do not record the paths as failed. The consumer is
+                // stopping, so there is no next poll to serve them from.
+                self.last_batch_outcome = Some(RunOutcome::Cancelled);
+                RunFinished::settled()
+            }
             RunOutcome::DatabaseBusy => {
                 // The batch retry budget is shared by its file entries and its
                 // folder requests: a folder-only batch has no entries, so its

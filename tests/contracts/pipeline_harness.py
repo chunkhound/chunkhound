@@ -4,9 +4,14 @@ Indexing helpers for the contract tests: build an index through the service
 entry point or the native pipeline and compare their output.
 """
 
+import json
 from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 import duckdb
@@ -15,6 +20,37 @@ from chunkhound.core.config.config import Config
 from chunkhound.core.utils.path_utils import get_relative_path_safe
 from chunkhound.registry import configure_registry, create_indexing_coordinator
 from chunkhound.services.directory_indexing_service import DirectoryIndexingService
+
+
+@contextmanager
+def loopback_embedding_server(
+    respond: Callable[[BaseHTTPRequestHandler, dict[str, Any]], None],
+) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    """Serve embedding fixture replies and record their requests."""
+    requests: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
+            length = self.headers.get("Content-Length")
+            if length is None:
+                self.send_error(411, "Length Required")
+                return
+            body = json.loads(self.rfile.read(int(length)))
+            requests.append(body)
+            respond(self, body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1", requests
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+        assert not thread.is_alive()
 
 
 @dataclass

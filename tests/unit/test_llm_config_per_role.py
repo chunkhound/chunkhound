@@ -170,18 +170,6 @@ def test_grok_map_hyde_override_rejects_xhigh_reasoning_effort():
         )
 
 
-def test_grok_autodoc_cleanup_override_rejects_xhigh_reasoning_effort():
-    with pytest.raises(ValueError, match="grok does not support"):
-        LLMConfig(
-            provider="openai",
-            utility_model="gpt-5-nano",
-            synthesis_model="gpt-5",
-            autodoc_cleanup_provider="grok",
-            autodoc_cleanup_model="grok-4-1-fast-reasoning",
-            autodoc_cleanup_reasoning_effort="xhigh",
-        )
-
-
 def test_opencode_cli_model_convenience_field_sets_both_roles():
     """Test that 'model' convenience field works for opencode-cli.
 
@@ -209,7 +197,7 @@ def test_registry_provider_without_model_is_not_configured():
     assert cfg.is_provider_configured() is False
     assert cfg.get_missing_config() == [
         "explicit model selection required for registry provider roles: "
-        "utility, synthesis, map_hyde, autodoc_cleanup"
+        "utility, synthesis, map_hyde"
     ]
 
 
@@ -303,7 +291,7 @@ def test_gemini_without_model_shows_in_get_missing_config():
     missing = cfg.get_missing_config()
     assert missing == [
         "explicit model selection required for gemini roles: "
-        "utility, synthesis, map_hyde, autodoc_cleanup"
+        "utility, synthesis, map_hyde"
     ], f"Unexpected missing config: {missing}"
 
 
@@ -674,34 +662,6 @@ def test_opencode_cli_model_validator_map_hyde_provider_requires_explicit_model(
     assert cfg.map_hyde_provider == "opencode-cli"
 
 
-def test_opencode_cli_model_validator_autodoc_provider_requires_explicit_model():
-    """Switching autodoc_cleanup providers must not inherit the synthesis model."""
-    with pytest.raises(
-        ValueError,
-        match=(
-            "autodoc_cleanup provider override requires an explicit "
-            "autodoc_cleanup_model"
-        ),
-    ):
-        LLMConfig(
-            provider="openai",
-            synthesis_model="gpt-5",
-            utility_model="gpt-5-nano",
-            autodoc_cleanup_provider="opencode-cli",
-            api_key="test",
-        )
-
-    cfg = LLMConfig(
-        provider="openai",
-        synthesis_model="gpt-5",
-        utility_model="gpt-5-nano",
-        autodoc_cleanup_provider="opencode-cli",
-        autodoc_cleanup_model="openai/gpt-5",
-        api_key="test",
-    )
-    assert cfg.autodoc_cleanup_provider == "opencode-cli"
-
-
 def test_opencode_cli_model_validator_valid_models_pass():
     """Ensure valid provider/model format passes validation."""
     cfg = LLMConfig(
@@ -772,8 +732,8 @@ class TestDeepSeekProviderDefaults:
         assert "api_key (set CHUNKHOUND_LLM_API_KEY)" in missing
 
 
-def test_map_hyde_and_autodoc_cleanup_do_not_inherit_global_codex_reasoning_effort():
-    """map_hyde and autodoc_cleanup don't inherit global codex_reasoning_effort.
+def test_map_hyde_does_not_inherit_global_codex_reasoning_effort():
+    """map_hyde doesn't inherit global codex_reasoning_effort.
 
     utility/synthesis fall back to codex_reasoning_effort; the secondary roles
     don't — they only use their own role-specific effort field or nothing.
@@ -791,16 +751,13 @@ def test_map_hyde_and_autodoc_cleanup_do_not_inherit_global_codex_reasoning_effo
     assert utility_config["reasoning_effort"] == "high"
     assert synthesis_config["reasoning_effort"] == "high"
 
-    # map_hyde and autodoc_cleanup are NOT returned by get_provider_configs(),
-    # so the only way they could get the effort is via the runtime build functions.
+    # map_hyde is NOT returned by get_provider_configs(),
+    # so the only way it could get the effort is via the runtime build functions.
     # Verify the contract: get_provider_configs() output does NOT carry forward
     # reasoning_effort as a signal for secondary roles to blindly inherit.
-    # (The secondary roles strip it when the provider changes; see llm.py and
-    # autodoc_cleanup.py.)
+    # (The secondary roles strip it when the provider changes; see llm.py.)
     assert "map_hyde_reasoning_effort" not in utility_config
     assert "map_hyde_reasoning_effort" not in synthesis_config
-    assert "autodoc_cleanup_reasoning_effort" not in utility_config
-    assert "autodoc_cleanup_reasoning_effort" not in synthesis_config
 
 
 def test_map_hyde_inherits_synthesis_model_but_not_global_codex_effort():
@@ -812,21 +769,6 @@ def test_map_hyde_inherits_synthesis_model_but_not_global_codex_effort():
     )
 
     role_cfg = cfg.get_provider_config_for_role("map_hyde")
-
-    assert role_cfg["provider"] == "openai"
-    assert role_cfg["model"] == "gpt-5"
-    assert "reasoning_effort" not in role_cfg
-
-
-def test_autodoc_cleanup_inherits_synthesis_model_but_not_global_codex_effort():
-    cfg = LLMConfig(
-        provider="openai",
-        utility_model="gpt-5-nano",
-        synthesis_model="gpt-5",
-        codex_reasoning_effort="high",
-    )
-
-    role_cfg = cfg.get_provider_config_for_role("autodoc_cleanup")
 
     assert role_cfg["provider"] == "openai"
     assert role_cfg["model"] == "gpt-5"
@@ -868,7 +810,6 @@ def test_get_provider_config_for_role_propagates_structured_outputs_to_secondary
     ("role", "provider", "model", "synth_provider"),
     [
         ("map_hyde", "anthropic", "claude-opus-4-7", "deepseek"),
-        ("autodoc_cleanup", "claude-code-cli", "claude-haiku-4-5", "deepseek"),
     ],
 )
 def test_role_config_does_not_propagate_structured_outputs_across_provider_switch(
@@ -963,7 +904,7 @@ def test_get_provider_config_for_role_supports_structured_outputs_none_is_omitte
         synthesis_model="gpt-5",
     )
 
-    for role in ("utility", "synthesis", "map_hyde", "autodoc_cleanup"):
+    for role in ("utility", "synthesis", "map_hyde"):
         role_cfg = cfg.get_provider_config_for_role(role)
         assert "supports_structured_outputs" not in role_cfg, (
             f"{role} should not have supports_structured_outputs when unset"
@@ -1137,7 +1078,6 @@ def test_no_key_providers_omit_api_key_in_base_role_configs(
     [
         ("synthesis", "codex-cli", "codex"),
         ("map_hyde", "opencode-cli", "openai/gpt-5-mini"),
-        ("autodoc_cleanup", "claude-code-cli", "claude-haiku-4-5"),
     ],
 )
 def test_get_provider_config_for_role_strips_api_key_for_no_key_provider_switch(

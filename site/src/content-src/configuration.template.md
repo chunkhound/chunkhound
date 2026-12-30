@@ -333,7 +333,7 @@ The delta-only gate above relies on structured error codes returned by `Config.v
 |---|---|
 | `missing_required_config` | Required top-level configuration is absent for the command. |
 | `llm_not_configured` | No LLM provider configured for a command that needs one. |
-| `llm_missing_role_config` | An LLM role (utility, synthesis, map_hyde, autodoc_cleanup) is missing its provider/model. |
+| `llm_missing_role_config` | An LLM role (utility, synthesis, map_hyde) is missing its provider/model. |
 | `embedding_not_configured` | No embedding provider, or the provider is missing required fields for the command. |
 | `mcp_non_loopback_no_auth` | `mcp.host` binds to a non-loopback interface without `mcp.auth_token`. |
 | `mcp_cors_no_auth` | `mcp.cors` is enabled without `mcp.auth_token`. |
@@ -662,6 +662,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | Fluence | `fluence` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | Must be set explicitly (configurator defaults to `deepseek/deepseek-v4.1-flash`) | [Fluence Inference](https://inference.fluence.cloud) API (`GET /v1/models` is public); model IDs are `vendor/model`. LLM only: pair with a separate embedding provider. Registry providers require explicit `model`. |
 | HaryAI | `haryai` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-flash`) | Must be set explicitly (configurator defaults to `deepseek-flash`) | [HaryAI](https://haryai.com/en/docs/api) OpenAI-compatible API; models for your key are listed at `GET /v1/models` (chat models have `model_type` `text`). Registry providers require explicit `model`. |
 | Voight | `voight` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-27b`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-27b`) | [Voight](https://docs.voight.xyz/gateway/quickstart) OpenAI-compatible API; model IDs are `provider/model`, listed at `GET /v1/models`. Registry providers require explicit `model`. |
+| Nodecode | `nodecode` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `nodecode-cyber-v1`) | Must be set explicitly (configurator defaults to `nodecode-cyber-v1`) | [Cyber v1](https://nodecode.ai/docs/cyber) via Chat Completions. Configure embeddings separately. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.

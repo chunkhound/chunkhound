@@ -78,6 +78,7 @@ except ImportError as e:
 
 scan_files_with_errors = _native_module.scan_files_with_errors
 IndexingPipeline = _native_module.IndexingPipeline
+delete_paths = _native_module.delete_paths
 PipelineReport = _native_module.PipelineReport
 ParseCallConfig = _native_module.ParseCallConfig
 AnalyticsRecorder = _native_module.AnalyticsRecorder
@@ -92,3 +93,4 @@ DatabaseLayoutError = _native_module.DatabaseLayoutError
 DatabaseFilesystemError = _native_module.DatabaseFilesystemError
 PipelineCancellationToken = _native_module.PipelineCancellationToken
 PipelineCancelledError = _native_module.PipelineCancelledError
+RustRealtimeConsumer = _native_module.RustRealtimeConsumer
