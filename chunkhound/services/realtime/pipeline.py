@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import os
 import random
 import stat
 import time
@@ -14,18 +15,20 @@ from loguru import logger
 
 from chunkhound.core.utils.path_utils import normalize_realtime_path
 from chunkhound.pipeline_bridge import rust_mtime_epsilon
-from chunkhound.utils.logging_guard import log_if_not_mcp
 from chunkhound.providers.database.duckdb_provider import DuckDBTransactionConflictError
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
+from chunkhound.services.indexing_coordinator import DiscoveryResult
 from chunkhound.services.realtime_path_filter import (
     RealtimePathFilter,
     WalkResult,
 )
+from chunkhound.utils.logging_guard import log_if_not_mcp
 
 from .events import (
     RealtimeMutation,
+    SimpleEventHandler,
     normalize_file_path,
     watchdog_event_filter,
 )
@@ -827,6 +830,42 @@ class RealtimePipelineMixin:
         )
 
     def _complete_event_queue_overflow_burst(self, *, success: bool) -> None:
+        # With the Rust consumer opted in, the core owns the overflow burst
+        # state. Complete it here when the resync finishes so its snapshot
+        # leaves `reconciling`/`failed` and reports the dropped count.
+        rust_consumer = self.rust_consumer
+        if rust_consumer is not None:
+            snapshot = self._rust_consumer_snapshot() or {}
+            overflow = snapshot.get("overflow")
+            if isinstance(overflow, dict) and overflow.get("state") not in (
+                None,
+                "idle",
+            ):
+                drop_count = max(
+                    int(overflow.get("current_burst_dropped", 0) or 0), 1
+                )
+                try:
+                    rust_consumer.complete_overflow_burst(success)
+                except Exception as error:  # pragma: no cover - defensive
+                    logger.warning(
+                        f"Realtime Rust consumer overflow completion failed: {error}"
+                    )
+                if success:
+                    message = (
+                        "Realtime event queue overflow recovered after dropping "
+                        f"{drop_count} {self._overflow_drop_label(drop_count)}."
+                    )
+                    logger.info(message)
+                    self._set_warning(message)
+                else:
+                    message = (
+                        "Realtime event queue overflow reconciliation failed after "
+                        f"dropping {drop_count} "
+                        f"{self._overflow_drop_label(drop_count)}."
+                    )
+                    logger.warning(message)
+                    self._set_warning(message)
+
         if self._event_queue_overflow_state == "idle":
             return
 
@@ -855,6 +894,12 @@ class RealtimePipelineMixin:
     def _handle_queue_result(
         self, event_type: str, file_path: Path, accepted: bool, reason: str | None
     ) -> None:
+        """Update loop-owned event-queue bookkeeping (runs on the service loop).
+
+        The watchdog observer thread reaches this through ``forward_to_loop``
+        when ``SimpleEventHandler`` uses the native ``submit_callback``; the
+        asyncio-queue path invokes it from its own loop callback.
+        """
         timestamp = self._utc_now()
         self._event_queue_last_event_type = event_type
         self._event_queue_last_file_path = str(file_path)
@@ -873,11 +918,16 @@ class RealtimePipelineMixin:
                 scope="included",
             )
             if reason == "queue_full":
-                self._record_event_queue_overflow(
-                    event_type,
-                    file_path,
-                    timestamp=timestamp,
-                )
+                # With the Rust consumer opted in, its core records the
+                # overflow burst and raises the resync request. Starting a
+                # second Python resync request here would race the Rust one
+                # and, from a producer thread, is not loop-safe.
+                if not self._rust_realtime_consumer_enabled():
+                    self._record_event_queue_overflow(
+                        event_type,
+                        file_path,
+                        timestamp=timestamp,
+                    )
             else:
                 self._set_warning(
                     f"realtime event dropped ({reason or 'unknown_reason'})"
@@ -1171,12 +1221,89 @@ class RealtimePipelineMixin:
         memory.recheck_after = None if at_end else last
         return gone
 
-    def _collect_supported_files(self, dir_path: Path) -> WalkResult:
+    def _walk_new_directory(self, dir_path: Path) -> WalkResult:
         """Collect supported files in a directory off the event loop."""
         path_filter = RealtimePathFilter(
             config=self.config, root_path=self._path_filter_root(dir_path)
         )
         return path_filter.walk_files(dir_path)
+
+    def _collect_supported_files(self, dir_path: Path) -> DiscoveryResult:
+        """Collect supported files for the Rust consumer's folder reconcile.
+
+        Returns a ``DiscoveryResult``: still a plain list for existing callers,
+        plus ``incomplete=True`` when any walk/stat/filter error was tolerated.
+        Folder reconciliation in the Rust consumer uses that flag to skip
+        deletes for a partial scan.
+        """
+        simple_handler = SimpleEventHandler(
+            None,
+            self.config,
+            None,
+            root_path=self._path_filter_root(dir_path),
+        )
+        supported_files: list[Path] = []
+        walk_errors: list[OSError] = []
+
+        def _record_walk_error(error: OSError) -> None:
+            # A dangling symlink or an entry that vanishes mid-scan is
+            # "not present", not a partial scan: nothing named by it remains,
+            # so ignoring it cannot leave an orphaned database row. Any other
+            # walk error (permission denied, I/O failure) stays incomplete.
+            if isinstance(error, FileNotFoundError):
+                return
+            walk_errors.append(error)
+
+        try:
+            dir_path.stat()
+        except FileNotFoundError:
+            # The scan root does not exist. That is a complete, empty scan, not
+            # an incomplete one, so folder reconciliation still deletes the
+            # stale rows left by a delete-then-create or rename race.
+            return DiscoveryResult([], incomplete=False)
+        except OSError:
+            # Any other root error is reported by os.walk through onerror, so
+            # the scan is still marked incomplete below.
+            pass
+
+        # ``Path.rglob`` silently skips unreadable subdirectories, so a partial
+        # listing is indistinguishable from a complete one. ``os.walk`` reports
+        # those errors through ``onerror`` (and follows symlinked directories
+        # only when asked, matching rglob's default), so completeness is known.
+        for current_dir, _dirnames, filenames in os.walk(
+            dir_path, onerror=_record_walk_error
+        ):
+            for filename in filenames:
+                file_path = Path(current_dir) / filename
+                # ``Path.is_file()`` suppresses OSError and returns False (since
+                # Python 3.14, and quietly for permission errors before that),
+                # so a failed metadata lookup would look like "not a file" and
+                # leave the scan looking complete. ``stat()`` raises: a missing
+                # entry (dangling symlink, vanished file) is not present and is
+                # skipped; any other OSError is recorded as incomplete.
+                try:
+                    file_stat = file_path.stat()
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    walk_errors.append(error)
+                    continue
+                if not stat.S_ISREG(file_stat.st_mode):
+                    continue
+                try:
+                    if simple_handler._should_index(file_path):
+                        supported_files.append(file_path)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    walk_errors.append(error)
+
+        if walk_errors:
+            logger.warning(
+                f"Folder discovery for {dir_path} was incomplete: "
+                f"{len(walk_errors)} walk error(s); first={walk_errors[0]}"
+            )
+        return DiscoveryResult(supported_files, incomplete=bool(walk_errors))
 
     def _path_filter_root(self, fallback_path: Path | None = None) -> Path:
         """Return the logical workspace root for realtime scope decisions."""
@@ -1237,6 +1364,8 @@ class RealtimePipelineMixin:
                             logger.debug(f"Polling detected new file: {file_path}")
                             self._debug(f"polling detected new file: {file_path}")
                             self._record_source_event("created", file_path)
+                            if self._route_polling_event("created", file_path):
+                                continue
                             accepted = await self.add_file(file_path, priority="change")
                             if accepted:
                                 self._record_accepted_event("created", file_path)
@@ -1256,6 +1385,8 @@ class RealtimePipelineMixin:
                             logger.debug(f"Polling detected modified file: {file_path}")
                             self._debug(f"polling detected modified file: {file_path}")
                             self._record_source_event("modified", file_path)
+                            if self._route_polling_event("modified", file_path):
+                                continue
                             accepted = await self.add_file(file_path, priority="change")
                             if accepted:
                                 self._record_accepted_event("modified", file_path)
@@ -1276,6 +1407,8 @@ class RealtimePipelineMixin:
                     for file_path in snapshot.deleted:
                         logger.debug(f"Polling detected deleted file: {file_path}")
                         self._record_source_event("deleted", file_path)
+                        if self._route_polling_event("deleted", file_path):
+                            continue
                         self._record_accepted_event("deleted", file_path)
                         delete_source_generation: int | None = (
                             self._current_source_generation(file_path)
@@ -1317,6 +1450,18 @@ class RealtimePipelineMixin:
             # Force cleanup of any lingering file handles on Windows
             gc.collect()
             logger.debug("Polling monitor stopped")
+
+    def _route_polling_event(self, event_type: str, file_path: Path) -> bool:
+        """Hand a polling-detected event to the opt-in Rust consumer.
+
+        Returns ``True`` when the Rust consumer took the event (accepted or
+        dropped), in which case the caller must skip the Python queue path;
+        ``False`` when the flag is off and the caller keeps today's behavior.
+        The accepted/dropped bookkeeping happens inside ``submit_producer_event``.
+        """
+        routed = self.submit_producer_event(event_type, file_path)
+        return routed is not None
+
     async def add_file(self, file_path: Path, priority: str = "change") -> bool:
         """Add file to the realtime pipeline and report whether work was admitted."""
         operation, debounced = self._normalize_add_priority(priority)
@@ -1833,7 +1978,7 @@ class RealtimePipelineMixin:
         self._record_processing_started(dir_path)
         completed = False
         try:
-            walk = await asyncio.to_thread(self._collect_supported_files, dir_path)
+            walk = await asyncio.to_thread(self._walk_new_directory, dir_path)
 
             # Add files to processing queue
             for file_path in walk.files:

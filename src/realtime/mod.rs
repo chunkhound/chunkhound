@@ -1,9 +1,14 @@
-//! Realtime indexing consumer core (Milestone 1).
+//! Realtime indexing consumer.
 //!
-//! A deterministic state machine that ports the decision-making of the Python
-//! realtime consumer (`chunkhound/services/realtime/`) into Rust, with no PyO3
-//! and no DuckDB so it can be built and tested in isolation. Milestone 2 wires
-//! it to Python and to the database handover.
+//! This private module has two layers:
+//!
+//! - `state_machine` and `types` are pure Rust (no PyO3, no DuckDB). The
+//!   deterministic state machine ports the decision-making of the Python
+//!   realtime consumer (`chunkhound/services/realtime/`) so it can be built
+//!   and tested in isolation.
+//! - `consumer` is the runtime layer: the [`ConsumerRuntime`] engine, the
+//!   [`BatchRunner`] and [`FolderExpander`] seams it drives, and the PyO3
+//!   wrapper [`RustRealtimeConsumer`] registered in `lib.rs`.
 //!
 //! Entry points on [`RealtimeConsumerCore`]:
 //!
@@ -21,12 +26,21 @@
 mod state_machine;
 mod types;
 
-// The module is private until Milestone 2 wires it to Python, so these
-// re-exports are only reachable inside the crate; the allows keep the M1
-// surface intact until then. Remove with the module-level dead_code allow.
+// The consumer runtime and its PyO3 surface. `RustRealtimeConsumer` is
+// registered in `lib.rs`; the runtime traits are the seam tests drive.
+pub mod consumer;
+
 #[allow(unused_imports)]
+// Re-exported for sibling modules and tests through `crate::realtime::*`.
+pub use consumer::{
+    BatchRunResult, BatchRunner, Clock, ConsumerRuntime, ConsumerStatus, FolderExpander,
+    RustRealtimeConsumer, SystemClock,
+};
+#[allow(unused_imports)]
+// Re-exported for sibling modules and tests through `crate::realtime::*`.
 pub use state_machine::{RealtimeConsumerConfig, RealtimeConsumerCore};
 #[allow(unused_imports)]
+// Re-exported for sibling modules and tests through `crate::realtime::*`.
 pub use types::{
     Batch, ChangeChunk, EventKind, Operation, OverflowSnapshot, OverflowState, ResyncRequest,
     RetryPlan, RunFinished, RunOutcome, Stats, SubmitOutcome, SubmitRejectReason, DEBOUNCE_SECONDS,
@@ -36,3 +50,6 @@ pub use types::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod consumer_tests;

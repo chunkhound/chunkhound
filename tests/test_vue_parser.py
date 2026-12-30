@@ -388,14 +388,17 @@ function handleClick() {
         template_chunks = [
             c for c in chunks if c.metadata.get('vue_section') == 'template'
         ]
-        assert len(chunks) == 3
+        assert len(chunks) == 5
         assert len(template_chunks) == 1
         assert template_chunks[0].metadata['handler_expression'] == 'handleClick'
 
-        # The regular script contributes its default export; the setup
-        # script contributes handleClick and records the defineProps macro.
+        # The regular script contributes its interface and default export; the
+        # setup script contributes Props and handleClick and records the
+        # defineProps macro.
         by_symbol = {c.symbol: c for c in script_chunks}
-        assert set(by_symbol) == {'export_default', 'handleClick'}
+        assert set(by_symbol) == {
+            'ComponentOptions', 'export_default', 'Props', 'handleClick'
+        }
         assert by_symbol['export_default'].metadata['vue_script_setup'] is False
         assert "'MyComponent'" in by_symbol['export_default'].code
         assert by_symbol['handleClick'].metadata['vue_script_setup'] is True

@@ -404,4 +404,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://docs.voight.xyz/gateway/quickstart",
         auth_url="https://dashboard.voight.xyz/keys",
     ),
+    "nodecode": OpenAICompatibleSpec(
+        name="nodecode",
+        default_base_url="https://api.nodecode.ai/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://nodecode.ai/docs/cyber",
+        auth_url="https://nodecode.ai/account/keys",
+    ),
 }

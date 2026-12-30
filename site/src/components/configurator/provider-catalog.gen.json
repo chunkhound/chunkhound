@@ -139,6 +139,12 @@
       "authUrl": "https://console.trymorse.ai"
     },
     {
+      "id": "nodecode",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://nodecode.ai/account/keys"
+    },
+    {
       "id": "obscurify-ai",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
