@@ -13,6 +13,11 @@ from chunkhound.core.models import Chunk, File
 from chunkhound.core.types.common import ChunkId
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.file_discovery_cache import FileDiscoveryCache
+from chunkhound.providers.database.lifecycle import (
+    Readiness,
+    owns_readiness,
+    readiness_owner,
+)
 from chunkhound.providers.database.serial_executor import SerialDatabaseExecutor
 from chunkhound.utils.logging_guard import log_if_not_mcp
 
@@ -22,6 +27,10 @@ if TYPE_CHECKING:
     from chunkhound.services.embedding_service import EmbeddingService
     from chunkhound.services.indexing_coordinator import IndexingCoordinator
     from chunkhound.services.search_service import SearchService
+
+# Executor operations that open or close the connection themselves, so they must
+# not wait for the database to be open.
+_LIFECYCLE_OPERATIONS = frozenset({"connect", "disconnect"})
 
 
 class SerialDatabaseProvider(ABC):
@@ -78,6 +87,10 @@ class SerialDatabaseProvider(ABC):
         # Base directory for path normalization (immutable after initialization)
         self._base_directory: Path = base_directory
 
+        # The database opens on connect() or on the first operation.
+        self._readiness = Readiness()
+        self._closed = False
+
     @abstractmethod
     def _create_connection(self) -> Any:
         """Create and return a database connection.
@@ -122,7 +135,52 @@ class SerialDatabaseProvider(ABC):
         return None
 
     def connect(self) -> None:
-        """Establish database connection and initialize schema."""
+        """Open the database now, even if it is already open.
+
+        This reopens the connection after a compaction or a Rust run released
+        it. A failed open leaves the provider usable: the next ``connect()`` or
+        ``ensure_ready*`` call tries again.
+        """
+        self._ensure_ready(force=True)
+
+    def ensure_ready(self) -> None:
+        """Open the database if it is not open yet.
+
+        Idempotent. Concurrent callers share one open and all get its failure.
+        """
+        self._ensure_ready(force=False)
+
+    async def ensure_ready_async(self) -> None:
+        """Open the database if it is not open yet, without blocking the loop."""
+        if owns_readiness(self):
+            return
+        self._raise_if_closed()
+        claim = self._readiness.claim(force=False)
+        if claim is not None:
+            await self._readiness.wait_async(claim, self._open_ready)
+
+    def _ensure_ready(self, *, force: bool) -> None:
+        if owns_readiness(self):
+            return
+        self._raise_if_closed()
+        claim = self._readiness.claim(force)
+        if claim is not None:
+            self._readiness.wait(claim, self._open_ready)
+
+    def _raise_if_closed(self) -> None:
+        # close() shuts the executor down, so the database cannot be reopened.
+        if self._closed:
+            raise RuntimeError(f"{self.__class__.__name__} is closed")
+
+    def _open_ready(self) -> None:
+        with readiness_owner(self):
+            self._open()
+
+    def _open(self) -> None:
+        """Compose the services if needed, then open the database.
+
+        Runs once per readiness attempt; subclasses extend it.
+        """
         try:
             # A directly built provider composes its own services. Compose before
             # opening, so a composition failure leaves no connection or file lock.
@@ -146,9 +204,17 @@ class SerialDatabaseProvider(ABC):
 
     def disconnect(self, skip_checkpoint: bool = False) -> None:
         """Close database connection with optional checkpointing."""
+        if self._closed:
+            return
+        opened = self._readiness.ready
+        self._closed = True
+        self._readiness.reset()
         try:
-            # Perform final operations in DB thread
-            self._execute_in_db_thread_sync("disconnect", skip_checkpoint)
+            # Perform final operations in DB thread. A provider that never opened
+            # has nothing to checkpoint, and running the disconnect would open a
+            # connection just to close it; the shutdown below closes any left.
+            if opened:
+                self._execute_in_db_thread_sync("disconnect", skip_checkpoint)
         finally:
             # Clear thread-local storage
             self._executor.clear_thread_local()
@@ -168,6 +234,8 @@ class SerialDatabaseProvider(ABC):
                 in that case — Python's DuckDB connection would still be open
                 on the same file Rust is about to write to.
         """
+        # Whatever the outcome, the connection must be reopened before use.
+        self._readiness.reset()
         try:
             self._execute_in_db_thread_sync(
                 "disconnect", False, _bypass_rust_pipeline_guard=True
@@ -208,12 +276,28 @@ class SerialDatabaseProvider(ABC):
         return self._executor.is_compaction_in_progress()
 
     def _execute_in_db_thread_sync(self, operation_name: str, *args, **kwargs) -> Any:
-        """Execute operation synchronously in DB thread."""
+        """Execute operation synchronously in DB thread, once the database is open."""
+        if self._opens_before(operation_name):
+            self.ensure_ready()
         return self._executor.execute_sync(self, operation_name, *args, **kwargs)
 
     async def _execute_in_db_thread(self, operation_name: str, *args, **kwargs) -> Any:
-        """Execute operation asynchronously in DB thread."""
+        """Execute operation asynchronously in DB thread, once the database is open."""
+        if self._opens_before(operation_name):
+            await self.ensure_ready_async()
         return await self._executor.execute_async(self, operation_name, *args, **kwargs)
+
+    def _opens_before(self, operation_name: str) -> bool:
+        """Whether the database must be opened before running the operation.
+
+        While a compaction or a Rust run holds the database file, the executor
+        rejects the operation with its usual error, so there is nothing to open.
+        """
+        return not (
+            operation_name in _LIFECYCLE_OPERATIONS
+            or self.is_compaction_in_progress()
+            or self.is_rust_pipeline_in_progress()
+        )
 
     def get_base_directory(self) -> Path:
         """Get the current base directory for path normalization."""

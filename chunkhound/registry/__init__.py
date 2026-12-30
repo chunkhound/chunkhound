@@ -144,6 +144,9 @@ class ProviderRegistry:
     def __init__(self):
         """Initialize the provider registry."""
         self._providers: dict[str, Any] = {}
+        # Names whose provider this registry built, and so closes when it is
+        # replaced. A provider a caller registered stays the caller's to close.
+        self._owned: set[str] = set()
         self._services: RetainedServices = {}
         self._language_parsers: LazyLanguageParsers = LazyLanguageParsers()
         self._config: Config | None = None
@@ -169,13 +172,15 @@ class ProviderRegistry:
         self._register_embedding_from(embedding_manager, strict=False)
         if embedding_manager is None:
             self._setup_embedding_provider()
-        # TODO(#757): close a provider that this call replaces. Configuring the
-        # same registry twice after a successful connect leaves the first
-        # provider open, holding its database file.
+        # Registering the new provider closes the one a previous call built,
+        # releasing its database file before the new provider opens it.
         self._setup_database_provider()
         self._setup_language_parsers()
         self._bind_service_graph()
-        self._connect_database_provider()
+        # Open now, so a bad database path fails at startup rather than on the
+        # first operation. A failed open leaves the provider registered and
+        # retryable; configuring again replaces and closes it.
+        self.get_provider("database").ensure_ready()
         self._resolve_embedding_model_drift(on_model_drift)
 
     def configure_existing(
@@ -216,24 +221,6 @@ class ProviderRegistry:
             return
         if embedding is not None:
             self.register_provider("embedding", embedding)
-
-    def _connect_database_provider(self) -> None:
-        """Connect the registered provider, unregistering it if that fails.
-
-        A provider left registered after a failed connect would be replaced by a
-        retry (the run.py lock-error path) while its executor kept running.
-        """
-        provider = self.get_provider("database")
-        try:
-            provider.connect()
-        except Exception:
-            del self._providers["database"]
-            self._drop_services()
-            try:
-                provider.disconnect()
-            except Exception as exc:
-                logger.debug(f"Closing the unconnected database provider failed: {exc}")
-            raise
 
     def _bind_service_graph(self) -> None:
         self.get_provider("database").bind_services(
@@ -424,18 +411,48 @@ class ProviderRegistry:
             )
 
     def register_provider(
-        self, name: str, provider: Any, singleton: bool = True
+        self, name: str, provider: Any, singleton: bool = True, *, owned: bool = False
     ) -> None:
         """Register a provider instance directly.
 
-        Simplified: Takes actual instances instead of classes.
+        ``owned`` means this registry built the provider, so it closes it when
+        another provider replaces it. Registering a different provider under a
+        name first unregisters the current one.
         """
+        if self._providers.get(name) is not provider:
+            self.unregister_provider(name)
         self._providers[name] = provider
+        if owned:
+            self._owned.add(name)
+        else:
+            self._owned.discard(name)
         if name in ("database", "embedding"):
             self._drop_services()
 
         if not os.environ.get("CHUNKHOUND_MCP_MODE"):
             logger.debug(f"Registered {type(provider).__name__} as {name}")
+
+    def unregister_provider(self, name: str) -> None:
+        """Forget a provider, closing it only if this registry built it."""
+        provider = self._providers.pop(name, None)
+        owned = name in self._owned
+        self._owned.discard(name)
+        if provider is None:
+            return
+        if name in ("database", "embedding"):
+            self._drop_services()
+        if not owned:
+            return
+        try:
+            provider.close()
+        except Exception as exc:
+            # The provider is being dropped either way; its replacement must
+            # still be able to open.
+            logger.warning(f"Closing the replaced {name} provider failed: {exc}")
+
+    def providers(self) -> dict[str, Any]:
+        """The registered providers by name, as a copy."""
+        return dict(self._providers)
 
     def _drop_services(self) -> None:
         """Forget retained services; they hold the provider they were built around."""
@@ -601,7 +618,7 @@ class ProviderRegistry:
             provider = DuckDBProvider(
                 db_path=".chunkhound/db", base_directory=Path.cwd()
             )
-            self.register_provider("database", provider, singleton=True)
+            self.register_provider("database", provider, singleton=True, owned=True)
             return
 
         # Use get_db_path() to get the actual database location (includes provider-specific transformations)
@@ -616,7 +633,7 @@ class ProviderRegistry:
 
         provider = DuckDBProvider(db_path, base_directory, config=self._config.database)
 
-        self.register_provider("database", provider, singleton=True)
+        self.register_provider("database", provider, singleton=True, owned=True)
 
     def _setup_embedding_provider(self) -> None:
         """Create and register the embedding provider if configured."""
