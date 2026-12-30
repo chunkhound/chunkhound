@@ -4,9 +4,12 @@ These are sociable integration tests that exercise real tree-sitter parsing
 with no mocks. Following the pattern from test_hcl_mapping.py.
 """
 
+import time
+
 import pytest
 
 from chunkhound.core.types.common import FileId, Language
+from chunkhound.parsers.mappings.hcl import HclMapping
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.parsers.universal_engine import UniversalConcept
 
@@ -1327,3 +1330,112 @@ local DEFAULT_TIMEOUT = 30
     constants = parse_file_constants(code, "config.lua", Language.LUA)
     names = {c["name"] for c in constants}
     assert len(names.intersection({"MAX_VALUE", "API_KEY", "DEFAULT_TIMEOUT"})) >= 1
+
+
+# =============================================================================
+# HCL Constant Tests
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "written, expected",
+    [
+        ('"https://api.example.com"', '"https://api.example.com"'),
+        ('"#ff0000"', '"#ff0000"'),
+        ('"a//b" # note', '"a//b"'),
+        ('"a#b" // note "x"', '"a#b"'),
+        ('"/* text */" /* note */', '"/* text */"'),
+        ("/* note */ 5", "5"),
+        ("8080 # it's 5\" }", "8080"),
+        (r'"say \"hi\" // there" # note', r'"say \"hi\" // there"'),
+        (r'"back\\" # note', r'"back\\"'),
+        ('"https://${var.host}/v1" # note', '"https://${var.host}/v1"'),
+        ('"${f("http://x#1")}/y" // note', '"${f("http://x#1")}/y"'),
+        ('"${"a}b"}#x" # note', '"${"a}b"}#x"'),
+        ('"${m({a = "}"}, 1)}//y" # note', '"${m({a = "}"}, 1)}//y"'),
+        ('"$${" # }"', '"$${"'),
+        ('"%%{a" # }"', '"%%{a"'),
+        ("<<-EOT\n  A=1 # \"\n  url: http://${h}/ }\n  EOT", "<<-EOT"),
+    ],
+    ids=[
+        "url",
+        "hash",
+        "hash_comment",
+        "slash_comment",
+        "block_comment",
+        "leading_block_comment",
+        "quote_and_brace_in_comment",
+        "escaped_quotes",
+        "escaped_backslash",
+        "interpolation",
+        "string_in_interpolation",
+        "brace_in_nested_string",
+        "object_in_interpolation",
+        "escaped_interpolation",
+        "escaped_directive",
+        "heredoc",
+    ],
+)
+def test_hcl_comment_markers_inside_text_are_kept(parse_constants, written, expected):
+    """Only real comments are dropped, and entries after the value survive."""
+    code = f"""
+variable "v" {{
+  default = {written}
+  type    = string // note
+}}
+locals {{
+  first = {written}
+  last  = 1
+}}
+output "o" {{
+  value = {written}
+}}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {c["name"]: c["value"] for c in constants} == {
+        "var.v": expected,
+        "local.first": expected,
+        "local.last": "1",
+        "output.o": expected,
+    }
+    assert {c["type"] for c in constants if c["name"] == "var.v"} == {"string"}
+
+
+@pytest.mark.parametrize(
+    "opening, repeated",
+    [
+        ('a = "', "$${ "),
+        ('a = "', "${"),
+        ("a = ", '"${a '),
+        ("a = ", '${"'),
+        ("", "/* "),
+        ("", "a=<<E\n"),
+        ("", "a=<<E "),
+    ],
+    ids=[
+        "escaped_interpolation",
+        "open_interpolation",
+        "open_string_and_interpolation",
+        "open_interpolation_and_string",
+        "open_block_comment",
+        "open_heredoc",
+        "open_heredoc_one_line",
+    ],
+)
+def test_hcl_repeated_openers_do_not_stall_extraction(opening, repeated):
+    """Extraction time grows with the file size, not with its square or worse."""
+
+    def seconds(count: int) -> float:
+        # Different content on each run, so that no cached result is measured
+        runs = []
+        for run in range(3):
+            code = f"# {run}\nlocals {{\n  {opening}{repeated * count}\n}}\n"
+            start = time.perf_counter()
+            HclMapping().extract_constants(
+                UniversalConcept.DEFINITION, {}, code.encode()
+            )
+            runs.append(time.perf_counter() - start)
+        return min(runs)
+
+    # 16 times the input: about 16 times the time if linear, 256 if quadratic
+    assert seconds(8_000) < 80 * max(seconds(500), 0.0005)

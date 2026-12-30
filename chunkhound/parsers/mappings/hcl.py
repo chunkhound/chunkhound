@@ -9,6 +9,7 @@ and comments, providing meaningful names and metadata for chunking.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,84 @@ from tree_sitter import Node
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
+
+_STRING_COMMENT_OR_HEREDOC = re.compile(
+    r'"|#[^\n]*|//[^\n]*|/\*|<<-?[ \t]*(?P<tag>[\w-]+)'
+)
+# Escapes come first so that `\"`, `$${` and `%%{` are skipped as plain text.
+_STRING_TOKEN = re.compile(r'\\[^\n]|\$\$\{|%%\{|[$%]\{|["{}\n]')
+_WORD_LINE = re.compile(r"^[ \t]*([\w-]+)[ \t\r]*$", re.MULTILINE)
+
+
+def _scan_string(source: str, start: int) -> tuple[int, bool]:
+    """Return where the string opened at `start` ends, and whether it is closed.
+
+    An unclosed string ends with its line.
+    """
+    nesting = ['"']  # Open quotes and, inside `${...}` or `%{...}`, open braces
+    for token in _STRING_TOKEN.finditer(source, start + 1):
+        text = token.group()
+        if text == "\n":
+            return token.start(), False
+        if text == '"':
+            if nesting[-1] == '"':
+                nesting.pop()
+                if not nesting:
+                    return token.end(), True
+            else:
+                nesting.append('"')
+        elif text in ("${", "%{") or (text == "{" and nesting[-1] == "{"):
+            nesting.append("{")
+        elif text == "}" and nesting[-1] == "{":
+            nesting.pop()
+    return len(source), False
+
+
+@lru_cache(maxsize=1)
+def _clean_and_masked(content: bytes) -> tuple[str, str]:
+    """Return the source without comments and heredoc bodies, and a masked copy.
+
+    Both have the same length. The copy has dots for the text of strings, so
+    patterns can run on it and their spans can be read from the clean source.
+    Cached because constants are extracted from the whole file once per definition.
+    """
+    source = content.decode("utf-8")
+    # Last possible ends, so that unclosed comments and heredocs are not searched for
+    last_comment_end = source.rfind("*/")
+    last_word_line = {m[1]: m.start() for m in _WORD_LINE.finditer(source)}
+    clean: list[str] = []
+    masked: list[str] = []
+    pos = 0
+    while match := _STRING_COMMENT_OR_HEREDOC.search(source, pos):
+        start, end = match.span()
+        token, tag = match.group(), match["tag"]
+        kept, hidden = " ", ""  # A comment becomes one space
+        if token == '"':
+            end, closed = _scan_string(source, start)
+            kept = source[start:end]
+            if closed:
+                hidden = '"' + "." * (len(kept) - 2) + '"'
+        elif tag:
+            kept = token
+            if last_word_line.get(tag, -1) > end:
+                lines = _WORD_LINE.finditer(source, end)
+                end = next(line.end() for line in lines if line[1] == tag)
+        elif token == "/*":
+            if last_comment_end >= end:
+                end = source.index("*/", end) + 2
+            else:
+                kept = token
+        clean += source[pos:start], kept
+        masked += source[pos:start], hidden or kept
+        pos = end
+    clean.append(source[pos:])
+    masked.append(source[pos:])
+    return "".join(clean), "".join(masked)
+
+
+def _read(text: str, match: re.Match[str], group: int) -> str:
+    """Read from `text` what `match` found at the same place in the masked copy."""
+    return text[match.start(group) : match.end(group)]
 
 
 class HclMapping(BaseMapping):
@@ -432,25 +511,22 @@ class HclMapping(BaseMapping):
         if concept != UniversalConcept.DEFINITION:
             return None
 
-        source = content.decode("utf-8")
+        source, masked = _clean_and_masked(content)
         constants = []
 
         # Extract from variable blocks
         var_pattern = r'variable\s+"([^"]+)"\s*\{([^}]+)\}'
-        for match in re.finditer(var_pattern, source):
-            var_name = match.group(1)
-            var_body = match.group(2)
+        for match in re.finditer(var_pattern, masked):
+            var_name = _read(source, match, 1)
+            var_body = _read(source, match, 2)
+            masked_body = match.group(2)
 
             # Extract default value if present
-            default_match = re.search(r"default\s*=\s*([^}\n]+)", var_body)
+            default_match = re.search(r"default\s*=\s*([^}\n]+)", masked_body)
             if not default_match:
                 continue
 
-            var_value = default_match.group(1).strip()
-
-            # Remove trailing comments and clean up
-            var_value = re.sub(r"#.*$", "", var_value).strip()
-            var_value = re.sub(r"//.*$", "", var_value).strip()
+            var_value = _read(var_body, default_match, 1).strip()
 
             # Truncate if longer than limit
             if len(var_value) > MAX_CONSTANT_VALUE_LENGTH:
@@ -459,11 +535,9 @@ class HclMapping(BaseMapping):
             const_entry = {"name": f"var.{var_name}", "value": var_value}
 
             # Extract type if present
-            type_match = re.search(r"type\s*=\s*([^}\n]+)", var_body)
+            type_match = re.search(r"type\s*=\s*([^}\n]+)", masked_body)
             if type_match:
-                var_type = type_match.group(1).strip()
-                var_type = re.sub(r"#.*$", "", var_type).strip()
-                var_type = re.sub(r"//.*$", "", var_type).strip()
+                var_type = _read(var_body, type_match, 1).strip()
                 if len(var_type) > MAX_CONSTANT_VALUE_LENGTH:
                     var_type = var_type[:MAX_CONSTANT_VALUE_LENGTH]
                 const_entry["type"] = var_type
@@ -472,18 +546,14 @@ class HclMapping(BaseMapping):
 
         # Extract from locals blocks
         locals_pattern = r"locals\s*\{([^}]+)\}"
-        for match in re.finditer(locals_pattern, source):
-            locals_body = match.group(1)
+        for match in re.finditer(locals_pattern, masked):
+            locals_body = _read(source, match, 1)
 
             # Extract key = value pairs
             pair_pattern = r"([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([^}\n]+)"
-            for pair_match in re.finditer(pair_pattern, locals_body):
+            for pair_match in re.finditer(pair_pattern, match.group(1)):
                 local_name = pair_match.group(1)
-                local_value = pair_match.group(2).strip()
-
-                # Remove trailing comments and clean up
-                local_value = re.sub(r"#.*$", "", local_value).strip()
-                local_value = re.sub(r"//.*$", "", local_value).strip()
+                local_value = _read(locals_body, pair_match, 2).strip()
 
                 # Truncate if longer than limit
                 if len(local_value) > MAX_CONSTANT_VALUE_LENGTH:
@@ -493,13 +563,9 @@ class HclMapping(BaseMapping):
 
         # Extract from output blocks
         output_pattern = r'output\s+"([^"]+)"\s*\{[^}]*value\s*=\s*([^}\n]+)'
-        for match in re.finditer(output_pattern, source):
-            output_name = match.group(1)
-            output_value = match.group(2).strip()
-
-            # Remove trailing comments and clean up
-            output_value = re.sub(r"#.*$", "", output_value).strip()
-            output_value = re.sub(r"//.*$", "", output_value).strip()
+        for match in re.finditer(output_pattern, masked):
+            output_name = _read(source, match, 1)
+            output_value = _read(source, match, 2).strip()
 
             # Truncate if longer than limit
             if len(output_value) > MAX_CONSTANT_VALUE_LENGTH:
@@ -509,9 +575,9 @@ class HclMapping(BaseMapping):
 
         # Extract from data blocks
         data_pattern = r'data\s+"([^"]+)"\s+"([^"]+)"\s*\{'
-        for match in re.finditer(data_pattern, source):
-            data_type = match.group(1)
-            data_name = match.group(2)
+        for match in re.finditer(data_pattern, masked):
+            data_type = _read(source, match, 1)
+            data_name = _read(source, match, 2)
 
             constants.append(
                 {
