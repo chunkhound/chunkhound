@@ -28,6 +28,16 @@ LOCAL_CONSTANTS = """
             (case_statement (declaration (type_qualifier)) @definition)
 """
 
+_KINDS = {
+    "function_definition": "function",
+    "preproc_def": "macro",
+    "preproc_function_def": "macro",
+    "struct_specifier": "struct",
+    "union_specifier": "union",
+    "enum_specifier": "enum",
+    "type_definition": "typedef",
+}
+
 _LITERALS = {
     "number_literal",
     "string_literal",
@@ -124,6 +134,14 @@ def definition_type(node: TSNode) -> str:
         ):
             return returned.type
     return node.type
+
+
+def definition_kind(node: TSNode) -> str | None:
+    """Get the ``kind`` metadata of a C definition, or None for another node."""
+    node_type = definition_type(node)
+    if node_type == "declaration":
+        return "function" if function_declarator(node) else "variable"
+    return _KINDS.get(node_type)
 
 
 def parameters(node: TSNode) -> list[str]:

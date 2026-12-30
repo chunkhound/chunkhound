@@ -17,12 +17,38 @@ from loguru import logger
 
 from chunkhound.core.types.common import Language
 
+from ._shared.c_declarators import (
+    FILE_SCOPE_DECLARATIONS,
+    LOCAL_CONSTANTS,
+    declared_names,
+    definition_kind,
+)
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 if TYPE_CHECKING:
     from chunkhound.parsers.universal_engine import UniversalConcept
 
 from tree_sitter import Node as TSNode
+
+# typedef NS_ENUM(NSInteger, Name) { and the same with NS_OPTIONS, NS_CLOSED_ENUM,
+# CF_ENUM, ... The name is the last argument. Without one, the enum has no name.
+_ENUM_MACRO_RE = re.compile(
+    r"(?P<typedef>\btypedef\s+)?\b(?:NS|CF)_(?:\w+_)?(?:ENUM|OPTIONS)\s*"
+    r"\((?:[\w\s]+,)*(?P<last>[\w\s]+)\)(?=\s*\{)",
+    re.ASCII,
+)
+
+
+def _enum_macro_to_enum(match: re.Match[str]) -> str:
+    """Rewrite the macro to ``enum Name``, with every character in its place."""
+    text = match.group()
+    typedef = match.group("typedef") or ""
+    blank = re.sub(r"\S", " ", text)
+    last = match.start("last") - match.start()
+    if "," not in text:
+        # typedef NS_ENUM(NSInteger) { ... } Name;
+        return typedef + "enum" + blank[len(typedef) + len("enum") :]
+    return "enum" + blank[len("enum") : last] + match.group("last") + " "
 
 
 class ObjCMapping(BaseMapping):
@@ -31,6 +57,14 @@ class ObjCMapping(BaseMapping):
     def __init__(self) -> None:
         """Initialize Objective-C mapping."""
         super().__init__(Language.OBJC)
+
+    def preprocess_for_ast(self, content: str) -> str:
+        """Show the parser NS_ENUM and similar macros as a plain enum.
+
+        The grammar doesn't know these macros and reads the code after them as
+        part of the enum's block.
+        """
+        return _ENUM_MACRO_RE.sub(_enum_macro_to_enum, content)
 
     def get_function_query(self) -> str:
         """Get tree-sitter query pattern for Objective-C method definitions.
@@ -411,7 +445,7 @@ class ObjCMapping(BaseMapping):
             return None
 
         if concept == UniversalConcept.DEFINITION:
-            return """
+            return f"""
             (class_interface) @definition
 
             (protocol_declaration) @definition
@@ -429,11 +463,16 @@ class ObjCMapping(BaseMapping):
             ; Note: Tree-sitter queries search entire tree by default (top-level, function-scoped, nested blocks)
             (preproc_def) @definition
 
-            ; Capture const declarations at any scope
-            ; This pattern matches declarations at ALL nesting levels (top-level, methods, nested blocks, etc.)
-            (declaration
-                (type_qualifier)
-            ) @definition
+            (preproc_function_def) @definition
+
+            ; C code, which is often mixed with the classes
+            (function_definition) @definition
+            (type_definition) @definition
+            (struct_specifier name: (_) body: (_)) @definition
+            (union_specifier name: (_) body: (_)) @definition
+            (enum_specifier name: (_) body: (_)) @definition
+            (implementation_definition (declaration) @definition)
+            {FILE_SCOPE_DECLARATIONS}{LOCAL_CONSTANTS}
             """
 
         elif concept == UniversalConcept.COMMENT:
@@ -441,11 +480,13 @@ class ObjCMapping(BaseMapping):
             (comment) @definition
             """
 
-        # IMPORT not supported by tree-sitter-objc grammar
-        # elif concept == UniversalConcept.IMPORT:
-        #     return """
-        #     (preproc_import) @definition
-        #     """
+        elif concept == UniversalConcept.IMPORT:
+            # The grammar reads #import as a preproc_include
+            return """
+            (preproc_include path: (_) @import_path) @definition
+
+            (module_import path: (_) @import_path) @definition
+            """
 
         return None
 
@@ -547,6 +588,16 @@ class ObjCMapping(BaseMapping):
                     names = self._property_impl_names(def_node, source)
                     return f"{keyword} {', '.join(names)}".strip()
 
+                name_node = def_node.child_by_field_name("name")
+                if name_node:
+                    return self.get_node_text(name_node, source).strip()
+                if names := declared_names(def_node):
+                    return ", ".join(names)
+                # enum State { ... } API_AVAILABLE(ios(13.0)); declares no variable
+                declared = def_node.child_by_field_name("type")
+                if declared and (name_node := declared.child_by_field_name("name")):
+                    return self.get_node_text(name_node, source).strip()
+
             return "unnamed_definition"
 
         elif concept == UniversalConcept.COMMENT:
@@ -556,7 +607,12 @@ class ObjCMapping(BaseMapping):
                 return f"comment_line_{line}"
             return "unnamed_comment"
 
-        # IMPORT concept not supported (get_query_for_concept returns None)
+        elif concept == UniversalConcept.IMPORT:
+            if "import_path" in captures:
+                # Short, as the names of merged imports are joined
+                path = self.get_node_text(captures["import_path"], source)
+                return "import_" + path.strip().strip('<>"').rsplit("/", 1)[-1]
+            return "unnamed_import"
 
         return "unnamed"
 
@@ -705,6 +761,11 @@ class ObjCMapping(BaseMapping):
                     # One chunk per directive, for the same reason as ivars.
                     metadata["prevent_merge_across_concepts"] = True
 
+                # For functions, variables, types and macros that are plain C, the
+                # same kinds as in a C file
+                elif kind := definition_kind(def_node):
+                    metadata["kind"] = kind
+
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
                 comment_node = captures["definition"]
@@ -718,8 +779,6 @@ class ObjCMapping(BaseMapping):
                     metadata["comment_type"] = "line"
                 elif comment_text.startswith("/*") and comment_text.endswith("*/"):
                     metadata["comment_type"] = "block"
-
-        # IMPORT concept not supported (get_query_for_concept returns None)
 
         return metadata
 
