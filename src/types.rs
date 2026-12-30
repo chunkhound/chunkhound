@@ -31,7 +31,7 @@ pub struct FileRecord {
     pub skip_reason: Option<String>,
     /// `None` keeps the bulk write path: every existing chunk row of this
     /// file is deleted before `chunks` is inserted. `Some(ids)` is chunk-diff
-    /// mode (realtime batches, Milestone 3): only those existing chunk ids
+    /// mode (realtime batches): only those existing chunk ids
     /// (and their embeddings) are deleted; unchanged chunks stay in place
     /// with their embeddings, and `chunks` holds only the added chunks.
     #[serde(default)]
@@ -53,7 +53,7 @@ pub struct BatchResult {
 }
 
 /// One existing chunk row, as read by `DbBackend::read_file_chunks` for the
-/// realtime chunk-diff plan (Milestone 3). Only the fields the match key
+/// realtime chunk-diff plan. Only the fields the match key
 /// uses are loaded; embeddings stay in the database untouched.
 #[derive(Debug, Clone)]
 pub struct DbChunkEntry {

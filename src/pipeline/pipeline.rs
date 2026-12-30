@@ -642,15 +642,32 @@ impl IndexingPipeline {
             let provider = provider.to_string();
             let model = model.to_string();
 
-            // Realtime chunk-diff mode (Milestone 3): read the existing chunks
-            // for the files that already have a DB row before any thread
-            // starts, so the embed thread can match parsed chunks against them
-            // and skip re-embedding the ones that did not change. A failed read
-            // is treated as a database availability failure, like a failed
-            // `read_file_states` in the diff phase. The snapshot is taken once,
-            // before the threads start: a concurrent writer before the store
-            // phase can make it stale (duplicate inserts) — the same race as
-            // Python's realtime path.
+            // Realtime chunk-diff mode: read the existing chunks for the
+            // files that already have a DB row before any thread starts, so
+            // the embed thread can match parsed chunks against them and skip
+            // re-embedding the ones that did not change. A failed read is
+            // treated as a database availability failure, like a failed
+            // `read_file_states` in the diff phase.
+            //
+            // Connection ordering (Windows rejects a second DuckDB
+            // connection to an already-open file): this read must stay
+            // before the threads start. `read_file_chunks` never opens the
+            // backend's own connection — it opens and closes a short-lived
+            // raw connection — and the backend created here is dropped at
+            // the end of this block, so by the time the store thread spawns
+            // and opens the writer connection, no other connection holds
+            // the database file. The diff phase's `read_file_states`
+            // connections are likewise closed by now.
+            //
+            // Snapshot race (Rust-specific): Python has no equivalent
+            // window — it reads existing chunks and plans inside its
+            // single DB-thread store transaction
+            // (`_executor_store_file_result` + `_plan_chunk_changes`), so
+            // its baseline is always current at store time. Here the
+            // snapshot is taken once, before the threads start, so a
+            // concurrent writer before the store phase can make it stale
+            // (duplicate inserts). Accepted for the pipelined design; the
+            // store phase remains the only writer in the common case.
             let chunk_diff_baseline: Option<std::collections::HashMap<String, Vec<DbChunkEntry>>> =
                 if self.config.chunk_diff {
                     let mut ids: Vec<i64> = Vec::new();
@@ -1361,7 +1378,7 @@ impl IndexingPipeline {
         }
     }
 
-    /// Apply the realtime chunk-diff plan to one parsed batch (Milestone 3).
+    /// Apply the realtime chunk-diff plan to one parsed batch.
     ///
     /// For each parsed file: match parsed chunks against the existing stored
     /// chunks of that file, keep the matched (unchanged) chunks and their
@@ -1397,10 +1414,20 @@ impl IndexingPipeline {
             }
             let existing = baseline.get(&pf.rel_path).map_or(empty, |v| v.as_slice());
             let plan = super::chunk_diff::plan_chunk_diff(&pf.chunks, existing);
+            // Move the added chunks out instead of cloning them: `take`
+            // leaves None behind for matched chunks, which are dropped.
+            let mut available: Vec<Option<super::types::NewChunk>> = std::mem::take(&mut pf.chunks)
+                .into_iter()
+                .map(Some)
+                .collect();
             let added: Vec<super::types::NewChunk> = plan
                 .added
                 .iter()
-                .map(|&idx| pf.chunks[idx].clone())
+                .map(|&idx| {
+                    available[idx]
+                        .take()
+                        .expect("plan.added indices are unique and in bounds")
+                })
                 .collect();
             pf.chunks = super::chunk_diff::validate_and_split_chunks(added);
             pf.replaced_chunk_ids = Some(plan.deleted_ids);

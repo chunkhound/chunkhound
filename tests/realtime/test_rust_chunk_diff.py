@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import time
@@ -213,7 +214,7 @@ class _FakeEmbeddingConfig:
     batch_size: int = 200
     max_concurrent_batches: int = 1
 
-    def model_copy(self, update: dict[str, Any] | None = None):
+    def model_copy(self, update: dict[str, Any] | None = None) -> _FakeEmbeddingConfig:
         data = dict(self.__dict__)
         data.update(update or {})
         return _FakeEmbeddingConfig(**data)
@@ -255,7 +256,7 @@ class _Step:
     def ids_by_key(self) -> dict[tuple[Any, ...], int]:
         return {_chunk_key(row): row[0] for row in self.rows}
 
-    def kept_keys_from(self, previous: "_Step") -> set[tuple[Any, ...]]:
+    def kept_keys_from(self, previous: _Step) -> set[tuple[Any, ...]]:
         previous_rows = {row[0]: row for row in previous.rows}
         return {
             _chunk_key(row)
@@ -886,7 +887,14 @@ def test_realtime_consumer_end_to_end_edits_reembed_only_changed_chunks(
             try:
                 provider.disconnect()
             except Exception:
-                pass
+                # Cleanup must not mask the test's own result, but a failed
+                # disconnect can leave the DB file locked for later checks —
+                # log it instead of silently swallowing it.
+                logging.getLogger(__name__).warning(
+                    "provider.disconnect() failed during cleanup; "
+                    "the database file may stay locked",
+                    exc_info=True,
+                )
 
     # Offline DB check: every chunk (kept + new) has exactly one embedding row,
     # and the kept chunk ids are the same rows that existed before the edit.

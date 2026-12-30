@@ -73,7 +73,7 @@ pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbErr
 /// Existing chunk rows for the given file ids, ordered per file the same way
 /// Python's `_executor_get_chunks_by_file_id` orders them (`start_line`,
 /// `start_byte`), so the realtime chunk-diff plan chooses the same duplicate
-/// chunk ids as the Python path (Milestone 3).
+/// chunk ids as the Python path.
 pub(super) fn read_file_chunks(
     db_path: &Path,
     file_ids: &[i64],

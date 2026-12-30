@@ -49,27 +49,31 @@ impl DuckDbHnswBackend {
             .and_then(|e| e.to_str())
             .map(|s| s.to_string());
 
-        // Chunk-diff files (realtime M3) keep their unchanged chunk rows while
+        // Chunk-diff files keep their unchanged chunk rows while
         // the file row is updated. This bundled DuckDB rejects an UPDATE of a
         // parent row that touches an INDEXED column (files.language has
         // idx_files_language) while child chunks reference that row — a
         // spurious FK error even though no FK is violated. It also matches
-        // Python's `_executor_update_file`, which never rewrites `language`
-        // on an existing row (language is derived from the path's extension;
-        // only a brand-new row sets it). So for chunk-diff upserts the UPDATE
-        // leaves `language` alone. Bulk batches pre-delete every chunk first,
+        // Python's `_executor_update_file`, which never rewrites a non-NULL
+        // `language` on an existing row (language is derived from the path's
+        // extension; only a brand-new row sets it). So for chunk-diff
+        // upserts the UPDATE leaves a stored `language` alone — with one
+        // exception below: a stored NULL (a previously skipped/errored row,
+        // which has no chunks) gets the parsed language written, instead of
+        // keeping NULL forever. Bulk batches pre-delete every chunk first,
         // so they keep the full UPDATE unchanged.
         let keep_existing_chunks = file.replaced_chunk_ids.is_some();
 
-        // The UPDATE below has four call shapes (id+path fast path and id-only
-        // slow path, each with/without `language`); build the SQL and the
-        // leading params once, varying only the WHERE clause and trailing ids.
-        let language_clause = if keep_existing_chunks {
-            ""
-        } else {
-            "language = ?, "
-        };
-        let update_sql = |where_clause: &str| {
+        // The UPDATE below has multiple call shapes (id+path fast path and
+        // id-only slow path, each with/without `language`); build the SQL
+        // and the leading params once, varying only the language inclusion,
+        // the WHERE clause, and trailing ids.
+        let update_sql = |include_language: bool, where_clause: &str| {
+            let language_clause = if include_language {
+                "language = ?, "
+            } else {
+                ""
+            };
             format!(
                 "UPDATE files SET size = ?, modified_time = CASE WHEN ? IS NOT NULL THEN to_timestamp(?) ELSE NULL END, content_hash = ?, {language_clause}skip_reason = ?, updated_at = now() WHERE {where_clause}"
             )
@@ -79,7 +83,7 @@ impl DuckDbHnswBackend {
                 duckdb::types::Value::Text(s.clone())
             })
         };
-        let update_params = |tail: Vec<duckdb::types::Value>| {
+        let update_params = |include_language: bool, tail: Vec<duckdb::types::Value>| {
             let mut params = vec![
                 file.size_bytes
                     .map_or(duckdb::types::Value::Null, duckdb::types::Value::BigInt),
@@ -89,7 +93,7 @@ impl DuckDbHnswBackend {
                     .map_or(duckdb::types::Value::Null, duckdb::types::Value::Double),
                 opt_text(&file.content_hash),
             ];
-            if !keep_existing_chunks {
+            if include_language {
                 params.push(opt_text(&file.language));
             }
             params.push(opt_text(&file.skip_reason));
@@ -106,12 +110,39 @@ impl DuckDbHnswBackend {
         // chunks to an unrelated file's row. On a mismatch, fall through to the
         // path-keyed slow path below instead of trusting the stale id.
         if let Some(id) = file.existing_file_id {
+            // Chunk-diff only: write `language` when the stored value is NULL
+            // (previously skipped/errored row) and no chunk rows reference
+            // this file yet — with children present the indexed-column
+            // UPDATE above would trip DuckDB's spurious FK error, so those
+            // rare NULL+chunks rows keep NULL rather than fail the write.
+            let include_language = if keep_existing_chunks {
+                let stored_language: Option<Option<String>> = conn
+                    .query_row(
+                        "SELECT language FROM files WHERE id = ? AND path = ?",
+                        duckdb::params![id, file.path],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                stored_language == Some(None)
+                    && !conn
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM chunks WHERE file_id = ?)",
+                            [id],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .unwrap_or(true)
+            } else {
+                true
+            };
             let rows_updated = conn.execute(
-                &update_sql("id = ? AND path = ?"),
-                duckdb::params_from_iter(update_params(vec![
-                    duckdb::types::Value::BigInt(id),
-                    duckdb::types::Value::Text(file.path.clone()),
-                ])),
+                &update_sql(include_language, "id = ? AND path = ?"),
+                duckdb::params_from_iter(update_params(
+                    include_language,
+                    vec![
+                        duckdb::types::Value::BigInt(id),
+                        duckdb::types::Value::Text(file.path.clone()),
+                    ],
+                )),
             )?;
             if rows_updated == 1 {
                 return Ok(id);
@@ -122,16 +153,31 @@ impl DuckDbHnswBackend {
         // inside an explicit transaction when a FK child table (chunks) has rows referencing
         // the conflicting parent row, even if those children were deleted earlier in the same
         // transaction. Work around by doing an explicit SELECT then UPDATE-or-INSERT.
-        let existing_id: Option<i64> = conn
-            .query_row("SELECT id FROM files WHERE path = ?", [&file.path], |r| {
-                r.get(0)
-            })
+        let existing_row: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "SELECT id, language FROM files WHERE path = ?",
+                [&file.path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .ok();
 
-        if let Some(id) = existing_id {
+        if let Some((id, stored_language)) = existing_row {
+            // Same NULL-language rule as the fast path above.
+            let include_language = !keep_existing_chunks
+                || (stored_language.is_none()
+                    && !conn
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM chunks WHERE file_id = ?)",
+                            [id],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .unwrap_or(true));
             conn.execute(
-                &update_sql("id = ?"),
-                duckdb::params_from_iter(update_params(vec![duckdb::types::Value::BigInt(id)])),
+                &update_sql(include_language, "id = ?"),
+                duckdb::params_from_iter(update_params(
+                    include_language,
+                    vec![duckdb::types::Value::BigInt(id)],
+                )),
             )?;
             Ok(id)
         } else {
@@ -457,7 +503,7 @@ impl DuckDbHnswBackend {
         // Files split into two write modes:
         //  - legacy (`replaced_chunk_ids == None`, bulk path): every existing
         //    chunk row of the file is deleted and `chunks` re-inserted.
-        //  - chunk diff (`replaced_chunk_ids == Some(ids)`, realtime M3): only
+        //  - chunk diff (`replaced_chunk_ids == Some(ids)`, realtime): only
         //    the listed chunk ids are deleted (with their embedding rows);
         //    unchanged chunks stay in place and keep their embeddings.
         let legacy: Vec<&FileRecord> = batch
@@ -477,9 +523,9 @@ impl DuckDbHnswBackend {
         // file's row. Mirrors upsert_file's `id = ? AND path = ?` fast-path guard.
         let candidate_ids: Vec<i64> = legacy.iter().filter_map(|f| f.existing_file_id).collect();
         let mut id_to_path: HashMap<i64, String> = HashMap::new();
-        if !candidate_ids.is_empty() {
-            let ph = placeholders(candidate_ids.len());
-            let params: Vec<duckdb::types::Value> = candidate_ids
+        for batch in candidate_ids.chunks(Self::IN_LIST_BATCH) {
+            let ph = placeholders(batch.len());
+            let params: Vec<duckdb::types::Value> = batch
                 .iter()
                 .map(|&id| duckdb::types::Value::BigInt(id))
                 .collect();
@@ -518,21 +564,23 @@ impl DuckDbHnswBackend {
         let mut diff_row_ids: HashMap<String, i64> = HashMap::new();
         if !chunk_diff.is_empty() {
             let paths: Vec<String> = chunk_diff.iter().map(|f| f.path.clone()).collect();
-            let ph = placeholders(paths.len());
-            let params: Vec<duckdb::types::Value> = paths
-                .iter()
-                .map(|p| duckdb::types::Value::Text(p.clone()))
-                .collect();
-            let mut stmt =
-                conn.prepare(&format!("SELECT id, path FROM files WHERE path IN ({ph})"))?;
-            let rows = stmt
-                .query_map(duckdb::params_from_iter(params), |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(DbError::DuckDb)?;
-            for (id, path) in rows {
-                diff_row_ids.insert(path, id);
+            for batch in paths.chunks(Self::IN_LIST_BATCH) {
+                let ph = placeholders(batch.len());
+                let params: Vec<duckdb::types::Value> = batch
+                    .iter()
+                    .map(|p| duckdb::types::Value::Text(p.clone()))
+                    .collect();
+                let mut stmt =
+                    conn.prepare(&format!("SELECT id, path FROM files WHERE path IN ({ph})"))?;
+                let rows = stmt
+                    .query_map(duckdb::params_from_iter(params), |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(DbError::DuckDb)?;
+                for (id, path) in rows {
+                    diff_row_ids.insert(path, id);
+                }
             }
         }
         let diff_dirty_ids: Vec<i64> = chunk_diff
@@ -599,9 +647,9 @@ impl DuckDbHnswBackend {
             // leaves mtime/hash NULL so the next incremental run reprocesses
             // the file and re-inserts whatever chunks are missing), then
             // delete only the listed chunk ids for that file row.
-            if !diff_dirty_ids.is_empty() {
-                let ph = placeholders(diff_dirty_ids.len());
-                let params: Vec<duckdb::types::Value> = diff_dirty_ids
+            for batch in diff_dirty_ids.chunks(Self::IN_LIST_BATCH) {
+                let ph = placeholders(batch.len());
+                let params: Vec<duckdb::types::Value> = batch
                     .iter()
                     .map(|&id| duckdb::types::Value::BigInt(id))
                     .collect();
@@ -1471,7 +1519,7 @@ mod delete_tests {
     }
 }
 
-/// Chunk-diff write path (Milestone 3): a realtime batch replaces only the
+/// Chunk-diff write path: a realtime batch replaces only the
 /// chunk rows the plan marked removed, leaving unchanged chunks and their
 /// embeddings in place. Bulk batches (`replaced_chunk_ids: None`) keep the
 /// legacy replace-all behavior covered by the other suites in this file.
@@ -1794,6 +1842,79 @@ mod chunk_diff_write_tests {
         assert_eq!(language.as_deref(), Some("python"));
         assert_eq!(size, Some(10));
         assert_eq!(chunk_rows(&backend).len(), 4);
+    }
+
+    #[test]
+    fn chunk_diff_writes_language_only_when_stored_language_is_null() {
+        // A previously skipped/errored row has NULL language (and normally
+        // no chunks). Chunk-diff upserts must fill that NULL in on the first
+        // successful parse instead of keeping NULL forever — but writing the
+        // indexed `language` column on a row that already has chunk children
+        // would trip DuckDB's spurious FK error, so NULL+chunks rows keep
+        // NULL rather than fail the write.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("t.duckdb").to_string_lossy().into_owned();
+        let mut backend = open_backend(db_path);
+
+        // a.py: skipped-style row — NULL language, no chunks.
+        let mut seed_a = file_batch("a.py", None, vec![], None);
+        seed_a.files[0].language = None;
+        seed_a.files[0].skip_reason = Some("large_config_file".into());
+        backend.write_batch(&seed_a).expect("seed skipped a.py");
+        // b.py: NULL language but already has a chunk row.
+        let mut seed_b = file_batch("b.py", None, vec![chunk("beta", 1, 2.5)], None);
+        seed_b.files[0].language = None;
+        backend.write_batch(&seed_b).expect("seed b.py");
+
+        let language_of = |backend: &DuckDbHnswBackend, path: &str| -> Option<String> {
+            let conn = backend.conn_or_err().expect("conn");
+            conn.query_row("SELECT language FROM files WHERE path = ?", [path], |r| {
+                r.get(0)
+            })
+            .expect("file row")
+        };
+        let id_of = |backend: &DuckDbHnswBackend, path: &str| -> i64 {
+            let conn = backend.conn_or_err().expect("conn");
+            conn.query_row("SELECT id FROM files WHERE path = ?", [path], |r| r.get(0))
+                .expect("file row")
+        };
+        assert_eq!(language_of(&backend, "a.py"), None);
+        assert_eq!(language_of(&backend, "b.py"), None);
+
+        let mut batch = file_batch(
+            "a.py",
+            Some(id_of(&backend, "a.py")),
+            vec![chunk("alpha", 1, 1.5)],
+            Some(vec![]),
+        );
+        batch.files.push(
+            file_batch(
+                "b.py",
+                Some(id_of(&backend, "b.py")),
+                vec![chunk("delta", 2, 9.5)],
+                Some(vec![]),
+            )
+            .files
+            .into_iter()
+            .next()
+            .expect("b file record"),
+        );
+        backend
+            .write_batch(&batch)
+            .expect("chunk-diff upserts must not fail on NULL language");
+
+        assert_eq!(
+            language_of(&backend, "a.py").as_deref(),
+            Some("python"),
+            "NULL language with no chunks must be filled in"
+        );
+        assert_eq!(
+            language_of(&backend, "b.py"),
+            None,
+            "NULL language with existing chunks stays NULL (FK-quirk guard)"
+        );
+        let codes: Vec<String> = chunk_rows(&backend).into_iter().map(|(_, c)| c).collect();
+        assert_eq!(codes, vec!["alpha", "beta", "delta"]);
     }
 
     #[test]

@@ -21,7 +21,10 @@ mod write;
 pub(crate) use read::check_disk_usage_limit;
 
 /// `n` comma-separated `?` bind placeholders for an `IN (...)` list.
+/// Callers must pass `n > 0`: `placeholders(0)` would produce an empty
+/// string, yielding invalid SQL (`IN ()`).
 pub(super) fn placeholders(n: usize) -> String {
+    debug_assert!(n > 0, "placeholders(0) would render an invalid IN ()");
     std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
 }
 

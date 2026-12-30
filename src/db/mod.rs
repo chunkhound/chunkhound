@@ -69,9 +69,9 @@ pub trait DbBackend: Send {
     /// Existing chunk rows for the given file ids, ordered per file by
     /// `(start_line, start_byte)` — the same order Python's
     /// `_executor_get_chunks_by_file_id` uses, so the chunk-diff match picks
-    /// the same duplicate chunk ids. Read-only and deliberately `&self`, like
-    /// `read_file_states`. Default: empty (backends without a DuckDB read
-    /// path treat every chunk as new).
+    /// the same duplicate chunk ids. Deliberately `&self` (no writer
+    /// connection is opened), like `read_file_states`. Default: empty
+    /// (backends without a DuckDB read path treat every chunk as new).
     fn read_file_chunks(&self, file_ids: &[i64]) -> Result<Vec<DbChunkEntry>, DbError> {
         let _ = file_ids;
         Ok(Vec::new())

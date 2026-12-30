@@ -1,4 +1,4 @@
-//! Chunk diff port (Milestone 3) — a faithful Rust port of Python's
+//! Chunk diff for realtime batches — a faithful Rust port of Python's
 //! `ChunkCacheService.diff_chunks` and `IndexingCoordinator._validate_chunk_sizes`.
 //!
 //! Realtime batches use this to keep unchanged chunks (and their embeddings)
@@ -30,11 +30,11 @@ use crate::pipeline::types::NewChunk;
 use crate::types::DbChunkEntry;
 
 /// Non-whitespace character limit per chunk (`CASTConfig.max_chunk_size`).
-pub(crate) const MAX_CHUNK_SIZE: usize = 1200;
+const MAX_CHUNK_SIZE: usize = 1200;
 /// Conservative token limit per chunk (`CASTConfig.safe_token_limit`).
-pub(crate) const SAFE_TOKEN_LIMIT: usize = 6000;
+const SAFE_TOKEN_LIMIT: usize = 6000;
 /// Smallest fragment the emergency splitter shrinks to (`CASTConfig.min_chunk_size`).
-pub(crate) const MIN_CHUNK_SIZE: usize = 50;
+const MIN_CHUNK_SIZE: usize = 50;
 /// `EMBEDDING_CHARS_PER_TOKEN` in `chunkhound.core.utils.token_utils`.
 const EMBEDDING_CHARS_PER_TOKEN: usize = 3;
 /// `safe_token_limit * EMBEDDING_CHARS_PER_TOKEN`, the emergency splitter's
@@ -75,9 +75,7 @@ pub(crate) fn normalize_content(content: &str) -> String {
             normalized.push(c);
         }
     }
-    normalized
-        .trim_matches(|c: char| py_is_space(c))
-        .to_string()
+    normalized.trim_matches(py_is_space).to_string()
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -105,38 +103,33 @@ fn match_key(
     }
 }
 
-fn new_key(chunk: &NewChunk) -> MatchKey {
-    match_key(
-        &chunk.code,
-        chunk.start_line,
-        chunk.end_line,
-        chunk.start_byte,
-        chunk.end_byte,
-    )
-}
-
-fn existing_key(chunk: &DbChunkEntry) -> MatchKey {
-    match_key(
-        &chunk.code,
-        chunk.start_line,
-        chunk.end_line,
-        chunk.start_byte,
-        chunk.end_byte,
-    )
-}
-
 /// Port of `ChunkCacheService.diff_chunks`: one-to-one match of new chunks
 /// against stored chunks by `(normalized code, position)`.
 pub(crate) fn plan_chunk_diff(new_chunks: &[NewChunk], existing: &[DbChunkEntry]) -> ChunkDiffPlan {
     let mut unmatched: HashMap<MatchKey, Vec<usize>> = HashMap::new();
     for (idx, chunk) in existing.iter().enumerate() {
-        unmatched.entry(existing_key(chunk)).or_default().push(idx);
+        unmatched
+            .entry(match_key(
+                &chunk.code,
+                chunk.start_line,
+                chunk.end_line,
+                chunk.start_byte,
+                chunk.end_byte,
+            ))
+            .or_default()
+            .push(idx);
     }
 
     let mut matched = vec![false; existing.len()];
     let mut added = Vec::new();
     for (idx, chunk) in new_chunks.iter().enumerate() {
-        let key = new_key(chunk);
+        let key = match_key(
+            &chunk.code,
+            chunk.start_line,
+            chunk.end_line,
+            chunk.start_byte,
+            chunk.end_byte,
+        );
         if let Some(indices) = unmatched.get_mut(&key) {
             if let Some(existing_idx) = indices.pop() {
                 matched[existing_idx] = true;
@@ -168,11 +161,11 @@ fn non_whitespace_chars(slice: &[char]) -> usize {
 /// `div_ceil(3)`, used for provider batching): this one is Python parity
 /// for the splitter's token limit, where Python counts characters with
 /// floor division. Named `_chunking` to keep the two from being conflated.
-fn estimate_tokens_chunking(len: usize) -> usize {
-    if len == 0 {
+fn estimate_tokens_chunking(char_count: usize) -> usize {
+    if char_count == 0 {
         0
     } else {
-        (len / EMBEDDING_CHARS_PER_TOKEN).max(1)
+        (char_count / EMBEDDING_CHARS_PER_TOKEN).max(1)
     }
 }
 
