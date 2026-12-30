@@ -8,12 +8,9 @@ import pytest
 from pydantic import ValidationError
 
 from chunkhound.core.config.config import Config
-from chunkhound.core.config.hub_config import HubConfig
+from chunkhound.core.config.hub_config import ArchiveLimits, HubConfig
 
 TOKEN_URL = "https://hub.example.com/manifest.json?token=secret-token"
-ARCHIVE_LIMITS = [
-    name for name in HubConfig.model_fields if name.startswith("archive_")
-]
 
 
 @pytest.fixture(autouse=True)
@@ -42,11 +39,11 @@ def test_hub_url_is_not_shown_in_config_repr(proj: Path) -> None:
     assert "secret-token" not in repr(config)
 
 
-@pytest.mark.parametrize("name", ARCHIVE_LIMITS)
+@pytest.mark.parametrize("name", list(ArchiveLimits.model_fields))
 @pytest.mark.parametrize("value", [0, -1])
 def test_archive_limits_reject_non_positive_values(name: str, value: int) -> None:
     with pytest.raises(ValidationError):
-        HubConfig.model_validate({name: value})
+        HubConfig(archive_limits={name: value})
 
 
 def test_hub_env_is_read_from_chunkhound_hub_variables(
@@ -54,21 +51,21 @@ def test_hub_env_is_read_from_chunkhound_hub_variables(
 ) -> None:
     monkeypatch.setenv("CHUNKHOUND_HUB__URL", TOKEN_URL)
     monkeypatch.setenv("CHUNKHOUND_HUB__DOWNLOAD_TIMEOUT_SECONDS", "90")
-    monkeypatch.setenv("CHUNKHOUND_HUB__ARCHIVE_MAX_MEMBERS", "12")
+    monkeypatch.setenv("CHUNKHOUND_HUB__ARCHIVE_LIMITS__MAX_MEMBERS", "12")
 
     hub = Config(target_dir=proj).hub
 
     assert hub.url == TOKEN_URL
     assert hub.download_timeout_seconds == 90
     assert hub.archive_limits.max_members == 12
-    assert hub.archive_limits.max_path_depth == HubConfig().archive_max_path_depth
+    assert hub.archive_limits.max_path_depth == ArchiveLimits().max_path_depth
 
 
 def test_hub_env_is_ignored_when_env_layer_is_skipped(
     proj: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CHUNKHOUND_HUB__URL", TOKEN_URL)
-    monkeypatch.setenv("CHUNKHOUND_HUB__ARCHIVE_MAX_MEMBERS", "12")
+    monkeypatch.setenv("CHUNKHOUND_HUB__ARCHIVE_LIMITS__MAX_MEMBERS", "12")
 
     hub = Config(target_dir=proj, skip_layers={"env"}).hub
 
@@ -91,7 +88,7 @@ def test_hub_url_in_a_config_file_overrides_the_env(
 def test_env_archive_limit_that_is_not_a_positive_integer_is_refused(
     proj: Path, monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
-    monkeypatch.setenv("CHUNKHOUND_HUB__ARCHIVE_MAX_MEMBERS", raw)
+    monkeypatch.setenv("CHUNKHOUND_HUB__ARCHIVE_LIMITS__MAX_MEMBERS", raw)
 
     with pytest.raises(ValidationError):
         Config(target_dir=proj)

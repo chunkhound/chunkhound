@@ -113,6 +113,8 @@ def _render_type(annotation: Any) -> str:
         return " \\| ".join(f'`"{value}"`' for value in values)
     if origin is list:
         return "`string[]`"
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return "`object`"
     if isinstance(annotation, type):
         name = annotation.__name__
         mapping = {"bool": "`boolean`", "int": "`number`", "float": "`number`"}
