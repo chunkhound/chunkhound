@@ -11,6 +11,16 @@ from typing import Any
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
+from chunkhound.parsers.mappings._shared.c_declarators import (
+    FILE_SCOPE_DECLARATIONS,
+    LOCAL_CONSTANTS,
+    constants,
+    declared_names,
+    definition_type,
+    function_declarator,
+    parameters,
+    return_type,
+)
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
@@ -314,61 +324,34 @@ class CMapping(BaseMapping):
         """Get tree-sitter query for universal concept in C."""
 
         if concept == UniversalConcept.DEFINITION:
-            return """
-            (function_definition
-                declarator: (function_declarator
-                    declarator: (identifier) @name
-                )
-            ) @definition
+            return f"""
+            (function_definition) @definition
+            (type_definition) @definition
 
-            ; Functions returning a pointer (T *f, T **f)
-            (function_definition
-                declarator: (pointer_declarator
-                    declarator: (function_declarator
-                        declarator: (identifier) @name
-                    )
-                )
-            ) @definition
-
-            (function_definition
-                declarator: (pointer_declarator
-                    declarator: (pointer_declarator
-                        declarator: (function_declarator
-                            declarator: (identifier) @name
-                        )
-                    )
-                )
-            ) @definition
-
+            ; Without a body it is a use: struct node *next
             (struct_specifier
-                name: (type_identifier) @name
+                name: (_) @name
+                body: (_)
             ) @definition
 
             (union_specifier
-                name: (type_identifier) @name
+                name: (_) @name
+                body: (_)
             ) @definition
 
             (enum_specifier
-                name: (type_identifier) @name
-            ) @definition
-
-            (type_definition
-                declarator: (type_identifier) @name
+                name: (_) @name
+                body: (_)
             ) @definition
 
             (preproc_def
                 name: (identifier) @name
             ) @definition
 
-            (declaration
-                declarator: (identifier) @name
+            (preproc_function_def
+                name: (identifier) @name
             ) @definition
-
-            (declaration
-                declarator: (init_declarator
-                    declarator: (identifier) @name
-                )
-            ) @definition
+            {FILE_SCOPE_DECLARATIONS}{LOCAL_CONSTANTS}
             """
 
         elif concept == UniversalConcept.BLOCK:
@@ -402,10 +385,6 @@ class CMapping(BaseMapping):
             (preproc_include
                 path: (_) @include_path
             ) @definition
-
-            (preproc_def
-                name: (identifier) @define_name
-            ) @definition
             """
 
         elif concept == UniversalConcept.STRUCTURE:
@@ -430,6 +409,8 @@ class CMapping(BaseMapping):
                 name = self.get_node_text(name_node, source).strip()
                 if name:
                     return name
+            elif names := declared_names(captures["definition"]):
+                return ", ".join(names)
 
             return "unnamed_definition"
 
@@ -460,10 +441,6 @@ class CMapping(BaseMapping):
                 # Extract filename from path
                 filename = path.split("/")[-1].replace(".", "_")
                 return f"include_{filename}"
-            elif "define_name" in captures:
-                define_node = captures["define_name"]
-                define_name = self.get_node_text(define_node, source).strip()
-                return f"define_{define_name}"
 
             return "unnamed_import"
 
@@ -502,27 +479,34 @@ class CMapping(BaseMapping):
             # Extract definition-specific metadata
             def_node = captures.get("definition")
             if def_node:
-                metadata["node_type"] = def_node.type
+                node_type = definition_type(def_node)
+                metadata["node_type"] = node_type
 
                 # For functions, extract parameters and return type
-                if def_node.type == "function_definition":
+                if node_type == "function_definition" or (
+                    node_type == "declaration" and function_declarator(def_node)
+                ):
                     metadata["kind"] = "function"
-                    params = self.extract_parameters(def_node, source)
-                    metadata["parameters"] = params
-                    return_type = self._extract_return_type(def_node, source)
-                    if return_type:
-                        metadata["return_type"] = return_type
+                    metadata["parameters"] = parameters(def_node)
+                    if returned := return_type(def_node):
+                        metadata["return_type"] = returned
+
+                elif node_type == "declaration":
+                    metadata["kind"] = "variable"
+
+                elif node_type in ("preproc_def", "preproc_function_def"):
+                    metadata["kind"] = "macro"
 
                 # For struct/union/enum, extract type kind
-                elif def_node.type in (
+                elif node_type in (
                     "struct_specifier",
                     "union_specifier",
                     "enum_specifier",
                 ):
-                    metadata["kind"] = def_node.type.replace("_specifier", "")
+                    metadata["kind"] = node_type.replace("_specifier", "")
 
                 # For typedefs, extract underlying type
-                elif def_node.type == "type_definition":
+                elif node_type == "type_definition":
                     metadata["kind"] = "typedef"
                     underlying_type = self._extract_typedef_underlying_type(
                         def_node, source
@@ -533,23 +517,13 @@ class CMapping(BaseMapping):
         elif concept == UniversalConcept.IMPORT:
             if "include_path" in captures:
                 path_node = captures["include_path"]
-                include_path = (
-                    self.get_node_text(path_node, source).strip().strip('"<>')
-                )
-                metadata["include_path"] = include_path
+                include_path = self.get_node_text(path_node, source).strip()
+                metadata["include_path"] = include_path.strip('"<>')
 
                 # Determine if it's a system or local include
-                if include_path.startswith("<") or not include_path.startswith('"'):
-                    metadata["include_type"] = "system"
-                else:
-                    metadata["include_type"] = "local"
-
-            elif "define_name" in captures:
-                define_node = captures["define_name"]
-                metadata["define_name"] = self.get_node_text(
-                    define_node, source
-                ).strip()
-                metadata["directive_type"] = "define"
+                metadata["include_type"] = (
+                    "local" if path_node.type == "string_literal" else "system"
+                )
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
@@ -563,30 +537,6 @@ class CMapping(BaseMapping):
                     metadata["comment_type"] = "block"
 
         return metadata
-
-    def _extract_return_type(self, func_node: TSNode, source: str) -> str | None:
-        """Extract return type from a C function node."""
-        if func_node is None:
-            return None
-
-        # Look for type specifiers before the function declarator
-        for i in range(func_node.child_count):
-            child = func_node.child(i)
-            if child and child.type in (
-                "primitive_type",
-                "type_identifier",
-                "struct_specifier",
-                "union_specifier",
-            ):
-                return_type = self.get_node_text(child, source).strip()
-                # The "*" of a pointer return belongs to the declarator node
-                declarator = func_node.child_by_field_name("declarator")
-                while declarator and declarator.type == "pointer_declarator":
-                    return_type += "*"
-                    declarator = declarator.child_by_field_name("declarator")
-                return return_type
-
-        return None
 
     def _extract_typedef_underlying_type(
         self, typedef_node: TSNode, source: str
@@ -658,7 +608,7 @@ class CMapping(BaseMapping):
             List of dictionaries with "name" and "value" keys, or None
         """
         source = content.decode("utf-8")
-        constants: list[dict[str, str]] = []
+        found: list[dict[str, str]] = []
 
         # Only process DEFINITION concept
         if concept != UniversalConcept.DEFINITION:
@@ -686,52 +636,14 @@ class CMapping(BaseMapping):
                     # Truncate to 50 chars if longer
                     if len(value) > MAX_CONSTANT_VALUE_LENGTH:
                         value = value[:MAX_CONSTANT_VALUE_LENGTH]
-                    constants.append({"name": name, "value": value})
+                    found.append({"name": name, "value": value})
                 else:
                     # Macro without value (e.g., #define FLAG)
-                    constants.append({"name": name, "value": ""})
+                    found.append({"name": name, "value": ""})
 
         # Handle const qualified declarations
         elif def_node.type == "declaration":
-            # Check if declaration has const qualifier
-            has_const = False
-            for child in self.walk_tree(def_node):
-                if child and child.type == "type_qualifier":
-                    qualifier_text = self.get_node_text(child, source).strip()
-                    if qualifier_text == "const":
-                        has_const = True
-                        break
-
-            if has_const:
-                # Extract variable name and initializer value
-                for child in self.walk_tree(def_node):
-                    if child and child.type == "init_declarator":
-                        # Get the identifier (variable name)
-                        name_node = self.find_child_by_type(child, "identifier")
-                        if name_node:
-                            name = self.get_node_text(name_node, source).strip()
-
-                            # Get the initializer value
-                            value_text = ""
-                            for init_child in self.walk_tree(child):
-                                if init_child and init_child.type in (
-                                    "number_literal",
-                                    "string_literal",
-                                    "char_literal",
-                                    "true",
-                                    "false",
-                                ):
-                                    value_text = self.get_node_text(
-                                        init_child, source
-                                    ).strip()
-                                    break
-
-                            # Truncate to 50 chars if longer
-                            if len(value_text) > MAX_CONSTANT_VALUE_LENGTH:
-                                value_text = value_text[:MAX_CONSTANT_VALUE_LENGTH]
-
-                            if value_text:
-                                constants.append({"name": name, "value": value_text})
+            found.extend(constants(def_node))
 
         # Handle enum constants
         elif def_node.type == "enum_specifier":
@@ -746,9 +658,9 @@ class CMapping(BaseMapping):
                         if name_node:
                             name = self.get_node_text(name_node, source).strip()
                             # Enum constants use their name as the value
-                            constants.append({"name": name, "value": name})
+                            found.append({"name": name, "value": name})
 
-        return constants if constants else None
+        return found or None
 
     def resolve_import_paths(
         self, import_text: str, base_dir: Path, source_file: Path
