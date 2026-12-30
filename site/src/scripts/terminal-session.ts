@@ -1,33 +1,20 @@
 import { detectReducedMotion, onReducedMotionChange } from "./reduced-motion";
-import type { HeroBeat } from "./hero-narrative";
 import {
-    ANSWER_DELAY,
     CHAR_DELAY,
     FOLLOW_THRESHOLD,
-    LOOP_DELAY,
     SEND_PAUSE,
-    START_DELAY,
-    WORKING_PAUSE,
     defaultSleep,
 } from "./terminal-timing";
 
 /**
- * Mutable run state for one hero terminal instance. Owns the elements, the
- * resolved timing options, and the per-run narration/follow flags — the shared
- * state the old `initHeroTerminal` closures captured. Small methods compose;
- * the beat-marking unit (clear/set/mark) is the one invariant kept together:
- * a beat's rows and note are always raised/cleared as a unit.
+ * Mutable run state for one terminal card. Owns the elements, the resolved
+ * timing options, and the per-run follow flags. The docs workflow demo is the
+ * only consumer; small methods compose.
  */
 
-export interface HeroTerminalOptions {
+export interface TerminalOptions {
     charDelay?: number;
     sendPause?: number;
-    workingPause?: number;
-    answerDelay?: number;
-    loopDelay?: number;
-    loop?: boolean;
-    /** One-time beat before the first run so the static hero copy lands first. */
-    startDelay?: number;
     /** Test hook: force the prefers-reduced-motion path regardless of media query. */
     reducedMotion?: boolean;
     sleep?: (ms: number) => Promise<void>;
@@ -51,28 +38,18 @@ export class TerminalSession {
     readonly doc: Document;
     charDelay!: number;
     sendPause!: number;
-    answerDelay!: number;
-    loopDelay!: number;
-    startDelay!: number;
     readonly sleep: (ms: number) => Promise<void>;
     forcedReduced!: boolean | undefined;
-    loopDefault!: boolean;
-    workingPause!: number;
     reducedMotion!: boolean;
-    loop!: boolean;
-    currentRows: HTMLElement[] = [];
-    currentNotes: HTMLElement[] = [];
     following = true;
     isVisible = false;
-    isRendering = false;
     stopRequested = false;
-    startGatePending = true;
     settledHeightLockPending = false;
     /** True once destroy() ran; teardown guards read this. */
     destroyed = false;
     private cleanups: Array<() => void> = [];
 
-    constructor(elements: TerminalElements, options: HeroTerminalOptions = {}) {
+    constructor(elements: TerminalElements, options: TerminalOptions = {}) {
         this.terminal = elements.terminal;
         this.scrollViewport = elements.scrollViewport;
         this.input = elements.input;
@@ -85,21 +62,12 @@ export class TerminalSession {
 
     /** Resolve timing + motion options. Split from the constructor so neither
      * unit grows past the composition limit. */
-    private resolveOptions(options: HeroTerminalOptions): void {
+    private resolveOptions(options: TerminalOptions): void {
         this.charDelay = options.charDelay ?? CHAR_DELAY;
         this.sendPause = options.sendPause ?? SEND_PAUSE;
-        this.workingPause = options.workingPause ?? WORKING_PAUSE;
-        this.answerDelay = options.answerDelay ?? ANSWER_DELAY;
-        this.loopDelay = options.loopDelay ?? LOOP_DELAY;
-        this.startDelay = options.startDelay ?? START_DELAY;
         // Test hook: when reducedMotion is forced, the media query is ignored.
         this.forcedReduced = options.reducedMotion;
         this.reducedMotion = this.forcedReduced ?? detectReducedMotion();
-        this.loopDefault = options.loop ?? false;
-        this.loop = this.reducedMotion ? false : this.loopDefault;
-        // The note's bottom bar fills for the beat's own lifetime. Publish that
-        // span to CSS so the progress stroke and the run's timing stay one source.
-        this.terminal.style.setProperty("--hero-note-beat", `${this.workingPause}ms`);
     }
 
     /** Register a disposer that destroy() runs. A registration after destroy
@@ -138,68 +106,15 @@ export class TerminalSession {
         }
     }
 
-    /** Live media-query tracking. Skipped when the test hook forces the path;
-     * flipping to reduced stops looping, flipping back never re-runs. */
+    /** Live media-query tracking. Skipped when the test hook forces the path. */
     trackReducedMotion(onChange?: (reduced: boolean) => void): void {
         if (this.forcedReduced !== undefined) {
             return;
         }
         this.onCleanup(onReducedMotionChange((reduced) => {
             this.reducedMotion = reduced;
-            this.loop = reduced ? false : this.loopDefault;
             onChange?.(reduced);
         }));
-    }
-
-    /** Drop the previous beat's markers. Runs before the next beat is raised,
-     * so a beat's rows and note are always cleared as a unit. */
-    clearCurrent(): void {
-        for (const row of this.currentRows) {
-            row.removeAttribute("data-current");
-        }
-        this.currentRows = [];
-        for (const element of this.currentNotes) {
-            element.removeAttribute("data-current");
-            element.removeAttribute("aria-current");
-        }
-        this.currentNotes = [];
-    }
-
-    /** Raise the rows being narrated. A source beat highlights the agent row AND
-     * its ChunkHound receipt together. */
-    setCurrentRows(
-        lines: HTMLElement | HTMLElement[] | null,
-        beat: HeroBeat | undefined,
-    ): void {
-        this.currentRows = lines === null ? [] : (Array.isArray(lines) ? lines : [lines]);
-        for (const row of this.currentRows) {
-            row.setAttribute("data-current", "");
-            if (beat) {
-                row.dataset.beat = beat;
-            }
-        }
-    }
-
-    /** Raise the live beat's one note. aria-current marks it for assistive tech;
-     * the run narrates one engine step, so two notes are never raised. */
-    setCurrentNote(note: HTMLElement | null | undefined): void {
-        this.currentNotes = note ? [note] : [];
-        for (const element of this.currentNotes) {
-            element.setAttribute("data-current", "");
-            element.setAttribute("aria-current", "step");
-        }
-    }
-
-    /** Narrate one beat: highlight its row(s) and raise its note. Attributes,
-     * not classes, so the shipped transcript class contract stays byte-stable. */
-    markCurrent(
-        lines: HTMLElement | HTMLElement[] | null,
-        beat?: HeroBeat,
-        note?: HTMLElement | null,
-    ): void {
-        this.clearCurrent();
-        this.setCurrentRows(lines, beat);
-        this.setCurrentNote(note);
     }
 
     /** The scroll range the transcript has in the viewport by LAYOUT, not by the
@@ -272,17 +187,6 @@ export class TerminalSession {
         }
     }
 
-    /** Wipe the transcript and the per-run narration state, so a replay starts
-     * from the same clean slate as the first run. */
-    clearTerminal(): void {
-        this.terminal.innerHTML = "";
-        this.clearInput();
-        this.currentRows = [];
-        this.currentNotes = [];
-        this.following = true;
-        this.syncFollow();
-    }
-
     shouldAnimate(): boolean {
         return !this.doc.hidden && this.isVisible;
     }
@@ -292,7 +196,7 @@ export class TerminalSession {
  * hero markup is absent (non-hero pages), so the caller simply does nothing. */
 export function createSession(
     doc: Document,
-    options: HeroTerminalOptions = {},
+    options: TerminalOptions = {},
     root: ParentNode = doc,
 ): TerminalSession | null {
     const container = root.querySelector<HTMLElement>(".terminal-lines");

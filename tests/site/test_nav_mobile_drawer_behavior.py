@@ -78,7 +78,7 @@ _OPEN = {
     "panelOpen": True,
     "bodyOverflow": "hidden",
     "active": "filter",
-    "inert": [[True, "true"]] * 5,
+    "inert": [[True, "true"]] * 4,
     "faqLink": True,
 }
 
@@ -93,7 +93,7 @@ _CLOSED = {
     "panelOpen": False,
     "bodyOverflow": "",
     "active": "toggle",
-    "inert": [[False, None]] * 5,
+    "inert": [[False, None]] * 4,
     "faqLink": True,
 }
 

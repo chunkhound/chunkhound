@@ -738,98 +738,104 @@ console.log(JSON.stringify({ beforeClick, afterClick }));
     assert "Set-Content -Path '.chunkhound.json'" in rendered["afterClick"]["copy"]
 
 
-def test_configurator_stage_tabs_enforce_roving_tabindex_and_panel_visibility(
-    built_site,
-) -> None:
-    """Stage tabs behave like ARIA tabs: one selected, roving tabindex, panels toggled."""
+def test_configurator_layer_pickers_keep_one_open(built_site) -> None:
+    """Layer triggers are an always-open accordion: retrieval ships open, a
+    click switches the open picker without ever closing all of them, and Escape
+    returns focus to the active trigger without collapsing it."""
     script = (
         browser_dom(dist_body(_GETTING_STARTED))
         + _INIT
         + """
 const section = window.document.querySelector('.configurator');
-const tabs = [...section.querySelectorAll('[data-stage-tab]')];
-const ids = tabs.map((tab) => tab.dataset.stageTab);
-const tabById = (id) => section.querySelector(`[data-stage-tab="${id}"]`);
-const panel = (id) => section.querySelector(`[data-stage-panel="${id}"]`);
+const q = (selector) => section.querySelector(selector);
+const triggers = [...section.querySelectorAll('[data-stage-trigger]')];
+const ids = triggers.map((trigger) => trigger.dataset.stageTrigger);
+const triggerById = (id) => q(`[data-stage-trigger="${id}"]`);
+const pickerById = (id) => q(`#picker-${id}`);
 const snapshot = () => ({
-  selected: ids.filter((id) =>
-    tabById(id).getAttribute('aria-selected') === 'true'
+  expanded: ids.filter((id) =>
+    triggerById(id).getAttribute('aria-expanded') === 'true'
   ),
-  tabIndexes: tabs.map((tab) => tab.tabIndex),
-  panelHidden: ids.map((id) => panel(id).hidden),
-  focused: window.document.activeElement?.dataset?.stageTab ?? null,
+  activeTrigger: window.document.activeElement?.dataset?.stageTrigger ?? null,
 });
-const press = (key) => {
-  const active = tabs.find((tab) =>
-    tab.getAttribute('aria-selected') === 'true'
-  ) ?? tabs[0];
-  active.dispatchEvent(new window.KeyboardEvent('keydown', {
-    key, bubbles: true, cancelable: true,
-  }));
-};
 
+const controlsMatch = triggers.map((trigger) => ({
+  controls: trigger.getAttribute('aria-controls'),
+  exists: !!pickerById(trigger.dataset.stageTrigger),
+}));
 const initial = snapshot();
-press('ArrowRight');
-const afterArrowRight = snapshot();
-press('Home');
-const afterHome = snapshot();
-press('End');
-const afterEnd = snapshot();
-press('ArrowLeft');
-const afterArrowLeftWrap = snapshot();
-press('ArrowRight');
-const afterArrowRightBack = snapshot();
-press('PageDown');
-const afterUnsupportedKey = snapshot();
+
+triggerById('research').click();
+const afterOpenResearch = snapshot();
+
+triggerById('agent').click();
+const afterOpenAgent = snapshot();
+
+triggerById('agent').click();
+const afterReclickAgent = snapshot();
+
+triggerById('retrieval').click();
+const search = pickerById('retrieval').querySelector('[data-provider-search]');
+search.focus();
+search.dispatchEvent(new window.KeyboardEvent('keydown', {
+  key: 'Escape', bubbles: true, cancelable: true,
+}));
+const afterEscape = snapshot();
+
+// The collapsed trigger mirrors the current pick and its recommended badge.
+const triggerSummary = (id) => ({
+  value: triggerById(id).querySelector('[data-layer-value]').textContent,
+  recommended: !triggerById(id).querySelector('[data-layer-badge]').hidden,
+});
+const initialSummary = ids.map(triggerSummary);
+q('[data-retrieval="ollama-embed"]').click();
+q('[data-research="anthropic"]').click();
+const selectedSummary = ids.map(triggerSummary);
+
 console.log(JSON.stringify({
-  ids, initial, afterArrowRight, afterHome, afterEnd,
-  afterArrowLeftWrap, afterArrowRightBack, afterUnsupportedKey,
+  ids, controlsMatch, initial, afterOpenResearch, afterOpenAgent,
+  afterReclickAgent, afterEscape, initialSummary, selectedSummary,
 }));
 """
     )
     rendered = run_tsx_json(script)
 
     assert rendered["ids"] == ["retrieval", "research", "agent"]
+    assert rendered["controlsMatch"] == [
+        {"controls": "picker-retrieval", "exists": True},
+        {"controls": "picker-research", "exists": True},
+        {"controls": "picker-agent", "exists": True},
+    ]
     assert rendered["initial"] == {
-        "selected": ["retrieval"],
-        "tabIndexes": [0, -1, -1],
-        "panelHidden": [False, True, True],
-        "focused": None,
+        "expanded": ["retrieval"],
+        "activeTrigger": None,
     }
-    # ArrowRight moves selection research → and focuses the newly active tab.
-    assert rendered["afterArrowRight"] == {
-        "selected": ["research"],
-        "tabIndexes": [-1, 0, -1],
-        "panelHidden": [True, False, True],
-        "focused": "research",
+    assert rendered["afterOpenResearch"] == {
+        "expanded": ["research"],
+        "activeTrigger": None,
     }
-    # Home/End jump to first/last; ArrowLeft wraps agent → research.
-    assert rendered["afterHome"] == {
-        "selected": ["retrieval"],
-        "tabIndexes": [0, -1, -1],
-        "panelHidden": [False, True, True],
-        "focused": "retrieval",
+    assert rendered["afterOpenAgent"] == {
+        "expanded": ["agent"],
+        "activeTrigger": None,
     }
-    assert rendered["afterEnd"] == {
-        "selected": ["agent"],
-        "tabIndexes": [-1, -1, 0],
-        "panelHidden": [True, True, False],
-        "focused": "agent",
+    assert rendered["afterReclickAgent"] == {
+        "expanded": ["agent"],
+        "activeTrigger": None,
     }
-    assert rendered["afterArrowLeftWrap"] == {
-        "selected": ["research"],
-        "tabIndexes": [-1, 0, -1],
-        "panelHidden": [True, False, True],
-        "focused": "research",
+    assert rendered["afterEscape"] == {
+        "expanded": ["retrieval"],
+        "activeTrigger": "retrieval",
     }
-    assert rendered["afterArrowRightBack"] == {
-        "selected": ["agent"],
-        "tabIndexes": [-1, -1, 0],
-        "panelHidden": [True, True, False],
-        "focused": "agent",
-    }
-    # Navigation keys only: unsupported keys leave the selection untouched.
-    assert rendered["afterUnsupportedKey"] == rendered["afterArrowRightBack"]
+    assert rendered["initialSummary"] == [
+        {"value": "VoyageAI", "recommended": True},
+        {"value": "Vercel AI Gateway", "recommended": False},
+        {"value": "Pi", "recommended": False},
+    ]
+    assert rendered["selectedSummary"] == [
+        {"value": "Ollama", "recommended": False},
+        {"value": "Anthropic", "recommended": False},
+        {"value": "Pi", "recommended": False},
+    ]
 
 
 def test_a_pick_lands_in_the_terminal_and_the_copy_at_once(

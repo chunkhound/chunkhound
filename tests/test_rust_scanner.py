@@ -1,14 +1,19 @@
 import pytest
-from pathlib import Path
 
 try:
-    from chunkhound_native import scan_files as _scan_files
+    from chunkhound_native import scan_files_with_errors as _scan_files_counted
     _RUST_AVAILABLE = True
 except (ImportError, AttributeError):
-    _scan_files = None
+    _scan_files_counted = None
     _RUST_AVAILABLE = False
 
 requires_rust = pytest.mark.skipif(not _RUST_AVAILABLE, reason="Rust extension not built")
+
+
+def _scan_files(*args, **kwargs):
+    """Return just the discovered files, discarding the walk-error count."""
+    files, _errors = _scan_files_counted(*args, **kwargs)
+    return files
 
 
 @requires_rust
@@ -118,13 +123,13 @@ def test_index_unknown_files_sentinel_uses_rust_fast_path(tmp_path, monkeypatch)
     (tmp_path / "unknown.xyz").write_text("?")
 
     calls = []
-    real_scan_files = fp._rust_scan_files
+    real_scan_files = fp._rust_scan_files_counted
 
     def spy(*args, **kwargs):
         calls.append(kwargs)
         return real_scan_files(*args, **kwargs)
 
-    monkeypatch.setattr(fp, "_rust_scan_files", spy)
+    monkeypatch.setattr(fp, "_rust_scan_files_counted", spy)
 
     files, _ = fp.walk_directory_tree(
         tmp_path, tmp_path, ["**/*.py", "**/*"], [], {}
@@ -161,7 +166,7 @@ def test_walk_applies_exclude_patterns_like_a_direct_scan(tmp_path):
     """The walker transforms and forwards exclude_patterns, as a direct scan does.
 
     Kept as a wiring check, not as engine parity: there is one walker now, so the
-    two sides are the walker and a hand-built equivalent `scan_files` call. It
+    two sides are the walker and a hand-built equivalent native scanner call. It
     cannot judge `_fnmatch_to_gitignore` itself, because both sides call it —
     `test_fnmatch_to_gitignore.py` covers that transform directly.
     """
@@ -234,7 +239,7 @@ def test_max_files_caps_results(tmp_path):
 def test_native_extra_has_exact_names():
     """Installed chunkhound-native wheel must expose the exact_names parameter."""
     import inspect
-    sig = inspect.signature(_scan_files)
+    sig = inspect.signature(_scan_files_counted)
     assert "exact_names" in sig.parameters, (
         "chunkhound-native wheel is too old — missing exact_names. "
         "Install chunkhound-native>=0.2.0"
@@ -245,7 +250,7 @@ def test_native_extra_has_exact_names():
 def test_native_extra_has_include_all():
     """Installed chunkhound-native wheel must expose the include_all parameter."""
     import inspect
-    sig = inspect.signature(_scan_files)
+    sig = inspect.signature(_scan_files_counted)
     assert "include_all" in sig.parameters, (
         "chunkhound-native wheel is too old — missing include_all. "
         "Install a newer chunkhound-native."
@@ -256,7 +261,7 @@ def test_native_extra_has_include_all():
 def test_max_files_is_a_deterministic_sorted_prefix(tmp_path):
     """max_files keeps a stable, sorted prefix — not an arbitrary walk slice.
 
-    scan_files walks in parallel and does not sort, so truncating the result
+    the scanner walks in parallel and does not sort, so truncating the result
     without sorting picks a subset that can differ between runs and is never the
     natural first-N. Callers like code_mapper/scope.py's max_scope_files need a
     reproducible result.

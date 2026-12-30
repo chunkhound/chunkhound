@@ -223,7 +223,7 @@ SPECS = [
             "provider": "uberllm",
             "model": "deepseek/deepseek-v4.1-flash",
             "expected_name": "uberllm",
-            "expected_base_url": "https://api.uberllm.dev/v1",
+            "expected_base_url": "https://api.martllm.com/v1",
             "expected_sso": False,
             "expected_class": OpenAICompatibleProvider,
             "expected_missing_model_error": (
@@ -397,6 +397,129 @@ SPECS = [
             ),
         },
         id="hopscotch",
+    ),
+    pytest.param(
+        {
+            "provider": "fluence",
+            "model": "deepseek/deepseek-v4.1-flash",
+            "expected_name": "fluence",
+            "expected_base_url": "https://api.fluence.cloud/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'fluence'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="fluence",
+    ),
+    pytest.param(
+        {
+            # TrueFoundry has no baked-in gateway URL: llm.base_url is
+            # configuration, so the spec supplies one.
+            "provider": "truefoundry",
+            "model": "acct/gpt-5",
+            "base_url": "https://gw.example/api/llm",
+            "expected_name": "truefoundry",
+            "expected_base_url": "https://gw.example/api/llm",
+            "expected_sso": True,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'truefoundry'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="truefoundry",
+    ),
+    pytest.param(
+        {
+            "provider": "sidehop",
+            "model": "glm-5.3",
+            "expected_name": "sidehop",
+            "expected_base_url": "https://api.sidehop.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'sidehop'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="sidehop",
+    ),
+    pytest.param(
+        {
+            "provider": "flatkey",
+            "model": "deepseek-v4-1-flash-1214",
+            "expected_name": "flatkey",
+            "expected_base_url": "https://router.flatkey.ai/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'flatkey'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="flatkey",
+    ),
+    pytest.param(
+        {
+            "provider": "gmicloud",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+            "expected_name": "gmicloud",
+            "expected_base_url": "https://api.gmi-serving.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'gmicloud'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="gmicloud",
+    ),
+    pytest.param(
+        {
+            "provider": "xindu",
+            "model": "deepseek-v3.2",
+            "expected_name": "xindu",
+            "expected_base_url": "https://xindu.xyz/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'xindu'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="xindu",
+    ),
+    pytest.param(
+        {
+            "provider": "haryai",
+            "model": "deepseek-flash",
+            "expected_name": "haryai",
+            "expected_base_url": "https://api.haryai.com/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'haryai'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="haryai",
+    ),
+    pytest.param(
+        {
+            "provider": "voight",
+            "model": "qwen/qwen3.8-27b",
+            "expected_name": "voight",
+            "expected_base_url": "https://gateway.voight.xyz/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'voight'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="voight",
     ),
     pytest.param(
         {
@@ -586,6 +709,14 @@ class TestFactoryPipeline:
             "worldrouter": 5,
             "atlara": 5,
             "hopscotch": 5,
+            "truefoundry": 5,
+            "sidehop": 5,
+            "flatkey": 5,
+            "gmicloud": 5,
+            "xindu": 5,
+            "fluence": 5,
+            "haryai": 5,
+            "voight": 5,
             "nodecode": 5,
             "openai": 3,
         }[spec["provider"]]

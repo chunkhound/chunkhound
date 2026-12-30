@@ -90,27 +90,6 @@ window.document.body.innerHTML = %%BODY%%;
 )
 
 
-def hero_noscript(raw: str) -> str:
-    """Return the hero transcript's <noscript> body from rendered homepage HTML.
-
-    The marketing nav also ships a <noscript> (its no-JS mobile fallback), so
-    the first <noscript> on the page is not necessarily the hero's; scope the
-    search to the terminal container instead of relying on document order.
-    """
-    terminal = re.search(
-        r'<div class="terminal-lines" id="terminal-lines"[^>]*>(.*?)'
-        r'<div class="terminal-composer"',
-        raw,
-        flags=re.S,
-    )
-    if not terminal:
-        raise RuntimeError("no terminal-lines container on the homepage")
-    noscript = re.search(r"<noscript>(.*?)</noscript>", terminal.group(1), flags=re.S)
-    if not noscript:
-        raise RuntimeError("terminal container carries no <noscript> transcript")
-    return noscript.group(1)
-
-
 def strip_scripts(html: str) -> str:
     """Remove <script> blocks so only markup remains (tests drive real scripts)."""
     return re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)

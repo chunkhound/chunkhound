@@ -68,12 +68,13 @@ async def indexed_project(tmp_path):
     (utils_dir / "string_utils.py").write_text(STRING_UTILS_PY)
     (tmp_path / "main.py").write_text(MAIN_PY)
 
+    db_file = tmp_path / "search.duckdb"
     config = Config(
-        database=DatabaseConfig(path=":memory:", provider="duckdb"),
+        database=DatabaseConfig(path=db_file, provider="duckdb"),
         indexing=IndexingConfig(include=["*.py"]),
         target_dir=tmp_path,
     )
-    services = create_services(":memory:", config)
+    services = create_services(db_file, config)
 
     indexing_service = DirectoryIndexingService(
         indexing_coordinator=services.indexing_coordinator,

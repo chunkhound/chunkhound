@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from loguru import logger
 
 from chunkhound.utils.atomic_write import write_json_atomically
 from chunkhound.utils.python_command import python_module_command
+from chunkhound.utils.windows_constants import IS_WINDOWS
 
 from .process import pid_alive
 
@@ -64,9 +66,24 @@ _SOCKETS_DIR_NAME = "chunkhound-daemon-sockets"
 _WINDOWS_LOOPBACK_HOST = "127.0.0.1"
 _WINDOWS_PORT_BASE = 49_152
 _WINDOWS_PORT_SPAN = 16_384
+# How long to wait out another process that has our lock file open (200 ms)
+_WINDOWS_FILE_IN_USE_RETRIES = 20
+_WINDOWS_FILE_IN_USE_RETRY_DELAY = 0.01
 # Startup polling interval and timeout
 _STARTUP_POLL_INTERVAL = 0.1
 _STARTUP_TIMEOUT = float(os.environ.get("CHUNKHOUND_DAEMON_STARTUP_TIMEOUT", "60"))
+
+
+def _wait_while_in_use[T](operation: Callable[[], T]) -> T:
+    """Run a lock file operation, retrying while Windows reports the file in use."""
+    for _ in range(_WINDOWS_FILE_IN_USE_RETRIES - 1):
+        try:
+            return operation()
+        except PermissionError:
+            if not IS_WINDOWS:
+                raise
+            time.sleep(_WINDOWS_FILE_IN_USE_RETRY_DELAY)
+    return operation()
 
 
 def _canonical_project_dir(project_dir: Path) -> Path:
@@ -147,8 +164,7 @@ def _runtime_dir_identity(runtime_dir: Path) -> str:
 def _runtime_scoped_transport_hash(project_dir: Path, runtime_dir: Path) -> str:
     """Return a stable transport hash scoped to the canonical root and runtime."""
     identity = (
-        f"{_project_dir_identity(project_dir)}|"
-        f"{_runtime_dir_identity(runtime_dir)}"
+        f"{_project_dir_identity(project_dir)}|{_runtime_dir_identity(runtime_dir)}"
     )
     return hashlib.sha256(identity.encode()).hexdigest()
 
@@ -456,14 +472,20 @@ class DaemonDiscovery:
         """Return the daemon log path used for startup diagnostics."""
         return self._project_dir / ".chunkhound" / "daemon.log"
 
-    def _read_json_file(self, path: Path) -> dict[str, Any] | None:
+    @staticmethod
+    def read_publication_file(path: Path) -> dict[str, Any] | None:
+        """Read without deleting. Propagate I/O errors so writers defer repair."""
         try:
             with open(path) as f:
                 data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-                return None
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return data if isinstance(data, dict) else None
+        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+            return None
+
+    def _read_json_file(self, path: Path) -> dict[str, Any] | None:
+        try:
+            return self.read_publication_file(path)
+        except OSError:
             return None
 
     # ------------------------------------------------------------------
@@ -508,18 +530,35 @@ class DaemonDiscovery:
         }
         write_json_atomically(lock_path, data, private=True)
 
+    def lock_owner_pid(self) -> int | None:
+        """Return the live PID this root's lock names, or ``None``.
+
+        Propagates I/O errors so a daemon defers repair instead of overwriting.
+        """
+        lock = self.read_publication_file(self.get_lock_path())
+        owner = lock.get("pid") if lock else None
+        if isinstance(owner, int) and (owner == os.getpid() or pid_alive(owner)):
+            return owner
+        return None
+
     def remove_lock(self) -> None:
-        """Remove the lock file, ignoring errors if it does not exist."""
-        try:
-            self.get_lock_path().unlink()
-        except FileNotFoundError:
-            pass
+        """Remove the lock file, ignoring errors if it does not exist.
+
+        Windows refuses the delete while another process reads or deletes the
+        file, for example a second client starting on the same project. That
+        lasts moments, so it is retried; a lasting refusal is raised.
+        """
+        _wait_while_in_use(lambda: self.get_lock_path().unlink(missing_ok=True))
 
     def _remove_lock_file(self, lock_path: Path) -> None:
-        """Best-effort removal for stale or invalid runtime lock files."""
+        """Best-effort removal for stale or invalid runtime lock files.
+
+        These belong to other projects, and the caller ignores the entry either
+        way. On Windows the delete fails while another process has the file open.
+        """
         try:
             lock_path.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
 
     def _validated_lock_entry(self, lock_path: Path) -> dict[str, Any] | None:
@@ -708,16 +747,40 @@ class DaemonDiscovery:
             return f"{message}\n{log_context}\nRecent daemon log output:\n{log_tail}"
         return f"{message}\n{log_context}\nDaemon log was empty or unavailable"
 
+    def _registry_identity(self, socket_path: str) -> dict[str, str]:
+        return {
+            "project_dir": str(self._project_dir),
+            "socket_path": socket_path,
+            "lock_path": str(self.get_lock_path()),
+        }
+
     def write_registry_entry(self, pid: int, socket_path: str) -> None:
         """Publish this daemon in the user-scoped registry."""
         data = {
-            "project_dir": str(self._project_dir),
+            **self._registry_identity(socket_path),
             "pid": pid,
-            "socket_path": socket_path,
-            "lock_path": str(self.get_lock_path()),
             "started_at": time.time(),
         }
         write_json_atomically(self.get_registry_entry_path(), data)
+
+    def registry_owner_pid(self, socket_path: str) -> int | None:
+        """Return the live PID that owns this root's registry entry, or ``None``.
+
+        This process owns it only if the entry is what ``write_registry_entry``
+        writes for *socket_path*. The registry is shared across runtimes, so a
+        different PID owns it only if its own lock corroborates it.
+        Propagates I/O errors so a daemon defers repair instead of overwriting.
+        """
+        entry = self.read_publication_file(self.get_registry_entry_path())
+        owner = entry.get("pid") if entry else None
+        if entry is None or not isinstance(owner, int):
+            return None
+        if owner == os.getpid():
+            identity = self._registry_identity(socket_path)
+            if all(entry.get(key) == value for key, value in identity.items()):
+                return owner
+            return None
+        return owner if self.validate_registry_entry(entry) else None
 
     def remove_registry_entry(self) -> None:
         """Remove this daemon's registry entry if present."""
@@ -746,19 +809,20 @@ class DaemonDiscovery:
         except OSError:
             pass
 
-    def _read_registry_entry(self, entry_path: Path) -> dict[str, Any] | None:
-        """Read a registry entry, deleting malformed files opportunistically."""
+    def _validated_registry_entry(self, entry_path: Path) -> dict[str, Any] | None:
+        """Prune invalid entries during discovery only."""
         try:
-            with open(entry_path) as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            entry = self.read_publication_file(entry_path)
+            if entry is not None:
+                validated = self.validate_registry_entry(entry)
+                if validated is not None:
+                    return validated
+        except OSError:
             pass
         self._remove_registry_entry_file(entry_path)
         return None
 
-    def _validated_registry_entry(self, entry_path: Path) -> dict[str, Any] | None:
+    def validate_registry_entry(self, entry: dict[str, Any]) -> dict[str, Any] | None:
         """Return authoritative live-daemon metadata for a registry entry.
 
         Trusts the ``lock_path`` stored in the entry as the absolute path of
@@ -767,10 +831,6 @@ class DaemonDiscovery:
         overlap gate validate daemons whose lock files live under a
         different ``CHUNKHOUND_DAEMON_RUNTIME_DIR``.
         """
-        entry = self._read_registry_entry(entry_path)
-        if entry is None:
-            return None
-
         project_dir_raw = entry.get("project_dir")
         pid = entry.get("pid")
         lock_path_raw = entry.get("lock_path")
@@ -780,30 +840,25 @@ class DaemonDiscovery:
             or not isinstance(lock_path_raw, str)
             or not lock_path_raw
         ):
-            self._remove_registry_entry_file(entry_path)
             return None
 
         root = _canonical_project_dir(Path(project_dir_raw))
 
         if not pid_alive(pid):
-            self._remove_registry_entry_file(entry_path)
             return None
 
         stored_lock_path = Path(lock_path_raw)
-        lock = self._read_json_file(stored_lock_path)
+        lock = self.read_publication_file(stored_lock_path)
         if lock is None:
-            self._remove_registry_entry_file(entry_path)
             return None
 
         lock_pid = lock.get("pid")
         if not isinstance(lock_pid, int) or lock_pid != pid:
-            self._remove_registry_entry_file(entry_path)
             return None
 
         lock_project_dir = lock.get("project_dir")
         if isinstance(lock_project_dir, str):
             if _canonical_project_dir(Path(lock_project_dir)) != root:
-                self._remove_registry_entry_file(entry_path)
                 return None
 
         return {
@@ -859,7 +914,9 @@ class DaemonDiscovery:
 
         for attempt in range(2):
             try:
-                with open(lock_path, "x") as f:
+                # Windows refuses to create the file while the previous
+                # holder's lock is still being deleted.
+                with _wait_while_in_use(lambda: open(lock_path, "x")) as f:
                     json.dump({"pid": os.getpid()}, f)
                 return True
             except FileExistsError:
@@ -878,14 +935,24 @@ class DaemonDiscovery:
         return False
 
     def _release_pid_lock(self, lock_path: Path) -> None:
-        """Release a PID lock if this process owns it."""
+        """Release a PID lock if this process owns it.
+
+        A waiting process may be reading the lock, which makes Windows refuse the
+        delete. A lock left behind blocks startups until this process exits.
+        """
         try:
-            with open(lock_path) as f:
-                holder = json.load(f)
+            holder = json.loads(_wait_while_in_use(lock_path.read_text))
             if holder.get("pid") == os.getpid():
-                lock_path.unlink(missing_ok=True)
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+                _wait_while_in_use(lambda: lock_path.unlink(missing_ok=True))
+        except (FileNotFoundError, json.JSONDecodeError):
             pass
+        except OSError as e:
+            logger.warning(
+                "Could not release startup lock {}; other projects may not start "
+                "until this process exits: {}",
+                lock_path,
+                e,
+            )
 
     def _acquire_starter_lock(self) -> bool:
         """Try to atomically acquire the starter lock.
@@ -1090,7 +1157,7 @@ class DaemonDiscovery:
         # stdio. The daemon writes to a log file, not to a client —
         # inheriting that flag would silence log_if_not_mcp call sites in
         # duckdb / realtime / compaction code paths, exactly where
-        # diagnostics matter. 
+        # diagnostics matter.
         env.pop("CHUNKHOUND_MCP_MODE", None)
 
         # Route daemon stdout/stderr to a log file so startup failures are
@@ -1251,10 +1318,9 @@ class DaemonDiscovery:
                                     lock.get("socket_path", initial_address)
                                 )
                                 actual_pid = lock.get("pid")
-                                if (
-                                    isinstance(actual_pid, int)
-                                    and await self._socket_connectable(actual_address)
-                                ):
+                                if isinstance(
+                                    actual_pid, int
+                                ) and await self._socket_connectable(actual_address):
                                     # Final checkpoint: daemon may have crashed
                                     # during the startup barrier (publish happens
                                     # before barrier in daemon/server.py).

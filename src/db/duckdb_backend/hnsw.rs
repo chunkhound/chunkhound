@@ -4,19 +4,20 @@ use super::DuckDbHnswBackend;
 use crate::error::DbError;
 
 #[derive(Debug, Clone)]
-struct HnswIndexInfo {
-    index_name: String,
-    table_name: String,
-    metric: String,
+pub(super) struct HnswIndexInfo {
+    pub(super) index_name: String,
+    pub(super) table_name: String,
+    pub(super) metric: String,
 }
 
 impl DuckDbHnswBackend {
-    fn discover_hnsw_indexes(conn: &Connection) -> Result<Vec<HnswIndexInfo>, DbError> {
-        let mut stmt = conn.prepare(
+    pub(super) fn discover_hnsw_indexes(conn: &Connection) -> Result<Vec<HnswIndexInfo>, DbError> {
+        let mut stmt = conn.prepare(&format!(
             "SELECT index_name, table_name, sql FROM duckdb_indexes()
-             WHERE table_name SIMILAR TO 'embeddings_[0-9]+'
+             WHERE table_name SIMILAR TO '{}'
              AND schema_name = 'main'",
-        )?;
+            Self::embedding_table_similar_pattern()
+        ))?;
         let rows: Vec<(String, String, Option<String>)> = stmt
             .query_map([], |row| {
                 Ok((
@@ -61,7 +62,25 @@ impl DuckDbHnswBackend {
             [index_name],
             |row| row.get::<_, String>(0),
         )
-        .unwrap_or_else(|_| "cosine".to_string())
+        .unwrap_or_else(|e| {
+            log::warn!("Could not query HNSW metric for {index_name}, defaulting to cosine: {e}");
+            "cosine".to_string()
+        })
+    }
+
+    /// Snapshot live HNSW index metrics into `saved_hnsw_metrics` without
+    /// discarding entries already captured by `drop_all_hnsw_indexes`.
+    pub(super) fn snapshot_hnsw_metrics(&mut self) -> Result<(), DbError> {
+        let indexes = {
+            let conn = self.conn_or_err()?;
+            Self::discover_hnsw_indexes(conn)?
+        };
+        for idx in indexes {
+            if let Some(dims) = Self::embedding_dims_from_table_name(&idx.table_name) {
+                self.saved_hnsw_metrics.insert(dims, idx.metric);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -77,9 +96,7 @@ pub(super) fn drop_all_hnsw_indexes(backend: &mut DuckDbHnswBackend) -> Result<(
     backend.saved_hnsw_metrics = indexes
         .iter()
         .filter_map(|idx| {
-            idx.table_name
-                .strip_prefix("embeddings_")
-                .and_then(|s| s.parse::<u32>().ok())
+            DuckDbHnswBackend::embedding_dims_from_table_name(&idx.table_name)
                 .map(|dims| (dims, idx.metric.clone()))
         })
         .collect();
@@ -151,8 +168,9 @@ pub(super) fn ensure_all_hnsw_indexes(backend: &mut DuckDbHnswBackend) -> Result
     let build_result: Result<(), DbError> = (|| {
         for (dims, metric) in &dims_metrics {
             let hnsw_name = format!("idx_hnsw_{dims}");
+            let table = DuckDbHnswBackend::embedding_table_name(*dims);
             conn.execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS \"{hnsw_name}\" ON \"embeddings_{dims}\" USING HNSW (embedding) WITH (metric = '{metric}')"
+                "CREATE INDEX IF NOT EXISTS \"{hnsw_name}\" ON \"{table}\" USING HNSW (embedding) WITH (metric = '{metric}')"
             ))?;
         }
         if !dims_metrics.is_empty() {

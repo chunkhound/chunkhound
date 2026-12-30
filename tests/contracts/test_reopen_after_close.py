@@ -37,7 +37,7 @@ def _index_once(project_dir: Path, db_dir: Path) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         timeout=60,
-        env={**os.environ, "CHUNKHOUND_USE_RUST": "1", "CHUNKHOUND_NO_RICH": "1"},
+        env={**os.environ, "CHUNKHOUND_NO_RICH": "1"},
     )
 
 

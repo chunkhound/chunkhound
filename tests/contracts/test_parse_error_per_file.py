@@ -114,14 +114,14 @@ class TestParseErrorPerFile:
         bad_file = tmp_path / "broken.py"
         bad_file.write_text("def broken():\n    return 1\n")
 
-        def _raising_parse_file_callback(
-            file_path, detect_embedded_sql=True, config_file_size_threshold_kb=20,
-            index_unknown_files=False,
-        ):
+        def _raising_create_parser(*args, **kwargs):
             raise RuntimeError("simulated parser crash")
 
+        # Fail at the parser boundary _parse_admitted_file uses, so the real
+        # _parse_one_file exception handling runs (it no longer calls
+        # parse_file_callback directly — admission gates run first).
         monkeypatch.setattr(
-            pipeline_bridge, "parse_file_callback", _raising_parse_file_callback
+            pipeline_bridge, "create_parser_for_language", _raising_create_parser
         )
 
         lang, chunks, error, _skip = pipeline_bridge._parse_one_file(

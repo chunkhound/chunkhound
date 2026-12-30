@@ -8,7 +8,7 @@ def test_legacy_fragments_land_on_useful_visible_content(built_site):
 console.log(JSON.stringify(await homepageProbe(['light'], async page => {
   const band = page.viewportSize().height;
   const destinations = {};
-  for (const id of ['install', 'capabilities', 'approach', 'use-cases']) {
+  for (const id of ['install', 'capabilities', 'approach']) {
     await page.goto(`${new URL(page.url()).origin}/#${id}`);
     destinations[id] = await page.locator(`[id="${id}"]`).evaluate(element => {
       const content = element.closest('section');
@@ -27,7 +27,6 @@ console.log(JSON.stringify(await homepageProbe(['light'], async page => {
         "install": "configurator",
         "capabilities": "research",
         "approach": "research",
-        "use-cases": "questions",
     }.items():
         destination = result["light"]["destinations"][fragment]
         assert destination["section"] == section

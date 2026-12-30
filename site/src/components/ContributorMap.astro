@@ -1,0 +1,109 @@
+---
+import contributors from "../lib/contributors.json";
+import geography from "../lib/contributor-geography.json";
+import { WORLD_FRAME, WORLD_LAND, projectToWorld } from "../lib/world-mask";
+import PhosphorIcon from "./PhosphorIcon.astro";
+import "../styles/contributor-map.css";
+
+// The plate's one claim: who builds ChunkHound now, and where. The total is
+// generated (contributors.json), so the placed sample, the unplaced cohort and
+// the country count are derived here — no second copy of any number.
+const placed = geography.places.reduce((sum, place) => sum + place.contributors, 0);
+// Both numbers derive from GitHub; a synthetic receipt may undercount the
+// curated geography, so clamp rather than fail the build over external data.
+const unplaced = Math.max(0, contributors.count - placed);
+const countryCount = new Set(geography.places.map((place) => place.country)).size;
+
+const contributorAsOf = new Intl.DateTimeFormat("en-US", {
+  dateStyle: "medium",
+  timeZone: "UTC",
+}).format(new Date(contributors.asOf));
+
+// Land is a grain of dots, one per cell, so the silhouette reads as texture
+// and never competes with the contributor dots that sit on top of it.
+const landDots = WORLD_LAND.trim()
+  .split("\n")
+  .flatMap((row, y) =>
+    [...row].flatMap((cell, x) => (cell === "#" ? [{ x: x + 0.5, y: y + 0.5 }] : [])),
+  );
+
+// Several contributors share one place, so each dot takes the next offset in a
+// fixed ring: a cluster reads as a count without a legend per city.
+const CLUSTER: ReadonlyArray<readonly [number, number]> = [
+  [0, 0],
+  [1.5, 0],
+  [-1.5, 0],
+  [0, 1.4],
+  [0, -1.4],
+  [1.5, 1.4],
+  [-1.5, -1.4],
+];
+const dots = geography.places.flatMap((place) => {
+  const { x, y } = projectToWorld(place.lat, place.lon);
+  return Array.from({ length: place.contributors }, (_, index) => {
+    const [dx, dy] = CLUSTER[index % CLUSTER.length];
+    return { x: (x + dx).toFixed(2), y: (y + dy).toFixed(2) };
+  });
+});
+---
+
+<!-- The community the codebase produced: the star receipt leads the left
+     rail, and the generated contributor count anchors the map it describes.
+     The map is the only object: one dot per contributor, placed by their public
+     profile. Profiles with no location stay in the text alternative, not in a
+     second visual register. -->
+<figure class="cm">
+  <p class="sr-only">
+    ChunkHound grew out of a 180-million-line, 24-year-old codebase. The map
+    places {placed} of {contributors.count} contributors by the location on
+    their public GitHub profile, across {countryCount} countries;
+    {unplaced} profiles list no location.
+  </p>
+  <div class="cm-star-proof">
+    <p class="cm-stars">
+      <span class="cm-stars-icon" aria-hidden="true">
+        <PhosphorIcon name="ph-github-logo" size="32" weight="duotone" />
+      </span>
+      <span
+        class="cm-stars-count"
+        aria-label="GitHub stars"
+        data-star-count
+        data-star-animate>--</span>
+      <span class="cm-stars-label">GitHub stars</span>
+    </p>
+    <a
+      class="btn btn--page cm-star-cta"
+      href="https://github.com/chunkhound/chunkhound"
+    >
+      <span class="cm-star-cta-icon" aria-hidden="true">
+        <PhosphorIcon name="ph-star" size="16" weight="fill" />
+      </span>
+      <span>Star on GitHub</span>
+    </a>
+  </div>
+  <div class="cm-right">
+    <dl class="cm-contributors">
+      <div>
+        <dt
+          aria-label={`${contributors.count} contributors`}
+          data-count-to={contributors.count}>{contributors.count}</dt>
+        <dd>contributors in {countryCount} countries</dd>
+      </div>
+    </dl>
+    <svg
+      class="cm-map"
+      viewBox={`0 0 ${WORLD_FRAME.cols} ${WORLD_FRAME.rows}`}
+      aria-hidden="true"
+      focusable="false"
+    >
+      {landDots.map((dot) => (
+        <circle class="cm-land" cx={dot.x} cy={dot.y} r="0.38" />
+      ))}
+      {dots.map((dot) => <circle class="cm-dot" cx={dot.x} cy={dot.y} r="0.75" />)}
+    </svg>
+  </div>
+  <slot />
+  <figcaption class="cm-caption">
+    <span class="cm-asof"><a href={contributors.source}>as of {contributorAsOf}</a></span>
+  </figcaption>
+</figure>

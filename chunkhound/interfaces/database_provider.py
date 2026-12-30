@@ -39,14 +39,6 @@ class DatabaseProvider(Protocol):
         ...
 
     @property
-    def supports_rust_pipeline(self) -> bool:
-        """Whether this provider's backend can be driven by the Rust indexing
-        pipeline (chunkhound_native.IndexingPipeline), which only implements
-        a DuckDB backend.
-        """
-        ...
-
-    @property
     def supports_embedding_sql_queries(self) -> bool:
         """Whether targeted chunk/file/embedding SQL queries are supported."""
         ...
@@ -55,7 +47,7 @@ class DatabaseProvider(Protocol):
         """Release this provider's connection so the Rust pipeline can take
         write ownership of the database file.
 
-        Only called when `supports_rust_pipeline` is True. Implementations
+        Only called for providers the Rust pipeline can drive. Implementations
         must leave themselves able to `connect()` again afterward, since the
         coordinator always reconnects once the Rust pipeline finishes
         (success or failure) so the process doesn't end up permanently
@@ -156,22 +148,11 @@ class DatabaseProvider(Protocol):
         """Drop vector index for specific provider/model/dims combination."""
         ...
 
-    def drop_all_hnsw_indexes(self) -> None:
-        """Drop every HNSW index on all embedding tables.
-
-        No-op for providers without HNSW support.
-        """
-        ...
-
     def ensure_all_hnsw_indexes(self) -> None:
         """Ensure canonical HNSW indexes exist on all embedding tables.
 
         No-op for providers without HNSW support.
         """
-        ...
-
-    async def drop_all_hnsw_indexes_async(self) -> None:
-        """Drop provider-managed HNSW indexes without blocking the event loop."""
         ...
 
     async def ensure_all_hnsw_indexes_async(self) -> None:
@@ -267,7 +248,7 @@ class DatabaseProvider(Protocol):
         ...
 
     def insert_chunks_batch(self, chunks: list[Chunk]) -> list[int]:
-        """Insert multiple chunks in batch and return chunk IDs."""
+        """Insert multiple chunks in batch and return their IDs in input order."""
         ...
 
     def get_chunk_by_id(
@@ -569,13 +550,14 @@ class DatabaseProvider(Protocol):
         self,
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Store one parsed file and its chunks as one atomic operation.
 
         Upserts the file row, then calls ``plan_chunks(file_id, existing_chunks)``
         for ``(chunk_ids_to_delete, chunks_to_insert)`` and applies both, all in
         one database submission that commits or rolls back as a unit.
-        Returns ``(file_id, is_existing, inserted_chunk_ids)``.
+        Returns ``(file_id, is_existing, inserted_chunks)``, each inserted chunk
+        carrying its new id.
         """
         ...
 

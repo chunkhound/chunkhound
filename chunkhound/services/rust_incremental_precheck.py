@@ -41,7 +41,10 @@ from typing import Any
 
 from loguru import logger
 
-from chunkhound.core.utils.path_utils import get_relative_path_safe
+from chunkhound.core.utils.path_utils import (
+    get_relative_path_safe,
+    path_in_cleanup_scope,
+)
 from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.utils.hashing import compute_file_hash
 
@@ -81,6 +84,7 @@ def classify_files(
     files: list[Path],
     project_root: Path,
     mtime_epsilon: float,
+    cleanup_scope: str | None,
 ) -> RustIncrementalWork:
     """Classify discovered files against the DB's file rows, as the Rust differ does."""
     db_state = {str(r["path"]): r for r in rows if r.get("path")}
@@ -122,7 +126,11 @@ def classify_files(
                 changed.append(path)
         elif row.get("size") is not None and int(row["size"]) != st.st_size:
             changed.append(path)
-    removed = sorted(p for p in db_state if p not in seen)
+    removed = sorted(
+        p
+        for p in db_state
+        if p not in seen and path_in_cleanup_scope(p, cleanup_scope)
+    )
     return RustIncrementalWork(
         changed=changed,
         removed=removed,
@@ -136,6 +144,8 @@ async def find_rust_incremental_work(
     files: list[Path],
     project_root: Path,
     mtime_epsilon: float,
+    *,
+    cleanup_scope: str | None,
 ) -> RustIncrementalWork:
     """Classify every discovered file against the DB's file rows.
 
@@ -147,7 +157,9 @@ async def find_rust_incremental_work(
 
     def _run() -> RustIncrementalWork:
         rows = db.execute_query(_FILE_STATE_SELECT, [])
-        work = classify_files(rows, files, project_root, mtime_epsilon)
+        work = classify_files(
+            rows, files, project_root, mtime_epsilon, cleanup_scope=cleanup_scope
+        )
         if not work.refresh:
             return work
         try:
@@ -178,6 +190,7 @@ async def plan_rust_run(
     *,
     do_cleanup: bool,
     files_to_process: list[Path] | list[tuple[Path, str | None]],
+    cleanup_scope: str | None,
 ) -> RustRunPlan:
     """Decide what an incremental Rust run is handed, on Python's connection.
 
@@ -187,7 +200,9 @@ async def plan_rust_run(
     Stores the current mtime of every file confirmed unchanged by hash (see
     ``find_rust_incremental_work``).
     """
-    work = await find_rust_incremental_work(db, files, project_root, mtime_epsilon)
+    work = await find_rust_incremental_work(
+        db, files, project_root, mtime_epsilon, cleanup_scope=cleanup_scope
+    )
     rust_do_cleanup = do_cleanup
     if work.changed and not (do_cleanup and work.removed):
         # Nothing to remove: Rust needs only the changed files, so

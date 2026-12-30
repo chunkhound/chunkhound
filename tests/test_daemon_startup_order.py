@@ -12,7 +12,6 @@ immediately discover tools while the sidecar is still starting.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from pathlib import Path
@@ -22,6 +21,7 @@ import pytest
 
 from chunkhound.core.config.config import Config
 from chunkhound.daemon.server import ChunkHoundDaemon
+from tests.utils.daemon import mock_daemon_startup
 
 
 class TestDaemonStartupOrder:
@@ -91,25 +91,7 @@ class TestDaemonStartupOrder:
         daemon._initialization_complete.set = record_set  # type: ignore[assignment]
         daemon._complete_startup = record_complete_startup  # type: ignore[assignment]
 
-        # Mock initialize() — fast path: no DB, no realtime, no embeddings.
-        async def mock_initialize() -> None:
-            daemon._start_startup_phase("initialize")
-            daemon._initialized = True
-            daemon._scan_target_path = daemon._normalize_requested_target_path(
-                tmp_path
-            )
-            daemon._startup_publish_complete.clear()
-            daemon._deferred_start_task = asyncio.create_task(asyncio.sleep(0))
-            daemon._startup_failure_message = None
-
-        daemon.initialize = mock_initialize  # type: ignore[assignment]
-
-        # Mock await_startup_barrier — record the phase, don't block.
-        async def mock_await_barrier() -> None:
-            daemon._start_startup_phase("startup_barrier")
-            # Don't block on Watchman/sidecar readiness.
-
-        daemon.await_startup_barrier = mock_await_barrier  # type: ignore[assignment]
+        mock_daemon_startup(daemon)
 
         # Mock discovery I/O — no real lock files or sockets.
         daemon._discovery.write_lock = MagicMock()  # type: ignore[assignment]
@@ -181,22 +163,7 @@ class TestDaemonStartupOrder:
 
         daemon._start_startup_phase = record_start_phase  # type: ignore[assignment]
 
-        async def mock_initialize() -> None:
-            daemon._start_startup_phase("initialize")
-            daemon._initialized = True
-            daemon._scan_target_path = daemon._normalize_requested_target_path(
-                tmp_path
-            )
-            daemon._startup_publish_complete.clear()
-            daemon._deferred_start_task = asyncio.create_task(asyncio.sleep(0))
-            daemon._startup_failure_message = None
-
-        daemon.initialize = mock_initialize  # type: ignore[assignment]
-
-        async def mock_await_barrier() -> None:
-            daemon._start_startup_phase("startup_barrier")
-
-        daemon.await_startup_barrier = mock_await_barrier  # type: ignore[assignment]
+        mock_daemon_startup(daemon)
 
         daemon._discovery.write_lock = MagicMock()  # type: ignore[assignment]
         daemon._discovery.read_lock = MagicMock(  # type: ignore[assignment]
@@ -215,10 +182,15 @@ class TestDaemonStartupOrder:
             await daemon.run()
 
         # The event must be set before the barrier phase starts.
-        relevant = [c for c in call_order if c in {
-            "initialization_complete.set",
-            "startup_barrier.start",
-        }]
+        relevant = [
+            c
+            for c in call_order
+            if c
+            in {
+                "initialization_complete.set",
+                "startup_barrier.start",
+            }
+        ]
         assert relevant == [
             "initialization_complete.set",
             "startup_barrier.start",
@@ -276,8 +248,7 @@ class TestDaemonStartupOrder:
             await daemon._graceful_shutdown()
 
         assert len(call_order) >= 3, (
-            "Expected cleanup.start + remove_lock + unlink_socket, "
-            f"got: {call_order}"
+            f"Expected cleanup.start + remove_lock + unlink_socket, got: {call_order}"
         )
         cleanup_idx = call_order.index("cleanup.start")
         for artifact_step in ["remove_lock", "unlink_socket"]:
@@ -306,15 +277,6 @@ class TestDaemonStartupOrder:
         mock_server.__aenter__ = AsyncMock(return_value=None)
         mock_server.__aexit__ = AsyncMock(return_value=None)
 
-        async def mock_initialize() -> None:
-            daemon._initialized = True
-            daemon._scan_target_path = daemon._normalize_requested_target_path(
-                tmp_path
-            )
-            daemon._startup_publish_complete.clear()
-            daemon._deferred_start_task = asyncio.create_task(asyncio.sleep(0))
-            daemon._startup_failure_message = None
-
         async def failing_barrier() -> None:
             raise RuntimeError("startup barrier failed")
 
@@ -327,8 +289,7 @@ class TestDaemonStartupOrder:
         async def record_cleanup() -> None:
             call_order.append("cleanup.start")
 
-        daemon.initialize = mock_initialize  # type: ignore[assignment]
-        daemon.await_startup_barrier = failing_barrier  # type: ignore[assignment]
+        mock_daemon_startup(daemon, barrier=failing_barrier)
         daemon.cleanup = record_cleanup  # type: ignore[assignment]
         daemon._discovery.write_lock = MagicMock()  # type: ignore[assignment]
         daemon._discovery.read_lock = MagicMock(  # type: ignore[assignment]
@@ -337,12 +298,15 @@ class TestDaemonStartupOrder:
         daemon._discovery.write_registry_entry = MagicMock()  # type: ignore[assignment]
         daemon._discovery.remove_lock = record_remove_lock  # type: ignore[assignment]
 
-        with patch(
-            "chunkhound.daemon.server.ipc.create_server",
-            new_callable=AsyncMock,
-        ) as mock_create, patch(
-            "chunkhound.daemon.server.os.unlink",
-            new=record_unlink,
+        with (
+            patch(
+                "chunkhound.daemon.server.ipc.create_server",
+                new_callable=AsyncMock,
+            ) as mock_create,
+            patch(
+                "chunkhound.daemon.server.os.unlink",
+                new=record_unlink,
+            ),
         ):
             mock_create.return_value = (mock_server, socket_path)
             with pytest.raises(RuntimeError, match="startup barrier failed"):
@@ -452,16 +416,7 @@ class TestDaemonStartupOrder:
         mock_server.__aenter__ = AsyncMock(return_value=None)
         mock_server.__aexit__ = AsyncMock(return_value=None)
 
-        async def mock_initialize() -> None:
-            daemon._initialized = True
-            daemon._scan_target_path = daemon._normalize_requested_target_path(
-                tmp_path
-            )
-            daemon._startup_publish_complete.clear()
-            daemon._deferred_start_task = asyncio.create_task(asyncio.sleep(0))
-            daemon._startup_failure_message = None
-
-        daemon.initialize = mock_initialize  # type: ignore[assignment]
+        mock_daemon_startup(daemon)
 
         # read_lock returns a different PID to simulate race loss
         daemon._discovery.write_lock = MagicMock()  # type: ignore[assignment]
@@ -477,12 +432,15 @@ class TestDaemonStartupOrder:
 
         daemon._shutdown_event.set()
 
-        with patch(
-            "chunkhound.daemon.server.ipc.create_server",
-            new_callable=AsyncMock,
-        ) as mock_create, patch(
-            "chunkhound.daemon.server.os.unlink",
-            new=record_unlink,
+        with (
+            patch(
+                "chunkhound.daemon.server.ipc.create_server",
+                new_callable=AsyncMock,
+            ) as mock_create,
+            patch(
+                "chunkhound.daemon.server.os.unlink",
+                new=record_unlink,
+            ),
         ):
             mock_create.return_value = (mock_server, socket_path)
             await daemon.run()
@@ -496,12 +454,14 @@ class TestDaemonStartupOrder:
 # Assertion helper
 # ---------------------------------------------------------------------------
 
-_KEY_MARKERS = frozenset({
-    "daemon_publish.start",
-    "initialization_complete.set",
-    "startup_barrier.start",
-    "startup.complete",
-})
+_KEY_MARKERS = frozenset(
+    {
+        "daemon_publish.start",
+        "initialization_complete.set",
+        "startup_barrier.start",
+        "startup.complete",
+    }
+)
 
 
 def _assert_key_markers(call_order: list[str]) -> None:
@@ -525,5 +485,3 @@ def _assert_key_markers(call_order: list[str]) -> None:
         "Expected daemon_publish.start → initialization_complete.set → "
         f"startup_barrier.start → startup.complete, got: {relevant}"
     )
-
-

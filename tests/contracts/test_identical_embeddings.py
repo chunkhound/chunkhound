@@ -1,7 +1,7 @@
-"""Phase 2: Identical embeddings — Python vs Rust pipeline.
+"""Phase 2: Inline embeddings — no separate store-embeddings callback.
 
-Cross-pipeline identical-output coverage (with and without embeddings, and
-under forced multi-batch parsing) lives in
+Cross-entry-point identical-output coverage (with and without embeddings,
+and under forced multi-batch parsing) lives in
 ``test_identical_chunks.py::TestIdenticalChunks.test_identical_output`` —
 this file covers the one embedding behavior that test doesn't: that the
 Rust pipeline never uses a separate store-embeddings callback.
@@ -18,7 +18,7 @@ FIXTURE_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "pipeline"
 
 
 class TestIdenticalEmbeddings:
-    """Python and Rust pipelines must produce identical embedding output."""
+    """The Rust pipeline writes embeddings inline; no store callback exists."""
 
     @pytest.mark.asyncio
     async def test_embed_before_write_no_store_callback(self):

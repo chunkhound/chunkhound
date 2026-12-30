@@ -9,8 +9,9 @@
  * Env:
  *   CHUNKHOUND_CONTRIBUTORS_JSON  API-shaped pages snapshot (hermetic tests)
  *   CHUNKHOUND_CONTRIBUTORS_OUT   output path override (hermetic tests)
- *   GITHUB_TOKEN / GH_TOKEN       60/h unauthenticated -> 1000/h authenticated
+ *   GITHUB_TOKEN / GH_TOKEN / gh CLI  60/h unauthenticated -> 5000/h authenticated
  */
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,7 +36,18 @@ const MAX_ATTEMPTS = 3;
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_WAIT_MS = 30_000;
 
-const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+// Token precedence: env -> gh CLI (dev convenience). gh is logged in via keyring.
+const token =
+  process.env.GITHUB_TOKEN ||
+  process.env.GH_TOKEN ||
+  (() => {
+    try {
+      const r = spawnSync("gh", ["auth", "token"], { encoding: "utf8" });
+      return r.status === 0 ? r.stdout.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
 
 /** Milliseconds to wait for a retryable response, or null to fail fast. */
 function retryDelay(response) {
@@ -69,7 +81,15 @@ async function fetchJson(url) {
   if (!retryable) {
     throw new Error(`GitHub contributors API returned ${response.status}`);
   }
-  return { retryStatus: response.status, retryDelay: retryDelay(response) };
+  return {
+    retryStatus: response.status,
+    retryDelay: retryDelay(response),
+    headers: {
+      remaining: response.headers.get("x-ratelimit-remaining"),
+      reset: response.headers.get("x-ratelimit-reset"),
+      retryAfter: response.headers.get("retry-after"),
+    },
+  };
 }
 
 async function fetchPages() {
@@ -91,9 +111,17 @@ async function fetchPages() {
       }
       attempt += 1;
       if (attempt >= MAX_ATTEMPTS || result.retryDelay === null) {
+        const resetTs = Number(result.headers?.reset);
+        const resetInfo = Number.isFinite(resetTs) && resetTs > 0
+          ? ` reset at ${new Date(resetTs * 1000).toISOString()}`
+          : "";
+        const remainingInfo = result.headers?.remaining
+          ? `, ${result.headers.remaining} requests remaining`
+          : "";
         throw new Error(
           `GitHub contributors API returned ${result.retryStatus}; ` +
-            "rate limit or outage. Retry later, or set CHUNKHOUND_CONTRIBUTORS_JSON.",
+            `rate limit or outage${resetInfo}${remainingInfo}. ` +
+            "Retry later, or set CHUNKHOUND_CONTRIBUTORS_JSON.",
         );
       }
       await new Promise((done) => setTimeout(done, result.retryDelay));

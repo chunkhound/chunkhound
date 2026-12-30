@@ -1470,7 +1470,7 @@ class TestFixturesParsing:
             c for c in chunks
             if c.metadata and c.metadata.get('vue_section') == 'script'
         ]
-        assert [c.symbol for c in script_chunks] == ['increment']
+        assert [c.symbol for c in script_chunks] == ['Props', 'increment']
         macros = {m for c in script_chunks for m in c.metadata.get('vue_macros', [])}
         assert {'defineProps', 'defineEmits'} <= macros, macros
 

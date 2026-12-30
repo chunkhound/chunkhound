@@ -8,7 +8,9 @@ promptly without waiting for stdin EOF.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -75,6 +77,39 @@ async def test_iter_stdin_lines_windows_cancellation_does_not_wait_for_stdin_eof
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=1.0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix pipe reader")
+@pytest.mark.asyncio
+async def test_iter_stdin_lines_unix_reads_line_longer_than_64_kib(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # asyncio.StreamReader's default 64 KiB limit made readline() raise
+    # ValueError on a larger JSON-RPC request, ending the MCP session.
+    line = b'{"jsonrpc":"2.0","id":1,"params":{"query":"' + b"x" * 200_000 + b'"}}\n'
+    read_fd, write_fd = os.pipe()
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=os.fdopen(read_fd, "rb")))
+
+    def _write() -> None:
+        # Write from a thread: the line is larger than the OS pipe buffer.
+        try:
+            with os.fdopen(write_fd, "wb") as stdin_writer:
+                stdin_writer.write(line)
+        except BrokenPipeError:
+            pass  # the reader gave up early; its error is what the test reports
+
+    async def _collect() -> list[bytes]:
+        return [received async for received in iter_stdin_lines()]
+
+    writer = threading.Thread(target=_write)
+    writer.start()
+    try:
+        lines = await asyncio.wait_for(_collect(), timeout=10.0)
+    finally:
+        # Join off the loop so the reader's transport can close the pipe.
+        await asyncio.to_thread(writer.join, 10.0)
+
+    assert lines == [line]
 
 
 def test_write_stdout_line_writes_and_flushes(monkeypatch: pytest.MonkeyPatch) -> None:

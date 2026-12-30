@@ -45,7 +45,6 @@ _SUPPRESSED = "maps from"
 def _coordinator() -> AsyncMock:
     coord = AsyncMock()
     coord._db = SimpleNamespace(
-        drop_all_hnsw_indexes=lambda: None,
         ensure_all_hnsw_indexes=lambda: None,
     )
     coord.get_stats.return_value = {"files": 0, "chunks": 0, "embeddings": 0}

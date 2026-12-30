@@ -6,12 +6,10 @@ Tests the complete workflow: file detection → parsing → chunking → search.
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from chunkhound.core.detection import detect_language
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
-from chunkhound.services.batch_processor import process_file_batch
+from chunkhound.pipeline_bridge import parse_file_callback
 
 
 class TestObjectiveCDetection:
@@ -200,8 +198,8 @@ class TestObjectiveCParsing:
 class TestObjectiveCBatchProcessing:
     """Test Objective-C file batch processing."""
 
-    def test_batch_processor_detects_objc(self):
-        """Test that batch processor correctly detects Objective-C files."""
+    def test_parser_detects_objc(self):
+        """The shared parser correctly detects Objective-C files."""
         objc_code = """
 #import <Foundation/Foundation.h>
 
@@ -220,36 +218,32 @@ class TestObjectiveCBatchProcessing:
             temp_path = Path(f.name)
 
         try:
-            # Process file through batch processor
-            results = process_file_batch([temp_path], {})
+            # Parse through the shared parser the Rust pipeline also uses.
+            lang, chunks, skip = parse_file_callback(str(temp_path))
 
-            assert len(results) == 1, "Should process one file"
-            result = results[0]
-
-            assert result.status == "success", \
-                f"File processing failed: {result.error}"
-            assert result.language == Language.OBJC, \
-                f"Expected OBJC but got {result.language}"
+            assert skip is None, f"File processing failed: {skip}"
+            assert Language.from_string(lang) == Language.OBJC, \
+                f"Expected OBJC but got {lang}"
             chunk_summary = [
-                (c["chunk_type"], c["symbol"]) for c in result.chunks
+                (c["chunk_type"], c["symbol"]) for c in chunks
             ]
             assert chunk_summary == [
                 (ChunkType.CLASS.value, "Calculator"),
                 (ChunkType.METHOD.value, "-add:to:"),
-            ], f"Unexpected batch chunks for Calculator: {chunk_summary}"
+            ], f"Unexpected chunks for Calculator: {chunk_summary}"
             assert all(
-                c["language"] == Language.OBJC.value for c in result.chunks
+                c["language"] == Language.OBJC.value for c in chunks
             )
-            assert result.chunks[0]["code"].startswith(
+            assert chunks[0]["code"].startswith(
                 "@interface Calculator : NSObject"
             )
-            assert "return a + b;" in result.chunks[1]["code"]
+            assert "return a + b;" in chunks[1]["code"]
 
         finally:
             temp_path.unlink()
 
-    def test_batch_processor_handles_matlab(self):
-        """Test that batch processor correctly handles MATLAB files."""
+    def test_parser_handles_matlab(self):
+        """The shared parser correctly handles MATLAB files."""
         matlab_code = """
 function result = fibonacci(n)
     if n <= 1
@@ -264,17 +258,14 @@ end
             temp_path = Path(f.name)
 
         try:
-            # Process file through batch processor
-            results = process_file_batch([temp_path], {})
-
-            assert len(results) == 1, "Should process one file"
-            result = results[0]
+            # Parse through the shared parser the Rust pipeline also uses.
+            lang, _chunks, skip = parse_file_callback(str(temp_path))
 
             # MATLAB files should be processed successfully
-            assert result.status == "success" or result.language == Language.MATLAB, \
-                f"MATLAB file should be handled: status={result.status}, lang={result.language}"
+            assert skip is None or lang == Language.MATLAB.value, \
+                f"MATLAB file should be handled: skip={skip}, lang={lang}"
 
-            print(f"Language detected: {result.language}")
+            print(f"Language detected: {lang}")
 
         finally:
             temp_path.unlink()

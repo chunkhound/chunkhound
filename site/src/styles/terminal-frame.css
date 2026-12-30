@@ -1,10 +1,10 @@
 /* Shared terminal frame, scrollback and controls. */
-@keyframes hero-row-in {
+@keyframes terminal-row-in {
     from { opacity: 0; }
 }
 
 .terminal-lines [data-enter] {
-    animation: hero-row-in var(--hero-enter) ease-out var(--hero-push) both;
+    animation: terminal-row-in var(--terminal-enter) ease-out var(--terminal-push) both;
 }
 
 .terminal-lines [data-enter="solo"] { animation-delay: 0s; }
@@ -14,7 +14,7 @@
 }
 
 /* Both surfaces stay legible against the dark terminal in every theme. */
-.hero, .terminal-card {
+.terminal-card {
     --text-primary: #f4f4f4;
     --link-focus: var(--code-accent);
 }
@@ -23,16 +23,16 @@
 .terminal-card {
     display: flex;
     flex-direction: column;
-    --hero-col: min(100%, 595px);
-    max-inline-size: var(--hero-col);
+    --terminal-col: min(100%, 595px);
+    max-inline-size: var(--terminal-col);
     margin-block-start: var(--space-3);
-    container: hero-terminal / inline-size;
+    container: terminal-card / inline-size;
     --composer-min-h: 40px;
-    --hero-measure: 100%;
-    --hero-push: 0ms;
-    --hero-enter: 260ms;
-    --hero-composer-border: color-mix(in srgb, var(--code-muted) 65%, transparent);
-    --hero-composer-border-idle: color-mix(in srgb, var(--code-muted) 22%, transparent);
+    --terminal-measure: 100%;
+    --terminal-push: 0ms;
+    --terminal-enter: 260ms;
+    --terminal-composer-border: color-mix(in srgb, var(--code-muted) 65%, transparent);
+    --terminal-composer-border-idle: color-mix(in srgb, var(--code-muted) 22%, transparent);
 }
 
 /* Theme-stable surface: the frame is a code token, not --border-color. */
@@ -148,8 +148,8 @@
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
-    transition: transform var(--hero-push) ease-out;
-    max-inline-size: var(--hero-measure);
+    transition: transform var(--terminal-push) ease-out;
+    max-inline-size: var(--terminal-measure);
     min-height: 100%;
     line-height: 1.4;
     overflow-wrap: anywhere;
@@ -165,17 +165,17 @@
     grid-template-columns: 10ch auto minmax(0, 1fr);
     column-gap: var(--space-3);
     align-items: center;
-    border: var(--border-w-default) solid var(--hero-composer-border);
+    border: var(--border-w-default) solid var(--terminal-composer-border);
     border-radius: var(--radius-sm);
     padding: var(--space-2) var(--space-3);
     line-height: 1.4;
-    max-inline-size: var(--hero-measure);
+    max-inline-size: var(--terminal-measure);
     min-height: var(--composer-min-h);
     transition: border-color 400ms ease-out;
 }
 
 .terminal-card[data-composer="sent"] .terminal-input {
-    border-color: var(--hero-composer-border-idle);
+    border-color: var(--terminal-composer-border-idle);
 }
 
 .terminal-jump {

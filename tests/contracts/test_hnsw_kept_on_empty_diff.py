@@ -1,7 +1,8 @@
 """Contract test: an incremental run with nothing to write leaves the HNSW index alone.
 
-The store thread brackets its writes with `drop_all_hnsw_indexes()` and
-`ensure_all_hnsw_indexes()` so a bulk load builds the index once, at the end.
+The Rust store thread brackets its writes with its own native HNSW drop
+and `ensure_all_hnsw_indexes()`, so a bulk load builds the index once, at the
+end.
 A run whose diff is empty — no changed files, no orphan deletes, no
 compaction due — has nothing to bracket: dropping the index and building it
 again over the same rows is a full HNSW build for no change (issue #431).

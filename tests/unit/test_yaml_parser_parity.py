@@ -31,10 +31,11 @@ EXPECTED_SYMBOLS: dict[str, set[str]] = {
         "pipelines.stage.environment",
     },
     "multi_documents.yaml": {
-        "kind.metadata",
-        "kind.metadata.name",
-        "kind.data.DEBUG",
-        "kind.spec.template.spec.containers.name.image",
+        "kind",
+        "metadata",
+        "metadata.name",
+        "data.DEBUG",
+        "spec.template.spec.containers.name.image",
     },
     "anchors.yaml": {
         "defaults.retries",

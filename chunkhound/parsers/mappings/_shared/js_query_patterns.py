@@ -1,5 +1,8 @@
 """Shared tree-sitter query fragments for JS-family mappings (JS/TS/JSX)."""
 
+# The initializer types captured here and by the function declarator queries are
+# repeated in _CAPTURED_VALUE_TYPES (js_family_extraction.py): keep them in step.
+
 # const/let with any value type (any scope)
 LEXICAL_DECLARATION_CONFIG = """
 ; const/let with any value type (any scope)
@@ -22,11 +25,59 @@ VAR_DECLARATION_CONFIG = """
 ) @definition
 """
 
-# Top-level ES imports (UniversalConcept.IMPORT)
+# function* name() {} (any scope, like function_declaration)
+GENERATOR_FUNCTION_DECLARATION = """
+; Generator functions, sync and async
+(generator_function_declaration
+    name: (identifier) @name
+) @definition
+"""
+
+# Top-level imports (UniversalConcept.IMPORT): ES imports, re-exports from
+# another module and CommonJS require
 TOP_LEVEL_IMPORTS = """
 ; Top-level import statements
 (program
     (import_statement) @definition
+)
+
+; export ... from "module"
+(program
+    (export_statement
+        source: (string)
+    ) @definition
+)
+
+; const x = require("module"), const { x } = require("module").member
+(program
+    (_
+        (variable_declarator
+            value: [
+                (call_expression
+                    function: (identifier) @require
+                    arguments: (arguments . (string) @module .)
+                )
+                (member_expression
+                    object: (call_expression
+                        function: (identifier) @require
+                        arguments: (arguments . (string) @module .)
+                    )
+                )
+            ]
+        )
+    ) @definition
+    (#eq? @require "require")
+)
+
+; require("module") for its side effects
+(program
+    (expression_statement
+        (call_expression
+            function: (identifier) @require
+            arguments: (arguments . (string) @module .)
+        )
+    ) @definition
+    (#eq? @require "require")
 )
 """
 

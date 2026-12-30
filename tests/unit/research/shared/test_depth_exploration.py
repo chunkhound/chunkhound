@@ -815,10 +815,13 @@ class TestEdgeCases:
         # Should have 50 unique chunks
         chunk_ids = {c["chunk_id"] for c in merged}
         assert len(chunk_ids) == 50
-        # First 25 should have exploration's higher score (0.9)
-        for chunk in merged:
-            if int(chunk["chunk_id"][1:]) < 25:
-                assert chunk["similarity"] == 0.9
+        # First 25 should have exploration's higher score (0.9);
+        # the rest keep their covered score.
+        by_id = {c["chunk_id"]: c for c in merged}
+        for i in range(25):
+            assert by_id[f"c{i}"]["similarity"] == 0.9
+        for i in range(25, 50):
+            assert by_id[f"c{i}"]["similarity"] == 0.5 + i * 0.01
 
     def test_group_chunks_with_path_variations(self, depth_service):
         """Should handle different path formats."""

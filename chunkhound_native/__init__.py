@@ -35,7 +35,7 @@ try:
     # inside it: a failure here is a genuine load failure (dlopen/DLL-load,
     # e.g. the bundled DuckDB runtime library missing or unloadable) and gets
     # the diagnostic below. A missing attribute (e.g. a stale build lacking
-    # scan_files) is a different problem and should raise its own plain,
+    # scan_files_with_errors) is a different problem and should raise its own plain,
     # undisguised AttributeError instead of being blamed on DuckDB.
     # importlib.import_module (not `from . import chunkhound_native`) is
     # required here: the bare `from package import name` form resolves via
@@ -76,7 +76,7 @@ except ImportError as e:
         "file being blocked/quarantined by antivirus or security software."
     ) from e
 
-scan_files = _native_module.scan_files
+scan_files_with_errors = _native_module.scan_files_with_errors
 IndexingPipeline = _native_module.IndexingPipeline
 PipelineReport = _native_module.PipelineReport
 ParseCallConfig = _native_module.ParseCallConfig

@@ -16,6 +16,7 @@ import os
 import secrets
 import sys
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,6 +29,10 @@ from .client_manager import ClientManager
 from .discovery import DaemonDiscovery
 
 _DEFAULT_SHUTDOWN_DELAY = 0.0
+# How often a serving daemon checks its lock file and registry entry.
+# The lock is the only way a proxy finds the daemon (it carries the
+# auth token); without it every new proxy starts a second daemon.
+_PUBLICATION_CHECK_INTERVAL = 5.0
 
 
 class ChunkHoundDaemon(MCPServerBase):
@@ -54,6 +59,8 @@ class ChunkHoundDaemon(MCPServerBase):
         self._shutdown_event = asyncio.Event()
         self._initialization_complete = asyncio.Event()
         self._pid_poll_task: asyncio.Task | None = None
+        self._publication_task: asyncio.Task[None] | None = None
+        self._publication_warnings: dict[str, str] = {}
         self._delayed_shutdown_task: asyncio.Task[None] | None = None
         self._client_manager = ClientManager(on_empty=self._on_all_clients_gone)
         # True only after we successfully bound the socket and published our lock.
@@ -190,6 +197,7 @@ class ChunkHoundDaemon(MCPServerBase):
 
             # Start PID poll background task
             self._pid_poll_task = asyncio.create_task(self._client_manager.poll_pids())
+            self._publication_task = asyncio.create_task(self._watch_publication())
 
             self.debug_log(f"Listening on {self._socket_path}")
 
@@ -220,6 +228,65 @@ class ChunkHoundDaemon(MCPServerBase):
         task = asyncio.create_task(self._delayed_shutdown())
         self._delayed_shutdown_task = task
         task.add_done_callback(self._clear_delayed_shutdown_task)
+
+    async def _watch_publication(self) -> None:
+        """Repair missing or stale publication records while serving."""
+        while True:
+            await asyncio.sleep(_PUBLICATION_CHECK_INTERVAL)
+            self._republish_if_missing()
+
+    def _warn_publication(self, artifact: str, problem: str) -> None:
+        if self._publication_warnings.get(artifact) != problem:
+            self._publication_warnings[artifact] = problem
+            print(f"WARNING: daemon {artifact} {problem}", file=sys.stderr)
+
+    def _ensure_published(
+        self,
+        artifact: str,
+        read_owner: Callable[[], int | None],
+        publish: Callable[[], None],
+    ) -> bool:
+        operation = "read"
+        try:
+            owner = read_owner()
+            if owner is not None and owner != os.getpid():
+                self._warn_publication(
+                    artifact,
+                    f"names another live daemon (pid={owner}); not re-publishing",
+                )
+                return False
+            if owner is None:
+                operation = "write"
+                publish()
+        except Exception as error:
+            # Temporary filenames change on retries. Never log publication data.
+            detail = type(error).__name__
+            if isinstance(error, OSError) and error.errno is not None:
+                detail += f" errno={error.errno}"
+            self._warn_publication(
+                artifact, f"{operation} failed ({detail}); will retry"
+            )
+            return False
+
+        self._publication_warnings.pop(artifact, None)
+        if owner is None:
+            self._warn_publication(artifact, "missing or invalid; re-published")
+        return True
+
+    def _republish_if_missing(self) -> None:
+        pid = os.getpid()
+        if self._ensure_published(
+            "lock",
+            self._discovery.lock_owner_pid,
+            lambda: self._discovery.write_lock(
+                pid, self._socket_path, auth_token=self._auth_token
+            ),
+        ):
+            self._ensure_published(
+                "registry entry",
+                lambda: self._discovery.registry_owner_pid(self._socket_path),
+                lambda: self._discovery.write_registry_entry(pid, self._socket_path),
+            )
 
     def _clear_delayed_shutdown_task(self, task: asyncio.Task[None]) -> None:
         if self._delayed_shutdown_task is task:
@@ -315,12 +382,29 @@ class ChunkHoundDaemon(MCPServerBase):
     # Shutdown
     # ------------------------------------------------------------------
 
+    @staticmethod
+    async def _cancel_task(
+        task: asyncio.Task[None] | None, *, await_done: bool = False
+    ) -> None:
+        if task is None or (task.done() and not await_done):
+            return
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
     async def _graceful_shutdown(self) -> None:
         """Stop background tasks, clean up services, remove published artifacts.
 
         Only the daemon that won publication may remove shared artifacts. Race
         losers must not delete the winner's lock, socket path, or registry entry.
         """
+        # Stop the publication check first, so it can never re-publish the
+        # lock after shutdown removes it below.
+        await self._cancel_task(self._publication_task)
+
         # Close active client connections immediately so proxies get EOF and
         # exit rather than deadlocking until the daemon process fully exits.
         try:
@@ -328,24 +412,14 @@ class ChunkHoundDaemon(MCPServerBase):
         except Exception as e:
             self.debug_log(f"Client close error (non-fatal): {e}")
 
-        if self._pid_poll_task is not None and not self._pid_poll_task.done():
-            self._pid_poll_task.cancel()
-            try:
-                await self._pid_poll_task
-            except asyncio.CancelledError:
-                pass
+        await self._cancel_task(self._pid_poll_task)
 
         delayed_shutdown_task = self._delayed_shutdown_task
         if delayed_shutdown_task is not None:
-            if not delayed_shutdown_task.done():
-                delayed_shutdown_task.cancel()
             try:
-                await delayed_shutdown_task
-            except asyncio.CancelledError:
-                pass
+                await self._cancel_task(delayed_shutdown_task, await_done=True)
             finally:
-                if self._delayed_shutdown_task is delayed_shutdown_task:
-                    self._delayed_shutdown_task = None
+                self._clear_delayed_shutdown_task(delayed_shutdown_task)
 
         try:
             await asyncio.wait_for(self.cleanup(), timeout=10.0)
@@ -353,6 +427,13 @@ class ChunkHoundDaemon(MCPServerBase):
             self.debug_log(f"Cleanup error (non-fatal): {e}")
 
         if self._lock_written:
+            try:
+                if self._discovery.lock_owner_pid() not in (None, os.getpid()):
+                    return
+            except Exception as e:
+                self.debug_log(f"Cannot verify lock ownership: {e}")
+                return
+
             try:
                 self._discovery.remove_lock()
                 self.debug_log("Removed IPC lock file")
@@ -369,7 +450,9 @@ class ChunkHoundDaemon(MCPServerBase):
                 self.debug_log("Skipping socket cleanup — TCP transport")
 
             try:
-                self._discovery.remove_registry_entry()
+                registry_owner = self._discovery.registry_owner_pid(self._socket_path)
+                if registry_owner in (None, os.getpid()):
+                    self._discovery.remove_registry_entry()
             except Exception as e:
                 self.debug_log(f"Registry cleanup failed (non-fatal): {e}")
 

@@ -51,7 +51,7 @@ async def test_disabling_index_unknown_files_cleans_up_stale_unsupported_rows(
     project = tmp_path / "project"
     seed_py_and_png(project)
 
-    db = DuckDBProvider(":memory:", base_directory=project)
+    db = DuckDBProvider(tmp_path / "ext_filter.duckdb", base_directory=project)
     db.connect()
 
     # --- Step 1: index with a custom include + index_unknown_files=True ---

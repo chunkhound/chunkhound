@@ -1,4 +1,4 @@
-"""Free, open-source engineering research for code, git history, rendered web pages, and technical documents—local-first, enterprise-scale, and cited."""
+"""Local-first engineering research for coding agents: an automatically maintained semantic index plus deep research built for code."""
 
 from .version import __version__
 

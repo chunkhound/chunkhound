@@ -35,7 +35,6 @@ def test_rust_pipeline_reports_flag_off_unknown_file_as_skipped_filtered(
     The sample contains a NUL so this stays distinct from the flag-on binary
     split in test_rust_index_unknown_files.py. Those bytes are not read.
     """
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     root = tmp_path / "repo"
     root.mkdir()

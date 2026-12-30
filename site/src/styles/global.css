@@ -18,6 +18,11 @@
   --text-muted: #949494;
   --border-color: #4f4f4f;
   --border-subtle: #3c3c3c;
+  /* Section seams. A translucent ink, not a fixed hex: it composites to the
+     same ~1.25:1 weight on the page, the band, and raised cards, so one token
+     holds where a literal drifts per surface. Stays below --border-color
+     (Border Weight in DESIGN_SYSTEM.md). */
+  --border-separator: rgba(255, 255, 255, 0.07);
   --border-accent: color-mix(in srgb, var(--primary) 40%, var(--border-color));
   --primary: #22d3ee;
   --primary-bright: #0891b2;
@@ -36,13 +41,7 @@
   --code-text: #d3d3d3;
   --code-muted: #9b9b9b;
   --code-accent: #22d3ee;
-  /* The hero's annotation surface. A luminance step off --code-bg, not a
-     border, so an annotation reads as the same object raised — and a literal
-     token (not a color-mix) so the contrast matrix in tests/site actually
-     covers it. Its ceiling is a contrast contract: at 12% --code-muted drops
-     to 4.3:1 and fails AA, so this must not be lightened. */
-  --code-note-bg: #2e2e2e;
-  --logo-invert: 1;
+  --logo-ink: #f4f6f1;
 
   /* Brand surface — the sanctioned backdrop for the hound mark and the page's
      closing section. Theme-stable on purpose: the page opens and closes on it,
@@ -135,6 +134,7 @@
   --text-muted: #707070;
   --border-color: #d3d3d3;
   --border-subtle: #e8e8e8;
+  --border-separator: rgba(0, 0, 0, 0.10);
   --border-accent: var(--primary);
   --primary: #0e7490;
   --primary-bright: #22d3ee;
@@ -153,8 +153,7 @@
   --code-text: #d3d3d3;
   --code-muted: #9b9b9b;
   --code-accent: #22d3ee;
-  --code-note-bg: #2e2e2e;
-  --logo-invert: 0;
+  --logo-ink: #21221e;
   --brand-surface: #21221e;
   --on-brand-surface: #f4f4f4;
   --on-brand-muted: #b7b7b7;
@@ -182,6 +181,7 @@
     --text-muted: #707070;
     --border-color: #d3d3d3;
     --border-subtle: #e8e8e8;
+    --border-separator: rgba(0, 0, 0, 0.10);
     --border-accent: var(--primary);
     --primary: #0e7490;
     --primary-bright: #22d3ee;
@@ -200,8 +200,7 @@
     --code-text: #d3d3d3;
     --code-muted: #9b9b9b;
     --code-accent: #22d3ee;
-    --code-note-bg: #2e2e2e;
-    --logo-invert: 0;
+    --logo-ink: #21221e;
     --brand-surface: #21221e;
     --on-brand-surface: #f4f4f4;
     --on-brand-muted: #b7b7b7;
@@ -383,7 +382,7 @@ h2, h3, h4 { font-weight: 600; }
   font-size: var(--text-sm);
   line-height: var(--lh-sm);
 }
-/* Tile label: uppercase micro-label above the heading (KnowledgeCard's label). */
+/* Tile label: uppercase micro-label above the heading. */
 .card-tile .card-label {
   color: var(--text-tertiary);
   font-size: var(--text-xs);
@@ -393,52 +392,16 @@ h2, h3, h4 { font-weight: 600; }
   margin-bottom: var(--space-2);
 }
 
-/* Shared 3-up tile row: peer card-tiles on equal columns with one entrance
-   rhythm. Peers carry the default [data-reveal] fade-up; the row's own
-   --reveal-delay staggers them left→right. A component overrides this recipe
-   only when its layout genuinely deviates (e.g. ResearchStory's flanking pair;
-   ProvenAtScale's stats receipt, which keeps the row but stacks earlier). */
+/* Shared 3-up tile row: peer card-tiles on equal columns. A component
+   overrides this recipe only when its layout genuinely deviates (e.g.
+   ResearchStory's flanking pair). */
 .card-grid {
-  --reveal-delay: 120ms;
   display: grid;
   gap: var(--space-4);
   grid-template-columns: repeat(3, 1fr);
 }
 @media (max-width: 800px) {
   .card-grid { grid-template-columns: 1fr; }
-}
-
-/* Flow bar: the accent strip that states an outcome as one flow, "A → B". A bar
-   too narrow to hold both halves on one line stacks them; the axis is then
-   vertical, so its rule must also flip --flow-glyph to the down arrow in the
-   SAME declaration (see components/FlowArrow.astro). Call sites keep only their
-   own breakpoint and extras. */
-.flow-bar {
-  align-items: center;
-  background: var(--primary-bg);
-  border-radius: var(--radius-xl);
-  color: var(--on-primary-bg);
-  display: flex;
-  font-family: "JetBrains Mono", monospace;
-  font-size: var(--text-sm);
-  gap: var(--space-3);
-  justify-content: center;
-  margin: var(--space-5) auto 0;
-  max-width: var(--accent-measure);
-  padding: var(--space-4);
-  text-align: center;
-}
-
-/* Icon chip: primary-tinted square behind a landing-section icon. */
-.icon-chip {
-  align-items: center;
-  background: var(--primary-bg);
-  border-radius: var(--radius-md);
-  color: var(--on-primary-bg);
-  display: flex;
-  height: var(--target-lg);
-  justify-content: center;
-  width: var(--target-lg);
 }
 
 /* Screen-reader-only utility (shared with docs pages; docs.css loads on top
@@ -550,11 +513,14 @@ a:hover {
    derive from the surface behind the control. :hover / :visited restate the
    foreground and cancel the underline because the class + pseudo (0,2,0) must
    outrank the prose-link recipe (0,1,1). */
+.btn--brand {
+  background: var(--brand-cta);
+}
+
 .btn--brand,
 .btn--brand:visited,
 .btn--brand:hover {
   --focus-ring: var(--link-focus);
-  background: var(--brand-cta);
   color: var(--on-brand-cta);
   text-decoration: none;
 }
@@ -577,11 +543,14 @@ a:hover {
 /* Colour variant — page surface. --primary is theme-adaptive: a dark teal fill
    with white text in light mode, cyan with the dark on-colour in dark mode, so
    the label is always the correct on-colour for the fill it sits on. */
+.btn--page {
+  background: var(--primary);
+}
+
 .btn--page,
 .btn--page:visited,
 .btn--page:hover {
   --focus-ring: var(--link-focus);
-  background: var(--primary);
   color: var(--on-primary);
   text-decoration: none;
 }
@@ -608,9 +577,12 @@ a:hover {
   .btn--xl {
     padding: 0 var(--space-4);
   }
+}
 
+/* Command/copy field on mobile: match the container gutter, so the pill stays
+   inside the content column instead of touching or crossing the viewport. */
+@media (max-width: 600px) {
   .btn--lg {
-    gap: var(--space-1);
     padding: var(--space-2) var(--space-4);
   }
 }
@@ -638,6 +610,30 @@ a:hover {
     display: none;
 }
 
+/* Slim, surface-tinted scrollbars for bounded panes (provider lists, code
+   previews): native chrome is light and breaks dark code surfaces. */
+.scrollbar-slim {
+    scrollbar-color: color-mix(in srgb, var(--scrollbar-thumb, var(--text-tertiary)) 55%, transparent) transparent;
+    scrollbar-width: thin;
+}
+.scrollbar-slim::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+.scrollbar-slim::-webkit-scrollbar-track,
+.scrollbar-slim::-webkit-scrollbar-corner {
+    background: transparent;
+}
+.scrollbar-slim::-webkit-scrollbar-thumb {
+    background-clip: padding-box;
+    background-color: color-mix(in srgb, var(--scrollbar-thumb, var(--text-tertiary)) 55%, transparent);
+    border: 3px solid transparent;
+    border-radius: var(--radius-full);
+}
+.scrollbar-slim::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--scrollbar-thumb, var(--text-tertiary)) 80%, transparent);
+}
+
 /* Focus is a state, never a shape: this recipe paints the ring and nothing
    else. No width, no height, no radius — a focus rule that writes geometry
    silently reshapes whichever control it lands on. :where() holds it at zero
@@ -654,35 +650,16 @@ svg {
   height: auto;
 }
 
+.brand-mark-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
     transition: none;
   }
-}
-
-/* Shared scroll-reveal variants (driven by scripts/count-reveal.ts).
-   The hidden pre-entrance state ([data-reveal-pending]) is applied ONLY by
-   JS — static CSS never hides content, so no-JS visitors see everything.
-   --i (per-parent sibling index) and --reveal-delay come from the element /
-   its container; variants are keyed off the data-reveal VALUE. */
-[data-reveal] {
-  opacity: 1;
-  transform: none;
-  transition: opacity 480ms ease, transform 480ms ease;
-  transition-delay: calc(var(--i, 0) * var(--reveal-delay, 90ms));
-}
-[data-reveal][data-reveal-pending] { opacity: 0; transform: translateY(16px); }
-/* Side-slide needs horizontal room: the 24px offset outruns the 16px mobile
-   gutter (.container @max-width:600px, --space-4). A full-bleed tile shifted
-   past the viewport edge widens the document (horizontal scroll), so the
-   horizontal variants stay off below the gutter breakpoint and the default
-   fade-up takes over. */
-@media (min-width: 601px) {
-  [data-reveal="left"][data-reveal-pending] { opacity: 0; transform: translateX(-24px); }
-  [data-reveal="right"][data-reveal-pending] { opacity: 0; transform: translateX(24px); }
-}
-[data-reveal="pop"][data-reveal-pending] { opacity: 0; transform: scale(0.6); }
-@media (prefers-reduced-motion: reduce) {
-  [data-reveal] { transition: none; }
 }

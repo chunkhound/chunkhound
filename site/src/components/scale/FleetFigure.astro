@@ -1,0 +1,53 @@
+---
+import Laptop from "./Laptop.astro";
+
+// The large end of the range: the same device repeated inside a dashed
+// enclosure, with one object store above it and two directions between the
+// store and the group. No line joins the machines: they do not coordinate.
+// A single row: the drawing grows as one piece instead of tiling downward.
+const MACHINES = 3;
+---
+
+<figure class="ds-figure">
+  <figcaption class="ds-head">
+    <span class="ds-label">A FLEET</span>
+    <span class="ds-note">one store · no coordination</span>
+  </figcaption>
+  <p class="sr-only">
+    A group of machines, each running its own ChunkHound and its own local
+    index. One IT-owned object store sits above the group: settings flow down
+    before every run, and opt-in usage events flow up. The machines do not talk
+    to each other.
+  </p>
+  <div class="ds-body ds-fleet-body" aria-hidden="true">
+    <span class="ds-store">
+      <svg
+        class="ds-cloud"
+        viewBox="-1 -1 26 26"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1"
+        stroke-linejoin="round"
+      >
+        <path
+          d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"
+          vector-effect="non-scaling-stroke"
+        />
+      </svg>
+    </span>
+    <div class="ds-flow">
+      <span class="ds-flow-item">
+        <span class="ds-arrow is-down"></span>
+        <span class="ds-flow-label">config · each run</span>
+      </span>
+      <span class="ds-flow-item">
+        <span class="ds-arrow is-up"></span>
+        <span class="ds-flow-label">usage · opt in</span>
+      </span>
+    </div>
+    <div class="ds-group">
+      {Array.from({ length: MACHINES }, () => <Laptop class="ds-lap--fleet" />)}
+    </div>
+  </div>
+</figure>
+<p class="ds-takeaway">One store is all the fleet shares.</p>

@@ -13,7 +13,7 @@ from chunkhound.core.config.database_config import DatabaseConfig
 from chunkhound.core.exceptions import DiskUsageLimitExceededError
 from chunkhound.core.types.common import Language
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
-from chunkhound.services.batch_processor import ParsedFileResult
+from chunkhound.services.parsed_file_result import ParsedFileResult
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 
 

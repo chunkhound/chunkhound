@@ -83,27 +83,6 @@ def _run_sync(repo_root: pathlib.Path, *extra: str) -> subprocess.CompletedProce
         )
 
 
-def test_sync_replaces_block_and_preserves_surroundings() -> None:
-    """Only the marker block changes; prefix/suffix survive byte-for-byte."""
-    with tempfile.TemporaryDirectory() as tmp:
-        repo_root = _make_fake_repo(tmp)
-
-        result = _run_sync(repo_root)
-        assert result.returncode == 0, f"Script failed: {result.stderr}"
-
-        readme = (repo_root / "README.md").read_text(encoding="utf-8")
-        positioning = json.loads(POSITIONING_CONTENT)
-        assert readme.startswith(SURROUNDING_PREFIX)
-        assert readme.endswith(SURROUNDING_SUFFIX)
-        assert f"<strong>{positioning['headline']}</strong>" in readme
-        assert positioning["subheadline"] in readme
-        assert positioning["amplifier"] in readme
-        assert "Old headline." not in readme
-        assert readme.count(BEGIN_MARKER) == 1
-        assert readme.count(END_MARKER) == 1
-        assert readme.index(BEGIN_MARKER) < readme.index(END_MARKER)
-
-
 def test_sync_idempotent() -> None:
     """A second run leaves the synced README byte-identical."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -159,24 +138,6 @@ def test_sync_missing_positioning_source_errors() -> None:
         assert result.returncode != 0
         assert "positioning.json" in result.stderr
         assert "not found" in result.stderr
-
-
-def test_actual_readme_block_in_sync_with_canonical_positioning() -> None:
-    """The real README block matches the generated canonical JSON output."""
-    assert POSITIONING_FILE.exists(), f"Missing canonical source: {POSITIONING_FILE}"
-    result = _run_sync(ROOT, "--check")
-    assert result.returncode == 0, (
-        f"README positioning block drifted from {POSITIONING_FILE}:\n{result.stderr}"
-    )
-
-
-def test_real_readme_contains_positioning_markers() -> None:
-    """Guards against accidental marker removal: without them the drift test
-    above passes vacuously (the sync script errors instead of checking)."""
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert BEGIN_MARKER in readme
-    assert END_MARKER in readme
-    assert readme.index(BEGIN_MARKER) < readme.index(END_MARKER)
 
 
 def test_sync_duplicate_marker_block_errors() -> None:

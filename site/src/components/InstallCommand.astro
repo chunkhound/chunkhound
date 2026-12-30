@@ -12,16 +12,14 @@ const CHECK_SVG = `
 `;
 
 // Colour variant, not geometry: the shared .btn recipe (global.css) owns the
-// control shape, so this field and the closing CTA cannot drift on radius or
-// size. `page` = the theme-adaptive primary pair (white label in light, dark
-// label in dark), used on a page surface; `quiet` = the outline copy field that
-// must not compete with a CTA beside it.
+// control shape. `page` = the page-surface primary CTA; `quiet` = the
+// brand-surface field that must not compete with the closing CTA.
 interface Props {
   variant?: "page" | "quiet";
 }
 const { variant = "quiet" } = Astro.props;
 
-const command = "uv tool install --python 3.14 chunkhound";
+const command = "uv tool install chunkhound";
 ---
 
 <!-- The button IS the field. A separate icon-only button left the command text
@@ -49,15 +47,44 @@ const command = "uv tool install --python 3.14 chunkhound";
   /* Copy affordance and mono content only. Geometry (radius, size, padding) and
      palette come from the shared .btn recipe in global.css. */
 
-  /* The click copies; text selection would be a competing gesture. */
+  /* The click copies; text selection would be a competing gesture. The field
+     can shrink to its container, so the command scrolls inside the pill
+     instead of wrapping or pushing the page. */
   .install-command {
+    box-sizing: border-box;
+    max-inline-size: 100%;
+    min-inline-size: 0;
     user-select: none;
   }
 
   code {
+    display: block;
+    flex: 1 1 auto;
     font-family: "JetBrains Mono", monospace;
     font-size: 14px;
+    min-inline-size: 0;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
     white-space: nowrap;
+  }
+
+  code::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Edge fade only while the command has more to scroll: a clipped word must
+     read as scrollable overflow, never as a broken line. */
+  .install-command[data-overflow-end] code {
+    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+  }
+
+  .install-command[data-overflow-start] code {
+    mask-image: linear-gradient(to left, #000 calc(100% - 16px), transparent);
+  }
+
+  .install-command[data-overflow-start][data-overflow-end] code {
+    mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
   }
 
   /* Fixed slot: both glyphs overlap in one grid cell, so the swap is
@@ -90,7 +117,7 @@ const command = "uv tool install --python 3.14 chunkhound";
     display: block;
   }
 
-  @media (max-width: 360px) {
+  @media (max-width: 600px) {
     code {
       font-size: 12px;
     }
@@ -101,4 +128,27 @@ const command = "uv tool install --python 3.14 chunkhound";
      depending on whichever other copy surface happens to render on the page. -->
 <script>
   import "../scripts/copy-handler.js";
+
+  // resolveCode is the single source of truth for the <code> lookup; the
+  // element is optional because querySelector may miss it.
+  const resolveCode = (button: HTMLButtonElement) => button.querySelector("code");
+
+  const syncOverflow = (button: HTMLButtonElement) => {
+    const code = resolveCode(button);
+    if (!code) return;
+    const remaining = code.scrollWidth - code.clientWidth - code.scrollLeft;
+    button.toggleAttribute("data-overflow-start", code.scrollLeft > 1);
+    button.toggleAttribute("data-overflow-end", remaining > 1);
+  };
+
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>(".install-command")];
+  const observer = new ResizeObserver(() => buttons.forEach(syncOverflow));
+  for (const button of buttons) {
+    const code = resolveCode(button);
+    if (!code) continue;
+    code.addEventListener("scroll", () => syncOverflow(button), { passive: true });
+    observer.observe(code);
+    syncOverflow(button);
+  }
+  document.fonts?.ready.then(() => buttons.forEach(syncOverflow));
 </script>

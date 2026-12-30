@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from chunkhound.core.config.config import Config
 from chunkhound.registry import configure_registry, create_indexing_coordinator
 
@@ -36,13 +38,14 @@ def test_custom_db_filename_uses_the_rust_pipeline(tmp_path: Path) -> None:
     assert db_file.is_file(), "the configured file name must be the file written"
 
 
-def test_memory_database_stays_on_the_python_pipeline(tmp_path: Path) -> None:
-    """An in-memory DB cannot run on Rust.
+def test_memory_database_is_rejected_for_bulk_indexing(tmp_path: Path) -> None:
+    """An in-memory DB cannot run the Rust bulk pipeline.
 
     Rust opens its own connection, so a ``:memory:`` database would not be the
-    provider's — the indexed data would vanish when the run ends. Keep the
-    sentinel on the Python path. (``pipeline_bridge`` resolves paths, which
-    would also turn ``:memory:`` into ``<cwd>/:memory:``.)
+    provider's — the indexed data would vanish when the run ends. ``:memory:``
+    is not user-reachable (``Config.model_post_init`` resolves the path), so
+    the only entry is programmatic construction; reject it clearly instead of
+    silently writing to a database that vanishes.
     """
     from chunkhound.providers.database.duckdb_provider import DuckDBProvider
     from chunkhound.services.indexing_coordinator import IndexingCoordinator
@@ -50,7 +53,11 @@ def test_memory_database_stays_on_the_python_pipeline(tmp_path: Path) -> None:
     root, _ = _repo(tmp_path)
     db = DuckDBProvider(":memory:", base_directory=root)
     db.connect()
-    assert db.supports_rust_pipeline, "precondition: DuckDB would otherwise use Rust"
     coordinator = IndexingCoordinator(db, root)
 
-    assert coordinator.resolve_rust_pipeline_decision(log_reason=False) is False
+    with pytest.raises(ValueError, match="In-memory databases"):
+        asyncio.run(
+            coordinator.process_directory(
+                root, patterns=["**/*"], exclude_patterns=[]
+            )
+        )

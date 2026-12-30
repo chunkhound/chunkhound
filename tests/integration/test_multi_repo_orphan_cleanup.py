@@ -67,7 +67,7 @@ async def test_reindex_subrepo_preserves_other_repos(tmp_path: Path):
     file_a.write_text("def foo(): pass\n")
     file_b.write_text("def bar(): pass\n")
 
-    db = DuckDBProvider(":memory:", base_directory=workspace)
+    db = DuckDBProvider(tmp_path / "multi_repo.duckdb", base_directory=workspace)
     db.connect()
 
     # --- Step 1: index the full workspace ---

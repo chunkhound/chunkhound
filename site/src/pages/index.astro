@@ -2,15 +2,13 @@
 import Base from "../layouts/Base.astro";
 import Nav from "../components/Nav.astro";
 import Hero from "../components/Hero.astro";
+import Factory from "../components/Factory.astro";
 import ResearchStory from "../components/ResearchStory.astro";
-import ResearchQuestions from "../components/ResearchQuestions.astro";
+import DeploymentScale from "../components/DeploymentScale.astro";
 import ProvenAtScale from "../components/ProvenAtScale.astro";
-import NothingLeaves from "../components/NothingLeaves.astro";
-import EnterpriseTeaser from "../components/EnterpriseTeaser.astro";
 import Configurator from "../components/Configurator.astro";
 import InstallStep from "../components/InstallStep.astro";
 import StartHere from "../components/StartHere.astro";
-import Community from "../components/Community.astro";
 
 // Agent-readable substrate: JSON-LD SoftwareApplication so MCP clients and
 // crawlers can verify free/MIT/MCP-compatible claims without parsing prose.
@@ -32,17 +30,15 @@ const softwareSchema = {
     <Nav currentPath={Astro.url.pathname} />
     <main data-nav-mobile-inert>
         <Hero />
-        <ProvenAtScale />
-        <NothingLeaves />
+        <Factory />
         <ResearchStory />
-        <ResearchQuestions />
-        <EnterpriseTeaser />
-        <Configurator animated>
+        <DeploymentScale />
+        <ProvenAtScale />
+        <Configurator>
             <InstallStep slot="preamble" />
         </Configurator>
         <StartHere />
     </main>
-    <Community />
 </Base>
 
 <style is:global>

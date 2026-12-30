@@ -352,12 +352,6 @@ class DuckDBProvider(SerialDatabaseProvider):
         return self._connection_manager.db_path
 
     @property
-    def supports_rust_pipeline(self) -> bool:
-        """The Rust pipeline (chunkhound_native.IndexingPipeline) implements
-        a DuckDB backend."""
-        return True
-
-    @property
     def supports_embedding_sql_queries(self) -> bool:
         """DuckDB supports targeted joins over chunks, files, and embeddings."""
         return True
@@ -1238,7 +1232,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
     def _compact_copy_data(
         self, backup_path: Path, compacted_path: Path, state: dict[str, Any]
-    ) -> tuple[list[tuple[str]], bool]:
+    ) -> tuple[list[tuple[str]], list[dict[str, Any]]]:
         """Step 3: rebuild the compacted DB from ChunkHound-owned canonical tables.
 
         Compaction intentionally preserves only the canonical ChunkHound schema:
@@ -1247,10 +1241,11 @@ class DuckDBProvider(SerialDatabaseProvider):
         not a generic DuckDB passthrough.
 
         HNSW indexes are NOT created during copy — they are rebuilt eagerly
-        after the atomic swap in ``_compact_finalize`` only if the original DB
-        had HNSW indexes before compaction began (``had_hnsw`` flag).
+        after the atomic swap in ``_compact_finalize`` using the discovered
+        ``source_hnsw_indexes`` metadata (preserving exact index names and
+        metrics).
 
-        Returns (embedding_table_names, had_hnsw).
+        Returns (embedding_table_names, source_hnsw_indexes).
         """
         tgt_conn = duckdb.connect(str(compacted_path))
         try:
@@ -1289,17 +1284,15 @@ class DuckDBProvider(SerialDatabaseProvider):
             tgt_conn.execute(f"CREATE TABLE files ({_FILES_TABLE_COLUMNS})")
             tgt_conn.execute(f"CREATE TABLE chunks ({_CHUNKS_TABLE_COLUMNS})")
 
-            # Check whether the source catalog already had HNSW indexes.
+            # Check whether the source catalog already had HNSW indexes and
+            # preserve their exact metadata (including non-cosine metrics).
             # Compaction only restores HNSW when the pre-compaction source DB
             # had one, so a false negative here would silently degrade search.
             # Treat source-catalog discovery as fatal instead of best-effort.
-            had_hnsw = (
-                len(
-                    self._executor_get_existing_vector_indexes_from_catalog(
-                        tgt_conn, catalog="src", fail_on_error=True
-                    )
+            source_hnsw_indexes = (
+                self._executor_get_existing_vector_indexes_from_catalog(
+                    tgt_conn, catalog="src", fail_on_error=True
                 )
-                > 0
             )
 
             tgt_conn.execute(
@@ -1375,9 +1368,24 @@ class DuckDBProvider(SerialDatabaseProvider):
                     )
 
             tgt_conn.execute("CHECKPOINT")
-            return emb_tables, had_hnsw
+            return emb_tables, source_hnsw_indexes
         finally:
             tgt_conn.close()
+
+    def _executor_restore_hnsw_indexes(
+        self,
+        conn: Any,
+        state: dict[str, Any],
+        source_hnsw_indexes: list[dict[str, Any]],
+    ) -> None:
+        """Recreate discovered HNSW indexes with their exact names and metrics."""
+        if not source_hnsw_indexes:
+            return
+        for index_info in source_hnsw_indexes:
+            self._executor_recreate_vector_index_from_info(
+                conn, state, index_info
+            )
+        conn.execute("CHECKPOINT")
 
     def _compact_finalize(
         self,
@@ -1386,7 +1394,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         compacted_path: Path,
         backup_path: Path,
         original_size: int,
-        had_hnsw: bool,
+        source_hnsw_indexes: list[dict[str, Any]],
         _t0: float,
     ) -> int:
         """Steps 4-8: atomic swap, reconnect, restore indexes, cleanup.
@@ -1409,11 +1417,13 @@ class DuckDBProvider(SerialDatabaseProvider):
 
         self._executor_create_indexes(new_conn, state)
 
-        # Only recreate HNSW if the original DB had it before compaction.
-        # During batch CLI indexing, HNSW is dropped at the start (bookends)
-        # and intermediate compactions must not recreate it mid-pipeline.
-        if had_hnsw:
-            self._executor_ensure_all_hnsw_indexes(new_conn, state)
+        # Restore the exact HNSW index names and metrics that existed before
+        # compaction. During batch CLI indexing, HNSW is dropped at the start
+        # (bookends) so source_hnsw_indexes is empty and intermediate
+        # compactions do not recreate it mid-pipeline.
+        self._executor_restore_hnsw_indexes(
+            new_conn, state, source_hnsw_indexes
+        )
 
         backup_path.unlink(missing_ok=True)
 
@@ -1453,7 +1463,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         db_path: Path,
         state: dict[str, Any],
         *,
-        had_hnsw: bool = False,
+        source_hnsw_indexes: list[dict[str, Any]] | None = None,
     ) -> None:
         """Restore original DB from backup after a compaction failure."""
         if not db_path or not backup_path:
@@ -1478,11 +1488,13 @@ class DuckDBProvider(SerialDatabaseProvider):
         _executor_local.connection = restored_conn
         self._executor_create_schema(restored_conn, state)
         self._executor_create_indexes(restored_conn, state)
-        # Restore HNSW only if the backup DB had it.  During batch CLI
-        # indexing the backup won't have HNSW (dropped at start), so
-        # intermediate compaction failures won't recreate it.
-        if had_hnsw:
-            self._executor_ensure_all_hnsw_indexes(restored_conn, state)
+        # Restore the exact HNSW index names and metrics from before compaction.
+        # During batch CLI indexing the backup has no HNSW (dropped at start),
+        # so source_hnsw_indexes is empty and restore will not recreate it.
+        if source_hnsw_indexes:
+            self._executor_restore_hnsw_indexes(
+                restored_conn, state, source_hnsw_indexes
+            )
         self._connection_manager.connection = (
             self._create_connection_manager_connection()
         )
@@ -1509,13 +1521,13 @@ class DuckDBProvider(SerialDatabaseProvider):
         backup_path = compaction_paths.compact_backup
         compacted_path = compaction_paths.compact_new
         original_size = 0
-        had_hnsw = False
+        source_hnsw_indexes: list[dict[str, Any]] = []
 
         try:
             original_size = self._compact_prepare(
                 conn, state, db_path, backup_path, compacted_path
             )
-            _, had_hnsw = self._compact_copy_data(
+            _, source_hnsw_indexes = self._compact_copy_data(
                 backup_path, compacted_path, state
             )
             return self._compact_finalize(
@@ -1524,15 +1536,18 @@ class DuckDBProvider(SerialDatabaseProvider):
                 compacted_path,
                 backup_path,
                 original_size,
-                had_hnsw,
+                source_hnsw_indexes,
                 _t0,
             )
         except Exception as e:
             log_if_not_mcp("error", f"Compaction failed: {e}")
             try:
                 self._compact_restore(
-                    backup_path, compacted_path, db_path, state,
-                    had_hnsw=had_hnsw,
+                    backup_path,
+                    compacted_path,
+                    db_path,
+                    state,
+                    source_hnsw_indexes=source_hnsw_indexes,
                 )
             except Exception as restore_err:
                 log_if_not_mcp(
@@ -2006,7 +2021,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Executor method for create_vector_index - runs in DB thread."""
         try:
             # Get the correct table name for the dimensions
-            table_name = f"embeddings_{dims}"
+            table_name = _embedding_table_name(dims)
 
             # Ensure the table exists before creating the index
             self._executor_ensure_embedding_table_exists(conn, state, dims)
@@ -2141,9 +2156,10 @@ class DuckDBProvider(SerialDatabaseProvider):
             ).fetchone()
             if row:
                 return str(row[0])
-        except Exception:
-            logger.debug(
-                f"Could not query HNSW metric for {index_name}, defaulting to cosine"
+        except Exception as error:
+            logger.warning(
+                "Could not query HNSW metric for "
+                f"{index_name}, defaulting to cosine: {error}"
             )
         return "cosine"
 
@@ -2173,14 +2189,6 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Get list of existing HNSW vector indexes on all embedding tables."""
         return self._execute_in_db_thread_sync("get_existing_vector_indexes")
 
-    def drop_all_hnsw_indexes(self) -> None:
-        """Drop every HNSW index on all embedding tables.
-
-        Called at the start of batch indexing to eliminate per-batch
-        index maintenance overhead.
-        """
-        self._execute_in_db_thread_sync("drop_all_hnsw_indexes")
-
     def ensure_all_hnsw_indexes(self) -> None:
         """Ensure canonical HNSW indexes exist on all embedding tables.
 
@@ -2188,10 +2196,6 @@ class DuckDBProvider(SerialDatabaseProvider):
         indexes on the clean DB.
         """
         self._execute_in_db_thread_sync("ensure_all_hnsw_indexes")
-
-    async def drop_all_hnsw_indexes_async(self) -> None:
-        """Drop indexes on the serial DB executor without the sync timeout."""
-        await self._execute_in_db_thread("drop_all_hnsw_indexes")
 
     async def ensure_all_hnsw_indexes_async(self) -> None:
         """Rebuild indexes on the serial DB executor without the sync timeout."""
@@ -2346,25 +2350,6 @@ class DuckDBProvider(SerialDatabaseProvider):
             if is_hnsw_index(idx_name, create_sql):
                 return True
         return False
-
-    def _executor_drop_all_hnsw_indexes(self, conn: Any, state: dict[str, Any]) -> None:
-        """Drop every HNSW index on all embedding tables.
-
-        Uses catalog-based detection (reuses ``_executor_get_existing_vector_indexes``)
-        so custom-named HNSW indexes are properly dropped.  Previously the name-pattern
-        filter (``LIKE 'hnsw_%'``) missed indexes like ``alt_live_idx`` that use
-        ``USING HNSW``.
-        """
-        indexes = self._executor_get_existing_vector_indexes(conn, state)
-        dropped = 0
-        for idx in indexes:
-            idx_name = str(idx["index_name"])
-            conn.execute(
-                f"DROP INDEX IF EXISTS {self._quote_duckdb_identifier(idx_name)}"
-            )
-            dropped += 1
-        if dropped:
-            logger.info(f"Dropped {dropped} HNSW index(es) before bulk indexing")
 
     def _executor_ensure_all_hnsw_indexes(
         self, conn: Any, state: dict[str, Any]
@@ -3248,11 +3233,21 @@ class DuckDBProvider(SerialDatabaseProvider):
         if not chunks:
             return []
 
+        # Pair each chunk with its id before the insert: DuckDB documents no row
+        # order for INSERT ... RETURNING.
+        chunk_ids = [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT nextval('chunks_id_seq') FROM range(?)", [len(chunks)]
+            ).fetchall()
+        ]
+
         # Prepare data for bulk insert
         chunk_data = []
-        for chunk in chunks:
+        for chunk_id, chunk in zip(chunk_ids, chunks, strict=True):
             chunk_data.append(
                 (
+                    chunk_id,
                     chunk.file_id,
                     chunk.chunk_type.value,
                     chunk.symbol or "",
@@ -3272,6 +3267,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         _t0 = _t.perf_counter()
         conn.execute("""
             CREATE TEMPORARY TABLE IF NOT EXISTS temp_chunks (
+                id INTEGER,
                 file_id INTEGER,
                 chunk_type TEXT,
                 symbol TEXT,
@@ -3290,20 +3286,18 @@ class DuckDBProvider(SerialDatabaseProvider):
         # Bulk insert into temp table
         conn.executemany(
             """
-            INSERT INTO temp_chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO temp_chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
             chunk_data,
         )
         _t2 = _t.perf_counter()
-        # Insert from temp to main table with RETURNING
-        result = conn.execute("""
-            INSERT INTO chunks (file_id, chunk_type, symbol, code, start_line, end_line,
-                              start_byte, end_byte, language, metadata)
+        # Insert from temp to main table
+        conn.execute("""
+            INSERT INTO chunks (id, file_id, chunk_type, symbol, code, start_line,
+                              end_line, start_byte, end_byte, language, metadata)
             SELECT * FROM temp_chunks
-            RETURNING id
         """)
         _t3 = _t.perf_counter()
-        chunk_ids = [row[0] for row in result.fetchall()]
         # Reuse temp table across calls; do not drop here
 
         # Update metrics
@@ -3975,7 +3969,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # Detect dimensions from query embedding
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions
             if not self._executor_table_exists(conn, state, table_name):
@@ -4290,7 +4284,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         if not chunk_ids:
             return {}
         dims = len(query_embedding)
-        table_name = f"embeddings_{dims}"
+        table_name = _embedding_table_name(dims)
         if not self._executor_table_exists(conn, state, table_name):
             return {}
         placeholders = ", ".join(["?"] * len(chunk_ids))
@@ -4363,10 +4357,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
                 if result:
                     target_embedding = result[0]
-                    # Extract dimensions from table name (e.g., "embeddings_1536" -> 1536)
-                    dims_match = re.match(r"embeddings_(\d+)", table)
-                    if dims_match:
-                        dims = int(dims_match.group(1))
+                    dims = _embedding_dims_from_table_name(table)
+                    if dims is not None:
                         table_name = table
                         # logger.debug(f"Found embedding in table {table} for chunk_id={chunk_id}")
                         break
@@ -4511,7 +4503,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         try:
             # Detect dimensions from query embedding (reuse pattern from search_semantic)
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions (reuse existing validation pattern)
             if not self._executor_table_exists(conn, state, table_name):

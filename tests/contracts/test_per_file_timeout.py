@@ -16,10 +16,8 @@ as one object Rust constructs once per `IndexingPipeline.run()` and passes
 to every `parse_batch_callback()` call, instead of a growing list of
 positional arguments. `_parse_one_file()` in `chunkhound/pipeline_bridge.py`
 now actually enforces the timeout (via `_parse_with_timeout()`, a dedicated
-killable child process — mirroring
-`chunkhound.services.batch_processor._parse_file_with_timeout`'s approach)
-and honors the configured config-file size threshold instead of a
-hardcoded 20 KB.
+killable child process) and honors the configured config-file size threshold
+instead of a hardcoded 20 KB.
 """
 
 from pathlib import Path
@@ -98,7 +96,7 @@ class TestConfigFileSizeThreshold:
             str(config_file), config_file_size_threshold_kb=1
         )
 
-        assert lang == ""
+        assert lang == "json"
         assert chunks == []
         assert skip == "large_config_file"
 
@@ -113,8 +111,7 @@ class TestConfigFileSizeThreshold:
         assert skip is None
 
     def test_threshold_disabled_when_non_positive(self, tmp_path):
-        """<= 0 disables the gate — matches
-        chunkhound.services.batch_processor's existing convention."""
+        """<= 0 disables the gate."""
         config_file = self._make_json_file(tmp_path)
 
         lang, chunks, skip = parse_file_callback(
@@ -169,9 +166,9 @@ class TestPerFileTimeout:
 
         called = {}
 
-        def _fake_parse_with_timeout(file_path, cfg):
+        def _fake_parse_with_timeout(file_path, cfg, language_value):
             called["file_path"] = file_path
-            return ("python", [], None, None)
+            return (language_value, [], None, None)
 
         monkeypatch.setattr(
             pipeline_bridge, "_parse_with_timeout", _fake_parse_with_timeout
@@ -204,6 +201,35 @@ class TestPerFileTimeout:
 
         assert error is None
         assert lang == "python"
+
+    def test_admission_gates_run_before_the_timeout(self, tmp_path):
+        """A gate's skip token must win over the timeout, even at 1e-9s.
+
+        The retired batch path ran the gates before arming the timeout; a
+        child process can never report ``large_config_file`` if the deadline
+        kills it before it starts.
+        """
+        config_file = tmp_path / "big_config.json"
+        config_file.write_text('{"k": "' + "x" * 4096 + '"}', encoding="utf-8")
+        cfg = pipeline_bridge._ParsePoolConfig(
+            per_file_timeout_secs=1e-9,
+            per_file_timeout_min_size_kb=0,
+            config_file_size_threshold_kb=1,
+        )
+
+        lang, chunks, error, skip = pipeline_bridge._parse_one_file(
+            (str(config_file), cfg)
+        )
+        assert skip == "large_config_file", (lang, chunks, error, skip)
+        assert error is None
+
+        unknown = tmp_path / "mystery.xyzunk"
+        unknown.write_text("some content\n", encoding="utf-8")
+        lang, chunks, error, skip = pipeline_bridge._parse_one_file(
+            (str(unknown), cfg)
+        )
+        assert skip == "Unknown file type", (lang, chunks, error, skip)
+        assert error is None
 
     @pytest.mark.timeout(30)
     def test_file_that_cant_finish_in_time_returns_error_not_hang(self, tmp_path):

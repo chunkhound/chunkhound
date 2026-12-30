@@ -1,10 +1,8 @@
 {
-  "headline": "Enterprise-scale engineering research. On your laptop.",
-  "subheadline": "Connect code, git history, rendered web pages, and technical documents through one local-first engine that returns cited understanding to AI agents through CLI or MCP.",
-  "amplifier": "Own the runtime. Own the index. Choose the models. Pay no license or per-seat fee.",
-  "footerline": "Own the runtime. Own the index. Choose the models.",
-  "title": "ChunkHound — Enterprise-scale engineering research on your laptop",
-  "description": "Free, open-source engineering research for code, git history, rendered web pages, and technical documents—local-first, enterprise-scale, and cited.",
-  "enterprise": "Run enterprise-scale research today on developer laptops, in CI, or over HTTP MCP while keeping the runtime, index, provider boundaries, and software economics under your control.",
+  "headline": "Every agent needs a hound.",
+  "subheadline": "Ask the questions that matter. ChunkHound helps your agents find answers across code, project history, web pages, and documents. Your code stays indexed locally.",
+  "amplifier": "Less searching. Less spending. More done.",
+  "title": "ChunkHound — Codebase research for AI agents",
+  "description": "ChunkHound grounds AI agents with research across code, project history, web pages, and documents, from one agent to a software factory.",
   "provenance": "ChunkHound was created by engineers at <a href=\"https://www.appliedmaterials.com\">Applied Materials</a> to reverse-engineer a 180-million-line, 24-year-old codebase; today it is an independent, MIT-licensed community project."
 }

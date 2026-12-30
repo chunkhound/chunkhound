@@ -1,0 +1,288 @@
+/**
+ * Deployment-scale figures (`#deployments`).
+ *
+ * Two pictures of the same device, split by one seam: a solo laptop, then the
+ * same laptop repeated inside a dashed enclosure with one object store above
+ * it. The grammar is the landing figures' (factory/research): hairline strokes
+ * drawn as borders, mono micro-labels, and one accent — the hound mask inside
+ * every screen.
+ *
+ * Proportion invariant: `--fleet` on `.ds-halves` scales both plates together.
+ * `--device` is one fleet machine; `--solo-units` is how many devices the solo
+ * laptop spans: 1.5 on desktop so three devices outweigh it, 2 on phones so it
+ * stays legible. The solo laptop can never outgrow the fleet row.
+ *
+ * Strokes are borders or `currentColor`, never `background`: the contrast
+ * matrix reads background tokens as text surfaces.
+ *
+ * Loaded by DeploymentScale.astro only.
+ */
+
+.deploy {
+    padding: var(--space-10) 0;
+}
+
+/* Equal halves: the seam sits on the page's centre axis, and each drawing
+   centers inside its own field. */
+.ds-halves {
+    --fleet: 1.4;
+    --solo-units: 1.5;
+    --device: calc(5rem * var(--fleet));
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ds-half {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.ds-half:first-child {
+    padding-right: var(--space-8);
+}
+
+.ds-half + .ds-half {
+    border-left: var(--border-w-default) solid var(--border-separator);
+    padding-left: var(--space-8);
+}
+
+.ds-figure {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    margin: 0;
+    min-width: 0;
+}
+
+/* Label and qualifier share one line until the field is too narrow for both. */
+.ds-head {
+    align-items: baseline;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    justify-content: space-between;
+    margin: 0 0 var(--space-4);
+}
+
+.ds-label,
+.ds-note,
+.ds-flow-label {
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-xs);
+    margin: 0;
+}
+
+.ds-label {
+    color: var(--text-tertiary);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+}
+
+.ds-note {
+    color: var(--text-tertiary);
+    letter-spacing: 0.02em;
+}
+
+/* Both bodies share the grid row's height (the halves stretch, the figure
+   takes the slack), so the seam closes the plate and the takeaways sit on one
+   line. The drawing centers in its field. */
+.ds-body {
+    align-items: center;
+    display: flex;
+    flex: 1;
+    justify-content: center;
+}
+
+.ds-takeaway {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: var(--lh-sm);
+    margin: var(--space-4) 0 0;
+    padding-inline: var(--space-5);
+    text-align: center;
+    text-wrap: balance;
+}
+
+/* ── The device ───────────────────────────────────────────────── */
+
+.ds-lap {
+    color: var(--text-secondary);
+    display: block;
+    position: relative;
+}
+
+.ds-lap-frame {
+    display: block;
+    height: auto;
+    width: 100%;
+}
+
+/* The stroke must stay 1px when the same drawing is 320px wide or 72px. */
+.ds-lap-frame * {
+    vector-effect: non-scaling-stroke;
+}
+
+/* The screen's centre, as a share of the device box: the hound sits on it at
+   both sizes. */
+.ds-lap-hound {
+    aspect-ratio: 301.6 / 233.6;
+    color: var(--primary);
+    left: 50%;
+    position: absolute;
+    top: 43.6%;
+    transform: translate(-50%, -50%);
+    width: 48%;
+}
+
+.ds-lap--solo {
+    width: min(100%, calc(var(--device) * var(--solo-units)));
+}
+
+/* ── The fleet ────────────────────────────────────────────────── */
+
+.ds-fleet-body {
+    /* One factor (set on .ds-halves) scales the whole fleet drawing: store,
+       arrows, gaps and the machines' enclosure. The row count can change
+       without redrawing the parts at different weights. */
+    flex-direction: column;
+}
+
+.ds-store {
+    color: var(--text-secondary);
+    display: flex;
+    justify-content: center;
+    margin-bottom: calc(var(--space-1) * var(--fleet));
+}
+
+.ds-cloud {
+    display: block;
+    height: auto;
+    width: calc(2rem * var(--fleet));
+}
+
+/* Two directions on one short rail: settings down, usage up. The labels sit
+   under their arrows so the pair cannot be read as one line with two heads. */
+.ds-flow {
+    display: grid;
+    gap: calc(var(--space-6) * var(--fleet));
+    grid-template-columns: auto auto;
+    justify-content: center;
+    margin-bottom: calc(var(--space-2) * var(--fleet));
+}
+
+.ds-flow-item {
+    display: grid;
+    gap: calc(var(--space-2) * var(--fleet));
+    justify-items: center;
+}
+
+.ds-flow-label {
+    color: var(--text-tertiary);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.ds-arrow {
+    border-left: var(--border-w-default) solid currentColor;
+    color: var(--text-tertiary);
+    height: calc(1rem * var(--fleet));
+    position: relative;
+    width: 0;
+}
+
+.ds-arrow.is-up {
+    border-left-style: dashed;
+}
+
+.ds-arrow::after {
+    border-color: currentColor;
+    border-style: solid;
+    border-width: 0 1px 1px 0;
+    content: "";
+    height: calc(5px * var(--fleet));
+    left: 0;
+    position: absolute;
+    width: calc(5px * var(--fleet));
+}
+
+.ds-arrow.is-down::after {
+    bottom: 0;
+    transform: translateX(-50%) rotate(45deg);
+}
+
+.ds-arrow.is-up::after {
+    top: 0;
+    transform: translateX(-50%) rotate(-135deg);
+}
+
+/* A dashed enclosure says "many, side by side" without a number. No lines run
+   between the machines: they do not coordinate. */
+.ds-group {
+    border: var(--border-w-default) dashed var(--border-color);
+    border-radius: var(--radius-xl);
+    display: grid;
+    gap: calc(var(--space-4) * var(--fleet));
+    grid-template-columns: repeat(3, auto);
+    justify-content: center;
+    justify-items: center;
+    margin-inline: auto;
+    /* Hug the machines: a full-width box would read as a panel and stretch the
+       gaps past the drawing's own rhythm. */
+    padding: calc(var(--space-2) * var(--fleet)) calc(var(--space-5) * var(--fleet));
+    width: fit-content;
+}
+
+.ds-lap--fleet {
+    width: var(--device);
+}
+
+/* Wide desktop and roomy stacked plates: the fleet carries the plate. */
+@media (min-width: 1200px), (min-width: 580px) and (max-width: 900px) {
+    .ds-halves {
+        --fleet: 1.6;
+    }
+}
+
+/* Narrow split tier: the single-row fleet is the widest drawing, so it steps
+   down as one piece before the seam gets tight. Stacked plates keep the
+   desktop scale. */
+@media (min-width: 901px) and (max-width: 1070px) {
+    .ds-halves {
+        --fleet: 1.12;
+    }
+}
+
+/* Below 900 the seam has no job: stack the plates with a section gap instead. */
+@media (max-width: 900px) {
+    .ds-halves {
+        gap: var(--space-9);
+        grid-template-columns: 1fr;
+    }
+
+    .ds-half:first-child {
+        padding-right: 0;
+    }
+
+    .ds-half + .ds-half {
+        border-left: 0;
+        padding-left: 0;
+    }
+
+}
+
+/* Phones: the wider row no longer fits, so both plates step down together
+   instead of wrapping into a different shape. */
+@media (max-width: 500px) {
+    .ds-halves {
+        --fleet: 1;
+        --solo-units: 2;
+    }
+}
+
+@media (max-width: 360px) {
+    .ds-halves {
+        --fleet: 0.88;
+    }
+}

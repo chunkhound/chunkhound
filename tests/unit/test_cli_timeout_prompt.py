@@ -16,7 +16,6 @@ async def test_timeout_prompt_adds_exclusions(
     # Mock coordinator that returns canned values (no actual indexing needed)
     coord = AsyncMock()
     coord._db = SimpleNamespace(
-        drop_all_hnsw_indexes=lambda: None,
         ensure_all_hnsw_indexes=lambda: None,
     )
     coord.get_stats.return_value = {"files": 0, "chunks": 0, "embeddings": 0}
@@ -102,7 +101,6 @@ async def test_timeout_prompt_skipped_in_mcp_mode(
     """CHUNKHOUND_MCP_MODE=1 must prevent input() call and show info instead."""
     coord = AsyncMock()
     coord._db = SimpleNamespace(
-        drop_all_hnsw_indexes=lambda: None,
         ensure_all_hnsw_indexes=lambda: None,
     )
     coord.get_stats.return_value = {"files": 0, "chunks": 0, "embeddings": 0}

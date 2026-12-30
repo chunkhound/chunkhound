@@ -99,8 +99,26 @@ pub(crate) fn check_observed_dims(observed: &AtomicUsize, len: usize) -> bool {
 
 // ── Vector validation ───────────────────────────────────────────────────────
 
+/// Scale `vector` to unit length, leaving an all-zero vector unchanged.
+///
+/// Mirrors `l2_normalize` in Python's `shared_utils.py`. The norm is computed
+/// in `f64` because squaring a large `f32` component can overflow `f32`.
+fn l2_normalize(vector: &mut [f32]) {
+    let norm = vector
+        .iter()
+        .map(|&v| f64::from(v) * f64::from(v))
+        .sum::<f64>()
+        .sqrt();
+    if norm > 0.0 {
+        for v in vector {
+            *v = (f64::from(*v) / norm) as f32;
+        }
+    }
+}
+
 /// Validate one embedding vector against the provider's config and the run's
 /// established dimension, optionally truncating for client-side truncation.
+/// A truncated vector is re-normalized to unit length.
 ///
 /// Returns `None` if the vector is invalid (empty, non-finite, wrong size, or
 /// dimension drift detected).
@@ -118,6 +136,7 @@ pub(crate) fn validate_vector(
             return None;
         }
         vector.truncate(target);
+        l2_normalize(&mut vector);
     } else if let Some(target) = config.output_dims {
         if vector.len() != target {
             return None;
@@ -330,6 +349,49 @@ pub(crate) fn sanitize(value: String, secret: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn truncating_config(output_dims: usize) -> EmbedConfig {
+        EmbedConfig {
+            provider: "openai".to_string(),
+            model: "test-model".to_string(),
+            api_key: None,
+            base_url: None,
+            output_dims: Some(output_dims),
+            matryoshka: false,
+            model_known: false,
+            client_side_truncation: true,
+            api_version: None,
+            ssl_verify: true,
+            is_azure: false,
+            azure_endpoint: None,
+            azure_deployment: None,
+            max_tokens_per_batch: 8191,
+            max_items_per_batch: 100,
+            analytics: None,
+        }
+    }
+
+    /// Squaring `f32::MAX` overflows `f32`; an infinite norm would turn a
+    /// valid vector into zeros.
+    #[test]
+    fn client_side_truncation_normalizes_large_components() {
+        let vector = validate_vector(
+            &truncating_config(2),
+            &AtomicUsize::new(0),
+            vec![f32::MAX, 0.0, 1.0],
+        );
+        assert_eq!(vector, Some(vec![1.0, 0.0]));
+    }
+
+    #[test]
+    fn client_side_truncation_keeps_a_zero_prefix_unchanged() {
+        let vector = validate_vector(
+            &truncating_config(2),
+            &AtomicUsize::new(0),
+            vec![0.0, 0.0, 1.0],
+        );
+        assert_eq!(vector, Some(vec![0.0, 0.0]));
+    }
 
     /// The five phrasings Python recognises, lowercased as `parse_response`
     /// hands them over. Each must reach the recoverable split path.

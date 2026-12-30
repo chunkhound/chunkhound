@@ -18,6 +18,10 @@ from typing import Any
 _WINDOWS_STDIN_POLL_INTERVAL = 0.01
 _WINDOWS_STDIN_READ_CHUNK_SIZE = 65536
 _WINDOWS_PIPE_CLOSED_ERRORS = {6, 38, 109}  # invalid handle, EOF, broken pipe
+# asyncio.StreamReader defaults to a 64 KiB line limit; readline() raises
+# ValueError past it, which ends the stdio session. Match the IPC frame cap
+# (chunkhound/daemon/ipc/codec.py) so any request the daemon accepts can be read.
+_UNIX_STDIN_LINE_LIMIT = 100 * 1024 * 1024
 
 
 async def iter_stdin_lines() -> AsyncGenerator[bytes]:
@@ -57,7 +61,7 @@ async def iter_json_frames() -> AsyncGenerator[dict[str, Any]]:
 async def _iter_stdin_lines_unix() -> AsyncIterator[bytes]:
     """Unix: true async I/O via connect_read_pipe."""
     loop = asyncio.get_running_loop()
-    stdin = asyncio.StreamReader()
+    stdin = asyncio.StreamReader(limit=_UNIX_STDIN_LINE_LIMIT)
     transport, _ = await loop.connect_read_pipe(
         lambda: asyncio.StreamReaderProtocol(stdin), sys.stdin.buffer
     )

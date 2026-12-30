@@ -272,9 +272,9 @@ async def test_voyageai_rerank_sdk_failure_records_a_failed_provider_call(
 async def test_voyageai_rerank_http_single_batch_success_records_a_provider_call(
     open_command,
 ) -> None:
-    """`_rerank_via_http`'s single-batch fast path (documents <= batch limit)
-    bypasses `_rerank_via_http`'s multi-batch loop entirely -- must still
-    reach `_rerank_http_batch`'s analytics recording, not just the
+    """`rerank()`'s single-batch HTTP fast path (documents fit one request)
+    skips the multi-batch loop entirely -- must still reach
+    `_rerank_http_batch`'s analytics recording, not just the
     already-covered SDK path.
     """
     from tests.unit.test_voyageai_provider import _make_provider, _mock_http_client
@@ -292,7 +292,7 @@ async def test_voyageai_rerank_http_single_batch_success_records_a_provider_call
         "chunkhound.providers.embeddings.voyageai_provider.httpx.AsyncClient",
         return_value=mock_client,
     ):
-        await provider._rerank_via_http("query", ["doc1"], top_k=None)
+        await provider.rerank("query", ["doc1"])
     end_command(recorder, handle, True)
 
     reranker = _read_events(buffer_dir)[-1]["providers"]["reranker"][0]
@@ -324,7 +324,7 @@ async def test_voyageai_rerank_http_single_batch_failure_records_a_failed_provid
         return_value=mock_client,
     ):
         with pytest.raises(Exception):
-            await provider._rerank_via_http("query", ["doc1"], top_k=None)
+            await provider.rerank("query", ["doc1"])
     end_command(recorder, handle, False)
 
     reranker = _read_events(buffer_dir)[-1]["providers"]["reranker"][0]

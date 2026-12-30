@@ -5,7 +5,7 @@ export function enterRow(session: TerminalSession, row: HTMLElement | null, dela
     if (!row || session.reducedMotion || !session.shouldAnimate()) return;
     row.dataset.enter = delayed ? "" : "solo";
     const finish = (event: AnimationEvent) => {
-        if (event.animationName === "hero-row-in") {
+        if (event.animationName === "terminal-row-in") {
             row.removeAttribute("data-enter");
             row.removeEventListener("animationend", finish);
         }

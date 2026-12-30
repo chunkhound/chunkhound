@@ -301,7 +301,7 @@ def _show_mcp_setup_instructions(
         _safe_print("\n• Running via: uv run (development mode)")
         _safe_print(
             "  Tip: Install globally with: "
-            "uv tool install --python 3.14 chunkhound"
+            "uv tool install chunkhound"
         )
         _safe_print("  Then use simpler configs with just: chunkhound mcp")
 

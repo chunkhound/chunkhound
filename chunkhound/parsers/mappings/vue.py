@@ -30,6 +30,10 @@ from pathlib import Path
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
+from chunkhound.parsers.mappings._shared.js_imports import (
+    VUE_EXTENSIONS,
+    resolve_js_import,
+)
 from chunkhound.parsers.mappings.typescript import TypeScriptMapping
 
 
@@ -134,12 +138,14 @@ class VueMapping(TypeScriptMapping):
         matches = composable_pattern.findall(script_content)
         return list(set(matches))  # Remove duplicates
 
-    def _extract_attributes(self, start_tag_node: TSNode | None, source: str) -> str:
+    def _extract_attributes(
+        self, start_tag_node: TSNode | None, source: str | bytes
+    ) -> str:
         """Extract attributes from a start_tag node.
 
         Args:
             start_tag_node: Tree-sitter start_tag node
-            source: Full source code
+            source: Full source code, as UTF-8 bytes or a string
 
         Returns:
             Attributes as a string (e.g., "setup lang=\"ts\"")
@@ -151,7 +157,7 @@ class VueMapping(TypeScriptMapping):
         for child in start_tag_node.children:
             if child.type == "attribute":
                 # Get the attribute text (e.g., "lang=\"ts\"" or "setup")
-                attr_text = source[child.start_byte : child.end_byte]
+                attr_text = self.get_node_text(child, source)
                 attrs.append(attr_text)
 
         return " ".join(attrs)
@@ -174,9 +180,10 @@ class VueMapping(TypeScriptMapping):
             # Fall back to regex if tree-sitter-language-pack not available
             return self.extract_sections(content)
 
+        source = content.encode("utf-8")
         try:
             parser = get_parser("vue")
-            tree = parser.parse(content.encode())
+            tree = parser.parse(source)
         except Exception:
             # Fall back to regex on any parsing error
             return self.extract_sections(content)
@@ -196,9 +203,7 @@ class VueMapping(TypeScriptMapping):
                         start_tag = c
                         break
 
-                attrs = (
-                    self._extract_attributes(start_tag, content) if start_tag else ""
-                )
+                attrs = self._extract_attributes(start_tag, source) if start_tag else ""
 
                 # Find raw_text node
                 raw_text_node = None
@@ -208,9 +213,7 @@ class VueMapping(TypeScriptMapping):
                         break
 
                 if raw_text_node:
-                    script_content = content[
-                        raw_text_node.start_byte : raw_text_node.end_byte
-                    ]
+                    script_content = self.get_node_text(raw_text_node, source)
                     start_line = raw_text_node.start_point[0] + 1
                     sections["script"].append((attrs, script_content, start_line))
 
@@ -224,16 +227,14 @@ class VueMapping(TypeScriptMapping):
                     elif c.type == "end_tag":
                         end_tag = c
 
-                attrs = (
-                    self._extract_attributes(start_tag, content) if start_tag else ""
-                )
+                attrs = self._extract_attributes(start_tag, source) if start_tag else ""
 
                 # Template content is between start_tag and end_tag
                 if start_tag and end_tag:
                     # Content starts after start_tag ends and goes until end_tag starts
                     content_start = start_tag.end_byte
                     content_end = end_tag.start_byte
-                    template_content = content[content_start:content_end]
+                    template_content = source[content_start:content_end].decode("utf-8")
                     start_line = start_tag.end_point[0] + 1
                     sections["template"].append((attrs, template_content, start_line))
 
@@ -245,9 +246,7 @@ class VueMapping(TypeScriptMapping):
                         start_tag = c
                         break
 
-                attrs = (
-                    self._extract_attributes(start_tag, content) if start_tag else ""
-                )
+                attrs = self._extract_attributes(start_tag, source) if start_tag else ""
 
                 # Find raw_text node
                 raw_text_node = None
@@ -257,9 +256,7 @@ class VueMapping(TypeScriptMapping):
                         break
 
                 if raw_text_node:
-                    style_content = content[
-                        raw_text_node.start_byte : raw_text_node.end_byte
-                    ]
+                    style_content = self.get_node_text(raw_text_node, source)
                     start_line = raw_text_node.start_point[0] + 1
                     sections["style"].append((attrs, style_content, start_line))
 
@@ -278,25 +275,5 @@ class VueMapping(TypeScriptMapping):
         Returns:
             Resolved absolute path (empty list if not resolvable)
         """
-        match = re.search(
-            r"""(?:from\s+['"](.+?)['"]|require\s*\(\s*['"](.+?)['"]\s*\))""",
-            import_text,
-        )
-        if not match:
-            return []
-        import_path = match.group(1) or match.group(2)
-        if not import_path or not import_path.startswith("."):
-            return []
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        resolved = (source_dir / import_path).resolve()
-        if resolved.exists() and resolved.is_file():
-            return [resolved]
-        for ext in [".vue", ".ts", ".js", ".tsx", ".jsx"]:
-            with_ext = resolved.with_suffix(ext)
-            if with_ext.exists():
-                return [with_ext]
-        for index in ["index.vue", "index.ts", "index.js"]:
-            index_path = resolved / index
-            if index_path.exists():
-                return [index_path]
-        return []
+        return resolve_js_import(import_text, source_dir, VUE_EXTENSIONS)

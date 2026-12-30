@@ -1,131 +1,37 @@
 ---
 import positioning from "../lib/positioning.json";
-// Terminal CSS is extracted: keep this component a template, not a stylesheet.
-import "../styles/hero-terminal.css";
-
-import { DEMO, callBeat } from "../scripts/hero-transcript";
-import { noteForBeat } from "../scripts/hero-narrative";
-import TerminalFrame from "./TerminalFrame.astro";
+// The hero is one claim, one primary action, one picture: HeroFlow makes the
+// product boundary visible at a glance. The star link is a secondary action —
+// muted, never a second accent — so the CTA decision stays single. The scale
+// receipt below proves the engine and carries the same live star count.
+import "../styles/hero.css";
+import HeroFlow from "./HeroFlow.astro";
+import PhosphorIcon from "./PhosphorIcon.astro";
 ---
 
-<!-- One full-bleed terminal surface: the section IS the terminal's backdrop. The
-     h1 leads the surface (typography only — no eyebrow, no subheadline; the
-     running demo is the explanation), then the install action, then the run's
-     window: a decorative session-dot seam (which also carries the compact
-     cards' glyph key) with the session control, the live run, and the composer,
-     all in one framed object measured to the run itself. Each engine beat's
-     marketing copy is a note anchored to the receipt it explains: it hangs
-     inline below that receipt at every card width, railed, connected to the row
-     it annotates and indented to the copy column. No second column, no light
-     intro band. -->
-<section class="hero">
-    <div class="container">
-        <div class="headline-row">
-            {/* The trailing space (inside the h1) renders at the display
-                size and collapses on wrap; the anchor hugs </h1> so no
-                container-sized space dilutes it. */}
-            <h1 class="headline">{positioning.headline}{" "}</h1><span
-                class="hero-cta"
-            ><span class="hero-hound" aria-hidden="true"></span><a
-                class="hero-setup-link" href="/#configurator"
-            >Build your hound{" "}<span aria-hidden="true">→</span></a
-            ></span>
-        </div>
+<section class="hero" aria-labelledby="hero-heading">
+    <div class="container hero-inner">
+        <header class="hero-head">
+            <h1 id="hero-heading" class="headline">{positioning.headline}</h1>
+            <p class="hero-subhead">{positioning.subheadline}</p>
+            <p class="hero-actions">
+                {/* Starring needs a GitHub account, so this link opens the repo
+                    rather than promising a one-click star. The count is the
+                    page's single fetch hook (Base.astro), shown here as the
+                    proof at the decision moment. */}
+                <a class="hero-star-link" href="https://github.com/chunkhound/chunkhound">
+                    <PhosphorIcon name="ph-star" size="16" weight="fill" aria-hidden="true" />
+                    <span>Star on GitHub</span>
+                    <span class="hero-star-count" data-star-count></span>
+                </a>
+                <a class="hero-setup-link" href="/#configurator">Build your hound{" "}<span aria-hidden="true">→</span></a>
+            </p>
+        </header>
 
-        <TerminalFrame label="Example AI agent conversation powered by ChunkHound" viewportId="terminal-viewport">
-            <Fragment slot="key">
-                    <ul class="terminal-key" aria-hidden="true">
-                        <li class="terminal-key-item" data-key="agent">
-                            <span class="terminal-key-glyph">⏺</span>
-                            <span class="terminal-key-role">Agent</span>
-                        </li>
-                        <li class="terminal-key-item" data-key="chunkhound">
-                            <span class="terminal-key-glyph">↳</span>
-                            <span class="terminal-key-role">ChunkHound</span>
-                        </li>
-                    </ul>
-            </Fragment>
-                    <div class="terminal-lines" id="terminal-lines">
-                        {/* JS-on first paint stays empty (low-luminance surface)
-                        until the entrance gate fires, so the transcript never
-                        competes with the headline for the first fixation. The static
-                        transcript lives in <noscript> so JS-off visitors still get
-                        the full copy without a flash of it being cleared. Same DOM
-                        structure as appendStaticStep(). */}
-                        <noscript>
-                            <div class="line user-prompt">
-                                <span class="role-label"><span class="sr-only">You</span></span>
-                                <span class="glyph">❯ </span>
-                                <span class="prompt-text">{DEMO.prompt}</span>
-                            </div>
-                            {/* One beat group: the call and its receipt, then the
-                                note that annotates them — so reading order is
-                                call → receipt → note, matching how the annotation
-                                hangs below the rows it explains. */}
-                            {/* Notes resolve by beat, not positionally: a DEMO.calls
-                                reorder must not silently desync the no-JS notes from
-                                the live run (see noteForBeat). */}
-                            {DEMO.calls.map((call, index) => {
-                                const note = noteForBeat(callBeat(index));
-                                if (!note) throw new Error(`hero demo call ${index} has no note`);
-                                return (
-                                <div class="anchor">
-                                    <div class="line call">
-                                        <span class="role-label"><span class="sr-only">Agent</span></span>
-                                        <span class="glyph">⏺ </span>
-                                        <span class="call-text">{call.call}</span>
-                                    </div>
-                                    <div class="line evidence">
-                                        <span class="role-label"><span class="sr-only">ChunkHound</span></span>
-                                        <span class="glyph">↳ </span>
-                                        <span class="evidence-list">
-                                            {call.sources.map((source) => (
-                                                <span class="evidence-text">{source.kind}: {source.cite}</span>
-                                            ))}
-                                        </span>
-                                    </div>
-                                    <aside
-                                        class="note"
-                                        role="note"
-                                        data-note={note.beats[0]}
-                                        data-condition={note.condition}
-                                    >
-                                        <div class="note-head">
-                                            <span class="note-index" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
-                                            <span class="note-kind">{note.label}</span>
-                                            <span class="note-headline">{note.headline}</span>
-                                        </div>
-                                        <span class="note-detail">{note.detail}</span>
-                                    </aside>
-                                </div>
-                                );
-                            })}
-                            <div class="line call">
-                                <span class="role-label"><span class="sr-only">Agent</span></span>
-                                <span class="glyph">⏺ </span>
-                                <span class="call-text">{DEMO.synthesis}</span>
-                            </div>
-                            <div class="line answer">
-                                <span class="role-label"><span class="sr-only">Agent</span></span>
-                                <span class="glyph">✓ </span>
-                                <span class="result">{DEMO.answer}</span>
-                            </div>
-                        </noscript>
-                    </div>
-            <Fragment slot="input">
-                    <div class="terminal-input" id="terminal-input">
-                        <span class="role-label"><span class="sr-only">You</span></span>
-                        <span class="input-glyph" aria-hidden="true">❯</span>
-                        <span class="input-line">
-                            <span class="input-text" id="terminal-input-text"></span>
-                            <span class="cursor" aria-hidden="true"></span>
-                        </span>
-                    </div>
-            </Fragment>
-        </TerminalFrame>
+        <HeroFlow />
     </div>
 </section>
 
 <script>
-    import "../scripts/hero-terminal.ts";
+  import "@phosphor-icons/webcomponents/PhStar";
 </script>

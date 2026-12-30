@@ -5,6 +5,7 @@ for mapping Markdown AST nodes to semantic chunks. Supports CommonMark syntax
 and GitHub Flavored Markdown extensions.
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -195,25 +196,24 @@ class MarkdownMapping(BaseMapping):
         heading_text = ""
 
         if node.type == "atx_heading":
-            # Get all child text nodes, skipping the markers
-            for child in self.walk_tree(node):
-                if child.type in ("text", "code_span", "emphasis", "strong"):
-                    text_content = self.get_node_text(child, source).strip()
-                    if text_content and not text_content.startswith("#"):
-                        heading_text += text_content + " "
+            text_node = self.find_child_by_type(node, "inline")
+            if text_node:
+                heading_text = self.get_node_text(text_node, source)
 
         elif node.type == "setext_heading":
             # For setext headings, get the first line (before the underline)
             text_node = self.find_child_by_type(node, "paragraph")
             if text_node:
-                heading_text = self.get_node_text(text_node, source).strip()
+                heading_text = self.get_node_text(text_node, source)
 
-        # Clean up the heading text
-        heading_text = heading_text.strip()
-        if heading_text:
-            # Convert to a valid identifier-like name
-            cleaned = "".join(c if c.isalnum() else "_" for c in heading_text)
-            cleaned = "_".join(word for word in cleaned.split("_") if word)
+        # Drop images, such as badges, and keep only the text of links
+        heading_text = re.sub(r"!\[[^\[\]]*\]\([^)]*\)", "", heading_text)
+        heading_text = re.sub(r"\[([^\[\]]*)\]\([^)]*\)", r"\1", heading_text)
+
+        # Convert to a valid identifier-like name
+        cleaned = "".join(c if c.isalnum() else "_" for c in heading_text)
+        cleaned = "_".join(word for word in cleaned.split("_") if word)
+        if cleaned:
             return cleaned[:50]  # Limit length
 
         return self.get_fallback_name(node, "heading")

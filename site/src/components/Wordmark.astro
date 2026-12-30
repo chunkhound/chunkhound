@@ -1,16 +1,12 @@
 ---
+import BrandMark from "./BrandMark.astro";
 // Horizontal lockup — nav only. The hero no longer repeats the brand: it
 // leads with the value prop and carries only an eyebrow-scale logo mark.
 ---
 
 <span class="wordmark-brand">
     <span class="wordmark-logo-stack" aria-hidden="true">
-        <img src="/logo.svg" alt="" class="wordmark-logo wordmark-logo-light" />
-        <img
-            src="/logo-light.svg"
-            alt=""
-            class="wordmark-logo wordmark-logo-dark"
-        />
+        <BrandMark class="wordmark-logo" />
     </span>
     <span class="wordmark-text"
         >ChunkHound<span class="wordmark-dot" aria-hidden="true"></span></span
@@ -35,29 +31,17 @@
     }
 
     .wordmark-logo-stack {
-        display: inline-grid;
-        place-items: center;
+        display: flex;
+        align-items: center;
         flex-shrink: 0;
         height: 1.4em;
         width: calc(1.4em * 194 / 150);
     }
 
-    .wordmark-logo {
-        grid-area: 1 / 1;
+    :global(.wordmark-logo) {
         width: 100%;
         height: 100%;
-    }
-
-    .wordmark-logo-dark {
-        display: none;
-    }
-
-    :global([data-theme="dark"]) .wordmark-logo-light {
-        display: none;
-    }
-
-    :global([data-theme="dark"]) .wordmark-logo-dark {
-        display: block;
+        color: var(--logo-ink);
     }
 
     .wordmark-text {

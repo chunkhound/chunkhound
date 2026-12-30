@@ -179,7 +179,6 @@ class TestSerialExecutorTimeoutResolution:
     def test_hnsw_rebuild_uses_normal_default(self) -> None:
         executor = SerialDatabaseExecutor()
         assert executor.resolve_timeout("ensure_all_hnsw_indexes") == 30.0
-        assert executor.resolve_timeout("drop_all_hnsw_indexes") == 30.0
 
     def test_execute_sync_passes_timeout_to_future_result(self) -> None:
         """User-visible timeout must reach future.result(timeout=...)."""

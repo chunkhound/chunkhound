@@ -91,6 +91,10 @@ struct StoreOutcome {
     skipped_paths: Vec<(String, String)>,
     /// Set when a mid-run disk-usage check tripped: `(current_mb, limit_mb)`.
     disk_limit_exceeded: Option<(f64, f64)>,
+    /// Orphaned DB rows actually deleted during scoped cleanup.
+    files_removed: u64,
+    /// Wall-clock seconds spent applying orphan deletes.
+    cleanup_secs: f64,
 }
 
 /// Result of one `embed_batch_parallel` call — one streamed batch.
@@ -132,8 +136,7 @@ impl IndexingPipeline {
     /// about to be rebuilt and as ``(1, 1)`` when the run changed no rows
     /// and they were left in place.
     #[pyo3(signature = (files, parse_batch_callback, embed_batch_callback=None, progress_callback=None, incremental=false, analytics_recorder=None, analytics_handle=0, cancellation_token=None))]
-    // Existing Python API plus an optional cancellation token.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Existing Python API plus a cancellation token.
     fn run(
         &mut self,
         py: Python<'_>,
@@ -224,13 +227,14 @@ impl IndexingPipeline {
             // ── Incremental diff (Phase 3) ─────────────────────────
             let delete_paths: Vec<String>;
             // Content hash for every scanned file the diff already had a DB row
-            // for (see `differ::compute_diff`) — freshly computed for files that
-            // must be reprocessed, or the DB's existing hash carried forward
-            // unchanged otherwise. Covers files that never reach `batch_paths`
-            // too (mtime-unchanged, or hash-confirmed unchanged despite a
-            // differing mtime) so a force-reindex caller — which reprocesses
-            // every file regardless — still writes back the correct hash for
-            // one it didn't need to change, instead of nulling it out.
+            // for (see `differ::compute_diff_cancellable`) — freshly computed
+            // for files that must be reprocessed, or the DB's existing hash
+            // carried forward unchanged otherwise. Covers files that never
+            // reach `batch_paths` too (mtime-unchanged, or hash-confirmed
+            // unchanged despite a differing mtime) so a force-reindex caller
+            // — which reprocesses every file regardless — still writes back
+            // the correct hash for one it didn't need to change, instead of
+            // nulling it out.
             let new_hashes: std::collections::HashMap<PathBuf, String>;
             let existing_ids: std::collections::HashMap<PathBuf, i64>;
             // (size_bytes, mtime) per scanned file — produced once by the diff
@@ -380,6 +384,8 @@ impl IndexingPipeline {
                 chunks_written: outcome.chunks_written,
                 embeddings_generated: outcome.embeddings_written,
                 elapsed_secs: total_secs,
+                files_removed: outcome.files_removed,
+                cleanup_secs: outcome.cleanup_secs,
                 errors: outcome.errors,
                 skipped_paths: outcome.skipped_paths,
                 peak_rss_mb: None,
@@ -401,8 +407,7 @@ impl IndexingPipeline {
     /// DuckDB snapshot, `stat`, and xxh3 hashing run under `py.allow_threads`
     /// so the GIL is not held across that IO/CPU. Progress ticks re-acquire
     /// it via `emit_progress_gil`, same as parse/embed/store workers.
-    // Diff also borrows run control and cleanup state.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Diff also borrows run control and cleanup state.
     fn compute_diff_blocking(
         &self,
         py: Python<'_>,
@@ -448,6 +453,7 @@ impl IndexingPipeline {
         let compaction_min_size_bytes = self.config.compaction_min_size_mb * 1024 * 1024;
         let insert_batch_size = self.config.db_batch_size.max(1);
         let mtime_epsilon = self.config.mtime_epsilon_seconds;
+        let cleanup_scope = self.config.cleanup_scope.clone();
 
         let result = py.allow_threads(|| -> Result<DiffResult, DbError> {
             let db_config = DbConfig {
@@ -470,9 +476,10 @@ impl IndexingPipeline {
             };
             stop.check()?;
 
-            // Read mtime AND size in a single pass so that compute_diff (which
-            // needs mtime for change detection) and parse_one_batch (which needs
-            // mtime + size for ParsedFile) can both reuse these values instead of
+            // Read mtime AND size in a single pass so that
+            // compute_diff_cancellable (which needs mtime for change
+            // detection) and parse_one_batch (which needs mtime + size for
+            // ParsedFile) can both reuse these values instead of
             // calling stat() again — collapsing two stat passes into one.
             //
             // `db_entries`' mtime already reverses the write-side local-timezone
@@ -502,6 +509,7 @@ impl IndexingPipeline {
                     emit_progress_gil(&progress_cb, "diff", current as u64, total as u64);
                 }),
                 stop,
+                cleanup_scope.as_deref(),
             )
         })?;
 
@@ -532,24 +540,15 @@ impl IndexingPipeline {
     /// vectors — both are memory-heavy.
     ///
     /// The store thread owns the single DB connection for the whole run,
-    /// using the same HNSW "bulk mode" bracket
+    /// using the same native HNSW "bulk mode" bracket
     /// (`drop_all_hnsw_indexes()` → N incremental writes →
-    /// `ensure_all_hnsw_indexes()`) that the Python path already uses for
-    /// bulk indexing, so no new DB-layer mechanism is required. A run with
-    /// nothing to write, delete or compact skips the bracket and leaves
-    /// the indexes in place.
+    /// `ensure_all_hnsw_indexes()`), so no new DB-layer mechanism is required.
+    /// A run with nothing to write, delete or compact skips the bracket and
+    /// leaves the indexes in place.
     ///
     /// **Caller must release the GIL** before entering this method.
     /// Each thread re-acquires the GIL independently via ``Python::with_gil()``.
-    // Each parameter is moved or borrowed into a different one of the three
-    // spawned threads (parse/embed/store) with its own ownership needs
-    // (owned `Py<PyAny>` callbacks moved into one specific thread each,
-    // borrowed `&str`, owned collections consumed once) -- already collapsed
-    // where possible (`parse_config` bundles five scalars into one typed
-    // object, see `ParseCallConfig`'s doc comment). Grouping the rest into a
-    // struct would just move the same fields behind one more layer without
-    // reducing what each thread actually needs to take ownership of.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Each stage thread owns or borrows its own inputs.
     fn pipeline_parse_embed_store(
         &self,
         files: &[PathBuf],
@@ -714,10 +713,10 @@ impl IndexingPipeline {
             };
 
             // ── Store thread ───────────────────────────────────────
-            // Owns the single DB connection for the whole run. Uses the same
-            // HNSW bulk-mode bracket the Python path already relies on for bulk
-            // indexing: drop all HNSW indexes once, write each streamed batch
-            // incrementally (prepare_write's own HNSW-drop step is a no-op
+            // Owns the single DB connection for the whole run. Uses the native
+            // HNSW bulk-mode bracket: drop all HNSW indexes once, write each
+            // streamed batch incrementally (prepare_write's own HNSW-drop step
+            // is a no-op
             // while bulk mode is on), then either compact (which rebuilds
             // indexes as part of its own rewrite) or rebuild indexes directly
             // once at the very end — never both, see the comment below.
@@ -1016,8 +1015,7 @@ impl IndexingPipeline {
     /// Own the store stage's backend through setup, prepared writes, index
     /// restoration and close. Called by the production store thread; accepting
     /// the database boundary here also lets contracts inject storage failures.
-    // The store stage takes its channel, progress, limits and run control.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Store stage: channel, progress, limits and run control.
     fn store_batches(
         mut backend: Box<dyn DbBackend>,
         db_path: String,
@@ -1039,6 +1037,8 @@ impl IndexingPipeline {
                     errors: Vec::new(),
                     skipped_paths: Vec::new(),
                     disk_limit_exceeded: None,
+                    files_removed: 0,
+                    cleanup_secs: 0.0,
                 });
             }
             backend.open()?;
@@ -1062,6 +1062,8 @@ impl IndexingPipeline {
             // drop(store_rx) cannot discard them.
             // Chunked so a cancel stops between deletes. Each chunk commits on its
             // own and the paths are already gone from disk, so a partial set is safe.
+            let t_cleanup = Instant::now();
+            let mut files_removed = 0u64;
             for paths in delete_paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
                 if stop.is_cancelled() {
                     break;
@@ -1070,7 +1072,12 @@ impl IndexingPipeline {
                     files: Vec::new(),
                     delete_paths: paths.to_vec(),
                 })?;
+                // Count the delete instructions once prepare_write succeeds; a
+                // path with no matching row still counts (prepare_write returns
+                // Ok), so this is "requested deletes applied", not rows removed.
+                files_removed += paths.len() as u64;
             }
+            let cleanup_secs = t_cleanup.elapsed().as_secs_f64();
             progress("write-prepare", 0, batch_count_u64, None);
 
             // Write each batch as soon as it arrives (no window). The
@@ -1218,6 +1225,8 @@ impl IndexingPipeline {
                 errors: Vec::new(),
                 skipped_paths: Vec::new(),
                 disk_limit_exceeded: disk_limit_hit,
+                files_removed,
+                cleanup_secs,
             })
         })();
         log::debug!("[pipe] store blocked: embed-recv {store_wait_s:.1}s");
@@ -1244,8 +1253,8 @@ impl IndexingPipeline {
     /// `get_relative_path_safe()` and carried through parsing on
     /// `ParsedFile` — this function no longer re-derives it, which used to
     /// diverge from Python's DB-write path for symlinked files (see
-    /// `differ::compute_diff`'s doc comment for the full history). Shared by
-    /// the single-shot write path and the 3-stage streaming path, which
+    /// `differ::compute_diff_cancellable`'s doc comment for the full history).
+    /// Shared by the single-shot write path and the 3-stage streaming path, which
     /// calls this once per batch.
     fn build_db_batch(
         parsed: &[super::types::ParsedFile],
@@ -1304,13 +1313,7 @@ impl IndexingPipeline {
     }
 
     /// Call the Python batch callback and extract ParsedFile results.
-    // `rel_keys` pushed this to 8 args — each is a distinct read-only lookup
-    // map produced once by the diff phase (new_hashes/disk_stats/rel_keys)
-    // or a borrowed callback/path slice; bundling them into a struct would
-    // just move the same fields behind one more layer without reducing what
-    // this function actually needs, matching the same tradeoff already made
-    // for `pipeline_parse_embed_store` and `embed_batch_parallel` below.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // Distinct read-only lookups and borrows.
     fn parse_one_batch(
         py: Python<'_>,
         cb: &Py<PyAny>,
@@ -1424,10 +1427,17 @@ impl IndexingPipeline {
                 language,
                 file_size,
                 mtime,
-                // Computed by the diff phase (`differ::compute_diff`), which
-                // already read this file's bytes once to decide it needed
-                // reprocessing — reused here instead of hashing again.
-                content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
+                // Parse-time skip rows carry no content_hash, matching the
+                // parser's skip contract (skip reasons: unknown type, binary,
+                // an oversized structured config). Only successfully parsed and
+                // error rows keep the diff phase's hash, so a later mtime
+                // bump on a skipped file re-parses it rather than trusting a
+                // digest the parser never actually consumed.
+                content_hash: if skip_reason.is_some() {
+                    String::new()
+                } else {
+                    new_hashes.get(path).cloned().unwrap_or_default()
+                },
                 chunks,
                 skip_reason,
                 error: None,
@@ -1508,10 +1518,7 @@ impl IndexingPipeline {
     /// **Caller must release the GIL** before entering this method (via
     /// ``py.allow_threads()``).  Each rayon thread re-acquires the GIL
     /// independently via ``Python::with_gil()``.
-    // `pool`/`embed_batch_size` were split out of `&self` so this fn can be
-    // called from a thread that doesn't hold `&IndexingPipeline` — that's
-    // the 8th argument; splitting further would obscure the parameter list.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // No `&self` here, so pool and batch size are arguments.
     fn embed_batch_parallel(
         pool: &rayon::ThreadPool,
         embed_batch_size: usize,
@@ -1872,6 +1879,57 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             ["open", "drop-hnsw", "close", "drop-backend"]
+        );
+        assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_store_hnsw_rebuild_failure_surfaces() {
+        // Ports the Python HNSW DDL/rebuild-failure contract: a failing
+        // `ensure_all_hnsw_indexes()` at the end of the bracket must surface as
+        // an error (and mark cleanup not-ok), not be swallowed.
+        let mut backend = backend_with_compaction(Some(false));
+        backend.fail_at = Some("restore-hnsw");
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let result = run_store(backend, true, &cleanup_ok);
+        assert!(
+            matches!(result, Err(DbError::Other(message)) if message == "simulated restore-hnsw failure")
+        );
+        let events = events.lock().unwrap();
+        assert!(events.contains(&"restore-hnsw"));
+        assert_eq!(*events.last().unwrap(), "drop-backend");
+        assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_store_orphan_delete_failure_surfaces_and_counts_nothing() {
+        // Ports the Python orphan-cleanup failure-mode contract: a failed
+        // delete must abort the store (not silently report success), leave
+        // cleanup_ok false, and count no removed rows.
+        let mut backend = backend_with_compaction(Some(false));
+        backend.fail_at = Some("prepare");
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        drop(tx); // delete-only run: no insert batches arrive
+        let result = IndexingPipeline::store_batches(
+            Box::new(backend),
+            String::new(),
+            0,
+            vec!["gone.py".to_string()],
+            rx,
+            None,
+            |_, _, _, _| {},
+            &StopToken::default(),
+            &cleanup_ok,
+        );
+        assert!(
+            matches!(result, Err(DbError::Other(message)) if message == "simulated prepare failure")
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["open", "drop-hnsw", "prepare", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));
     }

@@ -27,7 +27,7 @@ this was a latent Rust/Python parity gap, not an inherent limitation.
 Removing that short-circuit lets `compute_diff`'s existing "new file" branch
 (which already computed a hash for a new file added to an *existing* DB) run
 uniformly on the very first index too, so every file gets a hash from its
-first appearance onward, matching the Python path.
+first appearance onward, matching the diff's new-file handling.
 """
 
 import os
@@ -70,9 +70,9 @@ class TestForceReindexPreservesContentHash:
         Contract:
         - Run 1: fresh-DB force-reindex. Every file — including one whose
           mtime will never subsequently change — gets a content_hash
-          established immediately, matching the Python path's "new file not
-          in DB" branch (IndexingCoordinator), which always computes a new
-          file's hash right away rather than deferring it.
+          established immediately, matching the diff's "new file not in
+          DB" branch, which always computes a new file's hash right away
+          rather than deferring it.
         - Touch main.py's mtime only — no byte changes.
         - Run 2: force-reindex again. main.py's mtime now differs from the
           DB's stored mtime, so the diff step recomputes its hash — it must
@@ -95,7 +95,7 @@ class TestForceReindexPreservesContentHash:
         hash_after_run_1 = _content_hash_for_path(db_dir, "main.py")
         assert hash_after_run_1, (
             "a brand-new file must get a content_hash on its very first "
-            "index, matching the Python path's new-file branch — got "
+            "index, matching the diff's new-file branch — got "
             f"{hash_after_run_1!r}"
         )
         empty_hash_after_run_1 = _content_hash_for_path(db_dir, "empty.py")

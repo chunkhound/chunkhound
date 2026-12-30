@@ -67,11 +67,16 @@ def build_git_pathspecs(
 
 def _run_git_ls_files(
     repo_root: Path, pathspecs: list[str] | None = None
-) -> tuple[list[str], int, int]:
-    """Return repo-relative tracked and untracked non-ignored paths."""
+) -> tuple[list[str], int, int, bool]:
+    """Return repo-relative tracked and untracked non-ignored paths.
+
+    The fourth element is True when any `git ls-files` invocation failed: the
+    listing is then incomplete, and callers must not treat the missing paths
+    as deleted. """
     repo_root = repo_root.resolve()
     # Tracked files
     tracked = []
+    tracked_failed = False
     try:
         args = ["-C", str(repo_root), "ls-files", "-z"]
         if pathspecs:
@@ -82,13 +87,16 @@ def _run_git_ls_files(
                 f"git ls-files failed (rc={res.returncode}): {res.stderr.strip()}"
             )
             tracked = []
+            tracked_failed = True
         else:
             tracked = [p for p in (res.stdout or "").split("\x00") if p]
     except GitCommandError as e:
         logger.debug(f"git ls-files tracked error: {e}")
         tracked = []
+        tracked_failed = True
     # Untracked, non-ignored (exclude-standard honors .gitignore + core excludes)
     others = []
+    others_failed = False
     try:
         args = [
             "-C",
@@ -108,11 +116,13 @@ def _run_git_ls_files(
                 res.stderr.strip(),
             )
             others = []
+            others_failed = True
         else:
             others = [p for p in (res.stdout or "").split("\x00") if p]
     except GitCommandError as e:
         logger.debug(f"git ls-files others error: {e}")
         others = []
+        others_failed = True
     # Deduplicate while preserving order (tracked typically first)
     seen = set()
     merged: list[str] = []
@@ -120,7 +130,7 @@ def _run_git_ls_files(
         if p not in seen:
             seen.add(p)
             merged.append(p)
-    return merged, len(tracked), len(others)
+    return merged, len(tracked), len(others), (tracked_failed or others_failed)
 
 
 def list_repo_files_via_git(
@@ -200,7 +210,7 @@ def list_repo_files_via_git(
     else:
         pathspecs = [rel_prefix] if rel_prefix else None
 
-    rel_paths, rows_tracked, rows_others = _run_git_ls_files(
+    rel_paths, rows_tracked, rows_others, ls_failed = _run_git_ls_files(
         repo_root, pathspecs or None
     )
     if rel_prefix:
@@ -245,6 +255,9 @@ def list_repo_files_via_git(
         "git_rows_total": int(rows_tracked + rows_others),
         "git_pathspecs": int(len(pathspecs)) if pathspecs is not None else 0,
         "git_pushdown": bool(pushdown),
+        # True when `git ls-files` errored: the listing is partial, so the
+        # caller must not treat absent paths as deleted rows.
+        "git_ls_failed": bool(ls_failed),
     }
     # Optionally surface whether CAP fallback was applied (best-effort)
     if capped:

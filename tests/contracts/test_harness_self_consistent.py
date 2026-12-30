@@ -1,21 +1,20 @@
 """Phase 0: Test harness self-consistency.
 
-Indexes the fixture directory twice with the Python pipeline and asserts
-byte-identical output. Proves the comparison harness is correct before
-any Rust code exists.
+Indexes the fixture directory twice through the service entry point and
+asserts byte-identical output. Proves the comparison harness is
+self-consistent.
 """
 
-import os
-import pytest
 import tempfile
 from pathlib import Path
+
+import pytest
 
 from tests.contracts.pipeline_harness import (
     IndexResult,
     assert_identical,
-    index_with_python,
+    index_via_service,
 )
-
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "fixtures" / "pipeline"
 
@@ -30,10 +29,10 @@ class TestHarnessSelfConsistent:
             db1 = Path(tmp1) / "db"
             db2 = Path(tmp2) / "db"
 
-            result_a: IndexResult = await index_with_python(
+            result_a: IndexResult = await index_via_service(
                 FIXTURE_DIR, db1, skip_embeddings=True
             )
-            result_b: IndexResult = await index_with_python(
+            result_b: IndexResult = await index_via_service(
                 FIXTURE_DIR, db2, skip_embeddings=True
             )
 
@@ -43,7 +42,7 @@ class TestHarnessSelfConsistent:
     async def test_fixture_produces_expected_files(self):
         """Verify the fixture directory is indexed as expected."""
         with tempfile.TemporaryDirectory() as tmp:
-            result = await index_with_python(
+            result = await index_via_service(
                 FIXTURE_DIR, Path(tmp) / "db", skip_embeddings=True
             )
 
@@ -67,34 +66,3 @@ class TestHarnessSelfConsistent:
             "settings.json must produce chunks"
         )
 
-    @pytest.mark.asyncio
-    async def test_index_with_python_restores_use_rust_env_var(self, monkeypatch):
-        """index_with_python() must not leak CHUNKHOUND_USE_RUST=0 process-wide.
-
-        pytest-xdist workers run many unrelated test items in one process —
-        a prior contract test forcing the Python path must not silently
-        disable the Rust default for tests that run afterward in the same
-        worker.
-        """
-        monkeypatch.setenv("CHUNKHOUND_USE_RUST", "sentinel-value")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            await index_with_python(
-                FIXTURE_DIR, Path(tmp) / "db", skip_embeddings=True
-            )
-
-        assert os.environ["CHUNKHOUND_USE_RUST"] == "sentinel-value"
-
-    @pytest.mark.asyncio
-    async def test_index_with_python_restores_unset_use_rust_env_var(
-        self, monkeypatch
-    ):
-        """If CHUNKHOUND_USE_RUST was unset beforehand, it must be unset after."""
-        monkeypatch.delenv("CHUNKHOUND_USE_RUST", raising=False)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            await index_with_python(
-                FIXTURE_DIR, Path(tmp) / "db", skip_embeddings=True
-            )
-
-        assert "CHUNKHOUND_USE_RUST" not in os.environ

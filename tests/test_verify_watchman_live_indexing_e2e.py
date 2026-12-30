@@ -89,18 +89,22 @@ def test_rollout_gate_workflow_runs_single_aggregate_fallback_proof() -> None:
         "fallback proof should run exactly once in the aggregate job"
     )
 
-    for name, run in step_runs:
-        if "--verify-source-fallback" in run:
-            assert "--source-root" in run, (
-                f"fallback proof step {name!r} must pin --source-root"
-            )
+    fallback_steps = [
+        (name, run) for name, run in step_runs if "--verify-source-fallback" in run
+    ]
+    assert len(fallback_steps) == 1
+    fallback_name, fallback_run = fallback_steps[0]
+    assert "--source-root" in fallback_run, (
+        f"fallback proof step {fallback_name!r} must pin --source-root"
+    )
 
 
 def test_ci_wires_repaired_native_wheel_into_watchman_verification() -> None:
     """Watchman verification must run against the full repaired
     chunkhound_native wheel (never a source-tree extension patch): each
     consuming job must build it into a dedicated out-dir and pass it via
-    --native-wheel, and macOS PR coverage must smoke the repaired wheel."""
+    --native-wheel, and the macOS job must smoke the repaired wheel on main
+    pushes and dispatches (PRs run the cheaper make dev + make rust-test)."""
     try:
         import yaml  # type: ignore[import-not-found]
     except ImportError:

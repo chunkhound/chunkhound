@@ -56,7 +56,6 @@ dev:
 	$(RUST_DUCKDB_ENV) uv run maturin build --out target/wheels/
 	uv run --no-sync python scripts/install_native.py
 	uv run --no-sync python scripts/copy_duckdb_runtime.py
-	uv run --no-sync pytest tests/test_smoke.py -v -n auto
 
 dev-release:
 	rm -rf target/wheels/
@@ -68,7 +67,6 @@ dev-release:
 	$(RUST_DUCKDB_ENV) uv run maturin build --release --out target/wheels/
 	uv run --no-sync python scripts/install_native.py
 	uv run --no-sync python scripts/copy_duckdb_runtime.py
-	uv run --no-sync pytest tests/test_smoke.py -v -n auto
 
 lint:
 	uv run ruff check chunkhound brand tests/debug

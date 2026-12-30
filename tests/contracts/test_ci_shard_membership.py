@@ -111,7 +111,7 @@ def test_workflow_shards_every_test_job_by_the_checked_count() -> None:
         encoding="utf-8"
     )
     jobs = yaml.safe_load(workflow)["jobs"]
-    for name in ("tests", "site-tests"):
+    for name in ("tests", "tests-macos", "site-tests"):
         matrix = jobs[name]["strategy"]["matrix"]["split"]
         assert matrix == list(range(1, len(matrix) + 1)), name
         text = str(jobs[name])

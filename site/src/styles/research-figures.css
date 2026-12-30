@@ -1,0 +1,382 @@
+/** Two design-system tiles: a local record stack and an investigator on a
+ * trail. The shared .card-tile recipe owns the surface, border width, radius,
+ * and padding; this file only adds the tile header and the drawings. Loaded by
+ * ResearchStory. */
+.rf {
+    margin: 0;
+    min-width: 0;
+}
+
+/* The caption names the tile and the note qualifies it; both stay inside the
+   tile so the radius and padding match every other tile. */
+.rf-head {
+    align-items: baseline;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    justify-content: space-between;
+    margin: 0 0 var(--space-4);
+}
+
+.rf-caption {
+    color: var(--text-tertiary);
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    margin: 0;
+    text-transform: uppercase;
+}
+
+.rf-note {
+    color: var(--text-tertiary);
+    font-family: "JetBrains Mono", monospace;
+    font-size: var(--text-xs);
+    letter-spacing: 0.02em;
+    margin: 0;
+}
+
+/* The drawing crops at its own bottom edge: the coat is cut by the drawing,
+   not by an accident of the tile. */
+.rf-body {
+    min-width: 0;
+    position: relative;
+}
+
+/* The takeaway sits below the tile, centered on the tile's width: the tile row
+   stays even, and the line reads as the figure's closing statement. */
+.rf-takeaway {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: var(--lh-sm);
+    margin: var(--space-4) 0 0;
+    padding-inline: var(--space-5);
+    text-align: center;
+    text-wrap: balance;
+}
+
+/* The local store and on-demand sources meet in the meaning field. */
+.db {
+    align-items: center;
+    color: var(--text-secondary);
+    column-gap: 26px;
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr) minmax(0, 0.725fr);
+    height: 198px;
+    margin-inline: auto;
+    max-width: 516px;
+    position: relative;
+}
+
+/* Databases are read from one glyph: lid, walls, foot. The seams say the store
+   holds stacked layers, not one page. Drawn as one SVG so every arc shares a
+   stroke and meets the walls exactly at any pixel density. */
+.db-store {
+    height: 132px;
+    overflow: visible;
+    width: 150px;
+}
+
+.db-local { position: relative; }
+
+.db-local-icon {
+    font-size: 26px;
+    left: 50%;
+    position: absolute;
+    top: 38%;
+    transform: translate(-50%, -50%);
+}
+
+.db-local-label,
+.db-source-label {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 9px;
+    letter-spacing: 0.03em;
+    position: absolute;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.db-local-label { left: 50%; top: 54%; transform: translateX(-50%); }
+.db-source-label { left: 50%; top: 100%; transform: translateX(-50%); }
+
+.db-source { font-size: 19px; position: absolute; }
+.db-source.is-git { left: 18%; top: 0; }
+.db-source.is-web { right: 8%; bottom: 4%; }
+
+/* The drum shrinks on phones; the stroke must not shrink with it. */
+.db-store ellipse,
+.db-store path { vector-effect: non-scaling-stroke; }
+
+/* One dashed recipe: solid caps of one dash cycle hide the phase at both ends,
+   so every line touches the dot or bar it reaches. */
+.db-vectors::before,
+.db-vectors::after,
+.db-link {
+    --cap-from: 6px;
+    --cap-to: 6px;
+    background-image:
+        linear-gradient(
+            to right,
+            currentColor 0 var(--cap-from),
+            transparent var(--cap-from) calc(100% - var(--cap-to)),
+            currentColor calc(100% - var(--cap-to))
+        ),
+        repeating-linear-gradient(to right, currentColor 0 4px, transparent 4px 8px);
+    background-repeat: no-repeat, repeat-x;
+    background-size: 100% 2px, auto 2px;
+    height: 2px;
+    position: absolute;
+}
+
+/* A hop leaves the store or the focus dot and lands on the bar's centre. */
+.db-vectors::before,
+.db-vectors::after {
+    content: "";
+    top: calc(50% - 1px);
+}
+
+/* The focus dot is wider than the resting dots, so its hop starts under it. */
+.db-vectors::after { --cap-from: 10px; }
+
+/* The hops and the link take their anchors from the dot list, so moving a dot
+   cannot leave its line behind. */
+.db-vectors::before { left: -26px; width: calc(26px + var(--entry-x)); }
+.db-vectors::after { right: -26px; width: calc(26px + 100% - var(--focus-x) + 2px); }
+
+.db-vectors {
+    align-self: center;
+    height: 104px;
+    position: relative;
+}
+
+.db-dot {
+    background: currentColor;
+    border-radius: 50%;
+    height: 5px;
+    position: absolute;
+    transform: translate(-50%, -50%);
+    width: 5px;
+    z-index: 1;
+}
+
+.db-dot.is-focus {
+    background: var(--primary);
+    height: 8px;
+    width: 8px;
+    z-index: 2;
+}
+
+/* The closeness hint is a solid bond: the pair's gap is shorter than one
+   dash cycle, so a dashed link would leave a phase gap at a dot. */
+.db-link {
+    background: currentColor;
+    left: calc(var(--link-x) - 2px);
+    top: calc(var(--link-y) - 1px);
+    width: calc(var(--link-span) + 4px);
+}
+
+/* Short, grouped, indented bars. Density and grouping separate a code outline
+   from a redacted paragraph. */
+.db-rows {
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin-top: 54px;
+}
+
+.db-rows > i {
+    background: currentColor;
+    height: 2px;
+    position: relative;
+}
+
+/* The gap starts a new block; the lit row opens it. */
+.db-rows > i:nth-child(5),
+.db-rows > i:nth-child(8) { margin-top: 8px; }
+
+.db-rows > i.is-lit { background: var(--primary); }
+
+/* The lens starts the band, and the band is level with the page's centre. The
+   cap holds the pair together: the trail must read as a hop, not a crossing. */
+.dt {
+    --page-height: 150px;
+    --page-top: 42px;
+    --page-mid: calc(var(--page-top) + var(--page-height) / 2);
+    --page-width: clamp(168px, 34%, 220px);
+    --lens-edge: 141px;
+    color: var(--text-secondary);
+    height: 198px;
+    margin-inline: auto;
+    max-width: 29rem;
+    overflow: hidden;
+    position: relative;
+}
+
+/* Rendered at 150px: the hat, collar and lens stay poster-scale at 132px. */
+.dt-investigator {
+    height: 150px;
+    left: 0;
+    overflow: visible;
+    position: absolute;
+    top: 20px;
+    width: 150px;
+}
+
+/* The brand mark stands at heel, on the crop's ground line and in the accent:
+   a companion that follows the lead, not a badge. */
+.dt-hound {
+    bottom: 0;
+    color: var(--primary);
+    height: 46px;
+    left: 110px;
+    position: absolute;
+    width: 60px;
+}
+
+.dt-trail {
+    /* The trail ends on a dash at the pin's near edge: a right-anchored cycle
+       avoids a solid stub that breaks the dash rhythm. The left cap still
+       hides the phase behind the lens ring. */
+    background-image:
+        linear-gradient(to right, currentColor 0 3px, transparent 3px 100%),
+        repeating-linear-gradient(to right, transparent 0 8px, currentColor 8px 11px);
+    background-repeat: no-repeat, repeat-x;
+    background-position: left top, right top;
+    background-size: 100% var(--border-w-emphasis), 11px var(--border-w-emphasis);
+    height: var(--border-w-emphasis);
+    left: var(--lens-edge);
+    position: absolute;
+    right: calc(var(--page-width) + 2px);
+    top: calc(var(--page-mid) - 1px);
+}
+
+
+
+
+/* The page sits on the trail's line: the band meets its left edge. */
+.dt-doc {
+    align-content: center;
+    border: var(--border-w-default) solid currentColor;
+    /* Five rows: two passage lines, then one row per source type. */
+    gap: 13px;
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+    display: grid;
+    height: var(--page-height);
+    padding: 15px 18px;
+    position: absolute;
+    right: 0;
+    top: var(--page-top);
+    width: var(--page-width);
+}
+
+/* The fold stays unfilled, like every other drawn surface. */
+.dt-doc::before {
+    border-top: var(--border-w-default) solid currentColor;
+    content: "";
+    position: absolute;
+    right: -3px;
+    top: 5px;
+    transform: rotate(45deg);
+    width: 17px;
+}
+
+.dt-doc::after {
+    border-bottom: var(--border-w-default) solid currentColor;
+    border-left: var(--border-w-default) solid currentColor;
+    content: "";
+    height: 12px;
+    position: absolute;
+    right: -1px;
+    top: -1px;
+    width: 12px;
+}
+
+/* The band ends by marking the page, the way a thread pins a clipping. The
+   inset centres the 5px pin on the page's 1px border. */
+.dt-pin {
+    background: currentColor;
+    border-radius: 50%;
+    height: 5px;
+    position: absolute;
+    right: calc(var(--page-width) - 3px);
+    top: calc(var(--page-mid) - 2.5px);
+    width: 5px;
+    z-index: 1;
+}
+
+.dt-line { border-top: var(--border-w-default) solid currentColor; height: 0; }
+.dt-line:nth-of-type(1) { width: 78%; }
+.dt-line:nth-of-type(2) { width: 86%; }
+.dt-line.is-lit { border-top: var(--border-w-emphasis) solid var(--primary); }
+
+/* A cited source: glyph then a short citation bar. The three glyphs name the
+   corpora the answer can draw from without adding another route to the trail. */
+.dt-source {
+    align-items: center;
+    display: flex;
+    font-size: var(--text-lg);
+    gap: 9px;
+}
+
+.dt-source > i {
+    border-top: var(--border-w-default) solid currentColor;
+    height: 0;
+}
+
+.dt-source.is-code > i { width: 62%; }
+.dt-source.is-web > i { width: 50%; }
+.dt-source.is-git > i { width: 42%; }
+
+@media (max-width: 480px) {
+    /* The caption and note still share one row at phone width. */
+    .rf-head { gap: var(--space-1) var(--space-2); }
+    .db {
+        column-gap: 14px;
+        grid-template-columns: 84px minmax(0, 1.35fr) minmax(0, 0.9fr);
+        height: 170px;
+    }
+    .db-store { height: 88px; width: 84px; }
+    .db-local-icon { font-size: 18px; }
+    .db-local-label, .db-source-label { font-size: 8px; }
+    .db-source { font-size: 15px; }
+    /* The field shrinks with the store, so the dot cloud keeps the wide
+       desktop composition instead of collapsing into a tall column. */
+    .db-vectors { height: 72px; }
+    .db-vectors::before { left: -14px; width: calc(14px + var(--entry-x)); }
+    .db-vectors::after { right: -14px; width: calc(14px + 100% - var(--focus-x) + 2px); }
+    .db-rows { gap: 5px; margin-top: 46px; }
+    .db-rows > i:nth-child(5),
+    .db-rows > i:nth-child(8) { margin-top: 6px; }
+    .db-dot { height: 4px; width: 4px; }
+    .db-dot.is-focus { height: 6px; width: 6px; }
+    .db-dot.is-optional { display: none; }
+    .dt {
+        --page-height: 112px;
+        --page-top: 44px;
+        --page-width: max(45%, 134px);
+        --lens-edge: 113px;
+        height: 196px;
+    }
+    .dt-investigator { height: 120px; top: 22px; width: 120px; }
+    .dt-hound { height: 37px; left: 88px; width: 48px; }
+    .dt-doc { gap: 8px; padding: 14px; }
+    .dt-source { font-size: var(--text-base); gap: 7px; }
+}
+
+/* Below ~370 the tile narrows faster than the page floor: the fixed 148px
+   page minimum plus the fixed lens offset left zero room for the trail, so it
+   collapsed and the page closed over the investigator. Scale the whole drawing
+   down here so the trail keeps a real run and the page clears the figure. */
+@media (max-width: 370px) {
+    .dt {
+        --page-width: max(47%, 128px);
+        --lens-edge: 87px;
+    }
+    /* 92px keeps the lens ring (132/160 of the box) aligned with the trail:
+       the center lands on the trail line, like the 150px drawing. */
+    .dt-investigator { height: 92px; top: 40px; width: 92px; }
+    .dt-hound { height: 28px; left: 68px; width: 37px; }
+    .dt-doc { gap: 7px; padding: 12px; }
+}

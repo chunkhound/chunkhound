@@ -19,7 +19,6 @@ class _FakeCoordinator:
         self._process_result = process_result
         self._skip_compaction = True
         self.compact_calls: list[bool] = []
-        self.resolve_rust_pipeline_decision = lambda log_reason=True: True
         self.process_directory = AsyncMock(return_value=process_result)
         self.generate_missing_embeddings = AsyncMock(return_value=backfill_result)
         self.clear_compaction_skip = MagicMock(side_effect=self._clear_compaction_skip)

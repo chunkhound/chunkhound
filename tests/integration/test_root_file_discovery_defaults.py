@@ -139,8 +139,8 @@ async def test_explicit_unsupported_extension_pattern_is_still_discovered(tmp_pa
     (e.g. `**/*.xyzunk`) must still be discovered even without
     index_unknown_files — that's a deliberate, specific request, distinct
     from a directory wildcard that sweeps up every extension incidentally.
-    Parity with the existing "Unknown file type" skip-recording path
-    (batch_processor.py).
+    The file is then recorded through the shared "Unknown file type" skip
+    path.
     """
     db = DuckDBProvider(":memory:", base_directory=tmp_path)
     db.connect()
@@ -223,13 +223,12 @@ async def test_explicit_unsupported_extension_pattern_with_directory_anchor_is_s
 async def test_explicit_pattern_carveout_is_case_insensitive(tmp_path, monkeypatch):
     """The explicit-pattern carve-out must match case-insensitively.
 
-    The Rust fast walker (`scan_files` in src/lib.rs) lowercases extensions
+    The Rust fast walker (`scan_files_with_errors` in src/lib.rs) lowercases extensions
     before comparing, so a pattern written as `*.xyzunk` already discovers a
     file with an upper-case extension via the Rust path (default: on). The
     carve-out in `_filter_unsupported_extensions` must not then drop it for
     being a case-sensitive mismatch against the pattern as literally written.
     """
-    monkeypatch.setenv("CHUNKHOUND_USE_RUST", "1")
 
     db = DuckDBProvider(":memory:", base_directory=tmp_path)
     db.connect()

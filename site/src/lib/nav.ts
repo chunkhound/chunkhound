@@ -82,6 +82,15 @@ export const DOCS_SECTIONS: DocsSection[] = [
           'Configure embedding providers, database backends, and indexing behavior.',
       },
       {
+        title: 'Authentication',
+        href: '/docs/authentication/',
+        icon: 'ph-key',
+        description:
+          'Sign in to an OAuth 2 provider so ChunkHound refreshes its LLM tokens silently.',
+        seoDescription:
+          'Configure OAuth 2 for ChunkHound: sign in once with `chunkhound auth login`, refresh the LLM token silently in the background, and write your own device-flow provider.',
+      },
+      {
         title: 'CLI Reference',
         href: '/docs/cli-reference/',
         icon: 'ph-terminal-window',
@@ -162,7 +171,7 @@ export const DOCS_HOME = {
   title: 'Documentation',
   href: '/docs/',
   description:
-    'Install, configure, operate, and understand ChunkHound — plus pi-schematic, the layer that makes agent work repeatable.',
+    'Install, configure, operate, and understand ChunkHound — a local grounding layer for coding agents — plus pi-schematic, the layer that makes agent work repeatable.',
 };
 
 export type NavTab = {

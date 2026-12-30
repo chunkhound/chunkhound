@@ -36,7 +36,8 @@ _ANALYTICS_ACTION_ARGS: dict[str, tuple[str, ...]] = {
 
 # Bounded, single-shot commands analytics wraps -- excludes "mcp" (handled by
 # the MCP tool-call hook instead), "_daemon" (long-running, per the design's
-# non-goal for long-running commands).
+# non-goal for long-running commands), and "auth" (deliberately: login output is
+# sensitive, and its exit code and messages must never be sampled).
 _ANALYTICS_WRAPPED_COMMANDS = frozenset(
     {
         "index",
@@ -45,7 +46,6 @@ _ANALYTICS_WRAPPED_COMMANDS = frozenset(
         "websearch",
         "fetchurl",
         "map",
-        "autodoc",
         "calibrate",
     }
 )
@@ -319,6 +319,11 @@ async def async_main() -> None:
             from .commands.calibrate import calibrate_command
 
             await calibrate_command(args, config)
+        elif args.command == "auth":
+            # Dynamic import to avoid early chunkhound module loading
+            from .commands.auth import auth_command
+
+            await auth_command(args, config)
         elif args.command == "_daemon":
             # Internal: run the multi-client daemon process
             from .commands.daemon import daemon_command
@@ -397,7 +402,7 @@ def main() -> None:
         logger.error(f"Import error: {e}")
         logger.info(
             "This usually means a dependency is missing. "
-            "Try: uv tool install --python 3.14 chunkhound"
+            "Try: uv tool install chunkhound"
         )
         import traceback
 

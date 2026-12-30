@@ -10,6 +10,7 @@ from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
 from chunkhound.core.models import Chunk, File
+from chunkhound.core.types.common import ChunkId
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.file_discovery_cache import FileDiscoveryCache
 from chunkhound.providers.database.serial_executor import SerialDatabaseExecutor
@@ -102,13 +103,6 @@ class SerialDatabaseProvider(ABC):
     def db_path(self) -> Path | str:
         """Database connection path or identifier."""
         return self._db_path
-
-    @property
-    def supports_rust_pipeline(self) -> bool:
-        """The Rust pipeline only implements a DuckDB backend; override to
-        True in providers it actually supports.
-        """
-        return False
 
     @property
     def is_connected(self) -> bool:
@@ -427,10 +421,10 @@ class SerialDatabaseProvider(ABC):
         self,
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Store one parsed file and its chunks in ONE executor submission."""
         return cast(
-            tuple[int, bool, list[int]],
+            tuple[int, bool, list[Chunk]],
             await self._execute_in_db_thread("store_file_result", file, plan_chunks),
         )
 
@@ -440,7 +434,7 @@ class SerialDatabaseProvider(ABC):
         state: dict[str, Any],
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Upsert a file and apply its chunk changes inside one transaction.
 
         One submission, so no transaction is ever open between executor ops: a
@@ -477,11 +471,15 @@ class SerialDatabaseProvider(ABC):
             delete_ids, to_insert = plan_chunks(file_id, existing_chunks)
             if delete_ids and hasattr(self, "_executor_delete_chunks_batch"):
                 self._executor_delete_chunks_batch(conn, state, delete_ids)
-            inserted = (
+            inserted_ids = (
                 self._executor_insert_chunks_batch(conn, state, to_insert)
                 if to_insert
                 else []
             )
+            inserted = [
+                chunk.with_id(ChunkId(chunk_id))
+                for chunk, chunk_id in zip(to_insert, inserted_ids, strict=True)
+            ]
             if transactional:
                 self._executor_commit_transaction(conn, state, False)
         except BaseException:
@@ -835,14 +833,6 @@ class SerialDatabaseProvider(ABC):
         """
         return False
 
-    def drop_all_hnsw_indexes(self) -> None:
-        """Drop provider-managed HNSW indexes when the backend exposes them.
-
-        Compatibility no-op for providers whose vector layer is engine-managed
-        or does not expose standalone HNSW index DDL.
-        """
-        pass
-
     def ensure_all_hnsw_indexes(self) -> None:
         """Create provider-managed HNSW indexes when the backend exposes them.
 
@@ -860,10 +850,6 @@ class SerialDatabaseProvider(ABC):
         raise NotImplementedError(
             f"{self.__class__.__name__} does not support compaction"
         )
-
-    async def drop_all_hnsw_indexes_async(self) -> None:
-        """Compatibility no-op for providers without standalone HNSW indexes."""
-        pass
 
     async def ensure_all_hnsw_indexes_async(self) -> None:
         """Compatibility no-op for providers without standalone HNSW indexes."""

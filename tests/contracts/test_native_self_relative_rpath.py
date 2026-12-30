@@ -91,7 +91,12 @@ def test_extension_imports_without_absolute_fallback_path():
         env = dict(os.environ)
         env.pop("LD_LIBRARY_PATH", None)
         result = subprocess.run(
-            [sys.executable, "-c", "from chunkhound_native import scan_files; scan_files('.', ['py'])"],
+            [
+                sys.executable,
+                "-c",
+                "from chunkhound_native import scan_files_with_errors; "
+                "scan_files_with_errors('.', ['py'])",
+            ],
             cwd=str(repo_root),
             capture_output=True,
             text=True,

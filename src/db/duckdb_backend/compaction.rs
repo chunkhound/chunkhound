@@ -41,7 +41,11 @@ impl DuckDbHnswBackend {
         let old_path = PathBuf::from(&old_path_string);
         let intent_path = PathBuf::from(format!("{}{SWAP_INTENT_SUFFIX}", self.config.db_path));
 
-        // --- Phase 1: CHECKPOINT + close live connection --------------------
+        // --- Phase 1: Snapshot HNSW metrics, CHECKPOINT + close live connection ---
+        // Capture live HNSW metrics before closing so reopen() ->
+        // ensure_all_hnsw_indexes() preserves non-cosine metrics (e.g. l2sq/ip)
+        // even when compaction runs without a prior drop_all_hnsw_indexes().
+        self.snapshot_hnsw_metrics()?;
         let conn = self.conn_or_err()?;
 
         // Drop staging temp tables so they don't interfere with the copy.
@@ -93,11 +97,12 @@ impl DuckDbHnswBackend {
 
         // Discover embedding tables in the source catalog.
         let emb_tables: Vec<String> = import_conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT table_name FROM information_schema.tables \
                  WHERE table_catalog = 'src' \
-                 AND table_name SIMILAR TO 'embeddings_[0-9]+'",
-            )?
+                 AND table_name SIMILAR TO '{}'",
+                Self::embedding_table_similar_pattern()
+            ))?
             .query_map([], |row| row.get::<_, String>(0))?
             .filter_map(|r| r.ok())
             .collect();
@@ -156,10 +161,7 @@ impl DuckDbHnswBackend {
 
         // --- Copy embedding tables ---
         for tname in &emb_tables {
-            let dims: u32 = tname
-                .strip_prefix("embeddings_")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
+            let dims = Self::embedding_dims_from_table_name(tname).unwrap_or(0);
 
             import_conn.execute_batch(&format!(
                 "CREATE TABLE \"{tname}\" ({})",
@@ -266,7 +268,7 @@ impl DuckDbHnswBackend {
         let live_embeddings: i64 = {
             let mut total = 0i64;
             for &dims in &self.known_dims {
-                let table_name = format!("embeddings_{dims}");
+                let table_name = Self::embedding_table_name(dims);
                 if let Ok(cnt) =
                     conn.query_row(&format!("SELECT COUNT(*) FROM \"{table_name}\""), [], |r| {
                         r.get::<_, i64>(0)
@@ -286,7 +288,7 @@ impl DuckDbHnswBackend {
         let stored_embeddings: i64 = self
             .known_dims
             .iter()
-            .map(|dims| stored_rows(&format!("embeddings_{dims}")))
+            .map(|&dims| stored_rows(&Self::embedding_table_name(dims)))
             .sum();
 
         let total_stored = stored_chunks + stored_embeddings;
@@ -532,5 +534,51 @@ mod compaction_index_restore_tests {
                 "{index_name} must exist on embeddings_8 after compaction"
             );
         }
+    }
+
+    #[test]
+    fn run_compaction_preserves_non_cosine_hnsw_metric_without_prior_drop() {
+        use super::super::test_support::{config, embedding_batch};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp
+            .path()
+            .join("metric_compact.db")
+            .to_string_lossy()
+            .into_owned();
+        let mut backend = DuckDbHnswBackend::new(config(db_path));
+        backend.open().expect("open");
+
+        if !backend.has_vss {
+            eprintln!("VSS extension unavailable, skipping Rust compaction metric test");
+            return;
+        }
+
+        backend
+            .write_batch(&embedding_batch("metric.py", 3, 2))
+            .expect("write embeddings");
+        {
+            let conn = backend.conn_or_err().expect("conn");
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_hnsw_3;
+                 CREATE INDEX idx_hnsw_3 ON embeddings_3 USING HNSW (embedding) WITH (metric = 'l2sq');",
+            )
+            .expect("create l2sq HNSW index");
+            let before = DuckDbHnswBackend::discover_hnsw_indexes(conn).expect("discover before");
+            assert_eq!(before.len(), 1);
+            assert_eq!(before[0].metric, "l2sq");
+        }
+        // Explicitly verify saved_hnsw_metrics is empty (no prior drop_all_hnsw_indexes).
+        backend.saved_hnsw_metrics.clear();
+
+        backend.run_compaction().expect("run_compaction");
+
+        let conn = backend.conn_or_err().expect("conn");
+        let after = DuckDbHnswBackend::discover_hnsw_indexes(conn).expect("discover after");
+        assert_eq!(after.len(), 1);
+        assert_eq!(
+            after[0].metric, "l2sq",
+            "run_compaction must preserve non-cosine HNSW metric without a prior drop"
+        );
     }
 }
