@@ -83,6 +83,10 @@ pub enum RunOutcome {
     DatabaseBusy,
     /// The run failed.
     Failed,
+    /// The run was cancelled by a shutdown request before it finished. The
+    /// batch is not requeued and its paths are not recorded as failed: the
+    /// consumer is stopping, so there is nothing left to retry.
+    Cancelled,
 }
 
 /// A batch of work handed to the pipeline runner.
