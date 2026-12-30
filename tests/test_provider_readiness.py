@@ -10,6 +10,9 @@ import pytest
 
 from chunkhound.core.config.config import Config
 from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+from chunkhound.providers.database.serial_executor import (
+    DatabaseCompactionInProgressError,
+)
 from chunkhound.registry import ProviderRegistry, configure_registry, get_registry
 
 
@@ -102,6 +105,37 @@ def test_failed_open_at_startup_leaves_the_provider_retryable(
         assert provider.is_connected
     finally:
         provider.close()
+
+
+def test_failed_open_raises_its_own_type_to_every_caller(tmp_path: Path) -> None:
+    # MCP and the indexing coordinator catch these errors by type, so a caller
+    # that joined someone else's open must get the same type, not a base class.
+    provider = DuckDBProvider(tmp_path / "busy.duckdb", tmp_path)
+    provider._executor.set_compaction_in_progress(True)
+    start = threading.Barrier(8)
+    errors: list[BaseException] = []
+
+    def open_database() -> None:
+        start.wait()
+        try:
+            provider.ensure_ready()
+        except BaseException as error:
+            errors.append(error)
+
+    try:
+        threads = [threading.Thread(target=open_database) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        with pytest.raises(DatabaseCompactionInProgressError):
+            provider.connect()
+    finally:
+        provider._executor.set_compaction_in_progress(False)
+        provider.close()
+
+    assert len(errors) == 8
+    assert all(type(e) is DatabaseCompactionInProgressError for e in errors)
 
 
 def test_registry_closes_a_provider_it_replaced(tmp_path: Path) -> None:

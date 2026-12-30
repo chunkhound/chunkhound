@@ -72,7 +72,9 @@ class Failure:
             )
         ):
             # Only exceptions that take a single message are rebuilt as their own
-            # type, so callers can still catch, for example, a compaction error.
+            # type. Subclasses that inherit one of these constructors qualify, so
+            # callers can still catch DatabaseCompactionInProgressError, the rest
+            # of the DatabaseTemporarilyUnavailableError family, or duckdb.Error.
             # A custom constructor might read the message as something else.
             try:
                 result = self.kind(self.message)
@@ -179,6 +181,8 @@ class Readiness:
         attempt, owner = claim
         if owner:
             context = contextvars.copy_context()
+            # The executor future is not kept: run() turns every exception into
+            # the attempt's outcome, so it never finishes with an error.
             asyncio.get_running_loop().run_in_executor(
                 None, context.run, self.run, attempt, transition
             )

@@ -327,7 +327,7 @@ class SerialDatabaseProvider(ABC):
         """Compose directly constructed providers locally, without reopening them."""
         if self._services_initialized:
             return
-        # TODO(#757): delete once every provider is bound by the registry that owns
+        # TODO(#856): delete once every provider is bound by the registry that owns
         # it; until then a directly built provider needs this standalone graph.
         # Imported here: the registry and config modules import this interface.
         from chunkhound.core.config.config import Config
