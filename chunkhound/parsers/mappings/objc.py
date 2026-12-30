@@ -231,15 +231,14 @@ class ObjCMapping(BaseMapping):
         attributes: list[str] = []
 
         try:
-            # Find property_attributes node
-            attrs_node = self.find_child_by_type(node, "property_attributes")
+            attrs_node = self.find_child_by_type(
+                node, "property_attributes_declaration"
+            )
             if attrs_node:
-                attr_text = self.get_node_text(attrs_node, source).strip()
-                # Remove parentheses and split by comma
-                attr_text = attr_text.strip("()")
-                if attr_text:
-                    # Split by comma and clean up each attribute
-                    attributes = [attr.strip() for attr in attr_text.split(",")]
+                for attr in self.find_children_by_type(
+                    attrs_node, "property_attribute"
+                ):
+                    attributes.append(self.get_node_text(attr, source).strip())
 
         except Exception as e:
             logger.error(f"Failed to extract property attributes: {e}")
@@ -450,8 +449,8 @@ class ObjCMapping(BaseMapping):
 
         return None
 
-    def _ivar_names(self, node: TSNode, source: str) -> list[str]:
-        """Names declared in an @implementation brace ivar block.
+    def _declared_names(self, node: TSNode, source: str) -> list[str]:
+        """Names declared in an @implementation brace ivar block or a @property.
 
         Grammar: each declared name has its own ``struct_declarator`` (so
         ``int _a, *_b;`` has two) and may sit inside pointer, array, function
@@ -533,14 +532,13 @@ class ObjCMapping(BaseMapping):
 
                 # For property declarations
                 elif def_node.type == "property_declaration":
-                    # Find property name identifier
-                    name_node = self.find_child_by_type(def_node, "identifier")
-                    if name_node:
-                        return self.get_node_text(name_node, source).strip()
+                    names = self._declared_names(def_node, source)
+                    if names:
+                        return ", ".join(names)
 
                 # For @implementation brace ivars
                 elif def_node.type == "instance_variables":
-                    names = self._ivar_names(def_node, source)
+                    names = self._declared_names(def_node, source)
                     return "ivars " + ", ".join(names) if names else "ivars"
 
                 # For @synthesize / @dynamic directives
@@ -694,7 +692,7 @@ class ObjCMapping(BaseMapping):
                 # For @implementation brace ivars
                 elif def_node.type == "instance_variables":
                     metadata["kind"] = "field"
-                    metadata["ivars"] = self._ivar_names(def_node, source)
+                    metadata["ivars"] = self._declared_names(def_node, source)
                     # Never merged by cAST: a merged chunk keeps only the first
                     # chunk's name and metadata, which would hide these names.
                     metadata["prevent_merge_across_concepts"] = True
