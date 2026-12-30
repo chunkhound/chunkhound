@@ -5,16 +5,16 @@ from __future__ import annotations
 import logging
 import os
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
 
 from chunkhound.core.models.chunk import Chunk
-from chunkhound.core.types.common import ChunkType, FileId, Language
+from chunkhound.core.types.common import ByteOffset, ChunkType, FileId, Language
 from chunkhound.interfaces.language_parser import LanguageParser, ParseResult
 from chunkhound.parsers.chunk_splitter import (
     CASTConfig,
@@ -22,7 +22,7 @@ from chunkhound.parsers.chunk_splitter import (
     universal_to_chunk,
 )
 from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
-from chunkhound.parsers.universal_parser import UniversalParser
+from chunkhound.parsers.universal_parser import UniversalParser, _SourceText
 from chunkhound.parsers.yaml_template_sanitizer import sanitize_helm_templates
 from chunkhound.utils.chunk_deduplication import deduplicate_chunks
 
@@ -41,6 +41,86 @@ def _env_wants_tree_sitter() -> bool:
             return True
         return False
     return value in {"tree", "treesitter", "tree_sitter", "ts"}
+
+
+def _sanitized_line_map(original: str, sanitized: str) -> list[int]:
+    """Original line index (0-based) for each line of sanitizer output.
+
+    The sanitizer works one line at a time. It rewrites templated lines in
+    place, may add a "# CH_TPL_INLINE" comment line after a rewritten line, and
+    may collapse a multiline complex key into one line. Lines it leaves alone
+    are copied unchanged, so they can be matched in order.
+    """
+    orig_lines = original.splitlines()
+    new_lines = sanitized.splitlines()
+    mapping: list[int] = []
+    i = 0
+    last = max(len(orig_lines) - 1, 0)
+    for line in new_lines:
+        if i < len(orig_lines) and line == orig_lines[i]:
+            mapping.append(i)
+            i += 1
+            continue
+        if line.lstrip().startswith("# CH_TPL_INLINE:") and mapping:
+            mapping.append(mapping[-1])
+            continue
+        mapping.append(min(i, last))
+        if "__CH_TPL_CKEY__" in line and i < len(orig_lines):
+            i += 1
+            while i < len(orig_lines) and ":" not in orig_lines[i]:
+                i += 1
+        i += 1
+    return mapping
+
+
+def _map_offset(
+    source: _SourceText,
+    original: _SourceText,
+    line_map: list[int],
+    offset: int,
+    *,
+    end: bool,
+) -> int:
+    """Translate a character offset in sanitized text to the original text."""
+    if not line_map:
+        return offset
+    line = bisect_right(source._char_starts, offset) - 1
+    line = min(max(line, 0), len(line_map) - 1)
+    col = offset - source._char_starts[line]
+    src_line = source.text[
+        source._char_starts[line] : source._char_starts[line + 1] - 1
+    ]
+    orig_idx = min(line_map[line], len(original._char_starts) - 2)
+    orig_start = original._char_starts[orig_idx]
+    orig_line = original.text[orig_start : original._char_starts[orig_idx + 1] - 1]
+    if src_line == orig_line:
+        return orig_start + min(col, len(orig_line))
+    if not end:
+        # Keep the column while it is inside the unchanged prefix of the line
+        prefix = 0
+        for a, b in zip(src_line, orig_line):
+            if a != b:
+                break
+            prefix += 1
+        return orig_start + (col if col <= prefix else 0)
+    # An end offset past the unchanged prefix covers the rest of the original line
+    if col >= len(src_line):
+        # Include following original lines that the collapsed key covered
+        nxt = line + 1
+        while nxt < len(line_map) and line_map[nxt] == line_map[line]:
+            nxt += 1
+        if nxt < len(line_map) and line_map[nxt] > orig_idx + 1:
+            last_idx = line_map[nxt] - 1
+            return original._char_starts[last_idx + 1] - 1
+        return orig_start + len(orig_line)
+    prefix = 0
+    for a, b in zip(src_line, orig_line):
+        if a != b:
+            break
+        prefix += 1
+    if col <= prefix:
+        return orig_start + col
+    return orig_start + len(orig_line)
 
 
 class RapidYamlParser(LanguageParser):
@@ -197,6 +277,7 @@ class RapidYamlParser(LanguageParser):
                 perf=perf,
                 cast_config=self._cast_config,
                 file_path=file_path,
+                original_content=content if sanitized.changed else None,
             )
             chunks = builder.build_chunks()
             # Accumulate perf
@@ -653,12 +734,16 @@ class _RapidYamlChunkBuilder:
         perf: _RymlPerf | None = None,
         cast_config: CASTConfig | None = None,
         file_path: Path | None = None,
+        original_content: str | None = None,
     ) -> None:
         self.ryml = ryml_module
         self.tree = tree
         self.file_id = file_id
         self.file_path = file_path
         self.content = content
+        # Set when the Helm sanitizer rewrote the text before parsing; chunks
+        # are located in the parsed text and mapped back to this original.
+        self.original_content = original_content
         self._buffer = bytearray(content.encode("utf-8"))
         self.lines = content.splitlines()
         self.perf = perf
@@ -717,7 +802,57 @@ class _RapidYamlChunkBuilder:
         # (e.g., YAML files with repeated config values like "name: example-config")
         chunks = deduplicate_chunks(chunks, Language.YAML)
 
-        return chunks
+        return self._with_byte_offsets(chunks)
+
+    def _with_byte_offsets(self, chunks: list[Chunk]) -> list[Chunk]:
+        """Fill start_byte/end_byte so each chunk maps back to its source bytes (#837).
+
+        Uses the same lookup as the tree-sitter path: find the chunk text inside
+        its line range, and fall back to the whole lines when a rewrite means the
+        text is not in the source.
+        """
+        if not self.content or not chunks:
+            return chunks
+        source = _SourceText(self.content)
+        original = (
+            _SourceText(self.original_content)
+            if self.original_content is not None
+            else None
+        )
+        line_map = (
+            _sanitized_line_map(self.original_content, self.content)
+            if original is not None and self.original_content is not None
+            else None
+        )
+        result = []
+        for chunk in chunks:
+            probe = UniversalChunk(
+                concept=UniversalConcept.BLOCK,
+                name=chunk.symbol or "",
+                content=chunk.code or "",
+                start_line=int(chunk.start_line),
+                end_line=int(chunk.end_line),
+                metadata={},
+                language_node_type=chunk.chunk_type.value,
+            )
+            span = source.locate(probe) or source.lines_span(
+                probe.start_line, probe.end_line
+            )
+            target = source
+            if original is not None and line_map is not None:
+                span = (
+                    _map_offset(source, original, line_map, span[0], end=False),
+                    _map_offset(source, original, line_map, span[1], end=True),
+                )
+                target = original
+            result.append(
+                replace(
+                    chunk,
+                    start_byte=ByteOffset(target.byte_offset(span[0])),
+                    end_byte=ByteOffset(target.byte_offset(span[1])),
+                )
+            )
+        return result
 
     def _create_chunk(
         self,
