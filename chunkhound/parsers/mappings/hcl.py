@@ -9,7 +9,6 @@ and comments, providing meaningful names and metadata for chunking.
 from __future__ import annotations
 
 import re
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -19,90 +18,15 @@ from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
-_STRING_COMMENT_OR_HEREDOC = re.compile(
-    r'"|#[^\n]*|//[^\n]*|/\*|<<-?[ \t]*(?P<tag>[\w-]+)'
-)
-# Escapes come first so that `\"`, `$${` and `%%{` are skipped as plain text.
-_STRING_TOKEN = re.compile(r'\\[^\n]|\$\$\{|%%\{|[$%]\{|["{}\n]')
-_WORD_LINE = re.compile(r"^[ \t]*([\w-]+)[ \t\r]*$", re.MULTILINE)
-
-
-def _scan_string(source: str, start: int) -> tuple[int, bool]:
-    """Return where the string opened at `start` ends, and whether it is closed.
-
-    An unclosed string ends with its line.
-    """
-    nesting = ['"']  # Open quotes and, inside `${...}` or `%{...}`, open braces
-    for token in _STRING_TOKEN.finditer(source, start + 1):
-        text = token.group()
-        if text == "\n":
-            return token.start(), False
-        if text == '"':
-            if nesting[-1] == '"':
-                nesting.pop()
-                if not nesting:
-                    return token.end(), True
-            else:
-                nesting.append('"')
-        elif text in ("${", "%{") or (text == "{" and nesting[-1] == "{"):
-            nesting.append("{")
-        elif text == "}" and nesting[-1] == "{":
-            nesting.pop()
-    return len(source), False
-
-
-@lru_cache(maxsize=1)
-def _clean_and_masked(content: bytes) -> tuple[str, str]:
-    """Return the source without comments and heredoc bodies, and a masked copy.
-
-    Both have the same length. The copy has dots for the text of strings, so
-    patterns can run on it and their spans can be read from the clean source.
-    Cached because constants are extracted from the whole file once per definition.
-    """
-    source = content.decode("utf-8")
-    # Last possible ends, so that unclosed comments and heredocs are not searched for
-    last_comment_end = source.rfind("*/")
-    last_word_line = {m[1]: m.start() for m in _WORD_LINE.finditer(source)}
-    clean: list[str] = []
-    masked: list[str] = []
-    pos = 0
-    while match := _STRING_COMMENT_OR_HEREDOC.search(source, pos):
-        start, end = match.span()
-        token, tag = match.group(), match["tag"]
-        kept, hidden = " ", ""  # A comment becomes one space
-        if token == '"':
-            end, closed = _scan_string(source, start)
-            kept = source[start:end]
-            if closed:
-                hidden = '"' + "." * (len(kept) - 2) + '"'
-        elif tag:
-            kept = token
-            if last_word_line.get(tag, -1) > end:
-                lines = _WORD_LINE.finditer(source, end)
-                end = next(line.end() for line in lines if line[1] == tag)
-        elif token == "/*":
-            if last_comment_end >= end:
-                end = source.index("*/", end) + 2
-            else:
-                kept = token
-        clean += source[pos:start], kept
-        masked += source[pos:start], hidden or kept
-        pos = end
-    clean.append(source[pos:])
-    masked.append(source[pos:])
-    return "".join(clean), "".join(masked)
-
-
-def _read(text: str, match: re.Match[str], group: int) -> str:
-    """Read from `text` what `match` found at the same place in the masked copy."""
-    return text[match.start(group) : match.end(group)]
-
 
 class HclMapping(BaseMapping):
     """HCL-specific tree-sitter mapping for universal concepts."""
 
     def __init__(self) -> None:
         super().__init__(Language.HCL)
+        # Every definition carries all the constants of its file, because chunks with
+        # equal text are deduplicated. Kept for the last file, so it is read once.
+        self._file_constants: tuple[bytes, list[dict[str, str]]] = (b"", [])
 
     # --- BaseMapping abstract API (not directly used by the universal adapter) ---
     def get_function_query(self) -> str:
@@ -511,79 +435,77 @@ class HclMapping(BaseMapping):
         if concept != UniversalConcept.DEFINITION:
             return None
 
-        source, masked = _clean_and_masked(content)
-        constants = []
+        last_content, constants = self._file_constants
+        if last_content is not content:
+            constants = self._read_file_constants(captures["definition"], content)
+            self._file_constants = (content, constants)
+        return constants or None
 
-        # Extract from variable blocks
-        var_pattern = r'variable\s+"([^"]+)"\s*\{([^}]+)\}'
-        for match in re.finditer(var_pattern, masked):
-            var_name = _read(source, match, 1)
-            var_body = _read(source, match, 2)
-            masked_body = match.group(2)
+    def _read_file_constants(self, node: Node, content: bytes) -> list[dict[str, str]]:
+        """Read the constants of every block in the file that contains `node`."""
+        while node.parent is not None:
+            node = node.parent
 
-            # Extract default value if present
-            default_match = re.search(r"default\s*=\s*([^}\n]+)", masked_body)
-            if not default_match:
-                continue
+        found: dict[str, list[dict[str, str]]] = {
+            kind: [] for kind in ("variable", "locals", "output", "data")
+        }
+        pending = [node]
+        while pending:
+            node = pending.pop()
+            if node.type == "block":
+                kind, labels = self._block_header(node, content)
+                if kind in found:
+                    values = self._block_values(node, content)
+                    found[kind] += self._block_constants(kind, labels, values)
+            # Blocks can be nested, such as `data` inside `check`
+            pending += [
+                child
+                for child in reversed(node.children)
+                if child.type in ("body", "block", "ERROR")
+            ]
+        return [entry for entries in found.values() for entry in entries]
 
-            var_value = _read(var_body, default_match, 1).strip()
+    def _block_constants(
+        self, kind: str, labels: list[str], values: dict[str, str]
+    ) -> list[dict[str, str]]:
+        """Return the constants defined by one block with these attribute values."""
+        match kind, labels:
+            case "variable", [name] if "default" in values:
+                entry = {"name": f"var.{name}", "value": values["default"]}
+                if "type" in values:
+                    entry["type"] = values["type"]
+                return [entry]
+            case "locals", []:
+                return [{"name": f"local.{k}", "value": v} for k, v in values.items()]
+            case "output", [name] if "value" in values:
+                return [{"name": f"output.{name}", "value": values["value"]}]
+            case "data", [data_type, name]:
+                # Data sources don't have default values
+                return [{"name": f"data.{data_type}.{name}", "value": ""}]
+        return []
 
-            # Truncate if longer than limit
-            if len(var_value) > MAX_CONSTANT_VALUE_LENGTH:
-                var_value = var_value[:MAX_CONSTANT_VALUE_LENGTH]
-
-            const_entry = {"name": f"var.{var_name}", "value": var_value}
-
-            # Extract type if present
-            type_match = re.search(r"type\s*=\s*([^}\n]+)", masked_body)
-            if type_match:
-                var_type = _read(var_body, type_match, 1).strip()
-                if len(var_type) > MAX_CONSTANT_VALUE_LENGTH:
-                    var_type = var_type[:MAX_CONSTANT_VALUE_LENGTH]
-                const_entry["type"] = var_type
-
-            constants.append(const_entry)
-
-        # Extract from locals blocks
-        locals_pattern = r"locals\s*\{([^}]+)\}"
-        for match in re.finditer(locals_pattern, masked):
-            locals_body = _read(source, match, 1)
-
-            # Extract key = value pairs
-            pair_pattern = r"([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([^}\n]+)"
-            for pair_match in re.finditer(pair_pattern, match.group(1)):
-                local_name = pair_match.group(1)
-                local_value = _read(locals_body, pair_match, 2).strip()
-
-                # Truncate if longer than limit
-                if len(local_value) > MAX_CONSTANT_VALUE_LENGTH:
-                    local_value = local_value[:MAX_CONSTANT_VALUE_LENGTH]
-
-                constants.append({"name": f"local.{local_name}", "value": local_value})
-
-        # Extract from output blocks
-        output_pattern = r'output\s+"([^"]+)"\s*\{[^}]*value\s*=\s*([^}\n]+)'
-        for match in re.finditer(output_pattern, masked):
-            output_name = _read(source, match, 1)
-            output_value = _read(source, match, 2).strip()
-
-            # Truncate if longer than limit
-            if len(output_value) > MAX_CONSTANT_VALUE_LENGTH:
-                output_value = output_value[:MAX_CONSTANT_VALUE_LENGTH]
-
-            constants.append({"name": f"output.{output_name}", "value": output_value})
-
-        # Extract from data blocks
-        data_pattern = r'data\s+"([^"]+)"\s+"([^"]+)"\s*\{'
-        for match in re.finditer(data_pattern, masked):
-            data_type = _read(source, match, 1)
-            data_name = _read(source, match, 2)
-
-            constants.append(
-                {
-                    "name": f"data.{data_type}.{data_name}",
-                    "value": "",  # Data sources don't have default values
-                }
+    def _block_values(self, block: Node, content: bytes) -> dict[str, str]:
+        """Map the block's own attributes, not those of nested ones, to their values."""
+        return {
+            self.get_node_text(attribute.children[0], content): self._constant_value(
+                attribute.children[-1], content
             )
+            for body in block.children
+            if body.type == "body"
+            for attribute in body.children
+            if attribute.type == "attribute"
+        }
 
-        return constants if constants else None
+    def _constant_value(self, value: Node, content: bytes) -> str:
+        """Return the first line of an expression, without comments."""
+        text = content[value.start_byte : value.end_byte].split(b"\n", 1)[0]
+        pending = [value]
+        while pending:
+            node = pending.pop()  # Last one first, so earlier positions stay valid
+            start = node.start_byte - value.start_byte
+            if start >= len(text):
+                continue
+            if node.type == "comment":
+                text = text[:start] + b" " + text[node.end_byte - value.start_byte :]
+            pending += node.children
+        return text.decode("utf-8").strip()[:MAX_CONSTANT_VALUE_LENGTH]

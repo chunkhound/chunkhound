@@ -4,12 +4,9 @@ These are sociable integration tests that exercise real tree-sitter parsing
 with no mocks. Following the pattern from test_hcl_mapping.py.
 """
 
-import time
-
 import pytest
 
 from chunkhound.core.types.common import FileId, Language
-from chunkhound.parsers.mappings.hcl import HclMapping
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.parsers.universal_engine import UniversalConcept
 
@@ -1356,6 +1353,8 @@ local DEFAULT_TIMEOUT = 30
         ('"$${" # }"', '"$${"'),
         ('"%%{a" # }"', '"%%{a"'),
         ("<<-EOT\n  A=1 # \"\n  url: http://${h}/ }\n  EOT", "<<-EOT"),
+        ("{}", "{}"),
+        ('{\n  a = "}" # note\n  b = { c = 1 }\n}', "{"),
     ],
     ids=[
         "url",
@@ -1374,9 +1373,11 @@ local DEFAULT_TIMEOUT = 30
         "escaped_interpolation",
         "escaped_directive",
         "heredoc",
+        "empty_object",
+        "nested_object",
     ],
 )
-def test_hcl_comment_markers_inside_text_are_kept(parse_constants, written, expected):
+def test_hcl_constants_keep_text_and_drop_comments(parse_constants, written, expected):
     """Only real comments are dropped, and entries after the value survive."""
     code = f"""
 variable "v" {{
@@ -1401,41 +1402,15 @@ output "o" {{
     assert {c["type"] for c in constants if c["name"] == "var.v"} == {"string"}
 
 
-@pytest.mark.parametrize(
-    "opening, repeated",
-    [
-        ('a = "', "$${ "),
-        ('a = "', "${"),
-        ("a = ", '"${a '),
-        ("a = ", '${"'),
-        ("", "/* "),
-        ("", "a=<<E\n"),
-        ("", "a=<<E "),
-    ],
-    ids=[
-        "escaped_interpolation",
-        "open_interpolation",
-        "open_string_and_interpolation",
-        "open_interpolation_and_string",
-        "open_block_comment",
-        "open_heredoc",
-        "open_heredoc_one_line",
-    ],
-)
-def test_hcl_repeated_openers_do_not_stall_extraction(opening, repeated):
-    """Extraction time grows with the file size, not with its square or worse."""
-
-    def seconds(count: int) -> float:
-        # Different content on each run, so that no cached result is measured
-        runs = []
-        for run in range(3):
-            code = f"# {run}\nlocals {{\n  {opening}{repeated * count}\n}}\n"
-            start = time.perf_counter()
-            HclMapping().extract_constants(
-                UniversalConcept.DEFINITION, {}, code.encode()
-            )
-            runs.append(time.perf_counter() - start)
-        return min(runs)
-
-    # 16 times the input: about 16 times the time if linear, 256 if quadratic
-    assert seconds(8_000) < 80 * max(seconds(500), 0.0005)
+def test_hcl_variables_with_the_same_default_are_all_kept(parse_file_constants):
+    """Chunks with equal text are deduplicated, but their constants are not lost."""
+    code = """
+variable "first" {
+  default = ""
+}
+variable "second" {
+  default = ""
+}
+"""
+    constants = parse_file_constants(code, "variables.tf", Language.HCL)
+    assert {c["name"] for c in constants} == {"var.first", "var.second"}
