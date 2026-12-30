@@ -84,6 +84,21 @@ pub(super) fn read_file_chunks(
     let Some(conn) = open_raw_connection(db_path)? else {
         return Ok(Vec::new());
     };
+    read_file_chunks_with_conn(&conn, file_ids)
+}
+
+/// `read_file_chunks` over an already-open connection. Used when the
+/// backend itself holds the database open (the pipeline store thread
+/// revalidating its chunk-diff baseline): opening a second raw connection
+/// would be rejected by DuckDB on Windows while the writer connection is
+/// live.
+pub(super) fn read_file_chunks_with_conn(
+    conn: &Connection,
+    file_ids: &[i64],
+) -> Result<Vec<DbChunkEntry>, DbError> {
+    if file_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut entries = Vec::new();
     for batch in file_ids.chunks(DuckDbHnswBackend::IN_LIST_BATCH) {
         let ph = placeholders(batch.len());

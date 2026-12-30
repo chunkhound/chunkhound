@@ -177,12 +177,28 @@ fn fits_chars(slice: &[char]) -> bool {
 fn fits(content: &str) -> bool {
     // Fast path: byte length <= MAX_CHUNK_SIZE bounds both the char count
     // (hence the non-whitespace count) and the token estimate under their
-    // limits, so the common small chunk skips the Vec<char> allocation.
+    // limits, so the common small chunk skips the scan entirely. Otherwise
+    // count chars and non-whitespace chars in a single pass with early
+    // exit — same predicate as `fits_chars` over the collected chars,
+    // without allocating a `Vec<char>` for every oversized chunk.
     if content.len() <= MAX_CHUNK_SIZE {
         return true;
     }
-    let chars: Vec<char> = content.chars().collect();
-    fits_chars(&chars)
+    let mut char_count = 0usize;
+    let mut non_whitespace = 0usize;
+    for c in content.chars() {
+        char_count += 1;
+        if !py_is_space(c) {
+            non_whitespace += 1;
+            if non_whitespace > MAX_CHUNK_SIZE {
+                return false;
+            }
+        }
+        if estimate_tokens_chunking(char_count) > SAFE_TOKEN_LIMIT {
+            return false;
+        }
+    }
+    true
 }
 
 /// `UniversalChunk` fields the splitter reads, plus the lines it covers.
@@ -286,6 +302,15 @@ fn emergency_split(node: SplitNode) -> Vec<SplitNode> {
     let total_content_length = chars.len();
     let original_line_span = node.end_line - node.start_line + 1;
 
+    // Newline prefix counts over the whole content, computed once:
+    // `create_split_chunk` needs the total newline count and, per part,
+    // the count before the part starts. Recomputing both per part (as a
+    // direct port would) makes emergency splitting quadratic on huge
+    // single-line input.
+    let mut newline_prefix = vec![0i64; chars.len() + 1];
+    for (i, c) in chars.iter().enumerate() {
+        newline_prefix[i + 1] = newline_prefix[i] + i64::from(*c == '\n');
+    }
     let mut chunks = Vec::new();
     let mut start = 0usize;
     let mut part_num = 1usize;
@@ -300,6 +325,7 @@ fn emergency_split(node: SplitNode) -> Vec<SplitNode> {
                 start,
                 total_content_length,
                 original_line_span,
+                &newline_prefix,
             ));
             break;
         }
@@ -335,6 +361,7 @@ fn emergency_split(node: SplitNode) -> Vec<SplitNode> {
             start,
             total_content_length,
             original_line_span,
+            &newline_prefix,
         ));
         start += best_split;
         part_num += 1;
@@ -349,17 +376,13 @@ fn create_split_chunk(
     content_start_pos: usize,
     total_content_length: usize,
     original_line_span: i64,
+    newline_prefix: &[i64],
 ) -> SplitNode {
-    let original_newline_count = original.content.matches('\n').count() as i64;
     let content: String = content.iter().collect();
+    let original_newline_count = *newline_prefix.last().unwrap_or(&0);
+    let newlines_before = newline_prefix[content_start_pos];
 
     let (start_line, end_line) = if original_newline_count < original_line_span {
-        let newlines_before = original
-            .content
-            .chars()
-            .take(content_start_pos)
-            .filter(|c| *c == '\n')
-            .count() as i64;
         let start_line = original.start_line + newlines_before;
         let end_line = compute_end_line(&content, start_line);
         (start_line, end_line)
@@ -483,6 +506,9 @@ mod tests {
             "def f():\n    pass"
         );
         assert_eq!(normalize_content("\u{1c}x\u{1f} "), "x");
+        // U+0085 (NEL) and U+00A0 (NBSP) are whitespace to both Python
+        // `str.strip()` and Rust `char::is_whitespace`.
+        assert_eq!(normalize_content("\u{85}x\u{a0} "), "x");
         assert_eq!(normalize_content(""), "");
     }
 
@@ -659,6 +685,47 @@ mod tests {
     }
 
     #[test]
+    fn multibyte_and_non_bmp_chunks_match_and_fit_by_char_count() {
+        // Matching is over Unicode scalar values: CJK (3-byte) and emoji
+        // (4-byte, non-BMP) code matches unchanged.
+        let code = "def 函数():\n    return '🚀'\n";
+        let new = vec![new_chunk(code, 1, 2, Some(0), Some(30))];
+        let existing = vec![existing_chunk(5, code, 1, 2, Some(0), Some(30))];
+        let plan = plan_chunk_diff(&new, &existing);
+        assert!(plan.added.is_empty());
+        assert!(plan.deleted_ids.is_empty());
+
+        // 1000 CJK chars = 3000 UTF-8 bytes, over the byte-length fast
+        // path, but under both char-based limits: passes through intact.
+        let cjk = "函".repeat(1000);
+        assert!(fits(&cjk));
+        let out = validate_and_split_chunks(vec![chunk_with_code(&cjk, 1, 1)]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].code, cjk);
+
+        // 1300 CJK chars exceed the non-whitespace char limit: split,
+        // with every part fitting by char count (not byte count).
+        let cjk_big = "函".repeat(1300);
+        assert!(!fits(&cjk_big));
+        let out = validate_and_split_chunks(vec![chunk_with_code(&cjk_big, 1, 1)]);
+        assert!(out.len() >= 2, "expected split, got {}", out.len());
+        for part in &out {
+            assert!(fits(&part.code));
+        }
+    }
+
+    #[test]
+    fn token_estimators_deliberately_diverge() {
+        // Chunking: floor over code points (Python `len(text) // 3`).
+        assert_eq!(estimate_tokens_chunking(0), 0);
+        assert_eq!(estimate_tokens_chunking(10), 3);
+        // Provider batching (`crate::embed::estimate_tokens`): ceil over
+        // UTF-8 bytes. Ten `é` chars are 20 bytes -> 7, not 3.
+        assert_eq!(crate::embed::estimate_tokens(""), 0);
+        assert_eq!(crate::embed::estimate_tokens(&"é".repeat(10)), 7);
+    }
+
+    #[test]
     fn validate_emergency_splits_long_single_line() {
         let code = format!("{};", "a".repeat(3000));
         let out = validate_and_split_chunks(vec![chunk_with_code(&code, 1, 1)]);
@@ -666,5 +733,67 @@ mod tests {
         for part in &out {
             assert!(fits(&part.code));
         }
+    }
+
+    #[test]
+    fn validate_emergency_split_matches_python_fixture() {
+        // Exact part sizes/names/lines from Python's
+        // `IndexingCoordinator._validate_chunk_sizes` on the same input
+        // (symbol `big` there, `f` here): pins the emergency-split
+        // halving behaviour, not just that parts fit.
+        let code = format!("{};", "a".repeat(3000));
+        let out = validate_and_split_chunks(vec![chunk_with_code(&code, 1, 1)]);
+        let got: Vec<(String, usize, i64, i64)> = out
+            .iter()
+            .map(|p| {
+                (
+                    p.symbol.clone().expect("split part name"),
+                    p.code.chars().count(),
+                    p.start_line.expect("split part start"),
+                    p.end_line.expect("split part end"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("f_part1".to_string(), 750, 1, 1),
+                ("f_part2".to_string(), 1125, 1, 1),
+                ("f_part3".to_string(), 1126, 1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn validate_emergency_split_ratio_branch_matches_python_fixture() {
+        // One very long line plus nine short lines, end_line 9: newline
+        // count (9) >= line span (9) takes `create_split_chunk`'s
+        // position-ratio branch for part line ranges. Expected values
+        // are Python `_validate_chunk_sizes`'s output on the same input.
+        let mut code = "a".repeat(3000);
+        for i in 0..9 {
+            code.push('\n');
+            code.push_str(&format!("line{i}"));
+        }
+        let out = validate_and_split_chunks(vec![chunk_with_code(&code, 1, 9)]);
+        let got: Vec<(String, usize, i64, i64)> = out
+            .iter()
+            .map(|p| {
+                (
+                    p.symbol.clone().expect("split part name"),
+                    p.code.chars().count(),
+                    p.start_line.expect("split part start"),
+                    p.end_line.expect("split part end"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("f_part1".to_string(), 763, 1, 2),
+                ("f_part2".to_string(), 1145, 3, 5),
+                ("f_part3".to_string(), 1146, 6, 8),
+            ]
+        );
     }
 }

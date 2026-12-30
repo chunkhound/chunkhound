@@ -24,7 +24,10 @@ pub(crate) use read::check_disk_usage_limit;
 /// Callers must pass `n > 0`: `placeholders(0)` would produce an empty
 /// string, yielding invalid SQL (`IN ()`).
 pub(super) fn placeholders(n: usize) -> String {
-    debug_assert!(n > 0, "placeholders(0) would render an invalid IN ()");
+    // A plain `assert!`, not `debug_assert!`: `IN ()` is invalid SQL, and
+    // every call site guards `n > 0` by construction, so a violation is a
+    // programming error that should fail loudly in release builds too.
+    assert!(n > 0, "placeholders(0) would render an invalid IN ()");
     std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
 }
 
@@ -233,6 +236,14 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
     }
 
     fn read_file_chunks(&self, file_ids: &[i64]) -> Result<Vec<DbChunkEntry>, DbError> {
+        // When this backend already holds the database open (the pipeline
+        // store thread), read through that connection: a second raw
+        // connection is rejected on Windows while the writer is live.
+        // Unopened backends (the pipeline's baseline read, which runs
+        // before any writer opens) take the short-lived raw connection.
+        if self.conn.is_some() {
+            return read::read_file_chunks_with_conn(self.conn_or_err()?, file_ids);
+        }
         let lease = crate::database_coordination::lease::acquire_shared(std::path::Path::new(
             &self.config.db_path,
         ))?;

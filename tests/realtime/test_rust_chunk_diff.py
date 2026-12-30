@@ -742,19 +742,23 @@ def test_bulk_path_still_replaces_every_chunk_and_reembeds_all(
 def _wait_until(
     predicate: Callable[[], bool],
     *,
-    timeout: float = 15.0,
+    timeout: float = 60.0,
     interval: float = 0.05,
     message: str = "condition",
 ) -> None:
     # Poll on the actual condition (not a fixed sleep): the timeout is only
-    # a cap for a genuine hang, the 50ms interval just bounds CPU spin.
+    # a cap for a genuine hang, the 50ms interval just bounds CPU spin. The
+    # generous cap absorbs slow Windows CI scheduling. Transient DB-lock
+    # errors (the serial executor's unavailable error, or a raw DuckDB
+    # IOException while the writer holds the file) mean "not yet", not
+    # failure; anything else propagates.
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while time.monotonic() < deadline:
         try:
             if predicate():
                 return
-        except DatabaseTemporarilyUnavailableError as error:
+        except (DatabaseTemporarilyUnavailableError, duckdb.IOException) as error:
             last_error = error
         time.sleep(interval)
     raise AssertionError(f"timed out waiting for {message} (last error: {last_error})")
