@@ -112,6 +112,48 @@ def test_list_item_keys_point_at_their_own_lines():
     os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
     reason="RapidYAML disabled via environment",
 )
+def test_keys_with_anchor_alias_tag_or_null_are_indexed():
+    pytest.importorskip("ryml")
+    parser = RapidYamlParser(_build_fallback_parser())
+
+    content = (
+        "x-logging: &logging\n"
+        "  driver: json-file\n"
+        "x-ports: &ports\n"
+        "  - 8080\n"
+        "version: &version 1.2\n"
+        "web:\n"
+        "  <<: *logging\n"
+        "  tag: *version\n"
+        "  bucket: !Ref Bucket\n"
+        "  policy: !Sub\n"
+        "    name: read\n"
+        "volumes:\n"
+        "  data:\n"
+    )
+
+    chunks = parser.parse_content(content, None, FileId(3))
+    observed = {(c.symbol, int(c.start_line), c.code.strip()) for c in chunks}
+    assert observed == {
+        ("x-logging", 1, "x-logging: &logging\n  driver: json-file"),
+        ("x-logging.driver", 2, "driver: json-file"),
+        ("x-ports", 3, "x-ports: &ports\n  - 8080"),
+        ("version", 5, "version: &version 1.2"),
+        ("web", 6, "\n".join(content.splitlines()[5:11])),
+        ("web.<<", 7, "<<: *logging"),
+        ("web.tag", 8, "tag: *version"),
+        ("web.bucket", 9, "bucket: !Ref Bucket"),
+        ("web.policy", 10, "policy: !Sub\n    name: read"),
+        ("web.policy.name", 11, "name: read"),
+        ("volumes", 12, "volumes:\n  data:"),
+        ("volumes.data", 13, "data:"),
+    }
+
+
+@pytest.mark.skipif(
+    os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
+    reason="RapidYAML disabled via environment",
+)
 def test_rapid_yaml_parser_handles_helm_templates():
     try:
         import ryml  # type: ignore # noqa: F401

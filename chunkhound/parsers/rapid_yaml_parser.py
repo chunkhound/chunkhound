@@ -56,8 +56,6 @@ def _env_wants_tree_sitter() -> bool:
 class RapidYamlParser(LanguageParser):
     """LanguageParser implementation that prefers RapidYAML, with fallback."""
 
-    _KEY_NODE_TYPES = {"KEYVAL", "KEYMAP", "KEYSEQ"}
-
     def __init__(
         self, fallback: UniversalParser, cast_config: CASTConfig | None = None
     ) -> None:
@@ -718,8 +716,8 @@ class _RapidYamlChunkBuilder:
                 else:
                     path = path[:ancestor_len] + [key_text]
 
-            node_type = self.tree.type_str(node)
-            if node_type not in RapidYamlParser._KEY_NODE_TYPES:
+            node_type = self._keyed_node_type(node)
+            if node_type is None:
                 continue
 
             if path:
@@ -874,6 +872,20 @@ class _RapidYamlChunkBuilder:
         if start_idx >= len(self.lines):
             return ""
         return "\n".join(self.lines[start_idx:end_idx])
+
+    def _keyed_node_type(self, node: int) -> str | None:
+        """Return KEYVAL, KEYMAP or KEYSEQ, or None for a node without a key.
+
+        type_str() isn't used for this: it appends "***" when the node also has
+        an anchor, an alias, a tag or a null value.
+        """
+        if not self.tree.has_key(node):
+            return None
+        if self.tree.is_map(node):
+            return "KEYMAP"
+        if self.tree.is_seq(node):
+            return "KEYSEQ"
+        return "KEYVAL"
 
     def _key_text(self, node: int) -> str | None:
         key = self.tree.key(node)
