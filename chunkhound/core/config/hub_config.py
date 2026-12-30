@@ -5,30 +5,37 @@ No command reads this section yet; the hub client uses it once it lands.
 
 import json
 import os
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class ArchiveLimits(BaseModel):
-    """Finite budgets for unpacking a hub archive.
+@dataclass(frozen=True)
+class ArchiveLimits:
+    """Finite budgets for unpacking a hub archive, taken from ``HubConfig``."""
 
-    Environment values arrive as text and are decoded before validation, so a
-    value that is not a positive integer is refused like one from a file.
-    """
+    max_members: int
+    max_path_depth: int
+    max_path_bytes: int
+    max_total_path_bytes: int
+    max_extracted_bytes: int
+    max_decompressed_bytes: int
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
-    max_members: int = Field(default=100_000, strict=True, gt=0)
-    max_path_depth: int = Field(default=32, strict=True, gt=0)
-    max_path_bytes: int = Field(default=4096, strict=True, gt=0)
-    max_total_path_bytes: int = Field(default=32 * 1024 * 1024, strict=True, gt=0)
-    max_extracted_bytes: int = Field(default=32 * 1024**3, strict=True, gt=0)
-    max_decompressed_bytes: int = Field(default=40 * 1024**3, strict=True, gt=0)
+def _limit(default: int, description: str) -> Any:
+    return Field(default=default, strict=True, gt=0, description=description)
 
 
 class HubConfig(BaseModel):
-    """Where the hub manifest lives and how long a download may take."""
+    """Where the hub manifest lives, how long a download may take, and the
+    limits for unpacking an archive.
+
+    The archive limits are plain fields rather than a nested model: remote
+    config rules only validate keys two levels deep (``hub.<field>``).
+    Environment values arrive as text and are decoded before validation, so a
+    limit that is not a positive integer is refused like one from a file.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -45,13 +52,23 @@ class HubConfig(BaseModel):
         allow_inf_nan=False,
         description="Seconds a whole archive download may take.",
     )
-    archive_limits: ArchiveLimits = Field(
-        default_factory=ArchiveLimits,
-        description=(
-            "Limits for unpacking a downloaded archive: `max_members`, "
-            "`max_path_depth`, `max_path_bytes`, `max_total_path_bytes`, "
-            "`max_extracted_bytes` and `max_decompressed_bytes`."
-        ),
+    archive_max_members: int = _limit(
+        100_000, "Most files and directories an archive may contain."
+    )
+    archive_max_path_depth: int = _limit(
+        32, "Most directory levels in one archive member's path."
+    )
+    archive_max_path_bytes: int = _limit(
+        4096, "Longest archive member path, in UTF-8 bytes."
+    )
+    archive_max_total_path_bytes: int = _limit(
+        32 * 1024 * 1024, "Total UTF-8 bytes of all archive member paths."
+    )
+    archive_max_extracted_bytes: int = _limit(
+        32 * 1024**3, "Most bytes an archive may extract to disk."
+    )
+    archive_max_decompressed_bytes: int = _limit(
+        40 * 1024**3, "Most bytes the archive stream may decompress to."
     )
 
     @field_validator("url", mode="before")
@@ -59,6 +76,18 @@ class HubConfig(BaseModel):
     def empty_is_missing(cls, value: object) -> object:
         """Treat a blank URL as unset."""
         return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def archive_limits(self) -> ArchiveLimits:
+        """The archive limits as one value for the extraction code."""
+        return ArchiveLimits(
+            max_members=self.archive_max_members,
+            max_path_depth=self.archive_max_path_depth,
+            max_path_bytes=self.archive_max_path_bytes,
+            max_total_path_bytes=self.archive_max_total_path_bytes,
+            max_extracted_bytes=self.archive_max_extracted_bytes,
+            max_decompressed_bytes=self.archive_max_decompressed_bytes,
+        )
 
     @classmethod
     def load_from_env(cls) -> dict[str, Any]:
@@ -74,10 +103,9 @@ class HubConfig(BaseModel):
             except ValueError:
                 # Keep the text so validation reports the invalid value.
                 result["download_timeout_seconds"] = raw_timeout
-        limits: dict[str, int | str] = {}
-        for name in ArchiveLimits.model_fields:
-            key = f"CHUNKHOUND_HUB__ARCHIVE_LIMITS__{name.upper()}"
-            if key not in os.environ:
+        for name in cls.model_fields:
+            key = f"CHUNKHOUND_HUB__{name.upper()}"
+            if not name.startswith("archive_") or key not in os.environ:
                 continue
             raw = os.environ[key]
             value: int | str = raw
@@ -88,7 +116,5 @@ class HubConfig(BaseModel):
                     value = int(raw)
                 except ValueError:  # more digits than int() converts
                     value = raw
-            limits[name] = value
-        if limits:
-            result["archive_limits"] = limits
+            result[name] = value
         return result
