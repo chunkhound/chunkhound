@@ -404,13 +404,10 @@ class _LineLocator:
             )
             if len(context_lines) >= 2:  # Need at least 2 lines for good context
                 idx = self._find_by_context(context_lines, start_search)
-                if idx is None and start_search > 0:
-                    # Retry from beginning if not found
-                    idx = self._find_by_context(context_lines, 0)
 
-        # Level 2: Node-type specific search (KEYSEQ special handling). Nodes come
-        # in document order and start_search is past the parent's line, so the
-        # first match is the node's own line, also if a sibling block repeats it
+        # Level 2: Node-type specific search (KEYSEQ special handling).
+        # Nodes come in document order, and start_search is past the parent's line.
+        # So the first match is the node's own line, even if a later block repeats it.
         if idx is None and list_marker:
             marked_line = list_marker + first_line
             idx = self._find_from(marked_line, start_search, node_type)
