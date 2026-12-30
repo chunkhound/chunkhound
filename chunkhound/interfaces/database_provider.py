@@ -141,6 +141,21 @@ class DatabaseProvider(Protocol):
         """Establish database connection and initialize schema."""
         ...
 
+    def ensure_ready(self) -> None:
+        """Open the database if it is not open yet.
+
+        Idempotent: a ready provider returns at once. Single-flight: concurrent
+        callers share one open attempt. Raises the failure of the attempt it
+        waited on; a failed attempt is not cached, so the next call tries again.
+        A provider can be built and bound without opening its database, and
+        every operation calls this first.
+        """
+        ...
+
+    async def ensure_ready_async(self) -> None:
+        """Async form of ``ensure_ready()``; waits without blocking the loop."""
+        ...
+
     def disconnect(self) -> None:
         """Close database connection and cleanup resources."""
         ...

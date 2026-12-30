@@ -24,12 +24,12 @@ def _config(root: Path) -> Config:
 def test_caller_owned_registry_does_not_touch_the_global_registry(tmp_path):
     owned = ProviderRegistry()
     global_registry = get_registry()
-    global_before = dict(global_registry._providers)
+    global_before = global_registry.providers()
 
     services = create_services(tmp_path / "db", _config(tmp_path), registry=owned)
     try:
         assert owned.get_provider("database") is services.provider
-        assert global_registry._providers == global_before
+        assert global_registry.providers() == global_before
     finally:
         services.provider.close()
 
@@ -46,13 +46,13 @@ def test_provider_cannot_join_a_second_service_graph(tmp_path):
 
 
 def test_directly_built_provider_works_without_the_global_registry(tmp_path):
-    global_before = dict(get_registry()._providers)
+    global_before = get_registry().providers()
     provider = DuckDBProvider(tmp_path / "db.duckdb", tmp_path)
 
     provider.connect()
     try:
         assert provider.is_connected
-        assert get_registry()._providers == global_before
+        assert get_registry().providers() == global_before
     finally:
         provider.close()
 
@@ -90,20 +90,6 @@ def test_provider_that_cannot_compose_does_not_open_its_database(tmp_path, monke
         provider.connect()
 
     assert not db_file.exists()
-
-
-def test_failed_connect_leaves_no_database_provider_registered(tmp_path, monkeypatch):
-    def fail(self):
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr(DuckDBProvider, "connect", fail)
-    registry = ProviderRegistry()
-
-    with pytest.raises(RuntimeError, match="database is locked"):
-        registry.configure(_config(tmp_path))
-
-    with pytest.raises(ValueError):
-        registry.get_provider("database")
 
 
 def test_factory_services_are_the_graph_their_provider_is_bound_to(tmp_path):

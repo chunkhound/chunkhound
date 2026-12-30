@@ -365,7 +365,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Safely extract file ID from either dict or File model - delegate to file repository."""
         return self._file_repository._extract_file_id(file_record)
 
-    def connect(self) -> None:
+    def _open(self) -> None:
         """Establish database connection and initialize schema with WAL validation."""
         try:
             # Fast-fail if compaction owns the database — connection_manager's
@@ -405,8 +405,14 @@ class DuckDBProvider(SerialDatabaseProvider):
             # Initialize connection manager FIRST - this handles WAL validation
             self._connection_manager.connect()
 
-            # Call parent connect which handles executor initialization
-            super().connect()
+            # The parent opens the executor's connection
+            try:
+                super()._open()
+            except BaseException:
+                # Release the half-open connection, so a retry starts clean
+                # and a failed open does not keep holding the database file.
+                self._connection_manager.disconnect(skip_checkpoint=True)
+                raise
 
         except DatabaseTemporarilyUnavailableError:
             raise
