@@ -110,6 +110,21 @@ class DatabaseConfig(BaseModel):
         },
     )
 
+    # Bound on waiting for queued database work at shutdown and cancel
+    shutdown_drain_timeout_seconds: float = Field(
+        default=10.0,
+        gt=0.0,
+        allow_inf_nan=False,
+        description=(
+            "Seconds to wait for queued database work when closing the "
+            "database. After that, a warning names the stuck operation and the "
+            "database is left unusable instead of waiting forever; a second "
+            "Ctrl-C during the wait exits at once. "
+            "Env: CHUNKHOUND_DATABASE__SHUTDOWN_DRAIN_TIMEOUT_SECONDS. "
+            "CLI: --db-shutdown-drain-timeout."
+        ),
+    )
+
     @field_validator("path")
     def validate_path(cls, v: Path | None) -> Path | None:
         """Convert string paths to Path objects."""
@@ -344,10 +359,19 @@ class DatabaseConfig(BaseModel):
             ),
         )
 
+        parser.add_argument(
+            "--db-shutdown-drain-timeout",
+            type=float,
+            help=(
+                "Seconds to wait for queued database work when closing the "
+                "database (default: 10). A second Ctrl-C exits at once."
+            ),
+        )
+
     @classmethod
     def load_from_env(cls) -> dict[str, Any]:
         """Load database config from environment variables."""
-        config = {}
+        config: dict[str, Any] = {}
         # Support both new and legacy env var names
         if db_path := (
             os.getenv("CHUNKHOUND_DATABASE__PATH") or os.getenv("CHUNKHOUND_DB_PATH")
@@ -378,6 +402,14 @@ class DatabaseConfig(BaseModel):
         ):
             try:
                 config["execute_timeout_seconds"] = float(execute_timeout)
+            except ValueError:
+                pass
+
+        if drain_timeout := os.getenv(
+            "CHUNKHOUND_DATABASE__SHUTDOWN_DRAIN_TIMEOUT_SECONDS"
+        ):
+            try:
+                config["shutdown_drain_timeout_seconds"] = float(drain_timeout)
             except ValueError:
                 pass
 
@@ -420,6 +452,10 @@ class DatabaseConfig(BaseModel):
             and args.db_execute_timeout is not None
         ):
             overrides["execute_timeout_seconds"] = float(args.db_execute_timeout)
+        if getattr(args, "db_shutdown_drain_timeout", None) is not None:
+            overrides["shutdown_drain_timeout_seconds"] = float(
+                args.db_shutdown_drain_timeout
+            )
         return overrides
 
     def __repr__(self) -> str:

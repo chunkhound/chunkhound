@@ -4,12 +4,20 @@ Requires single-threaded execution for database operations.
 """
 
 import asyncio
+import atexit
 import concurrent.futures
 import contextvars
+import os
+import queue
 import random
+import signal
+import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+import weakref
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future
+from contextlib import contextmanager
 from typing import Any
 
 from loguru import logger
@@ -32,7 +40,145 @@ class DatabaseRustPipelineInProgressError(DatabaseTemporarilyUnavailableError):
     currently owns write access to the database file."""
 
 
+class DatabaseRecoveryRequiredError(DatabaseTemporarilyUnavailableError):
+    """Shutdown stopped waiting for a database call that did not finish.
+
+    The call may still be using its connection, so that connection was left
+    open and nothing else may run on this executor; reopen the database or
+    restart the process.
+    """
+
+
 COMPACTION_OPERATION_TIMEOUT_SECONDS = 660.0
+DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 10.0
+_DRAIN_POLL_SECONDS = 0.1
+_DRAIN_EXIT_CODE = 130  # the conventional exit status after SIGINT
+
+
+class _SerialWorker(concurrent.futures.Executor):
+    """Run submitted calls one at a time, in order, on one daemon thread.
+
+    ``ThreadPoolExecutor`` joins its worker when the interpreter exits, so a
+    database call that never returns would keep the process alive after
+    shutdown gave up on it. This worker is a daemon thread; at exit,
+    ``_drain_at_exit`` still waits a bounded time for work already queued.
+    """
+
+    def __init__(self, thread_name: str, exit_drain_seconds: float) -> None:
+        self._queue: queue.SimpleQueue[
+            tuple[Future[Any], Callable[..., Any], tuple[Any, ...], dict[str, Any]]
+            | None
+        ] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._closed = False
+        self._pending = 0
+        self._idle = threading.Condition(self._lock)
+        self.exit_drain_seconds = exit_drain_seconds
+        self._thread = threading.Thread(
+            target=_run_serial_worker,
+            args=(self._queue, weakref.ref(self)),
+            name=f"{thread_name}_0",
+            daemon=True,
+        )
+        self._thread.start()
+        # A worker nobody shuts down stops when the executor is collected.
+        weakref.finalize(self, self._queue.put, None)
+        _live_workers.add(self)
+
+    def submit(
+        self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any
+    ) -> Future[Any]:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            future: Future[Any] = Future()
+            self._pending += 1
+            self._queue.put((future, fn, args, kwargs))
+            return future
+
+    def _finished_one(self) -> None:
+        with self._lock:
+            self._pending -= 1
+            if self._pending == 0:
+                self._idle.notify_all()
+
+    def wait_idle(self, timeout: float) -> bool:
+        """Wait until no submitted call is queued or running."""
+        with self._lock:
+            return self._idle.wait_for(lambda: self._pending == 0, timeout)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        with self._lock:
+            self._closed = True
+            if cancel_futures:
+                while True:
+                    try:
+                        item = self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if item is not None and item[0].cancel():
+                        self._pending -= 1
+            self._queue.put(None)
+        if wait:
+            self._thread.join()
+
+
+def _run_serial_worker(
+    work: "queue.SimpleQueue[Any]", owner: "weakref.ref[_SerialWorker]"
+) -> None:
+    while (item := work.get()) is not None:
+        future, fn, args, kwargs = item
+        try:
+            if future.set_running_or_notify_cancel():
+                try:
+                    future.set_result(fn(*args, **kwargs))
+                except BaseException as error:
+                    future.set_exception(error)
+        finally:
+            worker = owner()
+            if worker is not None:
+                worker._finished_one()
+            del worker, future, fn, args, kwargs, item
+
+
+_live_workers: "weakref.WeakSet[_SerialWorker]" = weakref.WeakSet()
+
+
+@atexit.register
+def _drain_at_exit() -> None:
+    """Give work queued when the interpreter exits a bounded time to finish."""
+    for worker in list(_live_workers):
+        worker.wait_idle(worker.exit_drain_seconds)
+
+
+@contextmanager
+def _second_interrupt_exits() -> Iterator[None]:
+    """While a shutdown waits, make Ctrl-C exit the process at once.
+
+    The first Ctrl-C is what started the shutdown. The handler is installed
+    only for the wait, and only on the main thread, where Python delivers
+    signals; the previous handler is restored afterwards.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def exit_now(signum: int, frame: object) -> None:
+        sys.stderr.write(
+            "Interrupted again: abandoning queued database work and exiting.\n"
+        )
+        sys.stderr.flush()
+        os._exit(_DRAIN_EXIT_CODE)
+
+    signals = [signal.SIGINT]
+    if hasattr(signal, "SIGBREAK"):  # Ctrl-Break on Windows
+        signals.append(signal.SIGBREAK)
+    previous = {sig: signal.signal(sig, exit_now) for sig in signals}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 # Probability sampling interval for auto-compaction checks.
@@ -132,7 +278,11 @@ class SerialDatabaseExecutor:
     checkpointing predictable.
     """
 
-    def __init__(self, execute_timeout_seconds: float | None = None) -> None:
+    def __init__(
+        self,
+        execute_timeout_seconds: float | None = None,
+        shutdown_drain_timeout_seconds: float = DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_SECONDS,
+    ) -> None:
         """Initialize serial executor with single-threaded pool.
 
         Args:
@@ -141,13 +291,18 @@ class SerialDatabaseExecutor:
                 When None, uses built-in defaults (30s normal, 660s
                 compaction). When set, applies to every sync operation
                 including compaction.
+            shutdown_drain_timeout_seconds: How long closing the database
+                waits for queued work before giving up on it (decision D2).
         """
         # Create single-threaded executor for all database operations
         # This ensures complete serialization and prevents concurrent access issues
-        self._db_executor = ThreadPoolExecutor(
-            max_workers=1,  # Hardcoded - not configurable
-            thread_name_prefix="serial-db",
-        )
+        self._shutdown_drain_timeout = shutdown_drain_timeout_seconds
+        self._db_executor = _SerialWorker("serial-db", shutdown_drain_timeout_seconds)
+        # The operation running on the worker, for the warning when a drain
+        # gives up on it; set and cleared on the worker thread.
+        self._running_operation: str | None = None
+        # Set when shutdown stopped waiting for a call that did not finish.
+        self._abandoned: str | None = None
         # Shared visibility for callers outside the executor thread so they
         # fail fast instead of queueing behind a long compaction.
         self._compaction_in_progress = threading.Event()
@@ -258,6 +413,8 @@ class SerialDatabaseExecutor:
         self, operation_name: str, _bypass_rust_pipeline_guard: bool = False
     ) -> None:
         """Fast-fail new work while compaction or the Rust pipeline owns the database."""
+        if self._abandoned is not None:
+            raise DatabaseRecoveryRequiredError(self._abandoned)
         if self.is_compaction_in_progress():
             raise DatabaseCompactionInProgressError(
                 "Database compaction in progress — retry in a few seconds"
@@ -324,10 +481,20 @@ class SerialDatabaseExecutor:
 
             # Execute operation - look for method named _executor_{operation_name}
             op_func = getattr(provider, f"_executor_{operation_name}")
-            return op_func(conn, state, *args, **kwargs)
+            self._running_operation = operation_name
+            try:
+                return op_func(conn, state, *args, **kwargs)
+            finally:
+                self._running_operation = None
 
         # Run in executor synchronously with configured timeout
         future = self._db_executor.submit(executor_operation)
+        if operation_name == "disconnect" and not _bypass_rust_pipeline_guard:
+            # The final close runs after all queued work: waiting for it is the
+            # shutdown drain, bounded by the drain timeout instead.
+            if not self._wait_for_drain(future):
+                return None
+            return future.result()
         timeout_s = self.resolve_timeout(operation_name)
         try:
             result = future.result(timeout=timeout_s)
@@ -384,7 +551,11 @@ class SerialDatabaseExecutor:
 
             # Execute operation - look for method named _executor_{operation_name}
             op_func = getattr(provider, f"_executor_{operation_name}")
-            return op_func(conn, state, *args, **kwargs)
+            self._running_operation = operation_name
+            try:
+                return op_func(conn, state, *args, **kwargs)
+            finally:
+                self._running_operation = None
 
         # Capture context for async compatibility
         ctx = contextvars.copy_context()
@@ -426,10 +597,21 @@ class SerialDatabaseExecutor:
     def shutdown(self, wait: bool = True) -> None:
         """Shutdown the executor with proper cleanup.
 
+        With ``wait``, work queued before the shutdown runs first, for up to
+        the drain timeout. If it is still running then, the executor gives up
+        on it (see ``_abandon``) and returns without closing its connection.
+
         Args:
             wait: Whether to wait for pending operations to complete
         """
         try:
+            if self._abandoned is None and wait:
+                self._wait_for_drain(self._db_executor.submit(lambda: None))
+            if self._abandoned is not None:
+                # The stuck call may still use its connection: leave it open.
+                self._db_executor.shutdown(wait=False, cancel_futures=True)
+                return
+
             # Force close any thread-local connections first
             self._force_close_connections()
 
@@ -442,6 +624,36 @@ class SerialDatabaseExecutor:
 
         except Exception as e:
             logger.error(f"Error during executor shutdown: {e}")
+
+    def _wait_for_drain(self, future: Future[Any]) -> bool:
+        """Wait up to the drain timeout for a call queued behind all other work.
+
+        Returns False, after giving up on the running call, when it does not
+        finish in time. A second Ctrl-C during the wait exits the process.
+        """
+        deadline = time.monotonic() + self._shutdown_drain_timeout
+        with _second_interrupt_exits():
+            # Short waits, so the signal handler runs promptly on Windows too,
+            # where a lock wait is not interrupted by Ctrl-C.
+            while not future.done():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._abandon()
+                    return False
+                concurrent.futures.wait((future,), min(remaining, _DRAIN_POLL_SECONDS))
+        return True
+
+    def _abandon(self) -> None:
+        """Give up on the running call: no further call may use this executor."""
+        operation = self._running_operation or "unknown"
+        self._abandoned = (
+            f"Database shutdown stopped waiting after "
+            f"{self._shutdown_drain_timeout:g}s for the '{operation}' operation; "
+            "its connection was left open. Reopen the database or restart."
+        )
+        # At interpreter exit, do not wait for it again.
+        self._db_executor.exit_drain_seconds = 0
+        logger.warning(self._abandoned)
 
     def _force_close_connections(self) -> None:
         """Force close any thread-local database connections."""

@@ -18,7 +18,10 @@ from chunkhound.providers.database.lifecycle import (
     owns_readiness,
     readiness_owner,
 )
-from chunkhound.providers.database.serial_executor import SerialDatabaseExecutor
+from chunkhound.providers.database.serial_executor import (
+    DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_SECONDS,
+    SerialDatabaseExecutor,
+)
 from chunkhound.utils.logging_guard import log_if_not_mcp
 
 # Type hinting only
@@ -72,8 +75,14 @@ class SerialDatabaseProvider(ABC):
         execute_timeout = (
             config.execute_timeout_seconds if config is not None else None
         )
+        drain_timeout = (
+            config.shutdown_drain_timeout_seconds
+            if config is not None
+            else DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_SECONDS
+        )
         self._executor = SerialDatabaseExecutor(
-            execute_timeout_seconds=execute_timeout
+            execute_timeout_seconds=execute_timeout,
+            shutdown_drain_timeout_seconds=drain_timeout,
         )
 
         # Service layer components
