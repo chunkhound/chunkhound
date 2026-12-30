@@ -133,9 +133,10 @@ dependencies = [
     # Response.charset workaround). Bumping requires re-validating the
     # response-event race ordering and the async-handler dispatch path.
     "zendriver==0.15.3",
-    # 6.1.0 is the first release with AnalyticsRecorder, which
-    # chunkhound/core/analytics/recorder.py calls on every analytics-wrapped
-    # command; an older native satisfies a lower bound and then fails there.
+    # 7.0.0: the database leases (acquire_database_lease) that every open
+    # takes, see chunkhound/providers/database/ownership.py; earlier floors
+    # covered AnalyticsRecorder (6.1.0). An older native satisfies a lower
+    # bound and then fails at import.
     "chunkhound-native>=7.0.0",
     "curl-cffi>=0.9.0",
 ]
