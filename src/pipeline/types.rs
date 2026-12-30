@@ -25,6 +25,16 @@ pub(crate) struct ParsedFile {
     /// dropped, so the diff phase recognizes it as already-checked on future
     /// runs instead of rediscovering and reprocessing it forever.
     pub skip_reason: Option<String>,
+    /// True when the parse callback reported a skip token (unknown type,
+    /// binary, large structured config, timeout) or the file failed to parse.
+    /// The Python realtime path never reaches its chunk planner for these, so
+    /// chunk-diff mode leaves existing chunks and embeddings untouched (and
+    /// the differential tests pin that parity).
+    pub parser_skip: bool,
+    /// `None` outside chunk-diff mode. In chunk-diff mode store: `Some(ids)`
+    /// with the existing chunk ids the plan found unmatched (deleted before
+    /// insert), and `chunks` holds only the added (validated) chunks.
+    pub replaced_chunk_ids: Option<Vec<i64>>,
 }
 
 /// A chunk from the Python parse callback, before embedding.

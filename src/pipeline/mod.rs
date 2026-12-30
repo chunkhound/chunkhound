@@ -1,3 +1,4 @@
+mod chunk_diff;
 mod config;
 mod differ;
 mod parse_call_config;

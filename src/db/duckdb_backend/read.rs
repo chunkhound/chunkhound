@@ -4,7 +4,7 @@ use duckdb::Connection;
 
 use super::DuckDbHnswBackend;
 use crate::error::DbError;
-use crate::types::DbFileEntry;
+use crate::types::{DbChunkEntry, DbFileEntry};
 
 /// Columns read by the pipeline's diff phase
 /// (`pipeline::differ::compute_diff_cancellable`).
@@ -23,7 +23,11 @@ use crate::types::DbFileEntry;
 const FILE_STATE_SELECT: &str =
     "SELECT id, path, EXTRACT(EPOCH FROM modified_time::TIMESTAMPTZ), size, content_hash FROM files";
 
-pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbError> {
+/// Open a read-only raw connection to `db_path`, running the same crash
+/// recovery prelude as `read_file_states`. Returns `Ok(None)` when the
+/// database file does not exist yet (recovery may have restored a swapped-in
+/// replacement first, so existence is only checked after it).
+fn open_read_connection(db_path: &Path) -> Result<Option<Connection>, DbError> {
     // Recover any crashed compaction swap *before* reading, mirroring
     // `open()`'s own recovery step (mod.rs). This function opens its own raw
     // connection rather than going through `open()`, so without this call a
@@ -37,10 +41,16 @@ pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbErr
     let recovered = DuckDbHnswBackend::recover_swap_intent(db_path)?;
     DuckDbHnswBackend::discard_incomplete_compact_if_phase1(recovered, db_path);
     if !db_path.exists() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     // The caller's lease must outlive this connection.
-    let conn = Connection::open(db_path)?;
+    Ok(Some(Connection::open(db_path)?))
+}
+
+pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbError> {
+    let Some(conn) = open_read_connection(db_path)? else {
+        return Ok(Vec::new());
+    };
     let mut stmt = conn.prepare(FILE_STATE_SELECT)?;
     let rows = stmt
         .query_map([], |row| {
@@ -54,6 +64,53 @@ pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbErr
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Existing chunk rows for the given file ids, ordered per file the same way
+/// Python's `_executor_get_chunks_by_file_id` orders them (`start_line`,
+/// `start_byte`), so the realtime chunk-diff plan chooses the same duplicate
+/// chunk ids as the Python path (Milestone 3).
+pub(super) fn read_file_chunks(
+    db_path: &Path,
+    file_ids: &[i64],
+) -> Result<Vec<DbChunkEntry>, DbError> {
+    if file_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(conn) = open_read_connection(db_path)? else {
+        return Ok(Vec::new());
+    };
+    let mut entries = Vec::new();
+    for batch in file_ids.chunks(DuckDbHnswBackend::DELETE_BATCH) {
+        let placeholders = std::iter::repeat_n("?", batch.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT id, file_id, code, start_line, end_line, start_byte, end_byte \
+             FROM chunks WHERE file_id IN ({placeholders}) \
+             ORDER BY file_id, start_line, start_byte"
+        );
+        let params: Vec<duckdb::types::Value> = batch
+            .iter()
+            .map(|&id| duckdb::types::Value::BigInt(id))
+            .collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(duckdb::params_from_iter(params), |row| {
+                Ok(DbChunkEntry {
+                    id: row.get(0)?,
+                    file_id: row.get(1)?,
+                    code: row.get(2)?,
+                    start_line: row.get(3)?,
+                    end_line: row.get(4)?,
+                    start_byte: row.get(5)?,
+                    end_byte: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.extend(rows);
+    }
+    Ok(entries)
 }
 
 /// Mirrors `indexing_coordinator.py`'s `_check_disk_usage_limit` for a

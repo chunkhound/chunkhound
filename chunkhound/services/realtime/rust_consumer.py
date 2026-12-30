@@ -303,6 +303,9 @@ class RustRealtimeConsumer:
                         # Deletes are computed by expansion and executed once
                         # above; per-chunk cleanup must not fight that.
                         do_cleanup=False,
+                        # Milestone 3: realtime batches keep unchanged chunks
+                        # and their embeddings, replacing only changed chunks.
+                        chunk_diff=True,
                         config=self._config,
                         progress_callback=self._record_progress,
                         cancellation_token=cancellation_token,

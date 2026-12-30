@@ -6,7 +6,7 @@ use duckdb::Connection;
 use crate::database_coordination::lease::Lease;
 use crate::db::{database_path_string, DbBackend, DbConfig};
 use crate::error::DbError;
-use crate::types::{BatchResult, DbFileEntry, DbWriterBatch};
+use crate::types::{BatchResult, DbChunkEntry, DbFileEntry, DbWriterBatch};
 
 mod compaction;
 mod format;
@@ -224,6 +224,15 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
         read::read_file_states(lease.target())
     }
 
+    fn read_file_chunks(&self, file_ids: &[i64]) -> Result<Vec<DbChunkEntry>, DbError> {
+        let lease = crate::database_coordination::lease::acquire_shared(std::path::Path::new(
+            &self.config.db_path,
+        ))?;
+        // Reject non-UTF-8 targets as `open()` does, before any recovery step.
+        database_path_string(lease.target())?;
+        read::read_file_chunks(lease.target(), file_ids)
+    }
+
     fn delete_paths_and_prefixes(
         &mut self,
         paths: &[String],
@@ -315,6 +324,7 @@ mod test_support {
             content_hash: Some("abc123".into()),
             language: Some("python".into()),
             skip_reason: None,
+            replaced_chunk_ids: None,
             chunks: vec![chunk_record("def foo(): pass", embedding_dims)],
         }
     }
@@ -352,6 +362,7 @@ mod test_support {
             content_hash: Some("abc123".into()),
             language: Some("python".into()),
             skip_reason: None,
+            replaced_chunk_ids: None,
             chunks: (0..chunk_count)
                 .map(|i| chunk_record(&format!("def foo_{i}(): pass"), embedding_dims))
                 .collect(),

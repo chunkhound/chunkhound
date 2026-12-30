@@ -16,7 +16,7 @@ use crate::db::{
 };
 use crate::embed::{create_embed_fn, EmbedBatchFn};
 use crate::error::{DbError, PipelineError};
-use crate::types::{ChunkRecord, DbFileEntry, DbWriterBatch, FileRecord};
+use crate::types::{ChunkRecord, DbChunkEntry, DbFileEntry, DbWriterBatch, FileRecord};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -642,6 +642,47 @@ impl IndexingPipeline {
             let provider = provider.to_string();
             let model = model.to_string();
 
+            // Realtime chunk-diff mode (Milestone 3): read the existing chunks
+            // for the files that already have a DB row before any thread
+            // starts, so the embed thread can match parsed chunks against them
+            // and skip re-embedding the ones that did not change. A failed read
+            // is treated as a database availability failure, like a failed
+            // `read_file_states` in the diff phase.
+            let chunk_diff_baseline: Option<std::collections::HashMap<String, Vec<DbChunkEntry>>> =
+                if self.config.chunk_diff {
+                    let mut ids: Vec<i64> = Vec::new();
+                    let mut id_to_rel: std::collections::HashMap<i64, String> =
+                        std::collections::HashMap::new();
+                    for path in files {
+                        if let (Some(id), Some(rel)) = (existing_ids.get(path), rel_keys.get(path))
+                        {
+                            if id_to_rel.insert(*id, rel.clone()).is_none() {
+                                ids.push(*id);
+                            }
+                        }
+                    }
+                    let mut by_rel: std::collections::HashMap<String, Vec<DbChunkEntry>> =
+                        std::collections::HashMap::new();
+                    if !ids.is_empty() {
+                        let backend = create_backend(db_config.clone());
+                        let entries = match backend.read_file_chunks(&ids) {
+                            Ok(entries) => entries,
+                            Err(error) => {
+                                cleanup_ok.store(false, Ordering::Release);
+                                return Err(error);
+                            }
+                        };
+                        for entry in entries {
+                            if let Some(rel) = id_to_rel.get(&entry.file_id) {
+                                by_rel.entry(rel.clone()).or_default().push(entry);
+                            }
+                        }
+                    }
+                    Some(by_rel)
+                } else {
+                    None
+                };
+
             // Separate clones of the progress callback for the parse and embed
             // threads — the original `progress_cb` is kept in this function's
             // own scope to emit the final landing progress after both threads
@@ -857,6 +898,12 @@ impl IndexingPipeline {
                         };
                         if error.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                             break;
+                        }
+
+                        // Chunk-diff mode: keep unchanged chunks (and their
+                        // embeddings) in place, embed only the added chunks.
+                        if let Some(ref baseline) = chunk_diff_baseline {
+                            Self::apply_chunk_diff(&mut parsed_files, baseline);
                         }
 
                         let t_batch = Instant::now();
@@ -1311,6 +1358,42 @@ impl IndexingPipeline {
         }
     }
 
+    /// Apply the realtime chunk-diff plan to one parsed batch (Milestone 3).
+    ///
+    /// For each parsed file: match parsed chunks against the existing stored
+    /// chunks of that file, keep the matched (unchanged) chunks and their
+    /// embeddings untouched, replace `pf.chunks` with the added chunks after
+    /// the same chunk-size validation the Python path applies, and record the
+    /// unmatched existing chunk ids in `replaced_chunk_ids` for the store
+    /// phase to delete before inserting.
+    ///
+    /// Parse errors and parser skip tokens (unknown type, binary, large
+    /// config, timeout) never reach the Python realtime chunk planner either,
+    /// so they leave existing chunks and embeddings in place: parity pinned by
+    /// the differential tests.
+    fn apply_chunk_diff(
+        parsed: &mut [super::types::ParsedFile],
+        baseline: &std::collections::HashMap<String, Vec<DbChunkEntry>>,
+    ) {
+        let empty: &[DbChunkEntry] = &[];
+        for pf in parsed.iter_mut() {
+            if pf.error.is_some() || pf.parser_skip {
+                pf.chunks = Vec::new();
+                pf.replaced_chunk_ids = Some(Vec::new());
+                continue;
+            }
+            let existing = baseline.get(&pf.rel_path).map_or(empty, |v| v.as_slice());
+            let plan = super::chunk_diff::plan_chunk_diff(&pf.chunks, existing);
+            let added: Vec<super::types::NewChunk> = plan
+                .added
+                .iter()
+                .map(|&idx| pf.chunks[idx].clone())
+                .collect();
+            pf.chunks = super::chunk_diff::validate_and_split_chunks(added);
+            pf.replaced_chunk_ids = Some(plan.deleted_ids);
+        }
+    }
+
     /// Convert parsed files into a `DbWriterBatch`. Each file's relative
     /// path (`pf.rel_path`) was already computed by Python's
     /// `get_relative_path_safe()` and carried through parsing on
@@ -1365,6 +1448,7 @@ impl IndexingPipeline {
                 },
                 language: pf.language.clone(),
                 skip_reason: pf.skip_reason.clone(),
+                replaced_chunk_ids: pf.replaced_chunk_ids.clone(),
                 chunks,
             });
         }
@@ -1446,6 +1530,8 @@ impl IndexingPipeline {
                     content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
                     chunks: Vec::new(),
                     skip_reason: Some(Self::truncate_skip_reason(&format!("parse_error: {err}"))),
+                    parser_skip: true,
+                    replaced_chunk_ids: None,
                     error: Some(err),
                 });
                 continue;
@@ -1468,6 +1554,8 @@ impl IndexingPipeline {
                         content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
                         chunks: Vec::new(),
                         skip_reason: Some("parse_error: invalid chunk list".into()),
+                        parser_skip: true,
+                        replaced_chunk_ids: None,
                         error: Some("invalid chunk list".into()),
                     });
                     continue;
@@ -1482,6 +1570,7 @@ impl IndexingPipeline {
             // empty) or any file that wasn't in the precomputed map.
             let (file_size, mtime) = Self::disk_stats_or_stat(path, disk_stats);
             let language = if lang.is_empty() { None } else { Some(lang) };
+            let parser_skip = callback_skip.is_some();
             let skip_reason = if let Some(reason) = callback_skip {
                 Some(Self::truncate_skip_reason(&reason))
             } else if chunks.is_empty() && language.is_none() {
@@ -1509,6 +1598,8 @@ impl IndexingPipeline {
                 },
                 chunks,
                 skip_reason,
+                parser_skip,
+                replaced_chunk_ids: None,
                 error: None,
             });
         }
