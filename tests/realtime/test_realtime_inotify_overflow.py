@@ -40,13 +40,19 @@ def test_events_lost_requests_a_resync_and_a_write_stays_a_change(
     """EventsLostEvent calls the overflow callback. A content write still queues."""
     calls: list[None] = []
     seen: list[str] = []
+    submitted: list[tuple[str, Path]] = []
+
+    def submit(event_type: str, file_path: Path) -> tuple[bool, None]:
+        submitted.append((event_type, file_path))
+        return True, None
+
     handler = SimpleEventHandler(
-        None,
         Config(target_dir=tmp_path),
         None,
         root_path=tmp_path,
         source_event_callback=lambda kind, _path: seen.append(kind),
         events_lost_callback=lambda: calls.append(None),
+        submit_callback=submit,
     )
     source = tmp_path / "module.py"
     source.write_text("x = 1\n", encoding="utf-8")
@@ -55,6 +61,7 @@ def test_events_lost_requests_a_resync_and_a_write_stays_a_change(
     handler.dispatch(EventsLostEvent(str(tmp_path), is_directory=True))
 
     assert seen == ["modified"]
+    assert submitted == [("modified", source.resolve())]
     assert calls == [None]
 
 

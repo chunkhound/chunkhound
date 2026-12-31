@@ -27,6 +27,8 @@ from chunkhound.parsers.mappings._shared.js_query_patterns import (
     LEXICAL_DECLARATION_CONFIG,
     TOP_LEVEL_CALL_STATEMENTS,
     TOP_LEVEL_IMPORTS,
+    TOP_LEVEL_VARIABLES,
+    VAR_DECLARATION_CONFIG,
 )
 from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
@@ -179,6 +181,8 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
                     UNEXPORTED_TYPE_DECLARATIONS,
                     GENERATOR_FUNCTION_DECLARATION,
                     LEXICAL_DECLARATION_CONFIG,
+                    TOP_LEVEL_VARIABLES,
+                    VAR_DECLARATION_CONFIG,
                     # Top-level function/arrow declarators
                     """
                 (program

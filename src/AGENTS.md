@@ -114,8 +114,13 @@ The Rust pipeline is the only bulk-index path. `CHUNKHOUND_USE_RUST` no longer
 exists, and the coordinator makes no capability decision: `process_directory`
 hands every discovered directory to `run_rust_indexing_phase`. This is a
 deliberate, settled decision — don't re-raise "should there be a Python
-fallback" in review. The single-file writer (`IndexingCoordinator.process_file`)
-is still Python and serves realtime only. `chunkhound_native` is imported
+fallback" in review. Realtime indexing is Rust-only: the native consumer is
+the sole consumer (the Python consumer was removed in M4b, #882), with no
+Python fallback. The single-file writer (`IndexingCoordinator.process_file`)
+is still Python but no longer serves realtime — its remaining callers are the
+provider API (`Database.process_file`,
+`SerialDatabaseProvider.process_file`/`process_directory`) and tests; removing
+it is tracked separately (#885). `chunkhound_native` is imported
 eagerly as a hard dependency.
 
 Two narrower paths remain worth knowing about: scanning has no Python fallback

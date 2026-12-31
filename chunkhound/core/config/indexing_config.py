@@ -47,9 +47,7 @@ class IndexingConfig(BaseModel):
     db_batch_size: int = Field(
         default=100, description="Chunks per database write batch"
     )
-    max_concurrent: int = Field(
-        default=5, description="Max concurrent parser workers"
-    )
+    max_concurrent: int = Field(default=5, description="Max concurrent parser workers")
     cleanup: bool = Field(
         default=True, description="Remove orphaned DB records after indexing"
     )
@@ -83,8 +81,7 @@ class IndexingConfig(BaseModel):
     per_file_timeout_seconds: float = Field(
         default=3.0,
         description=(
-            "Maximum seconds to spend parsing a single file "
-            "(0 disables timeout)"
+            "Maximum seconds to spend parsing a single file (0 disables timeout)"
         ),
     )
     per_file_timeout_min_size_kb: int = Field(
@@ -251,8 +248,8 @@ class IndexingConfig(BaseModel):
         json_schema_extra={
             "docs": (
                 "`combined`, `config_only`, or `gitignore_only`. When an explicit "
-                "`exclude` list is provided, defaults to `\"combined\"`; otherwise "
-                "defaults to `\"gitignore_only\"`"
+                '`exclude` list is provided, defaults to `"combined"`; otherwise '
+                'defaults to `"gitignore_only"`'
             )
         },
     )
@@ -284,15 +281,6 @@ class IndexingConfig(BaseModel):
     realtime_backend: Literal["watchman", "watchdog", "polling"] = Field(
         default_factory=default_realtime_backend_for_current_install,
         description="Realtime backend for filesystem monitoring: watchman|watchdog|polling",
-    )
-
-    # Which realtime indexing consumer runs the change batches. "rust" (the
-    # default since Milestone 4a of the realtime-indexing-to-Rust plan) routes
-    # events to the native consumer; "python" selects the legacy asyncio
-    # consumer and remains the rollback path until Milestone 4b.
-    realtime_consumer: Literal["python", "rust"] = Field(
-        default="rust",
-        description="Realtime indexing consumer: rust (default) | python (rollback)",
     )
 
     # When true, also load the CH root's .gitignore as a global overlay in addition
@@ -425,15 +413,6 @@ class IndexingConfig(BaseModel):
             ),
         )
         parser.add_argument(
-            "--realtime-consumer",
-            choices=["python", "rust"],
-            default=None,
-            help=(
-                "Override the realtime indexing consumer for this run: "
-                "rust (default) | python (rollback)"
-            ),
-        )
-        parser.add_argument(
             "--no-detect-embedded-sql",
             action="store_true",
             help="Disable detection of SQL code embedded in string literals",
@@ -521,15 +500,6 @@ class IndexingConfig(BaseModel):
                     val,
                 )
 
-        # Realtime consumer selection (Milestone 2; default rust since 4a).
-        if rconsumer := os.getenv("CHUNKHOUND_INDEXING__REALTIME_CONSUMER"):
-            val = rconsumer.strip().lower()
-            if val in ("python", "rust"):
-                config["realtime_consumer"] = cast(
-                    Literal["python", "rust"],
-                    val,
-                )
-
         # Exclude mode (combined | config_only | gitignore_only)
         if em := os.getenv("CHUNKHOUND_INDEXING__EXCLUDE_MODE"):
             val = em.strip().lower()
@@ -548,7 +518,11 @@ class IndexingConfig(BaseModel):
             config["detect_embedded_sql"] = sql_detect.lower() in ("true", "1", "yes")
 
         if index_unknown := os.getenv("CHUNKHOUND_INDEXING__INDEX_UNKNOWN_FILES"):
-            config["index_unknown_files"] = index_unknown.lower() in ("true", "1", "yes")
+            config["index_unknown_files"] = index_unknown.lower() in (
+                "true",
+                "1",
+                "yes",
+            )
 
         return config
 
@@ -740,10 +714,6 @@ class IndexingConfig(BaseModel):
         # Realtime backend override via CLI (if present)
         if hasattr(args, "realtime_backend") and args.realtime_backend is not None:
             overrides["realtime_backend"] = str(args.realtime_backend)
-
-        # Realtime consumer override via CLI (if present)
-        if hasattr(args, "realtime_consumer") and args.realtime_consumer is not None:
-            overrides["realtime_consumer"] = str(args.realtime_consumer)
 
         if hasattr(args, "no_detect_embedded_sql") and args.no_detect_embedded_sql:
             overrides["detect_embedded_sql"] = False

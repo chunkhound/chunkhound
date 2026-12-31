@@ -20,20 +20,24 @@ import pytest
 
 from chunkhound.core.config.config import Config
 from chunkhound.services.realtime.events import SimpleEventHandler
-from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.realtime._watchdog_watch import _write_events_after_a_quiet_read
 
 
 def _handler(
-    tmp_path: Path, queue: asyncio.Queue, loop: asyncio.AbstractEventLoop
+    tmp_path: Path, submitted: list[tuple[str, Path]], loop: asyncio.AbstractEventLoop
 ) -> tuple[SimpleEventHandler, list[tuple]]:
     accepted: list[tuple] = []
+
+    def submit(event_type: str, file_path: Path) -> tuple[bool, None]:
+        submitted.append((event_type, file_path))
+        return True, None
+
     handler = SimpleEventHandler(
-        queue,
         config=Config(target_dir=tmp_path),
         loop=loop,
         root_path=tmp_path,
         queue_result_callback=lambda *args: accepted.append(args),
+        submit_callback=submit,
     )
     return handler, accepted
 
@@ -42,17 +46,15 @@ def _handler(
 async def test_attrib_event_is_queued_as_a_change(tmp_path: Path) -> None:
     source = tmp_path / "module.py"
     source.write_text("x = 1\n")
-    queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue(
-        maxsize=RealtimeIndexingService._EVENT_QUEUE_MAXSIZE
-    )
-    handler, accepted = _handler(tmp_path, queue, asyncio.get_running_loop())
+    submitted: list[tuple[str, Path]] = []
+    handler, accepted = _handler(tmp_path, submitted, asyncio.get_running_loop())
 
     handler.dispatch(
         SimpleNamespace(event_type="attrib", is_directory=False, src_path=str(source))
     )
-    await asyncio.sleep(0)  # run the call_soon_threadsafe enqueue
+    await asyncio.sleep(0)  # run the loop-forwarded queue-result callback
 
-    assert queue.get_nowait() == ("modified", source.resolve())
+    assert submitted == [("modified", source.resolve())]
     assert [(event_type, ok) for event_type, _, ok, _ in accepted] == [
         ("modified", True)
     ]

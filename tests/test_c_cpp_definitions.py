@@ -5,8 +5,14 @@ declarations with pointers, references, scopes and operators as well as plain on
 """
 
 import pytest
+import tree_sitter_c
+import tree_sitter_cpp
+from tree_sitter import Language as TSLanguage
+from tree_sitter import Parser
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
+from chunkhound.parsers.mappings.c import CMapping
+from chunkhound.parsers.mappings.cpp import CppMapping
 from chunkhound.parsers.parser_factory import get_parser_factory
 from chunkhound.parsers.universal_engine import UniversalConcept
 
@@ -232,3 +238,24 @@ def test_cpp_template_is_one_chunk(source, name, parameters):
 )
 def test_cpp_constructors_and_destructors(source, kind):
     assert extract(source, Language.CPP)[-1].metadata["kind"] == kind
+
+
+@pytest.mark.parametrize(
+    "mapping, grammar, source, name",
+    [
+        (CMapping, tree_sitter_c, "char *dup(const char *s) { return 0; }", "dup"),
+        (CMapping, tree_sitter_c, "int (*pick(void))(int) { return 0; }", "pick"),
+        (CppMapping, tree_sitter_cpp, "char *dup(const char *s) { return 0; }", "dup"),
+        (CppMapping, tree_sitter_cpp, "Foo::~Foo() {}", "Foo::~Foo"),
+        (
+            CppMapping,
+            tree_sitter_cpp,
+            "bool Foo::operator==(int) { return 0; }",
+            "Foo::operator==",
+        ),
+    ],
+)
+def test_extract_function_name(mapping, grammar, source, name):
+    parser = Parser(TSLanguage(grammar.language()))
+    function = parser.parse(source.encode()).root_node.named_children[0]
+    assert mapping().extract_function_name(function, source) == name

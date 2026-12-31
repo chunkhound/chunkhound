@@ -1,4 +1,4 @@
-"""Embedding repair and coverage hold on both realtime consumers."""
+"""Embedding repair and coverage hold with the realtime consumer running."""
 
 import asyncio
 import json
@@ -15,31 +15,11 @@ from chunkhound.providers.database.serial_executor import (
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.contracts.pipeline_harness import loopback_embedding_server
 
-
-def _rust_consumer_available() -> bool:
-    try:
-        from chunkhound_native import RustRealtimeConsumer  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 pytestmark = pytest.mark.asyncio
 
 
-@pytest.fixture(
-    params=[
-        pytest.param(
-            "rust",
-            marks=pytest.mark.skipif(
-                not _rust_consumer_available(),
-                reason="installed chunkhound-native lacks RustRealtimeConsumer",
-            ),
-        ),
-        "python",
-    ]
-)
-async def watched(request, tmp_path, monkeypatch):
+@pytest.fixture
+async def watched(tmp_path, monkeypatch):
     """A watched project, and an embedding endpoint that can go down."""
     monkeypatch.setattr("chunkhound.registry._registry", None)
     # Provider retries start at once instead of after five seconds.
@@ -84,7 +64,6 @@ async def watched(request, tmp_path, monkeypatch):
                 "include": ["*.py", "*.json"],
                 "exclude": [],
                 "realtime_backend": "watchdog",
-                "realtime_consumer": request.param,
             },
             embedding={
                 "provider": "openai",
@@ -142,9 +121,6 @@ async def test_repair_withholds_text_of_files_with_an_unapplied_edit_or_delete(w
     assert oversized_chunks > 0
     service = watched.service
     await _start(watched)
-    if service.rust_consumer is None:
-        # Keep both events queued, as the Rust consumer does until its next batch.
-        service.process_task.cancel()
     edited.write_text("def new_text():\n    return 22\n", encoding="utf-8")
     deleted.unlink()
     # The parser skips a config file this large, so its old chunks stay stored.
@@ -163,9 +139,6 @@ async def test_repair_withholds_text_of_files_with_an_unapplied_edit_or_delete(w
     await _eventually(all_pending)
     await service.repair_after_scan()
     assert watched.endpoint.sent == ""
-
-    if service.rust_consumer is None:
-        service.process_task = asyncio.create_task(service._process_loop())
 
     async def new_text_embedded():
         return (

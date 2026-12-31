@@ -1,6 +1,6 @@
 """Shared steps for realtime tests that start the real watchdog observer.
 
-A read must not take a queue slot, and a later write must. Callers differ on
+A read must not reach the consumer, and a later write must. Callers differ on
 the access-time stimulus and on which write event they accept.
 """
 
@@ -19,7 +19,6 @@ from chunkhound.services.realtime.events import (
     SimpleEventHandler,
     watchdog_event_filter,
 )
-from chunkhound.services.realtime.service import RealtimeIndexingService
 
 # A missing event has to be waited out. The sentinel and the write use the
 # caller's filesystem timeout.
@@ -38,37 +37,38 @@ def _age_access_time(path: Path, *, hours: float) -> int:
 
 
 def _handler(
-    tmp_path: Path, queue: asyncio.Queue, loop: asyncio.AbstractEventLoop
+    tmp_path: Path, submitted: list[tuple[str, Path]], loop: asyncio.AbstractEventLoop
 ) -> SimpleEventHandler:
+    def submit(event_type: str, file_path: Path) -> tuple[bool, None]:
+        submitted.append((event_type, file_path))
+        return True, None
+
     return SimpleEventHandler(
-        queue,
-        config=Config(target_dir=tmp_path),
-        loop=loop,
+        Config(target_dir=tmp_path),
+        loop,
         root_path=tmp_path,
+        submit_callback=submit,
     )
 
 
 async def _drain_until(
-    queue: asyncio.Queue, predicate, timeout: float
+    submitted: list[tuple[str, Path]], predicate, timeout: float
 ) -> list[tuple[str, Path]]:
-    """Collect queue items until one matches `predicate` or `timeout` passes."""
-    items: list[tuple[str, Path]] = []
+    """Collect submitted events until one matches `predicate` or `timeout` passes."""
+    start = len(submitted)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            item = await asyncio.wait_for(queue.get(), 0.1)
-        except TimeoutError:
-            continue
-        items.append(item)
-        if predicate(item):
+        items = submitted[start:]
+        if any(predicate(item) for item in items):
             break
-    return items
+        await asyncio.sleep(0.05)
+    return submitted[start:]
 
 
 async def _assert_quiet(
-    queue: asyncio.Queue, timeout: float = _SILENCE_TIMEOUT_SECONDS
+    submitted: list[tuple[str, Path]], timeout: float = _SILENCE_TIMEOUT_SECONDS
 ) -> None:
-    assert await _drain_until(queue, lambda item: False, timeout) == []
+    assert await _drain_until(submitted, lambda item: False, timeout) == []
 
 
 async def _write_events_after_a_quiet_read(
@@ -80,7 +80,7 @@ async def _write_events_after_a_quiet_read(
     write_timeout: float,
     skip_if_access_time_stays: bool = False,
     before_start: Callable[[object], None] | None = None,
-    after_quiet_read: Callable[[Path, asyncio.Queue[tuple[str, Path]]], Awaitable[None]]
+    after_quiet_read: Callable[[Path, list[tuple[str, Path]]], Awaitable[None]]
     | None = None,
 ) -> tuple[Path, list[tuple[str, Path]]]:
     """Arm the real observer, require a read to stay quiet, and return the write.
@@ -98,10 +98,8 @@ async def _write_events_after_a_quiet_read(
         if age_access_hours is None
         else _age_access_time(source, hours=age_access_hours)
     )
-    queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue(
-        maxsize=RealtimeIndexingService._EVENT_QUEUE_MAXSIZE
-    )
-    handler = _handler(tmp_path, queue, asyncio.get_running_loop())
+    submitted: list[tuple[str, Path]] = []
+    handler = _handler(tmp_path, submitted, asyncio.get_running_loop())
     observer = startup_module._create_watchdog_observer()
     observer.schedule(
         handler, str(tmp_path), recursive=True, event_filter=watchdog_event_filter()
@@ -112,12 +110,11 @@ async def _write_events_after_a_quiet_read(
     try:
         sentinel.write_text("y = 1\n")
         armed = await _drain_until(
-            queue, lambda item: item[1] == sentinel.resolve(), arm_timeout
+            submitted, lambda item: item[1] == sentinel.resolve(), arm_timeout
         )
         assert armed and armed[-1][1] == sentinel.resolve()
         await asyncio.sleep(0.5)
-        while not queue.empty():
-            queue.get_nowait()
+        submitted.clear()
 
         with source.open("rb") as handle:
             handle.read()
@@ -127,14 +124,14 @@ async def _write_events_after_a_quiet_read(
             and source.stat().st_atime_ns == aged_atime
         ):
             pytest.skip("last-access updates are off on this volume")
-        await _assert_quiet(queue)
+        await _assert_quiet(submitted)
         if after_quiet_read is not None:
-            await after_quiet_read(source, queue)
+            await after_quiet_read(source, submitted)
 
         with source.open("a", encoding="utf-8") as handle:
             handle.write("z = 2\n")
         events = await _drain_until(
-            queue, lambda item: item[1] == source.resolve(), write_timeout
+            submitted, lambda item: item[1] == source.resolve(), write_timeout
         )
         return source, events
     finally:
