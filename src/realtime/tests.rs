@@ -762,3 +762,39 @@ fn stats_track_pending_in_flight_and_last_batch() {
     assert_eq!(stats.last_batch_age_seconds, Some(0.4));
     assert_eq!(stats.last_batch_outcome, Some(RunOutcome::Done));
 }
+
+#[test]
+fn stats_report_batch_composition_duration_and_flush_deadline() {
+    // Milestone 4a's full status model: last-batch composition and duration,
+    // pending counts by operation, and the next-flush deadline.
+    let mut core = core_with(1);
+    core.on_event(EventKind::Modified, path("a.py"), 0.0);
+    core.on_event(EventKind::Deleted, path("gone.py"), 0.0);
+    core.on_event(EventKind::DirCreated, path("pkg"), 0.0);
+
+    let batch = core.poll(0.6).expect("batch");
+    // max_files is 1 here, so one entry runs; the rest stays pending.
+    let stats = core.stats(0.6);
+    assert_eq!(
+        stats.last_batch_files_to_change + stats.last_batch_files_to_delete + stats.last_batch_dirs,
+        stats.last_batch_size
+    );
+    assert_eq!(stats.last_batch_started_at, Some(0.6));
+    assert_eq!(stats.last_batch_duration_seconds, None);
+    // The delete drains first (priority) plus the folder request; a.py
+    // remains as the one pending change.
+    assert_eq!(stats.pending_changes, 1);
+    assert_eq!(stats.pending_deletes, 0);
+    assert_eq!(stats.pending_folders, 0);
+    assert_eq!(stats.oldest_pending_age_seconds, Some(0.6));
+    // Oldest pending entry was queued at 0.0 and becomes ready at 0.5; the
+    // age trigger in this config is core_with's explicit 10.0s max_wait
+    // (not DEFAULT_MAX_WAIT_SECONDS, which is 3.0s), so the deadline is
+    // max(first_queued_at + max_wait, ready_at) = max(10.0, 0.5).
+    let deadline = stats.next_flush_at.expect("deadline while pending");
+    assert_eq!(deadline, 10.0);
+
+    core.on_run_finished(batch.id, RunOutcome::Done, 2.6);
+    let stats = core.stats(2.6);
+    assert_eq!(stats.last_batch_duration_seconds, Some(2.0));
+}

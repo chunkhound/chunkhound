@@ -74,7 +74,12 @@ class PDFMapping(BaseMapping):
             file_id: Optional file ID for chunk association
 
         Returns:
-            List of Chunk objects with optimal boundaries
+            List of Chunk objects with optimal boundaries. Both ``start_byte``
+            and ``end_byte`` are intentionally ``None`` for all PDF chunks
+            (including fallback error chunks) because extracted and cleaned
+            PDF text has no verbatim byte range in the source PDF file;
+            consumers must treat ``None`` as "no source slice available" and
+            read ``chunk.code`` instead.
         """
         if not PYMUPDF_AVAILABLE:
             # Return a single error chunk when PyMuPDF is not available

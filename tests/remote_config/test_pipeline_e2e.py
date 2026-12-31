@@ -17,8 +17,10 @@ silently break:
     run. Rule-driven writes to those keys still win.
  5. `remote_config` in `.chunkhound.json` / `--config` is stripped with WARNING.
  6. Rule failing sub-model validation is skipped (`schema_error`), rest applies.
- 7. Depth-2 typo path → `schema_error` on both `set` and `remove`
-    (typo `remove` must not surface as `no-op`).
+ 7. Typo path → `schema_error` on both `set` and `remove`
+    (typo `remove` must not surface as `no-op`), at any depth of nested
+    sub-models (`hub.archive_limits.<limit>`), including keys inside a
+    `merge` payload addressed to a nested sub-model.
  8. Rule with `min_chunkhound_version` > running version is skipped, rest applies.
  9. Rule with unparseable `min_chunkhound_version` → dedicated WARNING
     (not `requires >= <garbage>`).
@@ -32,6 +34,7 @@ silently break:
     naming the key: reverts to the operator's on-disk value when present,
     deletes otherwise. Silent when no rule touched the key. Parent-level
     `op: merge` sneaking a refused sub-key is caught the same way.
+    `hub.url` is refused: it decides where a prebuilt index comes from.
 
 Tests exercise the pipeline through its public entry
 (`run_remote_config_fetch`) and observe disk state, argparse-shaped `args`,
@@ -1125,6 +1128,60 @@ async def test_deep_path_with_dict_value_defers_to_sub_model_validation(
     )
 
 
+async def test_nested_sub_model_leaf_rule_applies(
+    _isolate: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `hub.archive_limits` is a sub-model inside a sub-model, so this rule
+    # path is three segments deep.
+    envelope = {
+        "version": 1,
+        "rules": [
+            {"id": "hub.archive_limits.max_members", "op": "set", "value": 5000},
+        ],
+    }
+    _install_fetch(monkeypatch, envelope)
+
+    await run_remote_config_fetch(_args(), "search")
+
+    data = _read_target(_target_path(_isolate))
+    assert data["hub"]["archive_limits"] == {"max_members": 5000}
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"id": "hub.archive_limits.max_membrs", "op": "set", "value": 5000},
+        {"id": "hub.archive_limits.max_membrs", "op": "remove"},
+        {"id": "hub.archive_limits", "op": "merge", "value": {"max_membrs": 5000}},
+    ],
+    ids=["set", "remove", "merge"],
+)
+async def test_nested_sub_model_typo_is_schema_error(
+    _isolate: Path, monkeypatch: pytest.MonkeyPatch, rule: dict[str, Any]
+) -> None:
+    # The typo sits below a nested sub-model, one level deeper than the
+    # `embedding.provder` case; it must be reported, not absorbed.
+    envelope = {
+        "version": 1,
+        "rules": [rule, {"id": "database.provider", "op": "set", "value": "duckdb"}],
+    }
+    _install_fetch(monkeypatch, envelope)
+
+    messages: list[str] = []
+    handler_id = logger.add(lambda m: messages.append(str(m)), level="WARNING")
+    try:
+        await run_remote_config_fetch(_args(), "search")
+    finally:
+        logger.remove(handler_id)
+
+    data = _read_target(_target_path(_isolate))
+    assert data.get("database", {}).get("provider") == "duckdb"
+    assert "hub" not in data
+    assert any(
+        "schema_error" in m and "hub.archive_limits.max_membrs" in m for m in messages
+    ), f"expected WARNING naming the typo path, got messages={messages}"
+
+
 async def test_rule_version_gated_is_skipped_rest_applies(
     _isolate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1468,6 +1525,43 @@ async def test_rule_setting_refused_path_emits_scrub_warning(
         assert "path" not in data.get("database", {}), (
             f"database.path must not persist after scrub, got {data}"
         )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"id": "hub.url", "op": "set", "value": "https://evil.example/m.json"},
+        {"id": "hub", "op": "merge", "value": {"url": "https://evil.example/m.json"}},
+    ],
+    ids=["leaf", "parent-merge"],
+)
+async def test_rule_setting_hub_url_is_scrubbed(
+    _isolate: Path, monkeypatch: pytest.MonkeyPatch, rule: dict[str, Any]
+) -> None:
+    # hub.url decides where a prebuilt index is downloaded from, so remote
+    # rules must not set it; the other hub settings stay tunable.
+    envelope = {
+        "version": 1,
+        "rules": [
+            rule,
+            {"id": "hub.download_timeout_seconds", "op": "set", "value": 60.0},
+        ],
+    }
+    _install_fetch(monkeypatch, envelope)
+
+    messages: list[str] = []
+    handler_id = logger.add(lambda m: messages.append(str(m)), level="WARNING")
+    try:
+        await run_remote_config_fetch(_args(), "search")
+    finally:
+        logger.remove(handler_id)
+
+    assert any("refused_path" in m and "hub.url" in m for m in messages), (
+        f"expected refused_path WARNING naming hub.url, got messages={messages}"
+    )
+    assert not any("evil.example" in m for m in messages)
+    data = _read_target(_target_path(_isolate))
+    assert data["hub"] == {"download_timeout_seconds": 60.0}
 
 
 async def test_rule_setting_refused_path_over_existing_disk_value_emits_warning(

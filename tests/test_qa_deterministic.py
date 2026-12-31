@@ -368,6 +368,12 @@ class TestQADeterministic:
                     "include": ["*"],
                     "exclude": ["*.log", "__pycache__/"],
                     "realtime_backend": realtime_backend_for_tests(),
+                    # These tests were written against the Python
+                    # consumer's per-file latency and search availability
+                    # during edits. Pin the rollback consumer explicitly
+                    # now that Rust is the default (M4a); Rust-default
+                    # end-to-end coverage lives in tests/realtime/.
+                    "realtime_consumer": "python",
                 },
             )
             embedding_manager = _build_qa_embedding_manager(config)

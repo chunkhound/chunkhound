@@ -235,6 +235,43 @@ class TestObjCProperties:
         )
 
 
+class TestObjCPropertyNames:
+    """A @property chunk carries the declared name and its attributes."""
+
+    @pytest.mark.parametrize(
+        ("declaration", "name", "attributes"),
+        [
+            (
+                "@property (nonatomic, copy) NSString *title;",
+                "title",
+                ["nonatomic", "copy"],
+            ),
+            ("@property BOOL done;", "done", None),
+            (
+                "@property (nonatomic, copy) void (^onDone)(BOOL success);",
+                "onDone",
+                ["nonatomic", "copy"],
+            ),
+            ("@property (weak) id<Delegate> delegate;", "delegate", ["weak"]),
+            ("@property (strong) NSArray<NSString *> *items;", "items", ["strong"]),
+            (
+                "@property (getter=isOn) BOOL on;",
+                "on",
+                ["getter=isOn"],
+            ),
+            ("@property CGFloat width, height;", "width, height", None),
+        ],
+    )
+    def test_property_name_and_attributes(self, declaration, name, attributes):
+        code = f"@interface Task : NSObject\n{declaration}\n@end\n"
+
+        chunks = parse_objc(code)
+
+        props = [c for c in chunks if c.chunk_type == ChunkType.PROPERTY]
+        assert [c.symbol for c in props] == [name]
+        assert (props[0].metadata or {}).get("attributes") == attributes
+
+
 class TestObjCComments:
     """Test parsing of Objective-C comments."""
 
@@ -393,6 +430,85 @@ class TestObjCModernLiterals:
             "array literal not preserved in any chunk; codes were: "
             f"{[c.code for c in chunks]}"
         )
+
+
+class TestObjCImportsAndCCode:
+    """Imports and C code of an Objective-C file are indexed like the classes."""
+
+    def test_imports_and_c_definitions(self):
+        code = """\
+#import "Session.h"
+#import <Foundation/Foundation.h>
+@import UIKit;
+
+typedef void (^SessionHandler)(NSError *error);
+
+struct Point3 {
+    float x, y, z;
+};
+
+static NSString *const kSessionName = @"session";
+
+@implementation Session
+
+static void LogSession(void) {
+    NSLog(@"session");
+}
+
+- (void)start {
+    int local = 2;
+    LogSession();
+}
+
+@end
+
+static NSString *SessionDescription(int state) {
+    return [NSString stringWithFormat:@"state %d", state];
+}
+"""
+        observed = {(c.chunk_type, c.symbol, int(c.start_line)) for c in parse_objc(code)}
+
+        assert observed == {
+            (
+                ChunkType.IMPORT,
+                "import_Session.h_import_Foundation.h_import_UIKit",
+                1,
+            ),
+            (ChunkType.TYPE_ALIAS, "SessionHandler", 5),
+            (ChunkType.CLASS, "Point3", 7),
+            (ChunkType.VARIABLE, "kSessionName", 11),
+            (ChunkType.FUNCTION, "LogSession", 15),
+            (ChunkType.METHOD, "-start", 19),
+            (ChunkType.FUNCTION, "SessionDescription", 26),
+        }
+
+    @pytest.mark.parametrize(
+        ("head", "tail", "name"),
+        [
+            ("typedef NS_ENUM(NSInteger, State)", "", "State"),
+            ("typedef NS_ENUM (unsigned int, State)", "", "State"),
+            ("typedef NS_OPTIONS(NSUInteger, State)", "", "State"),
+            ("typedef NS_CLOSED_ENUM(NSInteger, State)", "", "State"),
+            ("typedef CF_ENUM(CFIndex, State)", "", "State"),
+            ("typedef NS_ERROR_ENUM(StateDomain, State)", "", "State"),
+            ("typedef NS_ERROR_ENUM(NSInteger, StateDomain, State)", "", "State"),
+            ("typedef NS_ENUM(NSInteger, State)", " API_AVAILABLE(ios(13.0))", "State"),
+            ("typedef NS_ENUM(NSInteger)", " State", "State"),
+            ("NS_ENUM(NSInteger)", "", None),
+        ],
+    )
+    def test_enum_macro_does_not_hide_the_code_after_it(self, head, tail, name):
+        enum = f"{head} {{\n    StateIdle = 0,\n    StateOn,\n}}{tail};"
+        code = f"{enum}\n\nstatic int activeSessions;\n\nvoid run(void) {{\n}}\n"
+
+        chunks = parse_objc(code)
+
+        by_symbol = {c.symbol: c for c in chunks}
+        # An enum without a name has no chunk, as in C
+        assert set(by_symbol) == {"activeSessions", "run"} | ({name} if name else set())
+        if name:
+            # The chunk has the text of the file, not what the parser was shown
+            assert by_symbol[name].code.startswith(f"{head} {{\n    StateIdle = 0,")
 
 
 class TestObjCPropertySynthesis:

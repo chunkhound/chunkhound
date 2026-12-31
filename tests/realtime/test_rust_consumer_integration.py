@@ -308,6 +308,43 @@ def test_real_consumer_directory_delete_removes_subtree(real_env):
     assert not _text_hits(provider, "deeper_marker")
 
 
+def test_real_consumer_folder_rename_reconciles_both_prefixes(real_env):
+    """Folder rename (wiki section 9 open item, resolved for Milestone 4a):
+    the producer reports a rename as a delete of the old folder plus a
+    create of the new one. The expansion step must index the new prefix,
+    remove the old prefix's rows, and leave no orphans."""
+    root, _db_dir, config, services, provider, start_consumer = real_env
+    service = RealtimeIndexingService(services, config)
+    consumer = start_consumer(
+        max_files=100,
+        max_wait_seconds=0.5,
+        folder_discovery=service._collect_supported_files,
+    )
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    inside = sub / "a.py"
+    _write(inside, "def rename_marker():\n    return 1\n")
+    consumer.submit_event("created", str(inside))
+    _wait_until(
+        lambda: _file_row(provider, inside) is not None,
+        message="file indexed before rename",
+    )
+
+    renamed = root / "renamed"
+    sub.rename(renamed)
+    moved = renamed / "a.py"
+    consumer.submit_event("dir_deleted", str(sub))
+    consumer.submit_event("dir_created", str(renamed))
+
+    _wait_until(
+        lambda: _file_row(provider, moved) is not None
+        and _file_row(provider, inside) is None,
+        message="rename reconciled: new prefix indexed, old prefix gone",
+    )
+    assert _text_hits(provider, "rename_marker")
+    assert consumer.status()["last_error"] is None
+
+
 def test_real_consumer_directory_delete_respects_prefix_boundary(real_env):
     """PR #831 review issue 11: deleting prefix ``sub`` must not touch ``sub2``.
 

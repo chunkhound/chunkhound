@@ -3,6 +3,7 @@
 Maps CSS AST nodes to semantic chunks:
 - rule_set            → DEFINITION (selector string as name)
 - @media/@keyframes   → BLOCK
+- other at-rules      → BLOCK (top level only, e.g. @font-face, @page, @layer)
 - :root / * with vars → STRUCTURE
 - @import             → IMPORT
 - comment             → COMMENT
@@ -114,6 +115,7 @@ class CssMapping(BaseMapping):
                 (media_statement) @definition
                 (keyframes_statement) @definition
                 (supports_statement) @definition
+                (stylesheet (at_rule) @definition)
             """
         elif concept == UniversalConcept.STRUCTURE:
             # Intentionally the same query as DEFINITION — both scan rule_set nodes.

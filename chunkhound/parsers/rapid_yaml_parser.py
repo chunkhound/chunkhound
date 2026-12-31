@@ -9,12 +9,18 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
 
 from chunkhound.core.models.chunk import Chunk
-from chunkhound.core.types.common import ChunkType, FileId, Language
+from chunkhound.core.types.common import (
+    ByteOffset,
+    ChunkType,
+    FileId,
+    Language,
+    LineNumber,
+)
 from chunkhound.interfaces.language_parser import LanguageParser, ParseResult
 from chunkhound.parsers.chunk_splitter import (
     CASTConfig,
@@ -22,7 +28,11 @@ from chunkhound.parsers.chunk_splitter import (
     universal_to_chunk,
 )
 from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
-from chunkhound.parsers.universal_parser import UniversalParser
+from chunkhound.parsers.universal_parser import (
+    UniversalParser,
+    _resolve_byte_range,
+    _SourceText,
+)
 from chunkhound.parsers.yaml_template_sanitizer import sanitize_helm_templates
 from chunkhound.utils.chunk_deduplication import deduplicate_chunks
 
@@ -45,8 +55,6 @@ def _env_wants_tree_sitter() -> bool:
 
 class RapidYamlParser(LanguageParser):
     """LanguageParser implementation that prefers RapidYAML, with fallback."""
-
-    _KEY_NODE_TYPES = {"KEYVAL", "KEYMAP", "KEYSEQ"}
 
     def __init__(
         self, fallback: UniversalParser, cast_config: CASTConfig | None = None
@@ -197,6 +205,8 @@ class RapidYamlParser(LanguageParser):
                 perf=perf,
                 cast_config=self._cast_config,
                 file_path=file_path,
+                source_content=content,
+                source_lines=sanitized.source_lines,
             )
             chunks = builder.build_chunks()
             # Accumulate perf
@@ -357,7 +367,6 @@ class _LineLocator:
         first_line: str,
         depth: int,
         node_type: str = "KEYVAL",
-        parent_key: str | None = None,
         emitted_yaml: str | None = None,
         list_marker: str = "",
     ) -> tuple[int, int]:
@@ -367,7 +376,6 @@ class _LineLocator:
             first_line: First line of emitted YAML
             depth: Nesting depth of node
             node_type: Type of node (KEYVAL, KEYSEQ, KEYMAP)
-            parent_key: Optional parent key name for scoped search
             emitted_yaml: Full emitted YAML for multi-line context
             list_marker: "- " (once per list) if node is the first key of a list item
         """
@@ -394,15 +402,10 @@ class _LineLocator:
             )
             if len(context_lines) >= 2:  # Need at least 2 lines for good context
                 idx = self._find_by_context(context_lines, start_search)
-                if idx is None and start_search > 0:
-                    # Retry from beginning if not found
-                    idx = self._find_by_context(context_lines, 0)
 
-        # Level 2: Single-line with parent scope awareness
-        if idx is None and parent_key and not list_marker:
-            idx = self._find_with_parent_scope(first_line, start_search, parent_key)
-
-        # Level 3: Node-type specific search (KEYSEQ special handling)
+        # Level 2: Node-type specific search (KEYSEQ special handling).
+        # Nodes come in document order, and start_search is past the parent's line.
+        # So the first match is the node's own line, even if a later block repeats it.
         if idx is None and list_marker:
             marked_line = list_marker + first_line
             idx = self._find_from(marked_line, start_search, node_type)
@@ -413,7 +416,7 @@ class _LineLocator:
             if idx is None and start_search > 0:
                 idx = self._find_from(first_line, 0, node_type)
 
-        # Level 4: Fallback counter
+        # Level 3: Fallback counter
         if idx is None:
             self.fallback_line += 1
             return self.fallback_line, self.fallback_line
@@ -573,50 +576,6 @@ class _LineLocator:
 
         return None
 
-    def _find_with_parent_scope(
-        self,
-        target_line: str,
-        start: int,
-        parent_key: str,
-    ) -> int | None:
-        """Find target_line within parent key's scope.
-
-        Strategy: Search for parent_key, then look for target_line after it
-        within the parent's indentation block.
-        """
-        stripped_target = target_line.strip()
-        parent_stripped = f"{parent_key}:"
-
-        # Find parent key starting from start position
-        parent_idx = None
-        for idx in range(max(0, start), len(self._stripped_lines)):
-            if self._stripped_lines[idx] == parent_stripped:
-                parent_idx = idx
-                break
-
-        if parent_idx is None:
-            return None
-
-        # Get parent indentation
-        parent_indent = self._indent_level(self.lines[parent_idx])
-
-        # Search for target_line within parent's block (higher indent)
-        for idx in range(parent_idx + 1, len(self.lines)):
-            line = self.lines[idx]
-            stripped = line.strip()
-
-            if not stripped:  # Skip blank lines
-                continue
-
-            indent = self._indent_level(line)
-            if indent <= parent_indent:  # Exited parent block
-                break
-
-            if stripped == stripped_target or stripped.startswith(stripped_target):
-                return idx
-
-        return None
-
     def _find_keyseq_item(self, target_line: str, start: int) -> int | None:
         """Find KEYSEQ list item starting from position.
 
@@ -653,6 +612,8 @@ class _RapidYamlChunkBuilder:
         perf: _RymlPerf | None = None,
         cast_config: CASTConfig | None = None,
         file_path: Path | None = None,
+        source_content: str | None = None,
+        source_lines: Sequence[int] = (),
     ) -> None:
         self.ryml = ryml_module
         self.tree = tree
@@ -665,6 +626,16 @@ class _RapidYamlChunkBuilder:
         self.locator = _LineLocator(content, perf=self.perf)
         self._decoder = ryml_module.u
         self.chunk_splitter = ChunkSplitter(cast_config or CASTConfig())
+        # Lines and byte offsets of chunks point into the file as read, not
+        # into the sanitized text that ryml parses
+        if source_content is None:
+            source_content = content
+        self.source = _SourceText(source_content)
+        self._lines_match_source = source_content == content
+        # Line in the file of each line of content, when the two differ
+        self._source_lines = (
+            tuple(source_lines) if len(source_lines) == len(self.lines) else ()
+        )
 
     def build_chunks(self) -> list[Chunk]:
         self.tree.clear()
@@ -694,8 +665,8 @@ class _RapidYamlChunkBuilder:
                 else:
                     path = path[:ancestor_len] + [key_text]
 
-            node_type = self.tree.type_str(node)
-            if node_type not in RapidYamlParser._KEY_NODE_TYPES:
+            node_type = self._keyed_node_type(node)
+            if node_type is None:
                 continue
 
             if path:
@@ -705,13 +676,7 @@ class _RapidYamlChunkBuilder:
             else:
                 symbol = f"yaml_node_{node}"
 
-            # Get parent key from path for context-aware line location
-            # path[-1] is the current node, path[-2] is the actual parent
-            parent_key = path[-2] if len(path) >= 2 else None
-
-            chunks.extend(
-                self._create_chunk(node, node_type, symbol, depth, parent_key)
-            )
+            chunks.extend(self._create_chunk(node, node_type, symbol, depth))
 
         # Deduplicate chunks to prevent duplicate chunk IDs
         # (e.g., YAML files with repeated config values like "name: example-config")
@@ -725,7 +690,6 @@ class _RapidYamlChunkBuilder:
         node_type: str,
         symbol: str,
         depth: int,
-        parent_key: str | None = None,
     ) -> list[Chunk]:
         with _suppress_c_output():
             _t0 = perf_counter()
@@ -739,7 +703,6 @@ class _RapidYamlChunkBuilder:
             first_line=first_line,
             depth=depth,
             node_type=node_type,
-            parent_key=parent_key,
             emitted_yaml=normalized,
             list_marker=self._list_marker(node),
         )
@@ -775,14 +738,57 @@ class _RapidYamlChunkBuilder:
 
         # Convert each validated chunk to Chunk
         return [
-            universal_to_chunk(
+            self._in_source(
+                universal_to_chunk(
+                    uc,
+                    file_path=self.file_path,
+                    file_id=self.file_id,
+                    language=Language.YAML,
+                ),
                 uc,
-                file_path=self.file_path,
-                file_id=self.file_id,
-                language=Language.YAML,
             )
             for uc in validated_chunks
         ]
+
+    def _in_source(self, chunk: Chunk, uc: UniversalChunk) -> Chunk:
+        """Point a chunk's line range and byte offsets at the file as read.
+
+        ryml parses the sanitized text, whose lines differ from the file's
+        when the Helm template sanitizer rewrote it. Offsets are left unset for
+        text the sanitizer changed, as it isn't in the file: an offset that
+        points at other text is worse than none.
+        """
+        if self._lines_match_source:
+            start_byte, end_byte = _resolve_byte_range(self.source, uc)
+            return replace(chunk, start_byte=start_byte, end_byte=end_byte)
+        if self._source_lines:
+            start, end = self._to_source_lines(uc.start_line, uc.end_line)
+            uc = replace(uc, start_line=start, end_line=end)
+            chunk = replace(
+                chunk, start_line=LineNumber(start), end_line=LineNumber(end)
+            )
+            span = self.source.locate(uc)
+        else:
+            return chunk
+        if span is None:
+            return chunk
+        return replace(
+            chunk,
+            start_byte=ByteOffset(self.source.byte_offset(span[0])),
+            end_byte=ByteOffset(self.source.byte_offset(span[1])),
+        )
+
+    def _to_source_lines(self, start_line: int, end_line: int) -> tuple[int, int]:
+        """Lines in the file that a range of sanitized lines came from."""
+        lines = self._source_lines
+        first = min(max(start_line, 1), len(lines))
+        last = min(max(end_line, first), len(lines))
+        start, end = lines[first - 1], lines[last - 1]
+        # A rewrite may fold several file lines into one: the range ends just
+        # before the file line of the next sanitized line
+        if last < len(lines):
+            end = max(end, lines[last] - 1)
+        return start, end
 
     def _list_marker(self, node: int) -> str:
         """Return the "- " markers in front of node if it opens a list item."""
@@ -807,6 +813,20 @@ class _RapidYamlChunkBuilder:
         if start_idx >= len(self.lines):
             return ""
         return "\n".join(self.lines[start_idx:end_idx])
+
+    def _keyed_node_type(self, node: int) -> str | None:
+        """Return KEYVAL, KEYMAP or KEYSEQ, or None for a node without a key.
+
+        type_str() isn't used for this: it appends "***" when the node also has
+        an anchor, an alias, a tag or a null value.
+        """
+        if not self.tree.has_key(node):
+            return None
+        if self.tree.is_map(node):
+            return "KEYMAP"
+        if self.tree.is_seq(node):
+            return "KEYSEQ"
+        return "KEYVAL"
 
     def _key_text(self, node: int) -> str | None:
         key = self.tree.key(node)

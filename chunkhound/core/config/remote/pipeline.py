@@ -9,7 +9,8 @@ Step order:
 4. Rule loop against a working-copy dict:
    4a apply matching rules
    4b scrub refused fields (operator-owned paths that remote must never
-      influence — DB location, target dir, embeddings kill-switch)
+      influence — DB location, target dir, embeddings kill-switch,
+      hub manifest URL)
    4c self-register remote_config.url / .auth_header so subsequent runs
       converge on the same discovery inputs without CLI/env repetition
    4d terminal delta-only gate: the post-rules config must not introduce
@@ -51,6 +52,8 @@ from .fetcher import url_scheme_ok
 # Discovery-layer self-registration seeds the on-disk value on the first
 # successful fetch and never overwrites it thereafter; see
 # _self_register_remote.
+# hub.url decides where a prebuilt index is downloaded from, so it stays
+# with the operator; the other hub settings are budgets remote may tune.
 REFUSED_PATHS: tuple[str, ...] = (
     "database.path",
     "target_dir",
@@ -58,6 +61,7 @@ REFUSED_PATHS: tuple[str, ...] = (
     "local_config_file",
     "global_config_file",
     "config_file",
+    "hub.url",
 )
 
 

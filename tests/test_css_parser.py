@@ -413,5 +413,43 @@ def test_root_vars_tail_position_in_selector_list(css_parser):
     )
 
 
+@pytest.mark.parametrize("language", [Language.CSS, Language.SCSS])
+@pytest.mark.parametrize(
+    ("code", "symbol"),
+    [
+        ('@font-face { font-family: "Inter"; src: url(i.woff2); }', "@font-face_line1"),
+        ('@property --angle { syntax: "<angle>"; }', "@property --angle"),
+        ("@page :first { margin: 1in; }", "@page :first"),
+        ("@counter-style thumbs { system: cyclic; }", "@counter-style thumbs"),
+        ("@layer reset, base;", "@layer reset, base"),
+        ("@theme { --color-brand: #123456; }", "@theme"),
+    ],
+)
+def test_top_level_at_rules_are_indexed(language, code, symbol):
+    """At-rules without a dedicated grammar node must not be lost."""
+    parser = ParserFactory().create_parser(language)
+    chunks = parser.parse_content(code, f"test.{language.value}", file_id=1)
+    assert [(c.symbol, c.code, c.chunk_type) for c in chunks] == [
+        (symbol, code, ChunkType.BLOCK)
+    ]
+
+
+def test_nested_at_rule_stays_in_its_rule_set(css_parser):
+    """``@apply`` inside a rule set is part of that rule, not its own chunk."""
+    code = ".b { @apply px-4; }"
+    chunks = css_parser.parse_content(code, "test.css", file_id=1)
+    assert [(c.symbol, c.code) for c in chunks] == [(".b", code)]
+
+
+@pytest.mark.parametrize("language", [Language.CSS, Language.SCSS])
+def test_long_at_rule_name_is_marked_as_truncated(language):
+    """A cut at-rule name ends in "...", like a cut selector does."""
+    layers = ", ".join(f"layer{i}" for i in range(40))
+    code = f"@layer {layers};"
+    parser = ParserFactory().create_parser(language)
+    chunks = parser.parse_content(code, f"test.{language.value}", file_id=1)
+    assert [c.symbol for c in chunks] == [code[:60] + "..."]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -94,3 +94,5 @@ DatabaseFilesystemError = _native_module.DatabaseFilesystemError
 PipelineCancellationToken = _native_module.PipelineCancellationToken
 PipelineCancelledError = _native_module.PipelineCancelledError
 RustRealtimeConsumer = _native_module.RustRealtimeConsumer
+DEFAULT_MAX_FILES = getattr(_native_module, "DEFAULT_MAX_FILES", 100)
+DEFAULT_MAX_WAIT_SECONDS = getattr(_native_module, "DEFAULT_MAX_WAIT_SECONDS", 3.0)
