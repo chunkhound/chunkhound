@@ -6,6 +6,7 @@ including classes, interfaces, methods, properties, namespaces, attributes,
 and XML documentation comments.
 """
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,15 @@ from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 if TYPE_CHECKING:
     from chunkhound.parsers.universal_engine import UniversalConcept
+
+_LITERALS = (
+    "integer_literal",
+    "real_literal",
+    "string_literal",
+    "character_literal",
+    "boolean_literal",
+    "null_literal",
+)
 
 
 class CSharpMapping(BaseMapping):
@@ -194,6 +204,33 @@ class CSharpMapping(BaseMapping):
             (field_declaration) @definition
 
             (local_declaration_statement) @definition
+
+            ; A local function of a Program.cs
+            (global_statement
+                (local_function_statement
+                    name: (identifier) @name
+                ) @definition
+            )
+            """
+
+        elif concept == UniversalConcept.BLOCK:
+            # Top-level statements of a Program.cs: app.MapGet("/", ...), app.Run()
+            return """
+            (compilation_unit
+                (global_statement
+                    [
+                        (do_statement)
+                        (expression_statement)
+                        (for_statement)
+                        (foreach_statement)
+                        (if_statement)
+                        (switch_statement)
+                        (try_statement)
+                        (using_statement)
+                        (while_statement)
+                    ] @definition
+                )
+            )
             """
 
         elif concept == UniversalConcept.COMMENT:
@@ -206,16 +243,13 @@ class CSharpMapping(BaseMapping):
             (using_directive) @definition
             """
 
-        elif concept == UniversalConcept.STRUCTURE:
+        else:  # STRUCTURE
             return """
             (compilation_unit
                 (using_directive)* @imports
                 (namespace_declaration)? @namespace
             ) @definition
             """
-
-        else:
-            return None
 
     def extract_name(
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
@@ -280,6 +314,9 @@ class CSharpMapping(BaseMapping):
 
             return "unnamed_definition"
 
+        elif concept == UniversalConcept.BLOCK:
+            return self._statement_name(captures["definition"], source)
+
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
                 node = captures["definition"]
@@ -293,10 +330,31 @@ class CSharpMapping(BaseMapping):
                 return self.get_node_text(node, source).strip()
             return "unnamed_import"
 
-        elif concept == UniversalConcept.STRUCTURE:
-            return "file_structure"
+        return "file_structure"
 
-        return "unnamed"
+    def _statement_name(self, node: TSNode, source: str) -> str:
+        """Name a top-level statement: app.MapGet("/") or statement_line_<line>."""
+        call = None
+        if node.type == "expression_statement":
+            call = next(iter(node.named_children), None)
+        if call is not None and call.type == "await_expression":
+            call = next(iter(call.named_children), None)
+        if call is not None and call.type == "invocation_expression":
+            function = call.child_by_field_name("function")
+            if function is not None and function.type in (
+                "identifier",
+                "member_access_expression",
+            ):
+                name = "".join(self.get_node_text(function, source).split())
+                arguments = call.child_by_field_name("arguments")
+                if arguments is not None:
+                    text = self.get_node_text(arguments, source)
+                    if first := re.match(r'\(\s*("[^"\n]*")\s*[,)]', text):
+                        return f"{name}({first.group(1)})"
+                # A chain like a.MapGet("/x").WithName("y") has no short name
+                if "(" not in name:
+                    return name
+        return f"statement_line_{node.start_point[0] + 1}"
 
     def extract_content(
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
@@ -317,7 +375,10 @@ class CSharpMapping(BaseMapping):
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
     ) -> dict[str, Any]:
         """Extract C#-specific metadata."""
-        from chunkhound.parsers.universal_engine import UniversalConcept
+        from chunkhound.parsers.universal_engine import (
+            TOP_LEVEL_STATEMENT,
+            UniversalConcept,
+        )
 
         source = content.decode("utf-8")
         metadata: dict[str, Any] = {}
@@ -346,6 +407,7 @@ class CSharpMapping(BaseMapping):
                     "conversion_operator_declaration": "operator",
                     "indexer_declaration": "indexer",
                     "local_declaration_statement": "local_constant",
+                    "local_function_statement": "function",
                 }
                 metadata["kind"] = kind_map.get(def_node.type, "unknown")
 
@@ -365,6 +427,9 @@ class CSharpMapping(BaseMapping):
                 modifiers = self.extract_access_modifiers(def_node, source)
                 if modifiers:
                     metadata["modifiers"] = modifiers
+
+        elif concept == UniversalConcept.BLOCK:
+            metadata[TOP_LEVEL_STATEMENT] = True
 
         return metadata
 
@@ -699,31 +764,10 @@ class CSharpMapping(BaseMapping):
 
         modifiers = []
         try:
-            # Look for modifier tokens
-            # Tree-sitter C# grammar uses bare keyword names as node types
-            # (e.g., "static", "readonly")
-            # NOT suffixed with "_keyword" (e.g., NOT "static_keyword")
-            for child in self.walk_tree(node):
-                if child and child.type in [
-                    "public",
-                    "private",
-                    "protected",
-                    "internal",
-                    "static",
-                    "readonly",
-                    "abstract",
-                    "virtual",
-                    "override",
-                    "sealed",
-                    "async",
-                    "extern",
-                    "partial",
-                    "unsafe",
-                    "const",
-                ]:
-                    modifier_text = self.get_node_text(child, source).strip()
-                    if modifier_text:
-                        modifiers.append(modifier_text)
+            # Only its own: a class also contains the modifiers of its members
+            for child in node.children:
+                if child.type == "modifier":
+                    modifiers.append(self.get_node_text(child, source).strip())
 
         except Exception as e:
             logger.error(f"Failed to extract C# access modifiers: {e}")
@@ -942,127 +986,42 @@ class CSharpMapping(BaseMapping):
                         name = self.get_node_text(name_node, source).strip()
                         constants.append({"name": name, "value": name})
 
-        # Handle field declarations with const or readonly static modifiers
-        if def_node.type == "field_declaration":
-            # Check for const or (readonly + static) modifiers
+        # Handle const and static readonly fields, and const locals
+        if def_node.type in ("field_declaration", "local_declaration_statement"):
             modifiers = self.extract_access_modifiers(def_node, source)
-            has_const = "const" in modifiers
-            has_readonly = "readonly" in modifiers
-            has_static = "static" in modifiers
-
-            if has_const or (has_readonly and has_static):
-                # Extract variable declarator
-                for child in self.walk_tree(def_node):
-                    if child and child.type == "variable_declarator":
-                        # Get the identifier (field name)
-                        name_node = self.find_child_by_type(child, "identifier")
-                        if name_node:
-                            name = self.get_node_text(name_node, source).strip()
-
-                            # Get the initializer value
-                            value_text = ""
-                            for init_child in self.walk_tree(child):
-                                if init_child and init_child.type in (
-                                    "integer_literal",
-                                    "real_literal",
-                                    "string_literal",
-                                    "character_literal",
-                                    "boolean_literal",
-                                    "null_literal",
-                                ):
-                                    value_text = self.get_node_text(
-                                        init_child, source
-                                    ).strip()
-                                    break
-
-                            # Truncate to 50 chars if longer
-                            if len(value_text) > MAX_CONSTANT_VALUE_LENGTH:
-                                value_text = value_text[:MAX_CONSTANT_VALUE_LENGTH]
-
-                            # Extract type
-                            type_text = ""
-                            for type_child in self.walk_tree(def_node):
-                                if type_child and type_child.type in (
-                                    "predefined_type",
-                                    "identifier_name",
-                                    "generic_name",
-                                    "array_type",
-                                    "nullable_type",
-                                ):
-                                    type_text = self.get_node_text(
-                                        type_child, source
-                                    ).strip()
-                                    break
-
-                            const_info: dict[str, str] = {
-                                "name": name,
-                                "value": value_text,
-                            }
-                            if type_text:
-                                const_info["type"] = type_text
-
-                            constants.append(const_info)
-
-        # Handle local const declarations (method-level)
-        if def_node.type == "local_declaration_statement":
-            # Check for const modifier
-            modifiers = self.extract_access_modifiers(def_node, source)
-            has_const = "const" in modifiers
-
-            if has_const:
-                # Extract variable declarator
-                for child in self.walk_tree(def_node):
-                    if child and child.type == "variable_declarator":
-                        # Get the identifier (local const name)
-                        name_node = self.find_child_by_type(child, "identifier")
-                        if name_node:
-                            name = self.get_node_text(name_node, source).strip()
-
-                            # Get the initializer value
-                            value_text = ""
-                            for init_child in self.walk_tree(child):
-                                if init_child and init_child.type in (
-                                    "integer_literal",
-                                    "real_literal",
-                                    "string_literal",
-                                    "character_literal",
-                                    "boolean_literal",
-                                    "null_literal",
-                                ):
-                                    value_text = self.get_node_text(
-                                        init_child, source
-                                    ).strip()
-                                    break
-
-                            # Truncate to 50 chars if longer
-                            if len(value_text) > MAX_CONSTANT_VALUE_LENGTH:
-                                value_text = value_text[:MAX_CONSTANT_VALUE_LENGTH]
-
-                            # Extract type
-                            type_text = ""
-                            for type_child in self.walk_tree(def_node):
-                                if type_child and type_child.type in (
-                                    "predefined_type",
-                                    "identifier_name",
-                                    "generic_name",
-                                    "array_type",
-                                    "nullable_type",
-                                ):
-                                    type_text = self.get_node_text(
-                                        type_child, source
-                                    ).strip()
-                                    break
-
-                            const_info: dict[str, str] = {
-                                "name": name,
-                                "value": value_text,
-                            }
-                            if type_text:
-                                const_info["type"] = type_text
-
-                            constants.append(const_info)
+            is_constant = "const" in modifiers or (
+                def_node.type == "field_declaration"
+                and {"readonly", "static"} <= set(modifiers)
+            )
+            declaration = self.find_child_by_type(def_node, "variable_declaration")
+            if is_constant and declaration is not None:
+                constants.extend(self._declared_constants(declaration, source))
 
         return constants if constants else None
+
+    def _declared_constants(
+        self, declaration: TSNode, source: str
+    ) -> list[dict[str, str]]:
+        """Get name, literal value and type of the variables of a declaration."""
+        type_node = declaration.child_by_field_name("type")
+        constants = []
+        for declarator in declaration.named_children:
+            name_node = declarator.child_by_field_name("name")
+            if declarator.type != "variable_declarator" or name_node is None:
+                continue
+            value = ""
+            for child in self.walk_tree(declarator):
+                if child and child.type in _LITERALS:
+                    value = self.get_node_text(child, source).strip()
+                    break
+            constant = {
+                "name": self.get_node_text(name_node, source).strip(),
+                "value": value[:MAX_CONSTANT_VALUE_LENGTH],
+            }
+            if type_node is not None:
+                constant["type"] = self.get_node_text(type_node, source).strip()
+            constants.append(constant)
+        return constants
 
     def resolve_import_paths(
         self, import_text: str, base_dir: Path, source_file: Path
