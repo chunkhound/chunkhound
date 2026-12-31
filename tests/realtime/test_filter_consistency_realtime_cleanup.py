@@ -720,7 +720,7 @@ def test_file_link_to_an_ignored_file_is_not_indexed(tmp_path: Path) -> None:
         config=_build_config(root, tmp_path / "unused.duckdb"), root_path=root
     )
 
-    assert not path_filter.should_index(root / "src" / "a.py")
+    assert path_filter.watchdog_path(root / "src" / "a.py", "created") is None
 
 
 def test_filter_without_a_config_applies_only_language_filtering(
@@ -745,7 +745,7 @@ def test_filter_without_a_config_applies_only_language_filtering(
         (root / "alias.py").symlink_to(root / "data.xyzunk")
     except OSError:
         pytest.skip("this system does not allow creating a file symlink")
-    assert not path_filter.should_index(root / "alias.py")
+    assert path_filter.watchdog_path(root / "alias.py", "created") is None
 
 
 def test_ignore_engine_error_on_a_new_directory_marks_the_filter_degraded(
@@ -1560,6 +1560,27 @@ async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> No
     path_filter = RealtimePathFilter(config=config, root_path=root)
     files, _, _, _ = path_filter.walk_files(root)
     assert files == [real]
+
+    # A new folder brings its links along, so the folder event must skip them
+    # as the walk does, even when a link's target is outside the project.
+    outside = tmp_path / "outside.py"
+    outside.write_text("O = 1\n", encoding="utf-8")
+    folder = root / "new"
+    folder.mkdir()
+    (folder / "own.py").write_text("N = 1\n", encoding="utf-8")
+    _file_symlink(folder / "outside.py", outside)
+    _file_symlink(folder / "good.py", real)
+    submitted.clear()
+    handler.dispatch(FileCreatedEvent(str(folder / "outside.py")))
+    handler.dispatch(DirCreatedEvent(str(folder)))
+    await asyncio.sleep(0)
+    assert submitted == [("dir_created", folder.resolve())]
+    service = RealtimeIndexingService(
+        create_services(tmp_path / "alias.duckdb", config), config
+    )
+    service.watch_path = root
+    # The Rust consumer indexes exactly what folder discovery returns.
+    assert service._collect_supported_files(folder) == [folder / "own.py"]
 
 
 @pytest.mark.asyncio
