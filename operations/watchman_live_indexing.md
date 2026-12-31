@@ -177,10 +177,12 @@ Fields that are useful during diagnosis:
 - `pipeline.filtered_event_count`, `pipeline.suppressed_duplicate_count`,
   `pipeline.translation_error_count`, `pipeline.processing_error_count`: counts
   for common “connected but not converging” failure modes
-- `event_pressure`: bounded hot-path diagnosis for one representative noisy path
-  or subtree, including whether the culprit is `included` or `excluded`, the
-  recent `events_in_window`, and how many same-path updates were collapsed into
-  `coalesced_updates`
+- `pipeline.filtered_event_count` and `pipeline.last_source_event_*`: rising
+  counts with no corresponding `pipeline.last_accepted_event_*` progress mean
+  watch traffic is being filtered out before queue admission (see the
+  interpretation guide below). The former `event_pressure` hot-path sample was
+  a Python-consumer internal and no longer exists; the Rust consumer reports
+  backlog through the pending/in-flight status fields instead
 - `watchman_watch_root` and `watchman_relative_root`: the resolved
   `watch-project` mapping
 - `watchman_socket_path`, `watchman_statefile_path`, `watchman_logfile_path`,
@@ -214,15 +216,17 @@ Quick interpretation guide:
 - `live_indexing_state == "stalled"` now also degrades the top-level
   `daemon_status.status`; operators should not see a stalled daemon summarized
   as `ready`.
-- `event_pressure.sample_scope == "excluded"` with rising
-  `event_pressure.events_in_window`: an excluded noisy path is dominating watch
-  traffic, but it is still being filtered before queue admission; adjust your
-  explicit include/exclude config or move that subtree outside the watched root
-  if the noise is expected.
-- `event_pressure.sample_scope == "included"` with rising
-  `event_pressure.coalesced_updates`: one in-scope file is being rewritten
-  continuously; ChunkHound is collapsing same-path follow-up work to the newest
-  generation instead of growing the queue without bound.
+- `pipeline.filtered_event_count` rising while
+  `pipeline.last_accepted_event_*` stays flat: noisy paths are dominating watch
+  traffic but being filtered before queue admission; adjust your explicit
+  include/exclude config or move that subtree outside the watched root if the
+  noise is expected. (`pipeline.last_source_event_*` names the most recent
+  filtered path.)
+- `pipeline.last_accepted_event_*` advancing rapidly for one path with backlog
+  not growing: one in-scope file is being rewritten continuously; the Rust
+  consumer collapses same-path follow-up work into its batching/quiet-period
+  logic instead of growing the queue without bound, and
+  `pipeline.suppressed_duplicate_count` counts dropped duplicates.
 - `status == "degraded"` or `service_state == "degraded"`: inspect
   `last_error`, `watchman_loss_of_sync`, and the daemon/Watchman log files.
 - `query_ready == true` means the daemon has already completed an initial index

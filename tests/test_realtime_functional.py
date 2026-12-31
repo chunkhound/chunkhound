@@ -1128,8 +1128,9 @@ class TestRealtimeFunctional:
             assert stats["monitoring_mode"] == "uninitialized"
             assert stats["service_state"] == "stopped"
             assert stats["monitoring_ready"] is False
-            assert service.event_consumer_task is None
-            assert service.process_task is None
+            # The Python consumer tasks are gone with the Python consumer;
+            # stop() must leave no Rust consumer behind either.
+            assert service.rust_consumer is None
         finally:
             await service.stop()
             services.provider.disconnect()

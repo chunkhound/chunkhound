@@ -840,8 +840,9 @@ class RealtimeStartupMixin:
         # hop). `submit_event` records the queue result itself, so the
         # producer-side status counters keep working. The consumer was built
         # in start() (which fails loudly if it cannot be); it is None only
-        # while the service is stopping, in which case the handler records
-        # the drop.
+        # while the service is stopping (or when this bootstrap is driven
+        # directly without start(), as in filter-only handler tests), in
+        # which case the handler records a `no_consumer` drop.
         consumer = self.ensure_rust_consumer()
         submit_callback = consumer.submit_event if consumer is not None else None
 
