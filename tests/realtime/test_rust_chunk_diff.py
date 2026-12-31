@@ -98,7 +98,7 @@ def join_blocks(*blocks: str) -> str:
 INITIAL = join_blocks(
     fn("alpha", "alpha-v1"), fn("beta", "beta-v1"), fn("gamma", "gamma-v1")
 )
-INITIAL_CHUNKS = 6
+INITIAL_CHUNKS = 7
 
 # The same edit sequence run through both paths. The expected numbers are the
 # Python path's result (pinned by the differential test below): (chunks after
@@ -108,9 +108,9 @@ DIFFERENTIAL_SCENARIOS: dict[str, tuple[str, int, int, int]] = {
         join_blocks(
             fn("alpha", "alpha-v1"), fn("beta", "beta-v9"), fn("gamma", "gamma-v1")
         ),
-        6,
+        7,
         3,
-        3,
+        4,
     ),
     "add_function": (
         join_blocks(
@@ -119,31 +119,31 @@ DIFFERENTIAL_SCENARIOS: dict[str, tuple[str, int, int, int]] = {
             fn("gamma", "gamma-v1"),
             fn("delta", "delta-v1"),
         ),
-        8,
+        9,
         3,
-        5,
+        6,
     ),
     "remove_function": (
         join_blocks(fn("alpha", "alpha-v1"), fn("beta", "beta-v1")),
-        4,
+        5,
         1,
-        3,
+        4,
     ),
     "reorder": (
         join_blocks(
             fn("gamma", "gamma-v1"), fn("beta", "beta-v1"), fn("alpha", "alpha-v1")
         ),
-        6,
-        4,
+        7,
+        5,
         2,
     ),
     "rename": (
         join_blocks(
             fn("alpha", "alpha-v1"), fn("betamax", "beta-v1"), fn("gamma", "gamma-v1")
         ),
-        6,
+        7,
         5,
-        1,
+        2,
     ),
     "whole_file_rewrite": (
         join_blocks(
@@ -157,8 +157,9 @@ DIFFERENTIAL_SCENARIOS: dict[str, tuple[str, int, int, int]] = {
     "becomes_empty": ("", 0, 0, 0),
 }
 
-# Eight functions, 16 chunks, edited with a same-length replacement inside one
-# function so no byte offset shifts: only that function's chunks are re-embedded.
+# Eight functions, 17 chunks (the file, and each function and its variable),
+# edited with a same-length replacement inside one function so no byte offset
+# shifts: only that function's chunks are re-embedded.
 LARGE_FILE = "".join(
     f"def func_{i}(x):\n    y = x + {i}\n    return y * {i + 1}\n\n" for i in range(8)
 )
@@ -557,18 +558,18 @@ def test_editing_one_function_in_large_file_reembeds_only_changed_chunks(
     )
     try:
         initial = scenario.previous_py
-        assert len(initial.rows) == 16
-        assert initial.embed_count == 16
+        assert len(initial.rows) == 17
+        assert initial.embed_count == 17
 
         py_step, rs_step = scenario.edit("large.py", LARGE_FILE_EDITED)
         # Same-length edit inside one function: only that function's chunk and
-        # the file-leading chunk change, so just 2 embeddings are generated out
-        # of 16 chunks (Python baseline; the Rust path matches).
+        # the file chunk change, so just 2 embeddings are generated out of 17
+        # chunks (Python baseline; the Rust path matches).
         assert py_step.embed_count == 2
         assert rs_step.embed_count == 2
-        assert len(py_step.rows) == 16
-        assert len(rs_step.rows) == 16
-        assert len(scenario.kept_py) == len(scenario.kept_rs) == 14
+        assert len(py_step.rows) == 17
+        assert len(rs_step.rows) == 17
+        assert len(scenario.kept_py) == len(scenario.kept_rs) == 15
     finally:
         scenario.close()
 
@@ -703,7 +704,7 @@ def test_bulk_path_still_replaces_every_chunk_and_reembeds_all(
             "mod.py", INITIAL.replace("'beta-v1'", "'beta-v9'")
         )
         assert rs_step.embed_count == 3
-        assert len(scenario.kept_rs) == 3
+        assert len(scenario.kept_rs) == 4
 
         # A second Rust path runs the bulk default (chunk_diff=False) on the
         # same content in its own DB. Created after the scenario edit so its
@@ -844,7 +845,7 @@ def test_realtime_consumer_end_to_end_edits_reembed_only_changed_chunks(
         try:
             consumer.submit_event("created", str(target))
             _wait_until(
-                lambda: len(current_chunks()) == 16,
+                lambda: len(current_chunks()) == 17,
                 message="initial batch",
             )
             _wait_until(
@@ -855,8 +856,8 @@ def test_realtime_consumer_end_to_end_edits_reembed_only_changed_chunks(
             row = provider.get_file_by_path(str(target))
             assert row is not None
             initial_chunks = provider.get_chunks_by_file_id(row["id"], as_model=False)
-            assert len(initial_chunks) == 16
-            assert initial_requests == 16
+            assert len(initial_chunks) == 17
+            assert initial_requests == 17
             initial_ids = {int(c["id"]) for c in initial_chunks}
 
             # Same-length edit inside one function -> only 2 chunks change.
@@ -875,16 +876,16 @@ def test_realtime_consumer_end_to_end_edits_reembed_only_changed_chunks(
             after_chunks = provider.get_chunks_by_file_id(row["id"], as_model=False)
             edited_requests = embedded_count(requests) - initial_requests
 
-            assert len(after_chunks) == 16
+            assert len(after_chunks) == 17
             after_ids = {int(c["id"]) for c in after_chunks}
             kept_ids = initial_ids & after_ids
             assert edited_requests == 2, (
                 f"editing one function must embed only its changed chunks, "
                 f"got {edited_requests} embeddings"
             )
-            assert len(kept_ids) >= 14, (
+            assert len(kept_ids) >= 15, (
                 "unchanged chunks must keep their rows/embeddings; kept "
-                f"{len(kept_ids)}/16"
+                f"{len(kept_ids)}/17"
             )
         finally:
             consumer.stop()
@@ -911,4 +912,4 @@ def test_realtime_consumer_end_to_end_edits_reembed_only_changed_chunks(
     finally:
         con.close()
     assert chunk_ids == embedding_ids
-    assert len(kept_ids) >= 14
+    assert len(kept_ids) >= 15
