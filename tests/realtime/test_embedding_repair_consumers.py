@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -150,9 +151,14 @@ async def test_repair_withholds_text_of_files_with_an_unapplied_edit_or_delete(w
     oversized.write_text(json.dumps({"items": list(range(5000))}), encoding="utf-8")
 
     async def all_pending():
-        health = await service.get_health()
-        counts = health["pending_mutations"]["counts_by_operation"]
-        return counts["change"] == 2 and counts["delete"] == 1
+        # macOS also reports what happened just before the watch began, such as
+        # the creation of deleted.py, so other work may be pending as well.
+        work = {(op, Path(path).name) for op, path in service._unapplied_mutations()}
+        return work >= {
+            ("change", "edited.py"),
+            ("delete", "deleted.py"),
+            ("change", "oversized.json"),
+        }
 
     await _eventually(all_pending)
     await service.repair_after_scan()
