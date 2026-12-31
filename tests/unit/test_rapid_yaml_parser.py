@@ -112,6 +112,48 @@ def test_list_item_keys_point_at_their_own_lines():
     os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
     reason="RapidYAML disabled via environment",
 )
+def test_keys_with_anchor_alias_tag_or_null_are_indexed():
+    pytest.importorskip("ryml")
+    parser = RapidYamlParser(_build_fallback_parser())
+
+    content = (
+        "x-logging: &logging\n"
+        "  driver: json-file\n"
+        "x-ports: &ports\n"
+        "  - 8080\n"
+        "version: &version 1.2\n"
+        "web:\n"
+        "  <<: *logging\n"
+        "  tag: *version\n"
+        "  bucket: !Ref Bucket\n"
+        "  policy: !Sub\n"
+        "    name: read\n"
+        "volumes:\n"
+        "  data:\n"
+    )
+
+    chunks = parser.parse_content(content, None, FileId(3))
+    observed = {(c.symbol, int(c.start_line), c.code.strip()) for c in chunks}
+    assert observed == {
+        ("x-logging", 1, "x-logging: &logging\n  driver: json-file"),
+        ("x-logging.driver", 2, "driver: json-file"),
+        ("x-ports", 3, "x-ports: &ports\n  - 8080"),
+        ("version", 5, "version: &version 1.2"),
+        ("web", 6, "\n".join(content.splitlines()[5:11])),
+        ("web.<<", 7, "<<: *logging"),
+        ("web.tag", 8, "tag: *version"),
+        ("web.bucket", 9, "bucket: !Ref Bucket"),
+        ("web.policy", 10, "policy: !Sub\n    name: read"),
+        ("web.policy.name", 11, "name: read"),
+        ("volumes", 12, "volumes:\n  data:"),
+        ("volumes.data", 13, "data:"),
+    }
+
+
+@pytest.mark.skipif(
+    os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
+    reason="RapidYAML disabled via environment",
+)
 def test_rapid_yaml_parser_handles_helm_templates():
     try:
         import ryml  # type: ignore # noqa: F401
@@ -145,6 +187,54 @@ def test_env_flag_disables_rapid_yaml(monkeypatch):
     baseline = fallback.parse_content(sample, None, FileId(1))
 
     assert len(chunks) == len(baseline)
+
+
+@pytest.mark.skipif(
+    os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
+    reason="RapidYAML disabled via environment",
+)
+@pytest.mark.parametrize(
+    ("block", "lines"),
+    [
+        pytest.param(
+            "  deploy:\n    mode: global{0}\n    replicas: 2{0}\n",
+            {"deploy": 2, "deploy.mode": 3, "deploy.replicas": 4},
+            id="scalar",
+        ),
+        pytest.param(
+            "  ports:\n    - name: http{0}\n      port: 80{0}\n",
+            {"ports": 2, "ports.name": 3, "ports.name.port": 4},
+            id="list-item",
+        ),
+        pytest.param(
+            "  deploy:\n    mode: global{0}\n    hosts: [a, b]{0}\n",
+            {"deploy": 2, "deploy.mode": 3, "deploy.hosts": 4},
+            id="inline-sequence",
+        ),
+        pytest.param(
+            "  deploy:\n    mode: global{0}\n    hosts:\n      - a{0}\n",
+            {"deploy": 2, "deploy.mode": 3, "deploy.hosts": 4},
+            id="block-sequence",
+        ),
+    ],
+)
+def test_repeated_lines_belong_to_their_own_parent(block, lines):
+    pytest.importorskip("ryml")
+    parser = RapidYamlParser(_build_fallback_parser())
+
+    # Both blocks hold the same keys and values. The comments only keep the
+    # chunks of db apart, as chunks with the same text are stored once.
+    web = "web:\n" + block.format("")
+    content = web + "db:\n" + block.format("  # db")
+    offset = len(web.splitlines())
+
+    chunks = parser.parse_content(content, None, FileId(3))
+    observed = {(c.symbol, int(c.start_line)) for c in chunks}
+    assert observed == (
+        {("web", 1), ("db", 1 + offset)}
+        | {(f"web.{key}", line) for key, line in lines.items()}
+        | {(f"db.{key}", line + offset) for key, line in lines.items()}
+    )
 
 
 @pytest.mark.skipif(

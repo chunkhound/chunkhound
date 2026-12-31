@@ -12,6 +12,10 @@ pub(crate) use callback::PythonEmbedCallback;
 pub(crate) use factory::{create_embed_fn, EmbedConfig};
 pub(crate) use openai::OpenAiProvider;
 pub(crate) use voyageai::VoyageAiProvider;
+// Re-exported for tests only: the chunking estimator's divergence from
+// the provider batching estimator is pinned in `pipeline::chunk_diff`.
+#[cfg(test)]
+pub(crate) use token::estimate_tokens;
 
 #[derive(Debug, Default)]
 pub(crate) struct EmbedBatchResult {

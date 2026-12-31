@@ -413,4 +413,13 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         docs_url="https://nodecode.ai/docs/cyber",
         auth_url="https://nodecode.ai/account/keys",
     ),
+    "aiapi-network": OpenAICompatibleSpec(
+        name="aiapi-network",
+        default_base_url="https://api.aiapi.network/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://docs.aiapi.network",
+        auth_url="https://aiapi.network/keys",
+    ),
 }

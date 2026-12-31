@@ -898,6 +898,13 @@ fn chunkhound_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pipeline::PipelineReport>()?;
     m.add_class::<pipeline::ParseCallConfig>()?;
     m.add_class::<realtime::RustRealtimeConsumer>()?;
+    // Single source of truth for the realtime batch flush triggers; the
+    // Python wrapper reads these instead of duplicating the literals.
+    m.add("DEFAULT_MAX_FILES", realtime::DEFAULT_MAX_FILES)?;
+    m.add(
+        "DEFAULT_MAX_WAIT_SECONDS",
+        realtime::DEFAULT_MAX_WAIT_SECONDS,
+    )?;
     m.add_class::<analytics::AnalyticsRecorder>()?;
     database_coordination::python::register(m)?;
 

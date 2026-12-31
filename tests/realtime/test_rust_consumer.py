@@ -88,8 +88,11 @@ def _install_capturing_native(monkeypatch) -> dict[str, Any]:
 # ── config flag ─────────────────────────────────────────────────────
 
 
-def test_indexing_config_defaults_realtime_consumer_to_python():
-    assert IndexingConfig().realtime_consumer == "python"
+def test_indexing_config_defaults_realtime_consumer_to_rust():
+    # Milestone 4a: Rust is the default; "python" remains selectable as the
+    # rollback path until Milestone 4b.
+    assert IndexingConfig().realtime_consumer == "rust"
+    assert IndexingConfig(realtime_consumer="python").realtime_consumer == "python"
 
 
 def test_indexing_config_loads_realtime_consumer_from_env(monkeypatch):
@@ -922,6 +925,143 @@ def test_service_reports_rust_backlog_as_busy(tmp_path):
     assert state == "busy"
 
 
+def test_service_health_snapshot_reports_rust_full_status(tmp_path):
+    """Milestone 4a full status model: with the Rust consumer running, the
+    common backlog shapes describe its pending work (no `embed` operation,
+    no Python-internal `event_pressure`), and a batch holding the database
+    is reported as an expected window, not degradation."""
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.mcp_server.status import derive_daemon_status
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    class _Provider:
+        def rust_pipeline_store_phase(self):
+            return None
+
+        def rust_pipeline_progress(self):
+            return None
+
+    class _Rust:
+        def __init__(self, snapshot: dict) -> None:
+            self._snapshot = snapshot
+
+        def status(self) -> dict:
+            return dict(self._snapshot)
+
+    config = Config(target_dir=tmp_path, indexing={"realtime_backend": "watchdog"})
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=_Provider())), config
+    )
+    service._service_state = "running"
+    service._effective_backend = "watchdog"
+    service.monitoring_ready.set()
+    service.rust_consumer = _Rust(
+        {
+            "state": "releasing",
+            "started": True,
+            "stopped": False,
+            "pending": 3,
+            "pending_changes": 2,
+            "pending_deletes": 1,
+            "pending_folders": 1,
+            "in_flight": 2,
+            "failed": 2,
+            "failed_paths": ["/repo/a.py", "/repo/b.py"],
+            "suppressed_duplicates": 4,
+            "retries": 1,
+            "batches_run": 7,
+            "last_batch_size": 5,
+            "last_batch_duration_seconds": 1.25,
+            "last_batch_outcome": "done",
+            "oldest_pending_age_seconds": 3.0,
+            "event_buffer_len": 6,
+            "accepted_events": 10,
+            "dropped_events": 0,
+            "last_error": None,
+        }
+    )
+
+    health = service.health_snapshot()
+    assert health["rust_consumer"]["state"] == "releasing"
+    assert health["rust_consumer"]["batches_run"] == 7
+    assert health["rust_consumer"]["last_batch_duration_seconds"] == 1.25
+    assert health["queue_size"] == 3
+    assert health["pending_files"] == 3
+    assert health["failed_files"] == 2
+    counts = health["pending_mutations"]["counts_by_operation"]
+    assert counts == {"change": 2, "delete": 1, "dir_reconcile": 1}
+    assert "embed" not in counts
+    assert health["pending_mutations"]["total"] == 4
+    assert health["pipeline"]["suppressed_duplicate_count"] == 4
+    assert "event_pressure" not in health
+    assert health["database_held_by"] == "realtime_batch"
+
+    # query_ready decision (wiki section 9): an established index stays
+    # query-ready while a batch holds the database.
+    status = derive_daemon_status(
+        {
+            "query_ready_at": "2026-01-01T00:00:00+00:00",
+            "realtime": health,
+        }
+    )
+    assert status["query_ready"] is True
+    assert status["status"] == "ready"
+
+    # Idle again: no database hold is reported.
+    service.rust_consumer = _Rust(
+        {"state": "idle", "started": True, "stopped": False, "pending": 0, "in_flight": 0}
+    )
+    assert service.health_snapshot()["database_held_by"] is None
+
+
+@pytest.mark.asyncio
+async def test_rust_batch_completion_wakes_file_indexed_waiters(tmp_path):
+    """Lifecycle parity (M4a): when a Rust batch completes, the service's
+    file-tracking records update like the Python consumer's, so
+    ``wait_for_file_indexed`` / ``wait_for_file_removed`` resolve."""
+    from types import SimpleNamespace
+
+    from chunkhound.core.config.config import Config
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    class _Provider:
+        def get_base_directory(self):
+            return tmp_path
+
+    config = Config(target_dir=tmp_path, indexing={"realtime_backend": "watchdog"})
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=_Provider())), config
+    )
+    service._realtime_loop = asyncio.get_running_loop()
+
+    created = tmp_path / "a.py"
+    deleted = tmp_path / "b.py"
+    service.reset_file_tracking(created)
+    service.reset_file_tracking(deleted)
+    service._on_rust_batch_completed(
+        {
+            "files_to_change": [str(created)],
+            "files_to_delete": [str(deleted)],
+            "dirs_to_index": [],
+            "dirs_to_delete": [],
+        },
+        "done",
+    )
+    assert await service.wait_for_file_indexed(created, timeout=5.0)
+    assert await service.wait_for_file_removed(deleted, timeout=5.0)
+
+    # A failed batch records the path failed, not indexed.
+    failed = tmp_path / "c.py"
+    service.reset_file_tracking(failed)
+    service._on_rust_batch_completed(
+        {"files_to_change": [str(failed)], "files_to_delete": []}, "failed"
+    )
+    assert not await service.wait_for_file_indexed(failed, timeout=5.0)
+
+
+
 # ── PR #831 review: busy detection, loop forwarding, shutdown, missing root ──
 
 
@@ -1131,12 +1271,13 @@ def test_stopping_service_never_builds_a_rust_consumer(monkeypatch, tmp_path):
     assert service.ensure_rust_consumer() is sentinel
 
 
-def test_flag_off_default_never_builds_or_starts_a_native_consumer(
+def test_explicit_python_consumer_never_builds_or_starts_a_native_consumer(
     monkeypatch, tmp_path
 ):
-    """PR #831 review issue 11: with realtime_consumer unset, the opt-in path is
-    never entered — on the constructor/start surface itself, not only on the
-    resulting status."""
+    """PR #831 review issue 11: with realtime_consumer="python", the Rust
+    path is never entered — on the constructor/start surface itself, not only
+    on the resulting status. (Milestone 4a made Rust the default, so the
+    flag is now set explicitly.)"""
     from types import SimpleNamespace
 
     from chunkhound.core.config.config import Config
@@ -1147,8 +1288,10 @@ def test_flag_off_default_never_builds_or_starts_a_native_consumer(
         def get_base_directory(self):
             return tmp_path
 
-    # The M2 flag is left unset, so the indexing config must default to Python.
-    config = Config(target_dir=tmp_path, indexing={"realtime_backend": "watchdog"})
+    config = Config(
+        target_dir=tmp_path,
+        indexing={"realtime_backend": "watchdog", "realtime_consumer": "python"},
+    )
     assert config.indexing.realtime_consumer == "python"
 
     built: list[dict[str, Any]] = []

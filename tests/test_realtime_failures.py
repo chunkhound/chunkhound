@@ -48,6 +48,11 @@ class TestRealtimeFailures:
                 "include": ["*.py", "*.js"],
                 "exclude": ["*.log"],
                 "realtime_backend": realtime_backend_for_tests(),
+                # These tests exercise the Python consumer's internals
+                # (debounce state, threading integration). Pin the rollback
+                # consumer explicitly now that Rust is the default (M4a);
+                # the file is removed with the Python consumer in M4b.
+                "realtime_consumer": "python",
             },
         )
 

@@ -163,7 +163,11 @@ pub struct RealtimeConsumerCore {
     failed: BTreeSet<PathBuf>,
     next_batch_id: u64,
     last_batch_size: usize,
+    last_batch_files_to_change: usize,
+    last_batch_files_to_delete: usize,
+    last_batch_dirs: usize,
     last_batch_started_at: Option<f64>,
+    last_batch_duration_seconds: Option<f64>,
     last_batch_outcome: Option<RunOutcome>,
 }
 
@@ -194,7 +198,11 @@ impl RealtimeConsumerCore {
             failed: BTreeSet::new(),
             next_batch_id: 1,
             last_batch_size: 0,
+            last_batch_files_to_change: 0,
+            last_batch_files_to_delete: 0,
+            last_batch_dirs: 0,
             last_batch_started_at: None,
+            last_batch_duration_seconds: None,
             last_batch_outcome: None,
         }
     }
@@ -332,8 +340,12 @@ impl RealtimeConsumerCore {
             dirs_to_delete,
         };
 
+        self.last_batch_files_to_change = batch.files_to_change.len();
+        self.last_batch_files_to_delete = batch.files_to_delete.len();
+        self.last_batch_dirs = batch.dirs_to_index.len() + batch.dirs_to_delete.len();
         self.last_batch_size = batch.len();
         self.last_batch_started_at = Some(now);
+        self.last_batch_duration_seconds = None;
         self.in_flight = Some(InFlightBatch {
             batch: batch.clone(),
             entries: chosen,
@@ -360,6 +372,9 @@ impl RealtimeConsumerCore {
             return RunFinished::settled();
         }
 
+        if let Some(started) = self.last_batch_started_at {
+            self.last_batch_duration_seconds = Some((now - started).max(0.0));
+        }
         // The batch is no longer in flight. Apply its outcome: a clean run
         // settles it, a failure or an exhausted retry budget records the batch
         // paths as failed, and a busy database requeues it behind a backoff.
@@ -462,15 +477,45 @@ impl RealtimeConsumerCore {
 
     /// Current counters for the status model.
     pub fn stats(&self, now: f64) -> Stats {
+        let oldest_pending = self
+            .pending
+            .values()
+            .map(|entry| entry.first_queued_at)
+            .min_by(f64::total_cmp);
         Stats {
             pending: self.pending.len(),
+            pending_changes: self
+                .pending
+                .values()
+                .filter(|e| e.operation == Operation::Change)
+                .count(),
+            pending_deletes: self
+                .pending
+                .values()
+                .filter(|e| e.operation == Operation::Delete)
+                .count(),
+            pending_folders: self.folder_requests.len(),
             in_flight: self.in_flight.as_ref().map(|b| b.batch.len()).unwrap_or(0),
             suppressed_duplicates: self.suppressed_duplicates,
             retries: self.retries,
             failed: self.failed.len(),
             last_batch_size: self.last_batch_size,
+            last_batch_files_to_change: self.last_batch_files_to_change,
+            last_batch_files_to_delete: self.last_batch_files_to_delete,
+            last_batch_dirs: self.last_batch_dirs,
             last_batch_age_seconds: self.last_batch_started_at.map(|started| now - started),
+            last_batch_started_at: self.last_batch_started_at,
+            last_batch_duration_seconds: self.last_batch_duration_seconds,
             last_batch_outcome: self.last_batch_outcome,
+            oldest_pending_age_seconds: oldest_pending.map(|t| (now - t).max(0.0)),
+            // The age trigger can fire once an entry is both ready and past
+            // max_wait; the earliest such instant over pending entries is the
+            // next flush deadline. The count trigger may fire sooner.
+            next_flush_at: self
+                .pending
+                .values()
+                .map(|e| (e.first_queued_at + self.config.max_wait_seconds).max(e.ready_at))
+                .min_by(f64::total_cmp),
             event_buffer_len: self.event_buffer.len(),
             accepted_events: self.accepted_events,
             dropped_events: self.dropped_events,

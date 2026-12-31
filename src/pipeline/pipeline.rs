@@ -16,7 +16,7 @@ use crate::db::{
 };
 use crate::embed::{create_embed_fn, EmbedBatchFn};
 use crate::error::{DbError, PipelineError};
-use crate::types::{ChunkRecord, DbFileEntry, DbWriterBatch, FileRecord};
+use crate::types::{ChunkRecord, DbChunkEntry, DbFileEntry, DbWriterBatch, FileRecord};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -642,6 +642,96 @@ impl IndexingPipeline {
             let provider = provider.to_string();
             let model = model.to_string();
 
+            // Realtime chunk-diff mode: read the existing chunks for the
+            // files that already have a DB row before any thread starts, so
+            // the embed thread can match parsed chunks against them and skip
+            // re-embedding the ones that did not change. A failed read is
+            // treated as a database availability failure, like a failed
+            // `read_file_states` in the diff phase.
+            //
+            // Connection ordering (Windows rejects a second DuckDB
+            // connection to an already-open file): this read must stay
+            // before the threads start. `read_file_chunks` never opens the
+            // backend's own connection — it opens and closes a short-lived
+            // raw connection — and the backend created here is dropped at
+            // the end of this block, so by the time the store thread spawns
+            // and opens the writer connection, no other connection holds
+            // the database file. The diff phase's `read_file_states`
+            // connections are likewise closed by now.
+            //
+            // Snapshot race (Rust-specific): Python has no equivalent
+            // window — it reads existing chunks and plans inside its
+            // single DB-thread store transaction
+            // (`_executor_store_file_result` + `_plan_chunk_changes`), so
+            // its baseline is always current at store time. Here the
+            // snapshot is taken once, before the threads start, so a
+            // concurrent writer during parse/embed could make it stale
+            // (duplicate inserts). Guard: the store thread re-reads each
+            // chunk-diff file's current chunk ids through its own open
+            // connection immediately before writing the batch
+            // (`verify_chunk_diff_baseline`) and aborts the run on any
+            // mismatch instead of writing against a stale plan. The
+            // single-writer invariant this relies on: within a run the
+            // store thread is the only writer, and an external writer
+            // cannot open the same DuckDB file while it holds the
+            // connection (rejected on Windows; shared-lease coordination
+            // is the in-process backstop elsewhere).
+            let chunk_diff_baseline: Option<std::collections::HashMap<String, Vec<DbChunkEntry>>> =
+                if self.config.chunk_diff {
+                    let mut ids: Vec<i64> = Vec::new();
+                    let mut id_to_rel: std::collections::HashMap<i64, String> =
+                        std::collections::HashMap::new();
+                    for path in files {
+                        if let (Some(id), Some(rel)) = (existing_ids.get(path), rel_keys.get(path))
+                        {
+                            if id_to_rel.insert(*id, rel.clone()).is_none() {
+                                ids.push(*id);
+                            }
+                        }
+                    }
+                    let mut by_rel: std::collections::HashMap<String, Vec<DbChunkEntry>> =
+                        std::collections::HashMap::new();
+                    if !ids.is_empty() {
+                        let backend = create_backend(db_config.clone());
+                        let entries = match backend.read_file_chunks(&ids) {
+                            Ok(entries) => entries,
+                            Err(error) => {
+                                cleanup_ok.store(false, Ordering::Release);
+                                return Err(error);
+                            }
+                        };
+                        for entry in entries {
+                            if let Some(rel) = id_to_rel.get(&entry.file_id) {
+                                by_rel.entry(rel.clone()).or_default().push(entry);
+                            }
+                        }
+                    }
+                    Some(by_rel)
+                } else {
+                    None
+                };
+
+            // Store-time baseline guard data: the snapshot's chunk ids per
+            // file (an entry for every file that had a DB row at snapshot
+            // time, empty when the row had no chunks). The store thread
+            // compares these against the live chunk ids before writing.
+            let chunk_diff_baseline_ids: Option<std::collections::HashMap<String, Vec<i64>>> =
+                chunk_diff_baseline.as_ref().map(|baseline| {
+                    let mut map: std::collections::HashMap<String, Vec<i64>> =
+                        std::collections::HashMap::new();
+                    for path in files {
+                        if let (Some(_id), Some(rel)) = (existing_ids.get(path), rel_keys.get(path))
+                        {
+                            let ids = baseline
+                                .get(rel)
+                                .map(|entries| entries.iter().map(|e| e.id).collect())
+                                .unwrap_or_default();
+                            map.insert(rel.clone(), ids);
+                        }
+                    }
+                    map
+                });
+
             // Separate clones of the progress callback for the parse and embed
             // threads — the original `progress_cb` is kept in this function's
             // own scope to emit the final landing progress after both threads
@@ -809,6 +899,7 @@ impl IndexingPipeline {
                         },
                         stop,
                         cleanup_ok,
+                        chunk_diff_baseline_ids.as_ref(),
                     )
                 })
             };
@@ -859,6 +950,12 @@ impl IndexingPipeline {
                             break;
                         }
 
+                        // Chunk-diff mode: keep unchanged chunks (and their
+                        // embeddings) in place, embed only the added chunks.
+                        if let Some(ref baseline) = chunk_diff_baseline {
+                            Self::apply_chunk_diff(&mut parsed_files, baseline);
+                        }
+
                         let t_batch = Instant::now();
                         received_files += parsed_files.len() as u64;
 
@@ -875,6 +972,12 @@ impl IndexingPipeline {
                                     embed_targets.push((fi, ci, text));
                                 }
                             }
+                            // In chunk-diff mode `embed_targets` holds only
+                            // the added chunks (unchanged chunks keep their
+                            // embeddings), so seen/embedded counts — and the
+                            // estimated_total extrapolated from them below —
+                            // are biased low for the run's true chunk count.
+                            // Progress reporting only; no correctness impact.
                             seen_chunks += embed_targets.len() as u64;
 
                             if !embed_targets.is_empty() {
@@ -1074,6 +1177,62 @@ impl IndexingPipeline {
         Ok(nothing_to_write && !backend.needs_compaction()?)
     }
 
+    /// Store-time chunk-diff baseline guard. The embed thread planned
+    /// chunk matches against the snapshot taken before the pipeline
+    /// threads started; a concurrent writer in that window (parse +
+    /// embed latency) could have changed a file's stored chunks, and
+    /// writing the stale plan would silently duplicate chunks. Before
+    /// `prepare_write` deletes anything, re-read the live chunk ids for
+    /// each chunk-diff file in the batch (through the store backend's
+    /// already-open connection — no second DuckDB connection) and abort
+    /// the run if they differ from the snapshot. Files with no snapshot
+    /// entry (no DB row then) have no baseline to stale-check; a row
+    /// appearing for them concurrently is out of scope here because the
+    /// plan for a new file deletes nothing (`replaced_chunk_ids` empty in
+    /// practice; the DB layer warns on non-empty ids with no row).
+    fn verify_chunk_diff_baseline(
+        backend: &dyn DbBackend,
+        batch: &DbWriterBatch,
+        baseline_ids: &std::collections::HashMap<String, Vec<i64>>,
+    ) -> Result<(), DbError> {
+        let mut checks: Vec<(String, i64, Vec<i64>)> = Vec::new();
+        for file in &batch.files {
+            if file.replaced_chunk_ids.is_none() {
+                continue;
+            }
+            if let (Some(file_id), Some(expected)) =
+                (file.existing_file_id, baseline_ids.get(&file.path))
+            {
+                checks.push((file.path.clone(), file_id, expected.clone()));
+            }
+        }
+        if checks.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<i64> = checks.iter().map(|(_, file_id, _)| *file_id).collect();
+        let entries = backend.read_file_chunks(&ids)?;
+        let mut current: std::collections::HashMap<i64, Vec<i64>> =
+            std::collections::HashMap::new();
+        for entry in entries {
+            current.entry(entry.file_id).or_default().push(entry.id);
+        }
+        for (path, file_id, expected) in &checks {
+            let mut exp = expected.clone();
+            exp.sort_unstable();
+            let mut actual = current.get(file_id).cloned().unwrap_or_default();
+            actual.sort_unstable();
+            if actual != exp {
+                return Err(DbError::Other(format!(
+                    "chunk-diff baseline for '{path}' changed since the snapshot \
+                     (expected chunk ids {exp:?}, found {actual:?}); a concurrent \
+                     writer modified the file during this run — aborting instead \
+                     of risking duplicate chunks"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Own the store stage's backend through setup, prepared writes, index
     /// restoration and close. Called by the production store thread; accepting
     /// the database boundary here also lets contracts inject storage failures.
@@ -1089,6 +1248,7 @@ impl IndexingPipeline {
         progress: impl Fn(&str, u64, u64, Option<u64>),
         stop: &StopToken,
         cleanup_ok: &AtomicBool,
+        chunk_diff_baseline_ids: Option<&std::collections::HashMap<String, Vec<i64>>>,
     ) -> Result<StoreOutcome, DbError> {
         let batch_count_u64 = batch_count as u64;
         let mut store_wait_s = 0f64;
@@ -1127,7 +1287,7 @@ impl IndexingPipeline {
             // own and the paths are already gone from disk, so a partial set is safe.
             let t_cleanup = Instant::now();
             let mut files_removed = 0u64;
-            for paths in delete_paths.chunks(DuckDbHnswBackend::DELETE_BATCH) {
+            for paths in delete_paths.chunks(DuckDbHnswBackend::IN_LIST_BATCH) {
                 if stop.is_cancelled() {
                     break;
                 }
@@ -1201,6 +1361,13 @@ impl IndexingPipeline {
                     };
                     if stop.is_cancelled() {
                         break;
+                    }
+                    // Chunk-diff guard: the embed thread planned against
+                    // the pre-thread snapshot; re-read the live chunk ids
+                    // through this backend's open connection and abort on
+                    // any change before prepare_write's deletes run.
+                    if let Some(baseline_ids) = chunk_diff_baseline_ids {
+                        Self::verify_chunk_diff_baseline(backend.as_ref(), &batch, baseline_ids)?;
                     }
                     let t_prep = Instant::now();
                     backend.prepare_write(&batch)?;
@@ -1311,6 +1478,73 @@ impl IndexingPipeline {
         }
     }
 
+    /// Apply the realtime chunk-diff plan to one parsed batch.
+    ///
+    /// For each parsed file: match parsed chunks against the existing stored
+    /// chunks of that file, keep the matched (unchanged) chunks and their
+    /// embeddings untouched, replace `pf.chunks` with the added chunks after
+    /// the same chunk-size validation the Python path applies, and record the
+    /// unmatched existing chunk ids in `replaced_chunk_ids` for the store
+    /// phase to delete before inserting.
+    ///
+    /// Parse errors and parser skip tokens (unknown type, binary, large
+    /// config, timeout) never reach the Python realtime chunk planner either,
+    /// so they leave existing chunks and embeddings in place: parity pinned by
+    /// the differential tests.
+    ///
+    /// The file row still goes through the store phase with this run's
+    /// `content_hash`/`skip_reason` (and empty `chunks`, no replaced ids).
+    /// That is deliberate, not a copied quirk: for parser skips it matches
+    /// Python's `record_skipped_file` upsert, which rewrites hash (NULL for
+    /// skip tokens) and skip_reason while leaving chunks in place so change
+    /// detection bypasses the file next run; for parse errors it preserves
+    /// the pre-existing Rust bulk behaviour of persisting an error row (see
+    /// `build_db_batch`) so the diff phase does not rediscover the file
+    /// forever. Chunk-diff mode only adds the keep-existing-chunks part.
+    fn apply_chunk_diff(
+        parsed: &mut [super::types::ParsedFile],
+        baseline: &std::collections::HashMap<String, Vec<DbChunkEntry>>,
+    ) {
+        let empty: &[DbChunkEntry] = &[];
+        for pf in parsed.iter_mut() {
+            if pf.keep_existing_chunks {
+                pf.chunks = Vec::new();
+                pf.replaced_chunk_ids = Some(Vec::new());
+                continue;
+            }
+            let existing = baseline.get(&pf.rel_path).map_or(empty, |v| v.as_slice());
+            let plan = super::chunk_diff::plan_chunk_diff(&pf.chunks, existing);
+            if plan.added.is_empty() {
+                // Every chunk kept (the common unchanged re-save): nothing
+                // to embed or validate, and no per-chunk move-out needed.
+                pf.chunks = Vec::new();
+            } else if plan.added.len() == pf.chunks.len() {
+                // Nothing kept: validate the whole parsed list in place.
+                let all = std::mem::take(&mut pf.chunks);
+                pf.chunks = super::chunk_diff::validate_and_split_chunks(all);
+            } else {
+                // Move the added chunks out instead of cloning them: `take`
+                // leaves None behind for matched chunks, which are dropped.
+                let mut available: Vec<Option<super::types::NewChunk>> =
+                    std::mem::take(&mut pf.chunks)
+                        .into_iter()
+                        .map(Some)
+                        .collect();
+                let added: Vec<super::types::NewChunk> = plan
+                    .added
+                    .iter()
+                    .map(|&idx| {
+                        available[idx]
+                            .take()
+                            .expect("plan.added indices are unique and in bounds")
+                    })
+                    .collect();
+                pf.chunks = super::chunk_diff::validate_and_split_chunks(added);
+            }
+            pf.replaced_chunk_ids = Some(plan.deleted_ids);
+        }
+    }
+
     /// Convert parsed files into a `DbWriterBatch`. Each file's relative
     /// path (`pf.rel_path`) was already computed by Python's
     /// `get_relative_path_safe()` and carried through parsing on
@@ -1365,6 +1599,7 @@ impl IndexingPipeline {
                 },
                 language: pf.language.clone(),
                 skip_reason: pf.skip_reason.clone(),
+                replaced_chunk_ids: pf.replaced_chunk_ids.clone(),
                 chunks,
             });
         }
@@ -1446,6 +1681,8 @@ impl IndexingPipeline {
                     content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
                     chunks: Vec::new(),
                     skip_reason: Some(Self::truncate_skip_reason(&format!("parse_error: {err}"))),
+                    keep_existing_chunks: true,
+                    replaced_chunk_ids: None,
                     error: Some(err),
                 });
                 continue;
@@ -1468,6 +1705,8 @@ impl IndexingPipeline {
                         content_hash: new_hashes.get(path).cloned().unwrap_or_default(),
                         chunks: Vec::new(),
                         skip_reason: Some("parse_error: invalid chunk list".into()),
+                        keep_existing_chunks: true,
+                        replaced_chunk_ids: None,
                         error: Some("invalid chunk list".into()),
                     });
                     continue;
@@ -1482,6 +1721,7 @@ impl IndexingPipeline {
             // empty) or any file that wasn't in the precomputed map.
             let (file_size, mtime) = Self::disk_stats_or_stat(path, disk_stats);
             let language = if lang.is_empty() { None } else { Some(lang) };
+            let keep_existing_chunks = callback_skip.is_some();
             let skip_reason = if let Some(reason) = callback_skip {
                 Some(Self::truncate_skip_reason(&reason))
             } else if chunks.is_empty() && language.is_none() {
@@ -1509,6 +1749,8 @@ impl IndexingPipeline {
                 },
                 chunks,
                 skip_reason,
+                keep_existing_chunks,
+                replaced_chunk_ids: None,
                 error: None,
             });
         }
@@ -1825,6 +2067,9 @@ mod tests {
         compaction_due: Option<bool>,
         /// Cancelled when `prepare_write` runs, as a Ctrl-C landing mid-run.
         cancel_on_prepare: Option<StopToken>,
+        /// Chunk rows `read_file_chunks` reports (the live DB state the
+        /// store-time baseline guard compares against).
+        chunk_entries: Vec<DbChunkEntry>,
     }
 
     impl FakeBackend {
@@ -1892,6 +2137,15 @@ mod tests {
         fn ensure_all_hnsw_indexes(&mut self) -> Result<(), DbError> {
             self.record("restore-hnsw")
         }
+
+        fn read_file_chunks(&self, file_ids: &[i64]) -> Result<Vec<DbChunkEntry>, DbError> {
+            Ok(self
+                .chunk_entries
+                .iter()
+                .filter(|e| file_ids.contains(&e.file_id))
+                .cloned()
+                .collect())
+        }
     }
 
     fn run_store(
@@ -1927,6 +2181,7 @@ mod tests {
             |_, _, _, _| {},
             stop,
             cleanup_ok,
+            None,
         )
     }
 
@@ -2004,6 +2259,7 @@ mod tests {
             |_, _, _, _| {},
             &StopToken::default(),
             &cleanup_ok,
+            None,
         );
         assert!(
             matches!(result, Err(DbError::Other(message)) if message == "simulated prepare failure")
@@ -2013,6 +2269,102 @@ mod tests {
             ["open", "drop-hnsw", "prepare", "close", "drop-backend"]
         );
         assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    /// One chunk-diff file batch for `a.py` (file id 7) replacing no chunks.
+    fn chunk_diff_store_batch() -> DbWriterBatch {
+        DbWriterBatch {
+            files: vec![FileRecord {
+                existing_file_id: Some(7),
+                path: "a.py".to_string(),
+                mtime: Some(1.0),
+                size_bytes: Some(10),
+                content_hash: Some("hash".to_string()),
+                language: Some("python".to_string()),
+                skip_reason: None,
+                replaced_chunk_ids: Some(Vec::new()),
+                chunks: Vec::new(),
+            }],
+            delete_paths: Vec::new(),
+        }
+    }
+
+    fn chunk_entry(id: i64) -> DbChunkEntry {
+        DbChunkEntry {
+            id,
+            file_id: 7,
+            code: "x".to_string(),
+            start_line: Some(1),
+            end_line: Some(1),
+            start_byte: None,
+            end_byte: None,
+        }
+    }
+
+    #[test]
+    fn test_store_aborts_when_chunk_diff_baseline_changed() {
+        // The embed thread planned against a snapshot holding chunk ids
+        // [1, 2] for a.py, but the live DB now holds [1, 2, 99] — a
+        // concurrent writer changed the file during parse/embed. The
+        // store must abort before prepare_write (no deletes, no writes)
+        // instead of inserting against the stale plan.
+        let mut backend = backend_with_compaction(Some(false));
+        backend.chunk_entries = vec![chunk_entry(1), chunk_entry(2), chunk_entry(99)];
+        let events = Arc::clone(&backend.events);
+        let cleanup_ok = AtomicBool::new(true);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(chunk_diff_store_batch()).unwrap();
+        drop(tx);
+        let baseline_ids = std::collections::HashMap::from([("a.py".to_string(), vec![1, 2])]);
+        let result = IndexingPipeline::store_batches(
+            Box::new(backend),
+            String::new(),
+            1,
+            Vec::new(),
+            rx,
+            None,
+            |_, _, _, _| {},
+            &StopToken::default(),
+            &cleanup_ok,
+            Some(&baseline_ids),
+        );
+        assert!(
+            matches!(result, Err(DbError::Other(message)) if message.contains("chunk-diff baseline")),
+            "expected baseline abort"
+        );
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            !events.contains(&"prepare"),
+            "no deletes may run: {events:?}"
+        );
+        assert!(!events.contains(&"write"), "no writes may run: {events:?}");
+        assert!(!cleanup_ok.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_store_writes_when_chunk_diff_baseline_matches() {
+        let mut backend = backend_with_compaction(Some(false));
+        backend.chunk_entries = vec![chunk_entry(2), chunk_entry(1)];
+        let cleanup_ok = AtomicBool::new(true);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(chunk_diff_store_batch()).unwrap();
+        drop(tx);
+        let baseline_ids = std::collections::HashMap::from([("a.py".to_string(), vec![1, 2])]);
+        let outcome = IndexingPipeline::store_batches(
+            Box::new(backend),
+            String::new(),
+            1,
+            Vec::new(),
+            rx,
+            None,
+            |_, _, _, _| {},
+            &StopToken::default(),
+            &cleanup_ok,
+            Some(&baseline_ids),
+        )
+        .expect("matching baseline stores normally");
+        assert_eq!(outcome.chunks_written, 1);
+        assert!(cleanup_ok.load(Ordering::Acquire));
     }
 
     #[test]
@@ -2096,6 +2448,7 @@ mod tests {
             events: Arc::new(Mutex::new(Vec::new())),
             compaction_due,
             cancel_on_prepare: None,
+            chunk_entries: Vec::new(),
         }
     }
 

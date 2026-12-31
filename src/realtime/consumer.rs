@@ -138,14 +138,28 @@ pub struct ConsumerStatus {
     /// database for a batch.
     pub state: String,
     pub pending: usize,
+    pub pending_changes: usize,
+    pub pending_deletes: usize,
+    pub pending_folders: usize,
     pub in_flight: usize,
     pub retries: u64,
     pub failed: usize,
+    /// Folder-expansion progress while chunked changes run: chunk index
+    /// (1-based) of `folder_chunk_total`; both zero when idle.
+    pub folder_chunk_current: u64,
+    pub folder_chunk_total: u64,
     /// Distinct paths recorded as failed, bounded for the status payload.
     pub failed_paths: Vec<String>,
     pub suppressed_duplicates: u64,
     pub last_batch_size: usize,
+    pub last_batch_files_to_change: usize,
+    pub last_batch_files_to_delete: usize,
+    pub last_batch_dirs: usize,
     pub last_batch_age_seconds: Option<f64>,
+    pub last_batch_started_at: Option<f64>,
+    pub last_batch_duration_seconds: Option<f64>,
+    pub oldest_pending_age_seconds: Option<f64>,
+    pub next_flush_at: Option<f64>,
     pub last_batch_outcome: Option<String>,
     pub event_buffer_len: usize,
     pub accepted_events: u64,
@@ -173,6 +187,8 @@ pub struct ConsumerRuntime {
     stopping: AtomicBool,
     started: AtomicBool,
     batches_run: AtomicU64,
+    folder_chunk_current: AtomicU64,
+    folder_chunk_total: AtomicU64,
     /// Last failure message surfaced in [`ConsumerStatus::last_error`].
     ///
     /// Lifecycle: set when a batch fails, a folder expansion fails or the
@@ -205,6 +221,8 @@ impl ConsumerRuntime {
             stopping: AtomicBool::new(false),
             started: AtomicBool::new(false),
             batches_run: AtomicU64::new(0),
+            folder_chunk_current: AtomicU64::new(0),
+            folder_chunk_total: AtomicU64::new(0),
             last_error: Mutex::new(None),
             active_batch: Mutex::new(None),
             current_cancel: Mutex::new(None),
@@ -394,7 +412,11 @@ impl ConsumerRuntime {
         // `plan_chunks` is the single source of the chunking rule. The change
         // list is already complete here, so pass an empty pending list.
         let chunks = RealtimeConsumerCore::plan_chunks(&changes, &[], self.max_files);
-        for chunk in chunks {
+        self.folder_chunk_total
+            .store(chunks.len() as u64, Ordering::Relaxed);
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            self.folder_chunk_current
+                .store(index as u64 + 1, Ordering::Relaxed);
             let chunk_batch = Batch {
                 id: batch.id,
                 files_to_change: chunk.files,
@@ -404,10 +426,17 @@ impl ConsumerRuntime {
             };
             let outcome = self.run_with_cancel(&chunk_batch);
             if outcome != RunOutcome::Done {
+                self.clear_folder_progress();
                 return outcome;
             }
         }
+        self.clear_folder_progress();
         RunOutcome::Done
+    }
+
+    fn clear_folder_progress(&self) {
+        self.folder_chunk_current.store(0, Ordering::Relaxed);
+        self.folder_chunk_total.store(0, Ordering::Relaxed);
     }
 
     /// Request a stop: no new batch starts and the in-flight pipeline run, if
@@ -501,9 +530,14 @@ impl ConsumerRuntime {
         ConsumerStatus {
             state: state.to_string(),
             pending: stats.pending,
+            pending_changes: stats.pending_changes,
+            pending_deletes: stats.pending_deletes,
+            pending_folders: stats.pending_folders,
             in_flight: stats.in_flight,
             retries: stats.retries,
             failed: stats.failed,
+            folder_chunk_current: self.folder_chunk_current.load(Ordering::Relaxed),
+            folder_chunk_total: self.folder_chunk_total.load(Ordering::Relaxed),
             failed_paths: failed_paths
                 .into_iter()
                 .take(FAILED_PATHS_STATUS_LIMIT)
@@ -511,7 +545,14 @@ impl ConsumerRuntime {
                 .collect(),
             suppressed_duplicates: stats.suppressed_duplicates,
             last_batch_size: stats.last_batch_size,
+            last_batch_files_to_change: stats.last_batch_files_to_change,
+            last_batch_files_to_delete: stats.last_batch_files_to_delete,
+            last_batch_dirs: stats.last_batch_dirs,
             last_batch_age_seconds: stats.last_batch_age_seconds,
+            last_batch_started_at: stats.last_batch_started_at,
+            last_batch_duration_seconds: stats.last_batch_duration_seconds,
+            oldest_pending_age_seconds: stats.oldest_pending_age_seconds,
+            next_flush_at: stats.next_flush_at,
             last_batch_outcome: stats
                 .last_batch_outcome
                 .map(outcome_name)
@@ -773,13 +814,37 @@ impl RustRealtimeConsumer {
         let dict = PyDict::new_bound(py);
         dict.set_item("state", status.state)?;
         dict.set_item("pending", status.pending)?;
+        dict.set_item("pending_changes", status.pending_changes)?;
+        dict.set_item("pending_deletes", status.pending_deletes)?;
+        dict.set_item("pending_folders", status.pending_folders)?;
         dict.set_item("in_flight", status.in_flight)?;
         dict.set_item("retries", status.retries)?;
         dict.set_item("failed", status.failed)?;
+        dict.set_item("folder_chunk_current", status.folder_chunk_current)?;
+        dict.set_item("folder_chunk_total", status.folder_chunk_total)?;
         dict.set_item("failed_paths", status.failed_paths)?;
         dict.set_item("suppressed_duplicates", status.suppressed_duplicates)?;
         dict.set_item("last_batch_size", status.last_batch_size)?;
+        dict.set_item(
+            "last_batch_files_to_change",
+            status.last_batch_files_to_change,
+        )?;
+        dict.set_item(
+            "last_batch_files_to_delete",
+            status.last_batch_files_to_delete,
+        )?;
+        dict.set_item("last_batch_dirs", status.last_batch_dirs)?;
         dict.set_item("last_batch_age_seconds", status.last_batch_age_seconds)?;
+        dict.set_item("last_batch_started_at", status.last_batch_started_at)?;
+        dict.set_item(
+            "last_batch_duration_seconds",
+            status.last_batch_duration_seconds,
+        )?;
+        dict.set_item(
+            "oldest_pending_age_seconds",
+            status.oldest_pending_age_seconds,
+        )?;
+        dict.set_item("next_flush_at", status.next_flush_at)?;
         dict.set_item("last_batch_outcome", status.last_batch_outcome)?;
         dict.set_item("event_buffer_len", status.event_buffer_len)?;
         dict.set_item("accepted_events", status.accepted_events)?;
