@@ -146,9 +146,7 @@ DIFFERENTIAL_SCENARIOS: dict[str, tuple[str, int, int, int]] = {
         1,
     ),
     "whole_file_rewrite": (
-        join_blocks(
-            "def one():\n    return 111\n", "def two():\n    return 222\n"
-        ),
+        join_blocks("def one():\n    return 111\n", "def two():\n    return 222\n"),
         2,
         2,
         0,
@@ -477,9 +475,7 @@ def test_differential_edit_sequences_match_python(
     content, expected_chunks, expected_embeds, expected_kept = DIFFERENTIAL_SCENARIOS[
         scenario_name
     ]
-    scenario = _DifferentialScenario(
-        tmp_path, monkeypatch, {"mod.py": INITIAL}
-    )
+    scenario = _DifferentialScenario(tmp_path, monkeypatch, {"mod.py": INITIAL})
     try:
         assert len(scenario.previous_py.rows) == INITIAL_CHUNKS
         assert scenario.previous_py.embed_count == INITIAL_CHUNKS
@@ -536,9 +532,11 @@ def test_differential_skipped_file_keeps_existing_chunks_like_python(
             finally:
                 con.close()
             assert row == (None, "large_config_file"), (db_path, row)
-        assert scenario.kept_py == scenario.kept_rs == {
-            _chunk_key(row) for row in initial.rows
-        }
+        assert (
+            scenario.kept_py
+            == scenario.kept_rs
+            == {_chunk_key(row) for row in initial.rows}
+        )
 
         # Recovering with a small edited config still diffs against the kept chunks.
         recover_py, recover_rs = scenario.edit("config.json", SMALL_CONFIG_EDITED)
@@ -552,9 +550,7 @@ def test_differential_skipped_file_keeps_existing_chunks_like_python(
 def test_editing_one_function_in_large_file_reembeds_only_changed_chunks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    scenario = _DifferentialScenario(
-        tmp_path, monkeypatch, {"large.py": LARGE_FILE}
-    )
+    scenario = _DifferentialScenario(tmp_path, monkeypatch, {"large.py": LARGE_FILE})
     try:
         initial = scenario.previous_py
         assert len(initial.rows) == 16
@@ -694,9 +690,7 @@ def test_bulk_path_still_replaces_every_chunk_and_reembeds_all(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`chunk_diff=False` (bulk) keeps the pre-M3 replace-all behavior."""
-    scenario = _DifferentialScenario(
-        tmp_path, monkeypatch, {"mod.py": INITIAL}
-    )
+    scenario = _DifferentialScenario(tmp_path, monkeypatch, {"mod.py": INITIAL})
     try:
         # Contrast: chunk_diff mode keeps unchanged rows and embeds only 3.
         _py_step, rs_step = scenario.edit(
@@ -812,7 +806,6 @@ def test_realtime_consumer_end_to_end_edits_reembed_only_changed_chunks(
                 "include": ["*.py"],
                 "exclude": [],
                 "realtime_backend": "watchdog",
-                "realtime_consumer": "rust",
             },
             embedding={
                 "provider": "openai",

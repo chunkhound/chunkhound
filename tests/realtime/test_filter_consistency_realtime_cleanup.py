@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shutil
 import subprocess
 import sys
 import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +29,9 @@ from chunkhound.providers.database.duckdb_provider import (
     DuckDBIndexedRootMismatchError,
     _indexed_root_sidecar_path,
     _normalize_indexed_root,
+)
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
 )
 from chunkhound.services.indexing_coordinator import IndexingCoordinator
 from chunkhound.services.realtime import events as events_module
@@ -74,7 +79,6 @@ def _build_config(
     db_path: Path,
     *,
     realtime_backend: str = "watchdog",
-    realtime_consumer: str = "rust",
 ) -> Config:
     return Config(
         target_dir=root,
@@ -84,9 +88,40 @@ def _build_config(
             "exclude": [],
             "exclude_sentinel": ".gitignore",
             "realtime_backend": realtime_backend,
-            "realtime_consumer": realtime_consumer,
         },
     )
+
+
+def _collecting_submit(submitted: list[tuple[str, Path]]):
+    """A submit_callback recording admitted events (the handler's consumer)."""
+
+    def submit(event_type: str, file_path: Path) -> tuple[bool, None]:
+        submitted.append((event_type, file_path))
+        return True, None
+
+    return submit
+
+
+def _counting_submit(service: RealtimeIndexingService, submitted: list) -> None:
+    """Wrap a service's producer hand-off, recording every submitted event."""
+    original = service.submit_producer_event
+
+    def counting(event_type: str, file_path: Path) -> bool:
+        submitted.append((event_type, file_path))
+        return original(event_type, file_path)
+
+    service.submit_producer_event = counting  # type: ignore[method-assign]
+
+
+@contextlib.asynccontextmanager
+async def _consuming(service: RealtimeIndexingService) -> AsyncIterator[None]:
+    """Run the service's Rust consumer without a filesystem watcher."""
+    service._realtime_loop = asyncio.get_running_loop()
+    service.start_rust_consumer()
+    try:
+        yield
+    finally:
+        await service.stop()
 
 
 def _seed_indexed_file(provider: object, root: Path, file_path: Path) -> None:
@@ -107,17 +142,17 @@ async def test_watchdog_event_filter_blocks_gitignored_worktree_file(
 ) -> None:
     root, ignored_file, included_file = _build_gitignored_worktree_layout(tmp_path)
     config = _build_config(root, tmp_path / "watchdog.duckdb")
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     filtered_events: list[tuple[str, Path]] = []
 
     handler = SimpleEventHandler(
-        event_queue,
         config=config,
         loop=asyncio.get_running_loop(),
         root_path=root,
         filtered_event_callback=lambda event_type, file_path: filtered_events.append(
             (event_type, file_path)
         ),
+        submit_callback=_collecting_submit(submitted),
     )
 
     handler.on_any_event(
@@ -138,8 +173,7 @@ async def test_watchdog_event_filter_blocks_gitignored_worktree_file(
     await asyncio.sleep(0)
 
     assert filtered_events == [("created", ignored_file.resolve())]
-    assert await event_queue.get() == ("created", included_file.resolve())
-    assert event_queue.empty()
+    assert submitted == [("created", included_file.resolve())]
 
 
 @pytest.mark.asyncio
@@ -169,18 +203,17 @@ async def test_watchdog_delete_admits_previously_indexed_excluded_file(
     try:
         _seed_indexed_file(services.provider, root, deleted_file)
         service = RealtimeIndexingService(services, config)
-        event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+        submitted: list[tuple[str, Path]] = []
         filtered_events: list[tuple[str, Path]] = []
 
         handler = SimpleEventHandler(
-            event_queue,
             config=config,
             loop=asyncio.get_running_loop(),
             root_path=root,
-            filtered_event_callback=lambda event_type, file_path: filtered_events.append(
-                (event_type, file_path)
-            ),
+            filtered_event_callback=lambda event_type,
+            file_path: filtered_events.append((event_type, file_path)),
             admission_callback=service._should_admit_realtime_event,
+            submit_callback=_collecting_submit(submitted),
         )
 
         assert handler._path_filter.should_index(deleted_file) is False
@@ -196,8 +229,7 @@ async def test_watchdog_delete_admits_previously_indexed_excluded_file(
         await asyncio.sleep(0)
 
         assert filtered_events == []
-        assert await event_queue.get() == ("deleted", deleted_file.resolve())
-        assert event_queue.empty()
+        assert submitted == [("deleted", deleted_file.resolve())]
     finally:
         services.provider.disconnect()
 
@@ -215,6 +247,8 @@ async def test_watchman_translation_filters_gitignored_worktree_file(
 
     try:
         service = RealtimeIndexingService(services, config)
+        submitted: list[tuple[str, Path]] = []
+        _counting_submit(service, submitted)
         adapter = WatchmanRealtimeAdapter(service)
         adapter._path_filter = RealtimePathFilter(config=config, root_path=root)
 
@@ -240,7 +274,7 @@ async def test_watchman_translation_filters_gitignored_worktree_file(
         )
 
         stats = await service.get_health()
-        assert service.event_queue.empty()
+        assert submitted == []
         assert stats["pipeline"]["filtered_event_count"] == 1
         assert stats["pipeline"]["last_source_event_path"] == str(ignored_file)
         assert stats["pipeline"]["last_accepted_event_path"] is None
@@ -274,6 +308,8 @@ async def test_watchman_delete_admits_previously_indexed_excluded_file(
     try:
         _seed_indexed_file(services.provider, root, deleted_file)
         service = RealtimeIndexingService(services, config)
+        submitted: list[tuple[str, Path]] = []
+        _counting_submit(service, submitted)
         adapter = WatchmanRealtimeAdapter(service)
         adapter._path_filter = RealtimePathFilter(config=config, root_path=root)
         adapter._scope_path_filters = {str(root): adapter._path_filter}
@@ -301,8 +337,9 @@ async def test_watchman_delete_admits_previously_indexed_excluded_file(
 
         assert services.provider.get_file_by_path(str(deleted_file)) is not None
         assert service._filtered_event_count == 0
-        assert service.event_queue.get_nowait() == ("deleted", deleted_file.resolve())
-        assert service.event_queue.empty()
+        assert [(t, Path(p).resolve()) for t, p in submitted] == [
+            ("deleted", deleted_file.resolve())
+        ]
     finally:
         services.provider.disconnect()
 
@@ -326,6 +363,8 @@ async def test_watchman_new_directory_inside_excluded_path_is_not_queued(
 
     try:
         service = RealtimeIndexingService(services, config)
+        submitted: list[tuple[str, Path]] = []
+        _counting_submit(service, submitted)
         adapter = WatchmanRealtimeAdapter(service)
         adapter._path_filter = RealtimePathFilter(config=config, root_path=root)
 
@@ -346,11 +385,9 @@ async def test_watchman_new_directory_inside_excluded_path_is_not_queued(
             ),
         )
 
-        assert service.event_queue.get_nowait() == (
-            "dir_created",
-            (root / "src" / "pkg").resolve(),
-        )
-        assert service.event_queue.empty()
+        assert [(t, Path(p).resolve()) for t, p in submitted] == [
+            ("dir_created", (root / "src" / "pkg").resolve())
+        ]
         assert service._filtered_event_count == 1
     finally:
         services.provider.disconnect()
@@ -360,7 +397,7 @@ async def test_watchman_new_directory_inside_excluded_path_is_not_queued(
 @pytest.mark.parametrize("linked", [False, True])
 @pytest.mark.asyncio
 async def test_dir_expansion_queues_only_included_children(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+    tmp_path: Path, linked: bool
 ) -> None:
     root, ignored, included = _build_gitignored_worktree_layout(tmp_path)
     watched = root
@@ -371,16 +408,12 @@ async def test_dir_expansion_queues_only_included_children(
     config = _build_config(watched, db)
     service = RealtimeIndexingService(create_services(db, config), config)
     service.watch_path = watched
-    queued: list[Path] = []
-
-    async def add_file(file_path: Path, priority: str = "change") -> bool:
-        queued.append(file_path)
-        return True
-
-    monkeypatch.setattr(service, "add_file", add_file)
-    await service._index_directory(watched / ignored.parent.relative_to(root))
-    await service._index_directory(watched / "src")
-    assert queued == [watched / included.relative_to(root)]
+    # The Rust consumer indexes exactly what folder discovery returns.
+    ignored_dir = watched / ignored.parent.relative_to(root)
+    assert service._collect_supported_files(ignored_dir) == []
+    assert service._collect_supported_files(watched / "src") == [
+        watched / included.relative_to(root)
+    ]
 
 
 def _link_directory(link: Path, target: Path) -> None:
@@ -437,24 +470,24 @@ async def test_excluded_indexed_file_is_cleaned_when_the_root_is_spelled_differe
         adapter = WatchmanRealtimeAdapter(service)
         adapter._path_filter = RealtimePathFilter(config=config, root_path=root)
 
-        adapter._translate_subscription_pdu(
-            {
-                "subscription": "chunkhound-live-indexing",
-                "clock": "c:0:31",
-                "files": [{"name": "vendor/stale.py", "exists": False, "type": "f"}],
-            },
-            WatchmanSubscriptionScope(
-                requested_path=root,
-                watch_root=real_root.resolve(),
-                relative_root=None,
-                scope_kind="primary",
-            ),
-        )
-
-        event_type, queued_path = service.event_queue.get_nowait()
-        assert event_type == "deleted"
-        await service.remove_file(queued_path)
-        assert services.provider.get_file_by_path(str(stale)) is None
+        async with _consuming(service):
+            adapter._translate_subscription_pdu(
+                {
+                    "subscription": "chunkhound-live-indexing",
+                    "clock": "c:0:31",
+                    "files": [
+                        {"name": "vendor/stale.py", "exists": False, "type": "f"}
+                    ],
+                },
+                WatchmanSubscriptionScope(
+                    requested_path=root,
+                    watch_root=real_root.resolve(),
+                    relative_root=None,
+                    scope_kind="primary",
+                ),
+            )
+            assert await service.wait_for_file_removed(stale, timeout=15)
+            assert services.provider.get_file_by_path(str(stale)) is None
     finally:
         services.provider.disconnect()
 
@@ -489,17 +522,19 @@ async def test_delete_through_a_linked_directory_is_admitted_alike_by_both_backe
 
     try:
         service = RealtimeIndexingService(services, config)
-        watchdog_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+        submitted: list[tuple[str, Path]] = []
         handler = SimpleEventHandler(
-            watchdog_queue,
             config=config,
             loop=asyncio.get_running_loop(),
             root_path=root,
             admission_callback=service._should_admit_realtime_event,
+            submit_callback=_collecting_submit(submitted),
         )
         handler.dispatch(FileDeletedEvent(str(deleted)))
         await asyncio.sleep(0)
 
+        submit = service.submit_producer_event
+        _counting_submit(service, submitted)
         adapter = WatchmanRealtimeAdapter(service)
         adapter._path_filter = RealtimePathFilter(config=config, root_path=root)
         adapter._translate_subscription_pdu(
@@ -516,15 +551,19 @@ async def test_delete_through_a_linked_directory_is_admitted_alike_by_both_backe
             ),
         )
 
-        for queue in (watchdog_queue, service.event_queue):
-            event_type, queued = queue.get_nowait()
-            assert event_type == "deleted"
-            mutation = service._build_mutation("delete", queued)
-            assert mutation.path == _deleted_name(deleted)
-            _seed_indexed_file(services.provider, root.resolve(), mutation.path)
-            assert services.provider.get_file_by_path("node_modules/pkg/gone.py")
-            await service.remove_file(mutation.path)
-            assert not services.provider.get_file_by_path("node_modules/pkg/gone.py")
+        assert [event_type for event_type, _ in submitted] == ["deleted"] * 2
+        async with _consuming(service):
+            for event_type, queued in submitted:
+                service.reset_file_tracking(queued)
+                _seed_indexed_file(
+                    services.provider, root.resolve(), _deleted_name(deleted)
+                )
+                assert services.provider.get_file_by_path("node_modules/pkg/gone.py")
+                assert submit(event_type, queued)
+                assert await service.wait_for_file_removed(queued, timeout=15)
+                assert not services.provider.get_file_by_path(
+                    "node_modules/pkg/gone.py"
+                )
     finally:
         services.provider.disconnect()
 
@@ -554,9 +593,12 @@ async def test_linked_package_under_node_modules_is_never_indexed(
         indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
     )
 
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+        config=config,
+        loop=asyncio.get_running_loop(),
+        root_path=root,
+        submit_callback=_collecting_submit(submitted),
     )
     handler.on_any_event(
         SimpleNamespace(
@@ -564,23 +606,18 @@ async def test_linked_package_under_node_modules_is_never_indexed(
         )
     )
     await asyncio.sleep(0)
-    assert event_queue.empty()
+    assert submitted == []
 
     services = create_services(db_path, config)
     services.provider.connect()
     try:
         service = RealtimeIndexingService(services, config)
         service.watch_path = root
-        queued: list[Path] = []
-
-        async def fake_add_file(file_path: Path, priority: str = "change") -> bool:
-            queued.append(file_path)
-            return True
-
-        monkeypatch.setattr(service, "add_file", fake_add_file)
-        await service._index_directory(scope)
-
-        assert queued == []
+        # The walk still descends the link, which is wasted work; this passes
+        # because should_index rejects each file found behind it, so folder
+        # discovery (what the Rust consumer expands) returns nothing.
+        discovered = service._collect_supported_files(scope)
+        assert list(discovered) == []
     finally:
         services.provider.disconnect()
 
@@ -630,14 +667,16 @@ async def test_handler_without_a_root_admits_events_under_a_linked_target_dir(
     )
     # Config resolves target_dir when it validates; keep the link spelling.
     object.__setattr__(config, "target_dir", linked)
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop()
+        config=config,
+        loop=asyncio.get_running_loop(),
+        submit_callback=_collecting_submit(submitted),
     )
     handler.dispatch(FileCreatedEvent(str(linked / "src" / "app.xyzunk")))
     await asyncio.sleep(0)
     expected = (real / "src" / "app.xyzunk").resolve()
-    assert event_queue.get_nowait() == ("created", expected)
+    assert submitted == [("created", expected)]
 
 
 def test_linked_nested_repository_keeps_its_own_ignore_rules(tmp_path: Path) -> None:
@@ -748,13 +787,16 @@ async def test_native_target_failure_rejects_the_event_and_marks_the_filter_degr
     app = root / "src" / "app.py"
     monkeypatch.setattr(RustIgnoreMatcher, "realtime_target", _filter_unavailable)
 
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+        config=config,
+        loop=asyncio.get_running_loop(),
+        root_path=root,
+        submit_callback=_collecting_submit(submitted),
     )
     handler.dispatch(FileModifiedEvent(str(app)))
     await asyncio.sleep(0)
-    assert event_queue.empty()
+    assert submitted == []
 
     for check in (
         lambda path_filter: path_filter.should_index(app),
@@ -783,12 +825,12 @@ async def test_admission_error_drops_only_that_event(
 
     root = tmp_path.resolve()
     lost: list[bool] = []
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue,
         loop=asyncio.get_running_loop(),
         root_path=root,
         admission_callback=admit,
+        submit_callback=_collecting_submit(submitted),
         events_lost_callback=lambda dropped=False: lost.append(dropped),
     )
     old, new = root / "old.py", root / "new.py"
@@ -797,22 +839,23 @@ async def test_admission_error_drops_only_that_event(
     monkeypatch.setattr(events_module, "normalize_file_path", unresolvable)
     handler.dispatch(DirDeletedEvent(str(root / "gone")))
     await asyncio.sleep(0)
-    assert event_queue.get_nowait() == ("created", new)
-    assert event_queue.empty()
+    assert submitted == [("created", new)]
     assert lost == [True, True]
 
 
 @pytest.mark.asyncio
 async def test_delete_whose_parents_are_gone_is_queued(tmp_path: Path) -> None:
     root = tmp_path.resolve()
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue, loop=asyncio.get_running_loop(), root_path=root
+        loop=asyncio.get_running_loop(),
+        root_path=root,
+        submit_callback=_collecting_submit(submitted),
     )
     deleted = root / "gone" / "deeper" / "app.py"
     handler.dispatch(FileDeletedEvent(str(deleted)))
     await asyncio.sleep(0)
-    assert event_queue.get_nowait() == ("deleted", deleted)
+    assert submitted == [("deleted", deleted)]
 
 
 def _linked_package_layout(tmp_path: Path) -> tuple[Path, Path, Config]:
@@ -856,9 +899,12 @@ async def test_file_event_behind_excluded_or_external_link_is_not_queued(
     """An excluded link is rejected by its name in the tree, even if its target
     is an included file. An included link cannot store an external target."""
     root, _linked_pkg, config = _linked_package_layout(tmp_path)
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+        config=config,
+        loop=asyncio.get_running_loop(),
+        root_path=root,
+        submit_callback=_collecting_submit(submitted),
     )
 
     handler.dispatch(FileCreatedEvent(str(root / path)))
@@ -866,8 +912,7 @@ async def test_file_event_behind_excluded_or_external_link_is_not_queued(
     handler.dispatch(FileCreatedEvent(str(direct)))
     await asyncio.sleep(0)
 
-    assert event_queue.get_nowait() == ("created", direct.resolve())
-    assert event_queue.empty()
+    assert submitted == [("created", direct.resolve())]
 
 
 @pytest.mark.parametrize("failing_call", ["__init__", "matches"])
@@ -907,66 +952,6 @@ def _filter_unavailable(*args, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_new_directory_reports_filter_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root, _, config = _linked_package_layout(tmp_path)
-    services = create_services(tmp_path / "linked.duckdb", config)
-    service = RealtimeIndexingService(services, config)
-    monkeypatch.setattr(RustIgnoreMatcher, "__init__", _filter_unavailable)
-    await service._index_directory(root / "src")
-    assert (await service.get_health())["last_error"]
-
-
-@pytest.mark.asyncio
-async def test_directory_removed_before_indexing_leaves_no_error(
-    tmp_path: Path,
-) -> None:
-    directory = tmp_path / "work-temp"
-    directory.mkdir()
-    db = tmp_path / "index.duckdb"
-    config = _build_config(tmp_path, db)
-    service = RealtimeIndexingService(create_services(db, config), config)
-
-    directory.rmdir()
-    await service._index_directory(directory)
-    health = await service.get_health()
-    assert health["last_error"] is None
-    assert health["last_warning"] is None
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX permissions")
-@pytest.mark.asyncio
-async def test_new_directory_unreadable_warning_clears_after_a_clean_walk(
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / "repo"
-    locked = root / "private"
-    locked.mkdir(parents=True)
-    db = tmp_path / "index.duckdb"
-    config = _build_config(root, db)
-    service = RealtimeIndexingService(create_services(db, config), config)
-    locked.chmod(0)
-    try:
-        try:
-            list(locked.iterdir())
-        except PermissionError:
-            pass
-        else:
-            pytest.skip("directory is still readable")
-        await service._index_directory(locked)
-        assert str(locked) in (await service.get_health())["last_warning"]
-        readable = root / "public"
-        readable.mkdir()
-        await service._index_directory(readable)
-        assert str(locked) in (await service.get_health())["last_warning"]
-    finally:
-        locked.chmod(0o755)
-    await service._index_directory(locked)
-    assert (await service.get_health())["last_warning"] is None
-
-
-@pytest.mark.asyncio
 async def test_status_keeps_the_event_spelling_under_a_filesystem_root(
     tmp_path: Path,
 ) -> None:
@@ -999,16 +984,18 @@ async def test_created_directory_link_is_not_expanded_at_its_target(
     real.mkdir(parents=True)
     _link_directory(root / "alias", real)
     config = _build_config(root, tmp_path / "index.duckdb")
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+        config=config,
+        loop=asyncio.get_running_loop(),
+        root_path=root,
+        submit_callback=_collecting_submit(submitted),
     )
     handler.dispatch(DirCreatedEvent(str(root / "alias")))
     handler.dispatch(DirCreatedEvent(str(real)))
     await asyncio.sleep(0)
 
-    assert event_queue.get_nowait() == ("dir_created", real.resolve())
-    assert event_queue.empty()
+    assert submitted == [("dir_created", real.resolve())]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX permissions")
@@ -1043,14 +1030,9 @@ async def test_polling_keeps_indexed_rows_in_an_unreadable_subtree(
         health = await service.get_health()
         assert health["last_error"] is None
         assert str(locked) in health["last_warning"]
-        await service._index_directory(locked)
-        health = await service.get_health()
-        assert health["last_error"] is None
-        assert str(locked) in health["last_warning"]
         locked.chmod(0o755)
         app.unlink()
         assert await service.wait_for_file_removed(app)
-        await service._index_directory(locked)
         health = await service.get_health()
         assert health["last_error"] is None
         assert health["last_warning"] is None
@@ -1129,17 +1111,20 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
     ignore_file = root / ".gitignore"
     ignore_file.write_text("late.py\n", encoding="utf-8")
     db = tmp_path / "cut.duckdb"
-    # Pins the Python consumer: has_row reads the database between polls, which
-    # raises while a Rust batch (the default consumer) owns it.
-    config = _build_config(
-        root, db, realtime_backend="polling", realtime_consumer="python"
-    )
+    config = _build_config(root, db, realtime_backend="polling")
     services = create_services(db, config)
     services.provider.connect()
     service = RealtimeIndexingService(services, config)
+    submitted: list[tuple[str, Path]] = []
+    _counting_submit(service, submitted)
 
-    def has_row(path: Path) -> bool:
-        return services.provider.get_file_by_path(str(path)) is not None
+    async def has_row(path: Path) -> bool:
+        async with asyncio.timeout(10):
+            while True:
+                try:
+                    return services.provider.get_file_by_path(str(path)) is not None
+                except DatabaseTemporarilyUnavailableError:
+                    await asyncio.sleep(0.05)  # A Rust batch owns the database.
 
     async def polling() -> dict:
         return (await service.get_health())["polling"]
@@ -1163,11 +1148,12 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
         if restarted:
             await service.stop()
             service = RealtimeIndexingService(services, config)
+            _counting_submit(service, submitted)
             await service.start(root)
             await wait_for_walk(truncated=True)
-        service.reset_file_tracking(kept)
+        submitted.clear()
         async with asyncio.timeout(10):
-            while not (seen := [p for p in fillers if has_row(p)]):
+            while not (seen := [p for p in fillers if await has_row(p)]):
                 await asyncio.sleep(0.05)
 
         # The walk returns seen[0], so this rule change removes its row.
@@ -1176,10 +1162,10 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
         gone.unlink()
         # Counts polls at the one-second resolution of last_snapshot_at.
         polls: set[str] = set()
-        while has_row(gone) or has_row(seen[0]):
+        while await has_row(gone) or await has_row(seen[0]):
             polls.add((await polling())["last_snapshot_at"])
             assert len(polls) <= 8, "a deleted or excluded file kept its row"
-            assert has_row(ignored)
+            assert await has_row(ignored)
             await asyncio.sleep(0.05)
         assert (await polling())["last_snapshot_truncated"]
 
@@ -1187,8 +1173,8 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
             path.unlink()
         assert await service.wait_for_file_indexed(late)
         assert not (await polling())["last_snapshot_truncated"]
-        assert not await service.wait_for_file_indexed(kept, timeout=1)
-        assert has_row(kept)
+        assert kept not in [path for _, path in submitted]
+        assert await has_row(kept)
     finally:
         await service.stop()
         services.provider.disconnect()
@@ -1251,8 +1237,7 @@ async def test_watchman_polling_fallback_keeps_linked_root_keys(
     linked = tmp_path / "linked"
     _link_directory(linked, real)
     db = tmp_path / "fallback.duckdb"
-    # Pins the Python consumer: only it sets last_processing_started_path.
-    config = _build_config(linked, db, realtime_consumer="python")
+    config = _build_config(linked, db)
     config.indexing = config.indexing.model_copy(update={"realtime_backend": None})
     monkeypatch.setattr(
         "chunkhound.services.realtime.service."
@@ -1269,7 +1254,7 @@ async def test_watchman_polling_fallback_keeps_linked_root_keys(
         assert await service.wait_for_file_indexed(app)
         health = await service.get_health()
         assert health["effective_backend"] == "polling"
-        assert health["pipeline"]["last_processing_started_path"] == str(app)
+        assert health["pipeline"]["last_accepted_event_path"] == str(app)
         row = services.provider.get_file_by_path(str(app))
         assert row["path"] == "src/app.py"
         assert services.provider.get_file_by_path(str(app.resolve())) == row
@@ -1434,9 +1419,12 @@ async def test_scan_walk_and_admission_agree_with_git_on_reincluded_files(
         )
         assert {p.relative_to(root).as_posix() for p in walked} == expected
 
-        event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+        submitted: list[tuple[str, Path]] = []
         handler = SimpleEventHandler(
-            event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+            config=config,
+            loop=asyncio.get_running_loop(),
+            root_path=root,
+            submit_callback=_collecting_submit(submitted),
         )
         for rel in files:
             handler.on_any_event(
@@ -1454,8 +1442,7 @@ async def test_scan_walk_and_admission_agree_with_git_on_reincluded_files(
         await asyncio.sleep(0)
         admitted = set()
         expanded = set()
-        while not event_queue.empty():
-            event_type, path = event_queue.get_nowait()
+        for event_type, path in submitted:
             rel_path = path.relative_to(root.resolve()).as_posix()
             (expanded if event_type == "dir_created" else admitted).add(rel_path)
         assert admitted == expected
@@ -1511,25 +1498,26 @@ async def test_watchdog_deletes_indexed_names_behind_links(
         service = RealtimeIndexingService(services, config)
         if degraded:
             monkeypatch.setattr(RustIgnoreMatcher, "__init__", _filter_unavailable)
+        submitted: list[tuple[str, Path]] = []
         handler = SimpleEventHandler(
-            service.event_queue,
             config=config,
             loop=asyncio.get_running_loop(),
             root_path=root,
             admission_callback=service._should_admit_realtime_event,
+            submit_callback=_collecting_submit(submitted),
         )
         handler.dispatch(FileDeletedEvent(str(old)))
         handler.dispatch(FileDeletedEvent(str(outside)))
         handler.dispatch(FileDeletedEvent(str(outside.with_name("unknown.py"))))
         await asyncio.sleep(0)
-        for entry in (old, outside):
-            key = entry.relative_to(root).as_posix()
-            assert services.provider.get_file_by_path(key) is not None
-            kind, queued = service.event_queue.get_nowait()
-            assert (kind, queued) == ("deleted", entry)
-            await service.remove_file(queued)
-            assert services.provider.get_file_by_path(key) is None
-        assert service.event_queue.empty()
+        assert submitted == [("deleted", old), ("deleted", outside)]
+        async with _consuming(service):
+            for entry in (old, outside):
+                key = entry.relative_to(root).as_posix()
+                assert services.provider.get_file_by_path(key) is not None
+                assert service.submit_producer_event("deleted", entry)
+                assert await service.wait_for_file_removed(entry, timeout=15)
+                assert services.provider.get_file_by_path(key) is None
     finally:
         services.provider.disconnect()
 
@@ -1550,9 +1538,12 @@ async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> No
         database={"path": str(tmp_path / "alias.duckdb"), "provider": "duckdb"},
         indexing={"include": ["**/*.py"], "realtime_backend": "watchdog"},
     )
-    event_queue: asyncio.Queue[tuple[str, Path]] = asyncio.Queue()
+    submitted: list[tuple[str, Path]] = []
     handler = SimpleEventHandler(
-        event_queue, config=config, loop=asyncio.get_running_loop(), root_path=root
+        config=config,
+        loop=asyncio.get_running_loop(),
+        root_path=root,
+        submit_callback=_collecting_submit(submitted),
     )
     handler.dispatch(FileCreatedEvent(str(root / "alias.py")))
     handler.dispatch(FileModifiedEvent(str(root / "alias.py")))
@@ -1561,16 +1552,16 @@ async def test_file_alias_to_excluded_target_is_not_queued(tmp_path: Path) -> No
     await asyncio.sleep(0)
 
     real = root / "src" / "real.py"
-    assert event_queue.get_nowait() == ("modified", real.resolve())
-    assert event_queue.get_nowait() == ("deleted", _deleted_name(root / "alias.py"))
-    assert event_queue.empty()
+    assert submitted == [
+        ("modified", real.resolve()),
+        ("deleted", _deleted_name(root / "alias.py")),
+    ]
 
     path_filter = RealtimePathFilter(config=config, root_path=root)
     files, _, _, _ = path_filter.walk_files(root)
     assert files == [real]
 
 
-@pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 @pytest.mark.asyncio
 async def test_cleanup_deleted_directory_enumerates_chunkless_files(
     tmp_path: Path,
@@ -1578,9 +1569,9 @@ async def test_cleanup_deleted_directory_enumerates_chunkless_files(
     """Deleted-directory cleanup must enumerate file rows, not chunk content.
 
     A chunkless file row (e.g. a binary or empty file) has no rows in the
-    chunks table, so the previous regex-over-chunk-content enumeration left
-    those rows behind. The new provider method walks the files table directly,
-    so chunkless rows must be queued for delete alongside chunked rows.
+    chunks table, so enumerating chunk content would leave those rows behind.
+    Folder reconciliation enumerates the files table directly, so chunkless
+    rows are deleted alongside chunked rows when the directory goes away.
     """
     root = tmp_path / "repo"
     root.mkdir()
@@ -1619,20 +1610,33 @@ async def test_cleanup_deleted_directory_enumerates_chunkless_files(
 
         service = RealtimeIndexingService(services, config)
         service.watch_path = root
-
-        queued: list[str] = []
-
-        async def fake_enqueue(mutation: object) -> bool:
-            queued.append(str(getattr(mutation, "path", "")))
-            return True
-
-        service._enqueue_mutation = fake_enqueue  # type: ignore[assignment]
-
-        await service._cleanup_deleted_directory(str(root / "sub"))
-
-        absolute_paths = {str(root / "sub" / "empty.bin"), str(root / "sub" / "code.py")}
-        assert set(queued) == absolute_paths
-        assert str(root / "other" / "keep.py") not in queued
+        service._realtime_loop = asyncio.get_running_loop()
+        service.start_rust_consumer()
+        try:
+            # The on-disk directory is already gone (only the empty dir shell
+            # remains); reconciliation deletes every row under its prefix.
+            assert service.submit_producer_event("dir_deleted", root / "sub")
+            deadline = asyncio.get_running_loop().time() + 15.0
+            while asyncio.get_running_loop().time() < deadline:
+                try:
+                    gone = (
+                        provider.get_file_by_path(str(root / "sub" / "empty.bin"))
+                        is None
+                        and provider.get_file_by_path(str(root / "sub" / "code.py"))
+                        is None
+                    )
+                except Exception:
+                    gone = False  # DB held by the batch run; not yet settled.
+                if gone:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("deleted directory rows were not reconciled")
+            assert (
+                provider.get_file_by_path(str(root / "other" / "keep.py")) is not None
+            )
+        finally:
+            await service.stop()
     finally:
         services.provider.disconnect()
 
@@ -1744,8 +1748,7 @@ async def test_realtime_start_rejects_wrong_root_before_monitor_setup(
             await service.start(root_a)
 
         assert service._monitor_adapter is None
-        assert service.event_consumer_task is None
-        assert service.process_task is None
+        assert service.rust_consumer is None
         assert getattr(service, "watch_path", None) is None
     finally:
         services.provider.disconnect()

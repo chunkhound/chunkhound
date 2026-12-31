@@ -13,10 +13,8 @@ mod types;
 
 mod ignore_matcher;
 mod pipeline;
-// Milestone 2 wires the realtime consumer to Python (see `RustRealtimeConsumer`,
-// registered in `lib.rs`). The module still carries a few items only the tests
-// reach, so keep the allow scoped here rather than crate-wide.
-#[allow(dead_code)]
+// The realtime consumer is wired to Python via `RustRealtimeConsumer`
+// (registered below); items only the tests reach are `#[cfg(test)]`.
 mod realtime;
 
 use crate::error::ScanError;

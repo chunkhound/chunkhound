@@ -162,6 +162,7 @@ pub struct ConsumerStatus {
     pub next_flush_at: Option<f64>,
     pub last_batch_outcome: Option<String>,
     pub event_buffer_len: usize,
+    pub event_buffer_capacity: usize,
     pub accepted_events: u64,
     pub dropped_events: u64,
     pub overflow_bursts: u64,
@@ -558,6 +559,7 @@ impl ConsumerRuntime {
                 .map(outcome_name)
                 .map(str::to_string),
             event_buffer_len: stats.event_buffer_len,
+            event_buffer_capacity: stats.event_buffer_capacity,
             accepted_events: stats.accepted_events,
             dropped_events: stats.dropped_events,
             overflow_bursts: stats.overflow_bursts,
@@ -847,6 +849,7 @@ impl RustRealtimeConsumer {
         dict.set_item("next_flush_at", status.next_flush_at)?;
         dict.set_item("last_batch_outcome", status.last_batch_outcome)?;
         dict.set_item("event_buffer_len", status.event_buffer_len)?;
+        dict.set_item("event_buffer_capacity", status.event_buffer_capacity)?;
         dict.set_item("accepted_events", status.accepted_events)?;
         dict.set_item("dropped_events", status.dropped_events)?;
         dict.set_item("overflow_bursts", status.overflow_bursts)?;

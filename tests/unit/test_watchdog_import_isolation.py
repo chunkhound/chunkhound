@@ -40,7 +40,6 @@ def test_daemon_server_import_does_not_touch_watchdog(monkeypatch) -> None:
 def test_simple_event_handler_dispatches_without_watchdog_base(tmp_path: Path) -> None:
     queued: list[tuple[str, Path, bool, str | None]] = []
     handler = SimpleEventHandler(
-        event_queue=None,
         loop=None,
         root_path=tmp_path,
         queue_result_callback=lambda *args: queued.append(args),
@@ -58,7 +57,7 @@ def test_simple_event_handler_dispatches_without_watchdog_base(tmp_path: Path) -
             "created",
             (tmp_path / "file.py").resolve(),
             False,
-            "loop_unavailable",
+            "no_consumer",
         )
     ]
 

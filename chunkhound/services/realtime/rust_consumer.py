@@ -1,8 +1,7 @@
 """Rust realtime indexing consumer.
 
-Wraps the native ``chunkhound_native.RustRealtimeConsumer`` for the daemon. With
-``indexing.realtime_consumer = "rust"`` the producer routes events here instead
-of the asyncio ``event_queue``; this class owns the worker's callbacks:
+Wraps the native ``chunkhound_native.RustRealtimeConsumer`` for the daemon. The
+producer routes events here; this class owns the worker's callbacks:
 
 - ``_run_batch`` runs one batch (delete pass, then the changes) through the
   shared Rust pipeline run core, inside the same database handover the bulk
@@ -15,10 +14,9 @@ of the asyncio ``event_queue``; this class owns the worker's callbacks:
   that discovery reports an incomplete scan (a walk/stat error was tolerated),
   the deletes are skipped and the discovered files are still indexed.
 
-This is the default consumer since Milestone 4a: it is constructed unless
-``indexing.realtime_consumer`` is ``"python"``. When the native extension
-cannot be built, the service leaves ``rust_consumer`` as ``None`` and the
-producer falls back to the Python queue path.
+This is the only realtime consumer. When the native extension cannot be
+built, startup fails loudly (see ``RealtimeIndexingService.start_rust_consumer``)
+rather than falling back to a Python consumer.
 """
 
 import threading
@@ -132,8 +130,8 @@ class RustRealtimeConsumer:
         self._event_buffer_capacity = event_buffer_capacity
         # Invoked (on the native worker thread) after each batch run with
         # the batch dict and its outcome string, so the service can maintain
-        # the same file-tracking records (`wait_for_file_indexed` /
-        # `wait_for_file_removed`) the Python consumer maintained.
+        # the file-tracking records (`wait_for_file_indexed` /
+        # `wait_for_file_removed`) the daemon's waiters rely on.
         self._on_batch_completed = on_batch_completed
         self._native: Any | None = None
         self._lock = threading.Lock()
@@ -263,9 +261,9 @@ class RustRealtimeConsumer:
     def _on_native_resync(self, request: dict[str, Any]) -> None:
         """Forward one native resync request to the service callback.
 
-        Native overflow details use the same shape the Python consumer puts on
-        a resync request, so the daemon's existing coalescing, retries and
-        status fields work unchanged for the Rust consumer.
+        Native overflow details use the same shape the daemon's resync
+        pipeline has always used, so its coalescing, retries and status
+        fields work unchanged for the Rust consumer.
         """
         callback = self._resync_callback
         if callback is None:
