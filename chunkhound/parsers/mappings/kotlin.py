@@ -708,6 +708,16 @@ class KotlinMapping(BaseMapping):
                 name: (identifier) @name
             ) @definition
 
+            (companion_object) @definition
+
+            (secondary_constructor) @definition
+
+            (anonymous_initializer) @definition
+
+            (type_alias
+                type: (identifier) @name
+            ) @definition
+
             (property_declaration) @definition
             """
 
@@ -747,7 +757,17 @@ class KotlinMapping(BaseMapping):
             # For property_declaration, extract variable name
             def_node = captures.get("definition")
             if def_node:
-                if def_node.type == "property_declaration":
+                if def_node.type == "companion_object":
+                    # Kotlin itself names an unnamed companion "Companion"
+                    name_node = def_node.child_by_field_name("name")
+                    if name_node:
+                        return self.get_node_text(name_node, source).strip()
+                    return "Companion"
+                elif def_node.type == "secondary_constructor":
+                    return self._enclosing_class_name(def_node, source)
+                elif def_node.type == "anonymous_initializer":
+                    return "init"
+                elif def_node.type == "property_declaration":
                     var_decl = self.find_child_by_type(def_node, "variable_declaration")
                     if var_decl:
                         name_node = self.find_child_by_type(var_decl, "identifier")
@@ -804,6 +824,17 @@ class KotlinMapping(BaseMapping):
 
         return "unnamed"
 
+    def _enclosing_class_name(self, node: TSNode, source: str) -> str:
+        """Name of the class a constructor belongs to."""
+        parent: TSNode | None = node.parent
+        while parent is not None:
+            if parent.type == "class_declaration":
+                name_node = parent.child_by_field_name("name")
+                if name_node:
+                    return self.get_node_text(name_node, source).strip()
+            parent = parent.parent
+        return "constructor"
+
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Any], content: bytes
     ) -> str:
@@ -836,9 +867,24 @@ class KotlinMapping(BaseMapping):
                     "function_declaration": "function",
                     "class_declaration": "class",
                     "object_declaration": "object",
+                    "companion_object": "object",
+                    "secondary_constructor": "constructor",
+                    "anonymous_initializer": "initializer",
+                    "type_alias": "type_alias",
                     "property_declaration": "property",
                 }
-                metadata["kind"] = kind_map.get(def_node.type, "unknown")
+                kind = kind_map.get(def_node.type, "unknown")
+                if def_node.type == "class_declaration":
+                    # Interfaces and enums share this node type with classes
+                    if self.find_child_by_type(def_node, "interface"):
+                        kind = "interface"
+                    elif self.find_child_by_type(def_node, "enum_class_body"):
+                        kind = "enum"
+                    if kind != "class":
+                        metadata["node_type"] = f"{kind}_declaration"
+                elif kind == "object":
+                    metadata["chunk_type_hint"] = "class"
+                metadata["kind"] = kind
 
                 # Extract modifiers
                 modifiers_node = self.find_child_by_type(def_node, "modifiers")
