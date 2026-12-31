@@ -16,9 +16,9 @@ from typing import Any
 from loguru import logger
 
 from chunkhound.llm_manager import LLMManager
+from chunkhound.services.research.shared.citation_manager import replace_citations
 from chunkhound.services.research.shared.models import (
     _CITATION_PATTERN,
-    _CITATION_SEQUENCE_PATTERN,
     REQUIRE_CITATIONS,
 )
 
@@ -231,7 +231,8 @@ class QualityValidator:
 
         Transforms sequences like [11][2][1][5] into [1][2][5][11] for improved
         readability. Only sorts consecutive citations - isolated citations and
-        citations separated by text remain in their original positions.
+        citations separated by text remain in their original positions. Indexes
+        in code, such as grid[1][0], are not citations and stay as they are.
 
         Args:
             text: Text containing citation sequences
@@ -247,11 +248,10 @@ class QualityValidator:
             "Timeout [5] and threshold [1][2][3]"
         """
 
-        def sort_sequence(match: re.Match[str]) -> str:
+        def sort_sequence(sequence: str) -> str:
             """Extract numbers, sort numerically, and reconstruct."""
-            sequence = match.group(0)
             numbers = re.findall(r"\d+", sequence)
             sorted_numbers = sorted(int(n) for n in numbers)
             return "".join(f"[{n}]" for n in sorted_numbers)
 
-        return _CITATION_SEQUENCE_PATTERN.sub(sort_sequence, text)
+        return replace_citations(text, sort_sequence)

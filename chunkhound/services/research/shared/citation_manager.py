@@ -37,13 +37,61 @@ Usage:
 """
 
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
 
+from chunkhound.services.research.shared.models import _CITATION_SEQUENCE_PATTERN
+
 # Pre-compiled regex patterns for citation processing
 _CITATION_PATTERN = re.compile(r"\[\d+\]")  # Matches [N] citations
+
+# Markdown code: a fenced block (an unclosed one runs to the end) or a code span
+_CODE_PATTERN = re.compile(
+    r"^[ \t>]*(?P<fence>`{3,}|~{3,})[^`\n]*\n"
+    r"(?P<block>.*?)(?:^[ \t>]*(?P=fence)[`~]*[ \t\r]*$|\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`)(?P<span>[^\n]+?)(?<!`)(?P=ticks)(?!`)",
+    re.MULTILINE | re.DOTALL,
+)
+# In code, [N] is an index or a type when it touches what is around it:
+# parts[1], grid[1][0], [2]int
+_CODE_CITATION_PATTERN = re.compile(r"(?<!\S)(?:\[\d+\])+(?!\[|\w|\.\w)")
+_CODE_COMMENT_PATTERN = re.compile(r"(?:^\s*\*|(?:^|\s)(?:#|//|--|/\*))(?:\s|$)")
+# x = [1], return [1]
+_CODE_LIST_PREFIX_PATTERN = re.compile(
+    r"(?:[=(\[{,:+?]|\b(?:return|yield|in|and|or|else))\s+$"
+)
+
+
+def replace_citations(text: str, replace: Callable[[str], str]) -> str:
+    """Rewrite each run of adjacent citations, such as "[3][1]", in markdown text.
+
+    The synthesis prompt shows citations in code comments, so code is not skipped
+    as a whole. Only indexes and list literals in it are left alone.
+    """
+
+    def replace_run(match: re.Match[str]) -> str:
+        return replace(match.group())
+
+    def replace_run_in_code(match: re.Match[str]) -> str:
+        line = match.string[: match.start()].rpartition("\n")[2]
+        in_comment = _CODE_COMMENT_PATTERN.search(line)
+        if not in_comment and _CODE_LIST_PREFIX_PATTERN.search(line):
+            return match.group()
+        return replace(match.group())
+
+    parts: list[str] = []
+    position = 0
+    for code in _CODE_PATTERN.finditer(text):
+        group = "block" if code["fence"] else "span"
+        start, end = code.span(group)
+        parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:start]))
+        parts.append(_CODE_CITATION_PATTERN.sub(replace_run_in_code, text[start:end]))
+        position = end
+    parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:]))
+    return "".join(parts)
 
 
 class CitationManager:
@@ -195,7 +243,7 @@ class CitationManager:
         Algorithm:
         1. Build reverse lookup: cluster_ref_num -> file_path
         2. For each file, get its global reference number
-        3. Replace all [cluster_N] with [global_N] in the summary text
+        3. Replace each [cluster_N] citation with [global_N], leaving indexes in code
 
         Args:
             cluster_summary: Text with cluster-local [N] citations
@@ -221,27 +269,23 @@ class CitationManager:
         cluster_num_to_file = {num: path for path, num in cluster_file_map.items()}
 
         # Build remapping table: cluster number -> global number
-        remapping = {}
+        remapping: dict[str, str] = {}
         for cluster_num, file_path in cluster_num_to_file.items():
             if file_path in global_file_map:
                 global_num = global_file_map[file_path]
-                remapping[cluster_num] = global_num
+                remapping[f"[{cluster_num}]"] = f"[{global_num}]"
             else:
                 logger.warning(
                     f"File {file_path} in cluster map but not in global map - "
                     f"citation [{cluster_num}] will not be remapped"
                 )
 
-        # Replace citations in order from highest to lowest number
-        # This prevents issues like replacing [1] before [11] (which would break [11])
-        remapped_summary = cluster_summary
-        for cluster_num in sorted(remapping.keys(), reverse=True):
-            global_num = remapping[cluster_num]
-            # Replace [cluster_num] with [global_num]
-            # Use word boundaries to avoid replacing [1] in [11]
-            old_citation = f"[{cluster_num}]"
-            new_citation = f"[{global_num}]"
-            remapped_summary = remapped_summary.replace(old_citation, new_citation)
+        def remap(citations: str) -> str:
+            return _CITATION_PATTERN.sub(
+                lambda match: remapping.get(match.group(), match.group()), citations
+            )
+
+        remapped_summary = replace_citations(cluster_summary, remap)
 
         logger.debug(
             f"Remapped {len(remapping)} citation references in cluster summary"
