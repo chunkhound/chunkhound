@@ -171,12 +171,15 @@ Fields that are useful during diagnosis:
 - `pipeline.last_accepted_event_*`: the most recent mutation accepted into the
   live-indexing pipeline by a real admission, not a coalesced refresh of
   already-pending work
-- `pipeline.last_processing_started_*` and
-  `pipeline.last_processing_completed_*`: the latest downstream processing
-  progress point
+- `pending_mutations`: Rust pending-work composition (`total`,
+  `unique_paths`, `counts_by_operation` with `change`/`delete`/`dir_reconcile`,
+  `oldest_pending_age_seconds`, `recovery_phase`)
 - `pipeline.filtered_event_count`, `pipeline.suppressed_duplicate_count`,
-  `pipeline.translation_error_count`, `pipeline.processing_error_count`: counts
-  for common “connected but not converging” failure modes
+  `pipeline.translation_error_count`: counts for common “connected but not
+  converging” failure modes. Downstream processing progress is reported by
+  the Rust consumer snapshot (`rust_consumer.last_batch_*`); the former
+  Python-side `pipeline.last_processing_*` timestamps and
+  `pipeline.processing_error_count` no longer exist
 - `pipeline.filtered_event_count` and `pipeline.last_source_event_*`: rising
   counts with no corresponding `pipeline.last_accepted_event_*` progress mean
   watch traffic is being filtered out before queue admission (see the

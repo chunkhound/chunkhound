@@ -892,8 +892,3 @@ class RealtimeStartupMixin:
         self._stop_bootstrap_observer(observer)
         raise RuntimeError("Observer failed to start within timeout")
 
-    async def _add_subdirectories_progressively(self, root_path: Path) -> None:
-        """No longer needed - using recursive monitoring."""
-        logger.debug(
-            "Progressive directory addition skipped (using recursive monitoring)"
-        )

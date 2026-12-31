@@ -517,6 +517,7 @@ impl RealtimeConsumerCore {
                 .map(|e| (e.first_queued_at + self.config.max_wait_seconds).max(e.ready_at))
                 .min_by(f64::total_cmp),
             event_buffer_len: self.event_buffer.len(),
+            event_buffer_capacity: self.config.event_buffer_capacity,
             accepted_events: self.accepted_events,
             dropped_events: self.dropped_events,
             overflow_bursts: self.overflow_burst_count,

@@ -110,20 +110,6 @@ class _WatchmanTranslationError(RuntimeError):
         self.failure_kind = failure_kind
 
 
-def _record_realtime_queue_result(
-    queue_result_callback: QueueResultCallback | None,
-    event_type: str,
-    file_path: Path,
-    accepted: bool,
-    reason: str | None,
-) -> None:
-    try:
-        if queue_result_callback:
-            queue_result_callback(event_type, file_path, accepted, reason)
-    except Exception:
-        pass
-
-
 def forward_to_loop(
     loop: asyncio.AbstractEventLoop, callback: Callable[..., None]
 ) -> Callable[..., None]:

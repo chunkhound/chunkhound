@@ -407,9 +407,7 @@ class TestRealtimeFunctional:
         zero_counts = {
             "change": 0,
             "delete": 0,
-            "embed": 0,
-            "dir_delete": 0,
-            "dir_index": 0,
+            "dir_reconcile": 0,
         }
 
         service._service_state = "running"
@@ -425,13 +423,7 @@ class TestRealtimeFunctional:
         assert pending["total"] == 0
         assert pending["unique_paths"] == 0
         assert pending["counts_by_operation"] == zero_counts
-        assert pending["retry_counts_by_operation"] == zero_counts
-        assert pending["retrying_mutations"] == 0
-        assert pending["oldest_pending_at"] is None
         assert pending["oldest_pending_age_seconds"] is None
-        assert pending["oldest_pending_operation"] is None
-        assert pending["oldest_pending_path"] is None
-        assert pending["oldest_pending_retry_count"] is None
         assert pending["recovery_phase"] == "idle"
         assert pending["resync_reason"] is None
 

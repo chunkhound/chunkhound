@@ -209,11 +209,9 @@ class RealtimePipelineMixin:
         self._event_queue_last_file_path = str(file_path)
 
         if accepted:
-            self._event_queue_accepted += 1
             self._event_queue_last_enqueued_at = timestamp
             self._record_accepted_event(event_type, file_path)
         else:
-            self._event_queue_dropped += 1
             self._event_queue_last_reason = reason
             self._event_queue_last_dropped_at = timestamp
             if reason != "queue_full":

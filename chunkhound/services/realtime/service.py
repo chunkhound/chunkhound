@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import threading
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -64,13 +64,9 @@ class RealtimeMonitorAdapter(Protocol):
 class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     """Simple real-time indexing service with search responsiveness."""
 
-    _PENDING_MUTATION_STATUS_OPERATIONS = (
-        "change",
-        "delete",
-        "embed",
-        "dir_delete",
-        "dir_index",
-    )
+    # Fallback display value for `event_queue.maxsize` before the Rust
+    # consumer exists; once running, the snapshot's own
+    # `event_buffer_capacity` wins (see `_apply_rust_status`).
     _EVENT_QUEUE_MAXSIZE = 1000
     _RESYNC_DEBOUNCE_SECONDS = 1.0
     # Backoff before each retry of a resync whose scan raised.
@@ -141,8 +137,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._last_error: str | None = None
         self._last_error_at: str | None = None
         self._transient_tasks = OwnedTaskSet()
-        self._event_queue_accepted = 0
-        self._event_queue_dropped = 0
         self._event_queue_last_reason: str | None = None
         self._event_queue_last_event_type: str | None = None
         self._event_queue_last_file_path: str | None = None
@@ -156,19 +150,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._last_accepted_event_at: str | None = None
         self._last_accepted_event_type: str | None = None
         self._last_accepted_event_path: str | None = None
-        self._last_processing_started_at: str | None = None
-        self._last_processing_started_path: str | None = None
-        self._last_processing_completed_at: str | None = None
-        self._last_processing_completed_path: str | None = None
         self._filtered_event_count = 0
         self._filtered_status_last_emit = float("-inf")
         self._filtered_status_flush_pending = False
-        self._suppressed_duplicate_count = 0
         self._translation_error_count = 0
-        self._processing_error_count = 0
-        self._active_processing_count = 0
-        self.scan_iterator: Iterator | None = None
-        self.scan_complete = False
         self.observer: RealtimeObserver | None = None
         self.event_handler: SimpleEventHandler | None = None
         self.watch_path: Path | None = None
@@ -539,33 +524,21 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "last_accepted_event_at": None,
             "last_accepted_event_type": None,
             "last_accepted_event_path": None,
-            "last_processing_started_at": None,
-            "last_processing_started_path": None,
-            "last_processing_completed_at": None,
-            "last_processing_completed_path": None,
             "filtered_event_count": 0,
             "suppressed_duplicate_count": 0,
             "translation_error_count": 0,
-            "processing_error_count": 0,
             "stall_threshold_seconds": cls._STALL_THRESHOLD_SECONDS,
         }
 
     @classmethod
     def _default_pending_mutation_snapshot(cls) -> dict[str, Any]:
-        counts_by_operation = {
-            operation: 0 for operation in cls._PENDING_MUTATION_STATUS_OPERATIONS
-        }
+        # Shapes mirror the Rust consumer's pending operations; the Rust
+        # snapshot overwrites every field once the consumer is running.
         return {
             "total": 0,
             "unique_paths": 0,
-            "counts_by_operation": counts_by_operation,
-            "retry_counts_by_operation": dict(counts_by_operation),
-            "retrying_mutations": 0,
-            "oldest_pending_at": None,
+            "counts_by_operation": {"change": 0, "delete": 0, "dir_reconcile": 0},
             "oldest_pending_age_seconds": None,
-            "oldest_pending_operation": None,
-            "oldest_pending_path": None,
-            "oldest_pending_retry_count": None,
             "recovery_phase": "idle",
             "resync_reason": None,
         }
@@ -582,17 +555,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
-
-    @classmethod
-    def _latest_timestamp(cls, *values: Any) -> datetime | None:
-        latest: datetime | None = None
-        for value in values:
-            parsed = cls._parse_status_timestamp(value)
-            if parsed is None:
-                continue
-            if latest is None or parsed > latest:
-                latest = parsed
-        return latest
 
     @classmethod
     def default_health_snapshot(
@@ -613,7 +575,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "observer_alive": False,
             "watching_directory": None,
             "watched_directories_count": 0,
-            "queue_size": 0,
             "pending_files": 0,
             "pending_mutations": cls._default_pending_mutation_snapshot(),
             "failed_files": 0,
@@ -741,6 +702,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             status["event_queue"]["accepted"] = rust_int("accepted_events")
         if "dropped_events" in rust_snapshot:
             status["event_queue"]["dropped"] = rust_int("dropped_events")
+        if "event_buffer_capacity" in rust_snapshot:
+            status["event_queue"]["maxsize"] = rust_int("event_buffer_capacity")
         overflow = rust_snapshot.get("overflow")
         if isinstance(overflow, dict):
             status["event_queue"]["overflow"].update(overflow)
@@ -749,7 +712,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         rust_state = str(rust_snapshot.get("state") or "")
         pending = rust_int("pending")
         pending_folders = rust_int("pending_folders")
-        status["queue_size"] = pending
         status["pending_files"] = pending
         status["failed_files"] = rust_int("failed")
         pending_mutations = status.setdefault(
@@ -822,7 +784,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 "observer_alive": monitoring_active,
                 "watching_directory": str(self.watch_path) if self.watch_path else None,
                 "watched_directories_count": len(self.watched_directories),
-                "queue_size": 0,
                 "pending_files": 0,
                 "failed_files": len(self.failed_files),
                 "last_warning": self._last_warning,
@@ -839,8 +800,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             {
                 "size": 0,
                 "maxsize": self._EVENT_QUEUE_MAXSIZE,
-                "accepted": self._event_queue_accepted,
-                "dropped": self._event_queue_dropped,
                 "last_reason": self._event_queue_last_reason,
                 "last_event_type": self._event_queue_last_event_type,
                 "last_file_path": self._event_queue_last_file_path,
@@ -930,25 +889,11 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 "last_accepted_event_at": self._last_accepted_event_at,
                 "last_accepted_event_type": self._last_accepted_event_type,
                 "last_accepted_event_path": self._last_accepted_event_path,
-                "last_processing_started_at": self._last_processing_started_at,
-                "last_processing_started_path": self._last_processing_started_path,
-                "last_processing_completed_at": self._last_processing_completed_at,
-                "last_processing_completed_path": self._last_processing_completed_path,
                 "filtered_event_count": self._filtered_event_count,
-                "suppressed_duplicate_count": self._suppressed_duplicate_count,
                 "translation_error_count": self._translation_error_count,
-                "processing_error_count": self._processing_error_count,
             }
         )
         return pipeline
-
-    def _derive_live_indexing_state(
-        self, pipeline: dict[str, Any]
-    ) -> tuple[str, tuple[float, str | None] | None]:
-        """Derive the live state from a fresh, guarded status snapshot."""
-        return self._derive_live_indexing_state_from_snapshot(
-            pipeline, self._rust_consumer_snapshot()
-        )
 
     def _derive_live_indexing_state_from_snapshot(
         self,
@@ -982,9 +927,6 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         if rust_hold_stall is not None:
             return "stalled", rust_hold_stall
 
-        if self._active_processing_count > 0:
-            return "busy", None
-
         # The Rust consumer's buffer is the backlog.
         rust_backlog = self._rust_consumer_backlog(rust_snapshot)
         if rust_backlog is not None and rust_backlog.get("in_flight", 0) > 0:
@@ -998,23 +940,12 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             return "busy", None
 
         accepted_at = self._parse_status_timestamp(pipeline["last_accepted_event_at"])
-        latest_progress_at = self._latest_timestamp(
-            pipeline["last_processing_started_at"],
-            pipeline["last_processing_completed_at"],
-        )
         if accepted_at is not None:
-            now = datetime.now(UTC)
-            accepted_age_seconds = (now - accepted_at).total_seconds()
-            progress_is_stale = (
-                latest_progress_at is None
-                or latest_progress_at < accepted_at
-                or (now - latest_progress_at).total_seconds()
-                > self._STALL_THRESHOLD_SECONDS
-            )
-            if (
-                accepted_age_seconds > self._STALL_THRESHOLD_SECONDS
-                and progress_is_stale
-            ):
+            accepted_age_seconds = (datetime.now(UTC) - accepted_at).total_seconds()
+            # No Python-side processing progress is recorded any more (the
+            # Rust consumer owns processing); an accepted event whose
+            # backlog has not drained past the threshold is stalled.
+            if accepted_age_seconds > self._STALL_THRESHOLD_SECONDS:
                 return "stalled", None
         return "busy", None
 
@@ -1093,8 +1024,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                     "the database; realtime writes wait for it."
                 )
             return (
-                "Accepted events are queued but processing has not advanced in "
-                "30s; inspect pipeline timestamps and processing_error_count."
+                "Accepted events are queued but the backlog has not drained in "
+                "30s; inspect the Rust consumer backlog and last_error."
             )
         if live_indexing_state == "busy":
             return "Live indexing is actively processing changes."
@@ -1104,9 +1035,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
 
     async def get_health(self) -> dict[str, Any]:
         """Return the richer backend-neutral realtime health snapshot."""
-        status = self._build_health_snapshot()
-        status["scan_complete"] = self.scan_complete
-        return status
+        return self._build_health_snapshot()
 
     async def get_stats(self) -> dict[str, Any]:
         """Get current service statistics."""

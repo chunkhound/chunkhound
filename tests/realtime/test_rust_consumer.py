@@ -893,13 +893,17 @@ def test_service_reports_rust_backlog_as_busy(tmp_path):
     )
 
     # A Rust-only in-flight batch reads busy even with empty Python queues.
-    state, _hint = service._derive_live_indexing_state({})
+    state, _hint = service._derive_live_indexing_state_from_snapshot(
+        {}, service._rust_consumer_snapshot()
+    )
     assert state == "busy"
 
     # And an opted-in consumer never reads `uninitialized` while it is running.
     service._effective_backend = "uninitialized"
     service.monitoring_ready.clear()
-    state, _hint = service._derive_live_indexing_state({})
+    state, _hint = service._derive_live_indexing_state_from_snapshot(
+        {}, service._rust_consumer_snapshot()
+    )
     assert state == "busy"
 
 
@@ -954,6 +958,7 @@ def test_service_health_snapshot_reports_rust_full_status(tmp_path):
             "last_batch_duration_seconds": 1.25,
             "last_batch_outcome": "done",
             "oldest_pending_age_seconds": 3.0,
+            "event_buffer_capacity": 42,
             "event_buffer_len": 6,
             "accepted_events": 10,
             "dropped_events": 0,
@@ -965,8 +970,8 @@ def test_service_health_snapshot_reports_rust_full_status(tmp_path):
     assert health["rust_consumer"]["state"] == "releasing"
     assert health["rust_consumer"]["batches_run"] == 7
     assert health["rust_consumer"]["last_batch_duration_seconds"] == 1.25
-    assert health["queue_size"] == 3
     assert health["pending_files"] == 3
+    assert health["event_queue"]["maxsize"] == 42
     assert health["failed_files"] == 2
     counts = health["pending_mutations"]["counts_by_operation"]
     assert counts == {"change": 2, "delete": 1, "dir_reconcile": 1}
