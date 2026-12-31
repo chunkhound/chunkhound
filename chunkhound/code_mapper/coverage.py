@@ -8,6 +8,10 @@ from chunkhound.code_mapper.utils import compute_scope_prefix
 from chunkhound.database_factory import DatabaseServices
 
 
+def _norm_path(chunk: dict) -> str:
+    return (chunk.get("file_path") or "").replace("\\", "/")
+
+
 def compute_db_scope_stats(
     services: DatabaseServices, scope_label: str
 ) -> tuple[int, int, set[str]]:
@@ -24,7 +28,7 @@ def compute_db_scope_stats(
         # Scan all chunk metadata.
         chunks_meta = provider.get_all_chunks_with_metadata()
         for chunk in chunks_meta:
-            path = (chunk.get("file_path") or "").replace("\\", "/")
+            path = _norm_path(chunk)
             if not path:
                 continue
             if prefix and not path.startswith(prefix):
@@ -44,7 +48,11 @@ def compute_unreferenced_scope_files(
     scope_label: str,
     referenced_files: Iterable[str],
 ) -> list[str] | None:
-    """Return list of unreferenced files for the scope, or None if unavailable."""
+    """Return list of unreferenced files for the scope, or None if unavailable.
+
+    The file list is derived from chunk metadata, so indexed files with no
+    chunks are not listed.
+    """
     try:
         provider = getattr(services, "provider", None)
         get_chunks = getattr(provider, "get_all_chunks_with_metadata", None)
@@ -52,16 +60,9 @@ def compute_unreferenced_scope_files(
             return None
 
         prefix = compute_scope_prefix(scope_label)
+        normalized = (_norm_path(c) for c in get_chunks())
         all_files = sorted(
-            {
-                (c.get("file_path") or "").replace("\\", "/")
-                for c in get_chunks()
-                if (c.get("file_path") or "")
-                and (
-                    not prefix
-                    or (c.get("file_path") or "").replace("\\", "/").startswith(prefix)
-                )
-            }
+            {p for p in normalized if p and (not prefix or p.startswith(prefix))}
         )
         referenced_set = {
             str(p).replace("\\", "/")
