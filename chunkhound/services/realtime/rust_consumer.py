@@ -386,6 +386,27 @@ class RustRealtimeConsumer:
         ]
         return {key for path in paths if (key := self._relative_key(path)) is not None}
 
+    def _files_still_skipped(self, files: list[Path]) -> set[str]:
+        """Database keys of the withheld ``files`` that no run has indexed since.
+
+        A run does not report a file it found unchanged. The file's row keeps the
+        reason it was skipped for until a run indexes the file.
+        """
+        withheld = [
+            key
+            for path in files
+            if self._work_key("change", path) in self._unapplied_work
+            and (key := self._relative_key(path)) is not None
+        ]
+        if not withheld:
+            return set()
+        rows = self._services.provider.execute_query(
+            "SELECT path FROM files WHERE skip_reason IS NOT NULL "
+            f"AND path IN ({', '.join('?' * len(withheld))})",
+            withheld,
+        )
+        return {row["path"] for row in rows}
+
     def _run_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
         with self._work_lock:
             started = self._work_number
@@ -475,6 +496,8 @@ class RustRealtimeConsumer:
                         cancellation_token=cancellation_token,
                     )
                     kept |= self._files_with_old_rows(stats)
+            # After the handover: the provider can read the database again.
+            kept |= self._files_still_skipped(files_to_change)
         except Exception as error:  # noqa: BLE001 - mapped to a core outcome
             if _is_cancelled(error):
                 # A shutdown cancellation is a clean stop, not a failure: the

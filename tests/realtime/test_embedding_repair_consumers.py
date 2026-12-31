@@ -80,7 +80,7 @@ async def watched(request, tmp_path, monkeypatch):
             target_dir=root,
             database={"path": str(tmp_path / "db"), "provider": "duckdb"},
             indexing={
-                "include": ["*.py"],
+                "include": ["*.py", "*.json"],
                 "exclude": [],
                 "realtime_backend": "watchdog",
                 "realtime_consumer": request.param,
@@ -127,11 +127,18 @@ async def _missing_vectors(watched):
 
 async def test_repair_withholds_text_of_files_with_an_unapplied_edit_or_delete(watched):
     edited, deleted = watched.root / "edited.py", watched.root / "deleted.py"
-    for path, name in ((edited, "old_text"), (deleted, "deleted_text")):
-        path.write_text(f"def {name}():\n    return 1\n", encoding="utf-8")
+    oversized = watched.root / "oversized.json"
+    for path, text in (
+        (edited, "def old_text():\n    return 1\n"),
+        (deleted, "def deleted_text():\n    return 1\n"),
+        (oversized, json.dumps({"old_setting": 1})),
+    ):
+        path.write_text(text, encoding="utf-8")
         await watched.services.indexing_coordinator.process_file(
             path, skip_embeddings=True
         )
+    oversized_chunks = await _missing_vectors(watched) - 2
+    assert oversized_chunks > 0
     service = watched.service
     await _start(watched)
     if service.rust_consumer is None:
@@ -139,13 +146,15 @@ async def test_repair_withholds_text_of_files_with_an_unapplied_edit_or_delete(w
         service.process_task.cancel()
     edited.write_text("def new_text():\n    return 22\n", encoding="utf-8")
     deleted.unlink()
+    # The parser skips a config file this large, so its old chunks stay stored.
+    oversized.write_text(json.dumps({"items": list(range(5000))}), encoding="utf-8")
 
-    async def both_pending():
+    async def all_pending():
         health = await service.get_health()
         counts = health["pending_mutations"]["counts_by_operation"]
-        return counts["change"] == 1 and counts["delete"] == 1
+        return counts["change"] == 2 and counts["delete"] == 1
 
-    await _eventually(both_pending)
+    await _eventually(all_pending)
     await service.repair_after_scan()
     assert watched.endpoint.sent == ""
 
@@ -154,12 +163,31 @@ async def test_repair_withholds_text_of_files_with_an_unapplied_edit_or_delete(w
 
     async def new_text_embedded():
         return (
-            "new_text" in watched.endpoint.sent and await _missing_vectors(watched) == 0
+            "new_text" in watched.endpoint.sent
+            and await _missing_vectors(watched) == oversized_chunks
         )
 
     await _eventually(new_text_embedded)
-    assert "old_text" not in watched.endpoint.sent
-    assert "deleted_text" not in watched.endpoint.sent
+
+    # A change of metadata alone indexes nothing, so the old chunks stay withheld.
+    oversized.chmod(0o600)
+    later = watched.root / "later.py"
+    later.write_text("def later_text():\n    return 4\n", encoding="utf-8")
+    assert await service.wait_for_file_indexed(later)
+    await service.repair_after_scan()
+    assert "old_setting" not in watched.endpoint.sent
+
+    oversized.write_text(json.dumps({"new_setting": 2}), encoding="utf-8")
+
+    async def new_setting_embedded():
+        return (
+            "new_setting" in watched.endpoint.sent
+            and await _missing_vectors(watched) == 0
+        )
+
+    await _eventually(new_setting_embedded)
+    for old in ("old_text", "deleted_text", "old_setting"):
+        assert old not in watched.endpoint.sent
 
 
 async def test_file_saved_during_a_provider_outage_is_embedded_without_a_scan(watched):
