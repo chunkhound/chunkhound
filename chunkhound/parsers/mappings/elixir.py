@@ -24,6 +24,10 @@ _FUNCTION_KEYWORDS = (
     r"^(def|defp|defmacro|defmacrop|defguard|defguardp|defdelegate|defstruct)$"
 )
 
+# ExUnit (and StreamData) macros that define a test under a string name.
+# `describe` is left out: its chunk would repeat, and absorb, the tests in it.
+_TEST_KEYWORDS = r"^(test|property)$"
+
 # Elixir keywords for imports/dependencies
 _IMPORT_KEYWORDS = r"^(use|import|alias|require)$"
 
@@ -46,6 +50,8 @@ _KIND_MAP: dict[str, str] = {
     "defguardp": "function",
     "defdelegate": "function",
     "defstruct": "struct",
+    "test": "test",
+    "property": "test",
     "spec": "type",
     "type": "type",
     "typep": "type",
@@ -110,6 +116,12 @@ class ElixirMapping(BaseMapping):
             (call
                 target: (identifier) @keyword
                 (#match? @keyword "{_FUNCTION_KEYWORDS}")
+            ) @definition
+
+            (call
+                target: (identifier) @keyword
+                (arguments . (string))
+                (#match? @keyword "{_TEST_KEYWORDS}")
             ) @definition
 
             (unary_operator
@@ -255,6 +267,8 @@ class ElixirMapping(BaseMapping):
                     "defmacrop",
                     "defguard",
                     "defguardp",
+                    "test",
+                    "property",
                 ):
                     body = self.find_child_by_type(def_node, "do_block")
                     if body:
@@ -398,6 +412,13 @@ class ElixirMapping(BaseMapping):
                 return (keyword, self.get_node_text(alias_node, source).strip())
             return (keyword, None)
 
+        # ExUnit: the name is the string, without its quotes
+        if keyword in ("test", "property"):
+            string_node = self.find_child_by_type(args_node, "string")
+            if string_node:
+                return (keyword, self.get_node_text(string_node, source).strip('"'))
+            return (keyword, None)
+
         # defstruct has no name — use parent module context
         if keyword == "defstruct":
             return (keyword, "defstruct")
@@ -423,31 +444,40 @@ class ElixirMapping(BaseMapping):
     def _extract_func_name_from_args(self, args_node: Node, source: str) -> str | None:
         """Extract function name from a def/defp arguments node.
 
-        Handles: def foo(a, b), def foo, defguard is_pos(x) when x > 0
+        Handles: def foo(a, b), def foo, defguard is_pos(x) when x > 0,
+        and operators: def a <> b, def -a.
         """
-        for child in args_node.children:
-            if child.type == "call":
-                # def foo(a, b) -> call target is "foo"
-                target = self.find_child_by_type(child, "identifier")
-                if target:
-                    return self.get_node_text(target, source).strip()
+        head = next(iter(args_node.named_children), None)
+        return self._extract_head_name(head, source) if head else None
 
-            elif child.type == "identifier":
-                # def foo (zero arity, no parens)
-                return self.get_node_text(child, source).strip()
+    def _extract_head_name(self, head: Node, source: str) -> str | None:
+        """Extract the name a function, type or spec head defines."""
+        operator = head.child_by_field_name("operator")
+        left = head.child_by_field_name("left")
 
-            elif child.type == "binary_operator":
-                # defguard is_positive(x) when x > 0
-                # The left side of `when` is the call
-                inner_call = self.find_child_by_type(child, "call")
-                if inner_call:
-                    target = self.find_child_by_type(inner_call, "identifier")
-                    if target:
-                        return self.get_node_text(target, source).strip()
-                # Or it could be an identifier (zero-arity guard)
-                inner_id = self.find_child_by_type(child, "identifier")
-                if inner_id:
-                    return self.get_node_text(inner_id, source).strip()
+        # foo(x) when x > 0, foo(x) :: result
+        if (
+            operator is not None
+            and left is not None
+            and self.get_node_text(operator, source) in ("when", "::")
+        ):
+            return self._extract_head_name(left, source)
+
+        # a <> b and -a define the operator
+        if head.type in ("binary_operator", "unary_operator") and operator is not None:
+            return self.get_node_text(operator, source).strip()
+
+        # (a <> b) in parentheses
+        if head.type == "block":
+            inner = next(iter(head.named_children), None)
+            return self._extract_head_name(inner, source) if inner else None
+
+        if head.type == "call":
+            target = self.find_child_by_type(head, "identifier")
+            return self.get_node_text(target, source).strip() if target else None
+
+        if head.type == "identifier":
+            return self.get_node_text(head, source).strip()
 
         return None
 
@@ -483,25 +513,10 @@ class ElixirMapping(BaseMapping):
 
         @spec foo(integer()) :: atom() -> 'foo'
         @type t :: %__MODULE__{} -> 't'
+        @type id :: integer() -> 'id'
         """
-        for child in args_node.children:
-            if child.type == "binary_operator":
-                # Left side of :: is the name/call
-                left = self.find_child_by_type(child, "call")
-                if left:
-                    target = self.find_child_by_type(left, "identifier")
-                    if target:
-                        return self.get_node_text(target, source).strip()
-                left_id = self.find_child_by_type(child, "identifier")
-                if left_id:
-                    return self.get_node_text(left_id, source).strip()
-            elif child.type == "call":
-                target = self.find_child_by_type(child, "identifier")
-                if target:
-                    return self.get_node_text(target, source).strip()
-            elif child.type == "identifier":
-                return self.get_node_text(child, source).strip()
-        return None
+        head = next(iter(args_node.named_children), None)
+        return self._extract_head_name(head, source) if head else None
 
     @staticmethod
     def _to_snake_case(name: str) -> str:

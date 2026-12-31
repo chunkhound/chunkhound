@@ -347,3 +347,62 @@ class TestElixirImportResolution:
         source = tmp_path / "lib" / "my_app.ex"
         result = mapping.resolve_import_paths("alias NoSuch.Module", tmp_path, source)
         assert result == []
+
+
+class TestElixirDefinitionNames:
+    """Chunks are named after what the source defines."""
+
+    @staticmethod
+    def _symbols(content: str) -> dict[str, str]:
+        parser = get_parser_factory().create_parser(Language.ELIXIR)
+        chunks = parser.parse_content(content, "test.exs", FileId(1))
+        return {chunk.symbol: chunk.chunk_type.value for chunk in chunks}
+
+    @pytest.mark.parametrize(
+        "attribute, symbol",
+        [
+            ("@type id :: integer()", "type_id"),
+            ("@type pair(a) :: {a, a}", "type_pair"),
+            ("@opaque t :: String.t()", "opaque_t"),
+            ("@spec get(id) :: atom()", "spec_get"),
+            ("@callback run(a) :: b when a: term(), b: term()", "callback_run"),
+        ],
+    )
+    def test_type_is_named_by_its_own_name(self, attribute, symbol):
+        """The name is on the left of `::`, not a type used on the right."""
+        assert symbol in self._symbols(f"defmodule A do\n  {attribute}\nend\n")
+
+    @pytest.mark.parametrize(
+        "head, symbol",
+        [
+            ("a <> b", "<>"),
+            ("left ~> right when is_map(left)", "~>"),
+            ("(a + b)", "+"),
+            ("-a", "-"),
+        ],
+    )
+    def test_operator_definition(self, head, symbol):
+        symbols = self._symbols(
+            f"defmodule A do\n  def {head} do\n    compute(a, b)\n  end\nend\n"
+        )
+        assert symbols.get(symbol) == "function"
+
+    def test_exunit_tests_are_indexed_by_description(self):
+        body = "\n".join(f"      assert value({i}) == {i * i}" for i in range(40))
+        symbols = self._symbols(
+            "defmodule UserTest do\n"
+            "  use ExUnit.Case\n"
+            '  describe "create_user/1" do\n'
+            f'    test "with valid data", %{{conn: conn}} do\n{body}\n    end\n'
+            f'    test "with invalid data" do\n{body}\n    end\n'
+            "  end\n"
+            "end\n"
+        )
+        assert symbols.get("with valid data") == "function"
+        assert symbols.get("with invalid data") == "function"
+
+    def test_function_called_test_is_not_a_test_definition(self):
+        symbols = self._symbols(
+            "defmodule A do\n  def run(x) do\n    test(x)\n  end\nend\n"
+        )
+        assert "test" not in symbols
