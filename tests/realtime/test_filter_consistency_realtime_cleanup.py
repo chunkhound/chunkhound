@@ -74,6 +74,7 @@ def _build_config(
     db_path: Path,
     *,
     realtime_backend: str = "watchdog",
+    realtime_consumer: str = "rust",
 ) -> Config:
     return Config(
         target_dir=root,
@@ -83,6 +84,7 @@ def _build_config(
             "exclude": [],
             "exclude_sentinel": ".gitignore",
             "realtime_backend": realtime_backend,
+            "realtime_consumer": realtime_consumer,
         },
     )
 
@@ -1127,7 +1129,11 @@ async def test_truncated_polls_remove_deleted_files_and_requeue_nothing(
     ignore_file = root / ".gitignore"
     ignore_file.write_text("late.py\n", encoding="utf-8")
     db = tmp_path / "cut.duckdb"
-    config = _build_config(root, db, realtime_backend="polling")
+    # Pins the Python consumer: has_row reads the database between polls, which
+    # raises while a Rust batch (the default consumer) owns it.
+    config = _build_config(
+        root, db, realtime_backend="polling", realtime_consumer="python"
+    )
     services = create_services(db, config)
     services.provider.connect()
     service = RealtimeIndexingService(services, config)
@@ -1245,7 +1251,8 @@ async def test_watchman_polling_fallback_keeps_linked_root_keys(
     linked = tmp_path / "linked"
     _link_directory(linked, real)
     db = tmp_path / "fallback.duckdb"
-    config = _build_config(linked, db)
+    # Pins the Python consumer: only it sets last_processing_started_path.
+    config = _build_config(linked, db, realtime_consumer="python")
     config.indexing = config.indexing.model_copy(update={"realtime_backend": None})
     monkeypatch.setattr(
         "chunkhound.services.realtime.service."

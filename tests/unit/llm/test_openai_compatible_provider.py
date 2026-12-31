@@ -538,6 +538,21 @@ SPECS = [
     ),
     pytest.param(
         {
+            "provider": "aiapi-network",
+            "model": "deepseek-v4.1-flash-1214",
+            "expected_name": "aiapi-network",
+            "expected_base_url": "https://api.aiapi.network/v1",
+            "expected_sso": False,
+            "expected_class": OpenAICompatibleProvider,
+            "expected_missing_model_error": (
+                "Model is required for 'aiapi-network'. "
+                "Set `llm.model` (or per-role model override) in your configuration."
+            ),
+        },
+        id="aiapi-network",
+    ),
+    pytest.param(
+        {
             "provider": "openai",
             "model": "gpt-4o",
             "expected_name": "openai",
@@ -718,6 +733,7 @@ class TestFactoryPipeline:
             "haryai": 5,
             "voight": 5,
             "nodecode": 5,
+            "aiapi-network": 5,
             "openai": 3,
         }[spec["provider"]]
         assert provider.get_synthesis_concurrency() == expected

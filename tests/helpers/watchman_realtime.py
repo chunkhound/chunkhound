@@ -10,18 +10,26 @@ import pytest
 
 from chunkhound.core.config.config import Config
 from chunkhound.database_factory import create_services
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 from chunkhound.services.realtime.adapters import WatchmanRealtimeAdapter
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
 
 
-def build_watchman_service(target_dir: Path) -> tuple[RealtimeIndexingService, object]:
+def build_watchman_service(
+    target_dir: Path, *, realtime_consumer: str | None = None
+) -> tuple[RealtimeIndexingService, object]:
     db_path = target_dir / ".chunkhound" / "test.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    indexing: dict[str, str] = {"realtime_backend": "watchman"}
+    if realtime_consumer is not None:
+        indexing["realtime_consumer"] = realtime_consumer
     config = Config(
         args=SimpleNamespace(path=target_dir),
         database={"path": str(db_path), "provider": "duckdb"},
-        indexing={"realtime_backend": "watchman"},
+        indexing=indexing,
     )
     services = create_services(db_path, config)
     services.provider.connect()
@@ -31,10 +39,19 @@ def build_watchman_service(target_dir: Path) -> tuple[RealtimeIndexingService, o
 _build_watchman_service = build_watchman_service
 
 
-async def wait_for_logical_indexed(service_provider: object, file_path: Path) -> bool:
-    deadline = asyncio.get_running_loop().time() + 5.0
+async def wait_for_logical_indexed(
+    service_provider: object, file_path: Path, timeout: float = 15.0
+) -> bool:
+    # 15s (not 5s): the Rust consumer (the default since M4a) only flushes
+    # after its 3s age trigger plus a batch run, and reads fast-fail with
+    # DatabaseTemporarilyUnavailableError while a batch holds the database.
+    # That transient means "not yet", not test failure, so poll through it.
+    deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
-        record = service_provider.get_file_by_path(str(file_path))
+        try:
+            record = service_provider.get_file_by_path(str(file_path))
+        except DatabaseTemporarilyUnavailableError:
+            record = None
         if record is not None:
             return True
         await asyncio.sleep(0.1)
@@ -44,10 +61,19 @@ async def wait_for_logical_indexed(service_provider: object, file_path: Path) ->
 _wait_for_logical_indexed = wait_for_logical_indexed
 
 
-async def wait_for_removed(service_provider: object, file_path: Path) -> bool:
-    deadline = asyncio.get_running_loop().time() + 5.0
+async def wait_for_removed(
+    service_provider: object, file_path: Path, timeout: float = 15.0
+) -> bool:
+    # See wait_for_logical_indexed: poll through transient database holds.
+    deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
-        record = service_provider.get_file_by_path(str(file_path))
+        try:
+            record = service_provider.get_file_by_path(str(file_path))
+        except DatabaseTemporarilyUnavailableError:
+            # Unknown while the database is held; keep polling rather than
+            # claiming the file was removed.
+            await asyncio.sleep(0.1)
+            continue
         if record is None:
             return True
         await asyncio.sleep(0.1)

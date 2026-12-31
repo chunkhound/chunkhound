@@ -228,16 +228,17 @@ class TestObjectiveCBatchProcessing:
                 (c["chunk_type"], c["symbol"]) for c in chunks
             ]
             assert chunk_summary == [
+                (ChunkType.IMPORT.value, "import_Foundation.h"),
                 (ChunkType.CLASS.value, "Calculator"),
                 (ChunkType.METHOD.value, "-add:to:"),
             ], f"Unexpected chunks for Calculator: {chunk_summary}"
             assert all(
                 c["language"] == Language.OBJC.value for c in chunks
             )
-            assert chunks[0]["code"].startswith(
+            assert chunks[1]["code"].startswith(
                 "@interface Calculator : NSObject"
             )
-            assert "return a + b;" in chunks[1]["code"]
+            assert "return a + b;" in chunks[2]["code"]
 
         finally:
             temp_path.unlink()

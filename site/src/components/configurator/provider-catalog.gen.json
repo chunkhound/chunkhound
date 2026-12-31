@@ -1,6 +1,12 @@
 {
   "llm": [
     {
+      "id": "aiapi-network",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://aiapi.network/keys"
+    },
+    {
       "id": "aigrow",
       "requiresModel": true,
       "customEndpointRequiresModel": true,

@@ -180,11 +180,9 @@ def very_long_function_that_might_not_be_chunked_properly():
 
         mock_provider.embed = AsyncMock(side_effect=mock_embed)
 
-        # Create coordinator using registry (like the CLI does)
-        from chunkhound.registry import configure_registry, create_indexing_coordinator
-
-        configure_registry(test_config)
-        coordinator = create_indexing_coordinator()
+        # The registry built this coordinator with the services. Configuring the
+        # registry again would replace, and close, the provider read below.
+        coordinator = services.indexing_coordinator
 
         # Replace the embedding provider with our mock
         coordinator._embedding_provider = mock_provider

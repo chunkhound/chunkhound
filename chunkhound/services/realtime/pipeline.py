@@ -186,6 +186,13 @@ class RealtimePipelineMixin:
             return False
         try:
             return self.services.provider.get_file_by_path(str(file_path)) is not None
+        except DatabaseTemporarilyUnavailableError:
+            # Another owner (a Rust realtime batch, the default since M4a, or
+            # compaction) currently holds the database, so the lookup cannot
+            # answer. Admit the delete anyway: deleting an untracked path is
+            # a no-op downstream, whereas dropping it here would leave a
+            # stale row orphaned until the next resync.
+            return True
         except Exception as error:
             logger.warning(
                 f"Realtime delete admission lookup failed for {file_path}: {error}"
@@ -830,7 +837,7 @@ class RealtimePipelineMixin:
         )
 
     def _complete_event_queue_overflow_burst(self, *, success: bool) -> None:
-        # With the Rust consumer opted in, the core owns the overflow burst
+        # With the Rust consumer selected, the core owns the overflow burst
         # state. Complete it here when the resync finishes so its snapshot
         # leaves `reconciling`/`failed` and reports the dropped count.
         rust_consumer = self.rust_consumer
@@ -918,7 +925,7 @@ class RealtimePipelineMixin:
                 scope="included",
             )
             if reason == "queue_full":
-                # With the Rust consumer opted in, its core records the
+                # With the Rust consumer selected, its core records the
                 # overflow burst and raises the resync request. Starting a
                 # second Python resync request here would race the Rust one
                 # and, from a producer thread, is not loop-safe.
@@ -1452,7 +1459,7 @@ class RealtimePipelineMixin:
             logger.debug("Polling monitor stopped")
 
     def _route_polling_event(self, event_type: str, file_path: Path) -> bool:
-        """Hand a polling-detected event to the opt-in Rust consumer.
+        """Hand a polling-detected event to the Rust consumer.
 
         Returns ``True`` when the Rust consumer took the event (accepted or
         dropped), in which case the caller must skip the Python queue path;

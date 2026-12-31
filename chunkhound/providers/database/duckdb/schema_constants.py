@@ -42,6 +42,9 @@ _FILES_TABLE_COLUMNS: str = """\
 """
 
 # ── Chunks table ────────────────────────────────────────────────────────
+# start_byte and end_byte are nullable UTF-8 byte offsets into the source file.
+# NULL means no verbatim source slice exists (e.g. binary-derived PDF chunks or
+# sanitizer-rewritten chunks); consumers must fall back to chunks.code.
 
 _CHUNKS_TABLE_COLUMNS: str = """\
     id INTEGER PRIMARY KEY DEFAULT nextval('chunks_id_seq'),

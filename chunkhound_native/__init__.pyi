@@ -7,6 +7,9 @@ from typing import Any
 
 def __getattr__(name: str) -> Any: ...
 
+DEFAULT_MAX_FILES: int
+DEFAULT_MAX_WAIT_SECONDS: float
+
 class IgnoreMatcher:
     def __init__(
         self,

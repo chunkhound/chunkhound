@@ -947,6 +947,7 @@ async def run_rust_pipeline(
     force_reindex: bool = False,
     skip_embeddings: bool = False,
     do_cleanup: bool = True,
+    chunk_diff: bool = False,
     config: Any = None,
     progress_callback: Any = None,
     cancellation_token: Any = None,
@@ -960,7 +961,8 @@ async def run_rust_pipeline(
 
     The opt-in realtime Rust consumer (Milestone 2) calls
     :func:`run_rust_pipeline_sync` directly from its worker thread instead, so
-    bulk indexing and realtime batches share one code path.
+    bulk indexing and realtime batches share one code path. ``chunk_diff`` is
+    the realtime-only Milestone 3 mode; bulk indexing leaves it off.
     """
     import asyncio
 
@@ -974,6 +976,7 @@ async def run_rust_pipeline(
         force_reindex=force_reindex,
         skip_embeddings=skip_embeddings,
         do_cleanup=do_cleanup,
+        chunk_diff=chunk_diff,
         config=config,
         progress_callback=progress_callback,
         cancellation_token=cancellation_token,
@@ -990,6 +993,7 @@ def run_rust_pipeline_sync(
     force_reindex: bool = False,
     skip_embeddings: bool = False,
     do_cleanup: bool = True,
+    chunk_diff: bool = False,
     config: Any = None,
     progress_callback: Any = None,
     cancellation_token: Any = None,
@@ -1017,6 +1021,11 @@ def run_rust_pipeline_sync(
             given, the run aborts (``PipelineCancelledError``) if it is cancelled
             mid-flight; the realtime consumer uses this to end an in-flight
             batch on daemon shutdown. Bulk callers pass ``None``.
+        chunk_diff: Realtime Milestone 3 mode. When true the Rust pipeline
+            diffs each parsed file's chunks against the stored chunks and only
+            deletes/re-inserts/embeds the changed ones, keeping unchanged rows
+            and their embeddings. Only the realtime consumer sets it; bulk
+            ``chunkhound index`` keeps the replace-all behavior.
         analytics_current: The analytics contextvar resolved on the caller's
             thread (see :func:`run_rust_pipeline`).
 
@@ -1091,6 +1100,7 @@ def run_rust_pipeline_sync(
         "do_cleanup": do_cleanup,
         "cleanup_scope": cleanup_scope,
         "skip_embeddings": skip_embeddings,
+        "chunk_diff": chunk_diff,
         "per_file_timeout_secs": parse_cfg.per_file_timeout_secs,
         "per_file_timeout_min_size_kb": parse_cfg.per_file_timeout_min_size_kb,
         "detect_embedded_sql": parse_cfg.detect_embedded_sql,

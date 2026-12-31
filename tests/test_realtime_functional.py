@@ -21,6 +21,9 @@ from chunkhound.database_factory import create_services
 from chunkhound.providers.database.duckdb_provider import (
     DuckDBTransactionConflictError,
 )
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 from chunkhound.services.realtime.pipeline import PollingSnapshot
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.services.realtime.events import SimpleEventHandler
@@ -65,7 +68,12 @@ async def _wait_for_logical_indexed(
     deadline = time.monotonic() + timeout
     lookup_path = str(file_path)
     while time.monotonic() < deadline:
-        record = provider.get_file_by_path(lookup_path)
+        try:
+            record = provider.get_file_by_path(lookup_path)
+        except DatabaseTemporarilyUnavailableError:
+            # A Rust realtime batch (the default since M4a) or compaction
+            # currently owns the database; reads fast-fail until it finishes.
+            record = None
         if record is not None:
             return True
         await asyncio.sleep(poll_interval)
@@ -121,6 +129,11 @@ class TestRealtimeFunctional:
                 "include": ["*.py", "*.js"],
                 "exclude": ["*.log"],
                 "realtime_backend": realtime_backend_for_tests(),
+                # This suite asserts Python-consumer internals (event
+                # pressure, Python overflow bursts, debounce state). Pin
+                # the rollback consumer explicitly now that Rust is the
+                # default (M4a); rewritten black-box / removed in M4b.
+                "realtime_consumer": "python",
             },
         )
 
@@ -1514,8 +1527,11 @@ class TestRealtimeFunctional:
 
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline:
-                if services.provider.get_file_by_path(str(target_file)) is None:
-                    break
+                try:
+                    if services.provider.get_file_by_path(str(target_file)) is None:
+                        break
+                except DatabaseTemporarilyUnavailableError:
+                    pass
                 await asyncio.sleep(0.05)
             assert services.provider.get_file_by_path(str(target_file)) is None
             assert delete_attempts == 2

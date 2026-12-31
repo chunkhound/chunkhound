@@ -400,9 +400,15 @@ class TwinCATParser:
         declaration_location: SourceLocation | None = None,
         action_name: str | None = None,
         method_name: str | None = None,
+        declaration: str | None = None,
     ) -> list[UniversalChunk]:
-        """Walk Lark tree and extract variable UniversalChunks from VAR blocks."""
+        """Walk Lark tree and extract variable UniversalChunks from VAR blocks.
+
+        ``declaration`` is the text the tree was parsed from (the POU
+        declaration when omitted).
+        """
         chunks: list[UniversalChunk] = []
+        source = declaration if declaration is not None else content.declaration
 
         # Use provided location or fall back to POU declaration location
         location = declaration_location or content.declaration_location
@@ -447,6 +453,7 @@ class TwinCATParser:
                             location,
                             action_name,
                             method_name,
+                            source,
                         )
                         chunks.extend(var_chunks)
 
@@ -464,6 +471,7 @@ class TwinCATParser:
         declaration_location: SourceLocation | None = None,
         action_name: str | None = None,
         method_name: str | None = None,
+        source: str | None = None,
     ) -> list[UniversalChunk]:
         """Extract UniversalChunk(s) from a var_declaration node."""
         chunks: list[UniversalChunk] = []
@@ -473,14 +481,11 @@ class TwinCATParser:
         data_type: str | None = None
         hw_address: str | None = None
 
-        # Get line number from node metadata
-        line = var_decl.meta.line if hasattr(var_decl, "meta") and var_decl.meta else 1
-
         # Use provided location or fall back to POU declaration location
         location = declaration_location or content.declaration_location
 
-        # Adjust line number to XML position
-        adjusted_line = self._adjust_line_number(line, location)
+        # Line range in the file (a declaration can span several lines)
+        start_line, end_line = self._line_range(var_decl, location)
 
         for child in var_decl.children:
             if isinstance(child, Token):
@@ -494,11 +499,14 @@ class TwinCATParser:
                 elif child.data == "type_spec":
                     data_type = self._extract_type_spec(child)
 
-        # Reconstruct the declaration code
-        code = ", ".join(var_names)
-        if hw_address:
-            code += f" AT {hw_address}"
-        code += f" : {data_type or 'UNKNOWN'};"
+        # The declaration as written, with its initializer; rebuild it only if
+        # positions are missing.
+        code = self._source_of(var_decl, source)
+        if code is None:
+            code = ", ".join(var_names)
+            if hw_address:
+                code += f" AT {hw_address}"
+            code += f" : {data_type or 'UNKNOWN'};"
 
         # Determine ChunkType and kind based on variable scope
         if var_class in ("global", "external"):
@@ -532,8 +540,8 @@ class TwinCATParser:
                 chunk_type=chunk_type,
                 name=fqn,
                 content=code,
-                start_line=adjusted_line,
-                end_line=adjusted_line,
+                start_line=start_line,
+                end_line=end_line,
                 metadata=metadata.copy(),
                 language_node_type="lark_var_declaration",
             )
@@ -601,6 +609,7 @@ class TwinCATParser:
                     file_path,
                     declaration_location=action.declaration_location,
                     action_name=action.name,
+                    declaration=action.declaration,
                 )
                 chunks.extend(var_chunks)
             except LarkError as e:
@@ -714,6 +723,7 @@ class TwinCATParser:
                     file_path,
                     declaration_location=method.declaration_location,
                     method_name=method.name,
+                    declaration=method.declaration,
                 )
                 chunks.extend(var_chunks)
             except LarkError as e:
@@ -1132,6 +1142,46 @@ class TwinCATParser:
             return line
         return line + (location.line - 1)
 
+    @staticmethod
+    def _source_of(
+        node: Tree | Token, source: str | None, start: Tree | Token | None = None
+    ) -> str | None:
+        """Exact text of ``node`` (from ``start``, if given) in the parsed ``source``.
+
+        Chunk text must be the source itself, so that its byte offsets slice
+        back to it. Returns None when positions are unavailable.
+        """
+        first = start if start is not None else node
+        begin: int | None
+        end: int | None
+        if isinstance(first, Tree):
+            if first.meta.empty:
+                return None
+            begin = first.meta.start_pos
+        else:
+            begin = first.start_pos
+        if isinstance(node, Tree):
+            if node.meta.empty:
+                return None
+            end = node.meta.end_pos
+        else:
+            end = node.end_pos
+        if source is None or begin is None or end is None:
+            return None
+        return source[begin:end]
+
+    def _line_range(
+        self, node: Tree, location: SourceLocation | None
+    ) -> tuple[int, int]:
+        """File line range of a declaration node."""
+        meta = node.meta
+        start = meta.line if not meta.empty else 1
+        end = meta.end_line if not meta.empty else start
+        return (
+            self._adjust_line_number(start, location),
+            self._adjust_line_number(end, location),
+        )
+
     def _validate_chunk_positions(
         self,
         chunks: list[UniversalChunk],
@@ -1438,15 +1488,14 @@ class TwinCATParser:
         # Use first variable name for the chunk
         var_name = var_names[0]
 
-        # Get line number
-        line = var_decl.meta.line if hasattr(var_decl, "meta") and var_decl.meta else 1
-        adjusted_line = self._adjust_line_number(line, content.declaration_location)
+        start_line, end_line = self._line_range(var_decl, content.declaration_location)
 
         # Build FQN
         fqn = f"{content.name}.{var_name}"
 
-        # Reconstruct declaration code
-        code = f"{', '.join(var_names)} : {data_type or 'UNKNOWN'};"
+        code = self._source_of(var_decl, content.declaration)
+        if code is None:
+            code = f"{', '.join(var_names)} : {data_type or 'UNKNOWN'};"
 
         metadata: dict[str, Any] = {
             "kind": "import",
@@ -1462,8 +1511,8 @@ class TwinCATParser:
             concept=UniversalConcept.IMPORT,
             name=fqn,
             content=code,
-            start_line=adjusted_line,
-            end_line=adjusted_line,
+            start_line=start_line,
+            end_line=end_line,
             metadata=metadata,
             language_node_type="lark_var_external",
         )
@@ -1539,7 +1588,8 @@ class TwinCATParser:
         return UniversalChunk(
             concept=UniversalConcept.IMPORT,
             name=fqn,
-            content=f"EXTENDS {base_type}",
+            content=self._source_of(extends_clause, content.declaration)
+            or f"EXTENDS {base_type}",
             start_line=adjusted_line,
             end_line=adjusted_line,
             metadata=metadata,
@@ -1563,9 +1613,16 @@ class TwinCATParser:
         adjusted_line = self._adjust_line_number(line, content.declaration_location)
 
         # Extract all interface identifiers
+        first = True
         for child in implements_clause.children:
             if isinstance(child, Token) and child.type == "IDENTIFIER":
                 interface_name = str(child)
+                # Source text: "IMPLEMENTS I_A" for the first interface, then
+                # just the name, since "IMPLEMENTS I_B" is not in the file.
+                text = self._source_of(
+                    child, content.declaration, implements_clause if first else None
+                )
+                first = False
 
                 # Build FQN
                 fqn = f"{content.name}:implements:{interface_name}"
@@ -1582,7 +1639,7 @@ class TwinCATParser:
                 chunk = UniversalChunk(
                     concept=UniversalConcept.IMPORT,
                     name=fqn,
-                    content=f"IMPLEMENTS {interface_name}",
+                    content=text or f"IMPLEMENTS {interface_name}",
                     start_line=adjusted_line,
                     end_line=adjusted_line,
                     metadata=metadata,
@@ -1676,9 +1733,26 @@ class TwinCATParser:
         content: POUContent,
     ) -> UniversalChunk | None:
         """Create import chunk for a user-defined type reference."""
-        # Get line number
-        line = var_decl.meta.line if hasattr(var_decl, "meta") and var_decl.meta else 1
-        adjusted_line = self._adjust_line_number(line, content.declaration_location)
+        start_line, end_line = self._line_range(var_decl, content.declaration_location)
+
+        # The declared type as written (e.g. "ARRAY[0..9] OF FB_Motor"). Not the
+        # whole declaration: that is already the field chunk's text, and chunks
+        # with the same text are deduplicated.
+        type_spec = next(
+            (
+                child
+                for child in var_decl.children
+                if isinstance(child, Tree) and child.data == "type_spec"
+            ),
+            None,
+        )
+        type_text = (
+            self._source_of(type_spec, content.declaration) if type_spec else None
+        )
+        if type_spec is not None:
+            start_line, end_line = self._line_range(
+                type_spec, content.declaration_location
+            )
 
         # Build FQN
         fqn = f"{content.name}:type_ref:{referenced_type}"
@@ -1699,9 +1773,9 @@ class TwinCATParser:
         return UniversalChunk(
             concept=UniversalConcept.IMPORT,
             name=fqn,
-            content=f"type reference: {referenced_type}",
-            start_line=adjusted_line,
-            end_line=adjusted_line,
+            content=type_text or f"type reference: {referenced_type}",
+            start_line=start_line,
+            end_line=end_line,
             metadata=metadata,
             language_node_type="lark_type_reference",
         )
