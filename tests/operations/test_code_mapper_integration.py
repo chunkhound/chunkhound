@@ -24,6 +24,21 @@ class DummyProvider:
     def get_all_chunks_with_metadata(self) -> list[dict[str, Any]]:
         return list(self._chunks)
 
+    def _paths(self) -> list[str]:
+        return sorted({c["file_path"] for c in self._chunks})
+
+    def list_file_paths_under_directory(self, directory_prefix: str) -> list[str]:
+        return [p for p in self._paths() if p.startswith(f"{directory_prefix}/")]
+
+    def execute_query(
+        self, query: str, params: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
+        if query.startswith("SELECT path FROM files"):
+            return [{"path": p} for p in self._paths()]
+        prefix = (params or ["%"])[0].removesuffix("%").replace("\\", "")
+        paths = (c["file_path"] for c in self._chunks)
+        return [{"n": sum(1 for p in paths if p.startswith(prefix))}]
+
 
 class DummyServices:
     """Services stub that only exposes a provider for coverage stats."""
