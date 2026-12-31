@@ -15,11 +15,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from chunkhound.core.config.llm_config import LLMConfig
+from chunkhound.core.config.provider_registry import OPENAI_COMPATIBLE_PROVIDERS
 from chunkhound.interfaces.llm_provider import (
     PROVIDER_MANAGED_OUTPUT,
     OutputLimitCapability,
@@ -1026,6 +1028,66 @@ class TestChatCompletionsWireContract:
 # Structured-output contract  —  behavioral difference between providers with
 # supports_structured_outputs=True vs False (parametrized over both paths).
 # =============================================================================
+
+
+class TestOpenAIEnvironmentIsolation:
+    """OPENAI_* account settings must not reach another provider's endpoint."""
+
+    @staticmethod
+    async def _captured_headers(monkeypatch, config, *, registry_default=False):
+        monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
+        monkeypatch.setenv("OPENAI_ORGANIZATION", "org-openai")
+        monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
+        monkeypatch.setenv(
+            "OPENAI_CUSTOM_HEADERS",
+            "Authorization: Bearer openai-test-key\nX-OpenAI-Route: test",
+        )
+        marker = "openai-env-isolation-unique-marker"
+        script = ChatCompletionScript(name="headers", marker=marker)
+        with OpenAICompatibleTestServer([script]) as server:
+            config = {"model": "m", "api_key": "provider-test-key", **config}
+            if registry_default:
+                name = config["provider"]
+                monkeypatch.setitem(
+                    OPENAI_COMPATIBLE_PROVIDERS,
+                    name,
+                    replace(
+                        OPENAI_COMPATIBLE_PROVIDERS[name],
+                        default_base_url=server.base_url,
+                    ),
+                )
+            else:
+                config["base_url"] = server.base_url
+            provider = _bare_manager()._create_provider(config)
+            try:
+                await provider.complete(marker)
+            finally:
+                await provider._client.close()
+            server.assert_all_scripts_consumed()
+            return server.requests[0]["headers"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name",
+        [n for n, s in OPENAI_COMPATIBLE_PROVIDERS.items() if s.default_base_url],
+    )
+    async def test_registry_endpoint_gets_only_its_own_key(self, name, monkeypatch):
+        headers = await self._captured_headers(
+            monkeypatch, {"provider": name}, registry_default=True
+        )
+
+        assert headers["authorization"] == "Bearer provider-test-key"
+        assert "openai-organization" not in headers
+        assert "openai-project" not in headers
+        assert "x-openai-route" not in headers
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["openai", "deepseek"])
+    async def test_custom_base_url_keeps_sdk_settings(self, name, monkeypatch):
+        headers = await self._captured_headers(monkeypatch, {"provider": name})
+
+        assert headers["openai-organization"] == "org-openai"
+        assert headers["openai-project"] == "proj-openai"
 
 
 class TestStructuredOutputContract:

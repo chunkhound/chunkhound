@@ -190,6 +190,9 @@ class OpenAICompatibleTestServer:
                     "sequence": sequence,
                     "time_ns": time.monotonic_ns(),
                     "json": body,
+                    "headers": {
+                        name.lower(): value for name, value in handler.headers.items()
+                    },
                     "flattened_messages": flattened,
                     "prompt_hash": hashlib.sha256(flattened.encode()).hexdigest(),
                     "stage": (script.stage or script.name) if script else "unmatched",
