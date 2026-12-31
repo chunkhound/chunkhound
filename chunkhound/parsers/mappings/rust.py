@@ -6,6 +6,7 @@ semantic concepts used by the unified parser.
 """
 
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -215,8 +216,9 @@ class RustMapping(BaseMapping):
                 name = self.get_node_text(captures["name"], source).strip()
                 # Methods of an impl block are called Foo::new
                 def_node = captures.get("definition")
-                impl_type = self._enclosing_impl_type(def_node, source)
-                return f"{impl_type}::{name}" if impl_type else name
+                if type_node := self._enclosing_impl_type(def_node):
+                    return f"{self._type_name(type_node, source)}::{name}"
+                return name
 
             if "impl_type" in captures:
                 # impl<T> Shape for Box<T> is called impl_Shape_for_Box
@@ -283,22 +285,30 @@ class RustMapping(BaseMapping):
         return "unnamed"
 
     def _type_name(self, node: Node, source: str) -> str:
-        """Get the name of a type without its path and generics."""
-        if node.type == "generic_type":
-            node = node.child_by_field_name("type") or node
-        return self.get_node_text(node, source).strip().split("::")[-1]
+        """Get the name of a type without its path, generics, &, * or dyn."""
+        while True:
+            if node.type in ("reference_type", "pointer_type", "generic_type"):
+                inner = node.child_by_field_name("type")
+            elif node.type == "scoped_type_identifier":
+                inner = node.child_by_field_name("name")
+            elif node.type == "dynamic_type":
+                inner = node.child_by_field_name("trait")
+            elif node.type == "bounded_type":  # dyn Foo + Send
+                inner = node.named_children[0]
+            else:
+                return self.get_node_text(node, source).strip()
+            if inner is None:
+                return self.get_node_text(node, source).strip()
+            node = inner
 
-    def _enclosing_impl_type(self, node: Node | None, source: str) -> str | None:
+    def _enclosing_impl_type(self, node: Node | None) -> Node | None:
         """Get the type of the impl block that a method is directly in."""
         if node is None or node.type != "function_item" or node.parent is None:
             return None
         impl = node.parent.parent
         if impl is None or impl.type != "impl_item":
             return None
-        type_node = impl.child_by_field_name("type")
-        if type_node is None:
-            return None
-        return self.get_node_text(type_node, source).strip().split("<")[0]
+        return impl.child_by_field_name("type")
 
     def _use_name(self, node: Node, source: str) -> str:
         """Get the name a use declaration brings into scope.
@@ -367,8 +377,10 @@ class RustMapping(BaseMapping):
                     metadata["kind"] = "function"
                     params = self._extract_function_parameters(def_node, source)
                     metadata["parameters"] = params
-                    if impl_type := self._enclosing_impl_type(def_node, source):
-                        metadata["impl_type"] = impl_type
+                    if type_node := self._enclosing_impl_type(def_node):
+                        # As written, without generics
+                        text = self.get_node_text(type_node, source).strip()
+                        metadata["impl_type"] = text.split("<")[0]
                     return_type = self._extract_function_return_type(def_node, source)
                     if return_type:
                         metadata["return_type"] = return_type
@@ -826,16 +838,29 @@ class RustMapping(BaseMapping):
 def _inline_modules(statement: str, source_file: Path) -> list[list[str]]:
     """Get the names of the inline modules around each use of a statement."""
     try:
-        source = source_file.read_bytes().replace(b"\r", b"")
+        stat = source_file.stat()
+        scopes = _use_scopes(source_file, stat.st_mtime_ns, stat.st_size)
     except OSError:
         return [[]]
-    wanted = statement.replace("\r", "").strip().encode()
+    return scopes.get(statement.replace("\r", "").strip().encode(), [[]])
 
-    found: list[list[str]] = []
+
+# A file is resolved one statement at a time, so it is parsed only once
+@lru_cache(maxsize=16)
+def _use_scopes(
+    source_file: Path, mtime_ns: int, size: int
+) -> dict[bytes, list[list[str]]]:
+    """Get the inline modules around every use declaration of a file.
+
+    The time and size of the file are only there to drop an outdated result.
+    """
+    source = source_file.read_bytes().replace(b"\r", b"")
+
+    found: dict[bytes, list[list[str]]] = {}
     nodes = [TSParser(TSLanguage(ts_rust.language())).parse(source).root_node]
     while nodes:
         node = nodes.pop()
-        if node.type != "use_declaration" or node.text != wanted:
+        if node.type != "use_declaration" or node.text is None:
             nodes.extend(node.named_children)
             continue
         modules: list[str] = []
@@ -845,9 +870,10 @@ def _inline_modules(statement: str, source_file: Path) -> list[list[str]]:
             if parent.type == "mod_item" and name is not None and name.text:
                 modules.insert(0, name.text.decode("utf-8", errors="replace"))
             parent = parent.parent
-        if modules not in found:
-            found.append(modules)
-    return found or [[]]
+        scopes = found.setdefault(node.text, [])
+        if modules not in scopes:
+            scopes.append(modules)
+    return found
 
 
 def _module_file(directory: Path, name: str) -> Path | None:

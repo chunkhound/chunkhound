@@ -50,8 +50,27 @@ def test_impl_and_union_are_not_functions(source, symbol):
 def test_methods_are_named_after_their_type_once():
     source = "impl<T> Shape for ns::Box<T> { fn area(&self) { fn helper() {} } }"
     chunks = extract(source)
-    assert [chunk.name for chunk in chunks][1:] == ["ns::Box::area", "helper"]
+    assert [chunk.name for chunk in chunks][1:] == ["Box::area", "helper"]
     assert chunks[1].metadata["impl_type"] == "ns::Box"
+
+
+@pytest.mark.parametrize(
+    "impl, name",
+    [
+        ("impl crate::F", "F"),
+        ("impl fmt::Display for crate::F", "F"),
+        ("impl<'a> Run for &'a mut F", "F"),
+        ("impl Run for *const u8", "u8"),
+        ("impl dyn Foo", "Foo"),
+        ("impl Run for Box<dyn Foo>", "Box"),
+        ("impl dyn Foo + Send", "Foo"),
+        ("impl Run for [crate::F; 4]", "[crate::F; 4]"),
+    ],
+)
+def test_names_of_unusual_impl_types(impl, name):
+    block, method = extract(impl + " { fn run(&self) {} }")
+    assert block.name.startswith("impl_") and block.name.endswith(name)
+    assert method.name == f"{name}::run"
 
 
 @pytest.mark.parametrize(
