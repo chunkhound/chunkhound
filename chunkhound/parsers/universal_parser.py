@@ -65,6 +65,22 @@ _COMPATIBLE_CONCEPT_PAIRS: frozenset[_ConceptPair] = frozenset(
 )
 
 
+def _is_strictly_nested(container: UniversalChunk, child: UniversalChunk) -> bool:
+    """Whether child's lines are inside container's and container has more lines.
+
+    The child may start on the container's first line, as the first definition
+    of a file does: merging the two would give the file chunk the definition's
+    name and index the file's other definitions a second time. Chunks with the
+    same lines, such as two statements on one line, are not nested and can merge.
+    """
+    return (
+        container.start_line <= child.start_line
+        and child.end_line <= container.end_line
+        and (container.start_line, container.end_line)
+        != (child.start_line, child.end_line)
+    )
+
+
 def _is_top_level_statement(chunk: UniversalChunk) -> bool:
     return chunk.concept == UniversalConcept.BLOCK and bool(
         chunk.metadata.get(TOP_LEVEL_STATEMENT)
@@ -815,23 +831,9 @@ class UniversalParser:
                     current_chunk = next_chunk
                     continue
 
-            # Don't merge if next_chunk is nested inside current_chunk
-            # True nesting means the entire range of next_chunk is within current_chunk
-            # (e.g., methods inside classes, inner classes, functions in namespaces)
-            # Adjacent chunks (where end_line == start_line) should still be mergeable
-            # A child on the container's first line (a file whose first line is a
-            # definition) is nested too: merging it would give the container the
-            # child's name and index the remaining children a second time.
-            # Chunks with the same lines, such as two statements on one line, merge.
-            is_nested = (
-                next_chunk.start_line >= current_chunk.start_line
-                and next_chunk.end_line <= current_chunk.end_line
-                and (
-                    next_chunk.start_line > current_chunk.start_line
-                    or next_chunk.end_line < current_chunk.end_line
-                )
-            )
-            if is_nested:
+            # Don't merge a container with a chunk nested inside it (methods in
+            # classes, definitions in a file chunk). Adjacent chunks still merge.
+            if _is_strictly_nested(current_chunk, next_chunk):
                 result.append(current_chunk)
                 current_chunk = next_chunk
                 continue
