@@ -14,7 +14,7 @@ LEXICAL_DECLARATION_CONFIG = """
 ) @definition
 """
 
-# var with any value type (JS/JSX only, any scope)
+# var with any value type (any scope)
 VAR_DECLARATION_CONFIG = """
 ; var with any value type (any scope)
 (variable_declaration
@@ -23,6 +23,17 @@ VAR_DECLARATION_CONFIG = """
         value: [(object) (array) (number) (string) (true) (false) (null) (undefined)] @init
     )
 ) @definition
+"""
+
+# const/let/var at the top level with any other value, such as express(),
+# new PrismaClient() or z.object({...}), or without one. A query can't exclude
+# node types, so extract_content() skips what the patterns above, the function
+# declarators and TOP_LEVEL_IMPORTS capture, and the results of IIFEs.
+TOP_LEVEL_VARIABLES = """
+; Top-level const/let/var with a computed value
+(program
+    [(lexical_declaration) (variable_declaration)] @definition @top_level_variable
+)
 """
 
 # function* name() {} (any scope, like function_declaration)
@@ -34,7 +45,9 @@ GENERATOR_FUNCTION_DECLARATION = """
 """
 
 # Top-level imports (UniversalConcept.IMPORT): ES imports, re-exports from
-# another module and CommonJS require
+# another module and CommonJS require. _is_require() and
+# _needs_no_variable_chunk() (js_family_extraction.py) repeat the pattern for
+# const x = require("module"): keep them in step.
 TOP_LEVEL_IMPORTS = """
 ; Top-level import statements
 (program

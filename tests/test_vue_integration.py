@@ -99,9 +99,9 @@ const message = ref('Hello')
 </script>
 """
         simple_chunks = parser.parse_content(simple_sfc)
-        # The simple SFC yields exactly the {{ message }} interpolation
-        assert [c.symbol for c in simple_chunks] == ['{{ message }}']
-        assert simple_chunks[0].metadata.get('interpolation_expression') == 'message'
+        # The simple SFC yields the ref and the {{ message }} interpolation
+        assert [c.symbol for c in simple_chunks] == ['message', '{{ message }}']
+        assert simple_chunks[1].metadata.get('interpolation_expression') == 'message'
 
         # Complex SFC with many elements
         complex_sfc = """
@@ -133,9 +133,12 @@ function handleClick() {
         # Should have more chunks due to more elements
         assert len(complex_chunks) > len(simple_chunks)
 
-        # The extra chunks are the script function and the template directives
+        # The extra chunks are the refs, the function and the template directives
         complex_symbols = {c.symbol for c in complex_chunks}
-        expected_symbols = {'handleClick', 'v-if_isVisible', 'v-for_item_in_items'}
+        expected_symbols = {
+            'isVisible', 'items', 'itemCount', 'handleClick',
+            'v-if_isVisible', 'v-for_item_in_items',
+        }
         assert expected_symbols <= complex_symbols, complex_symbols
 
     def test_metadata_completeness(self, parser):
@@ -192,7 +195,7 @@ const message = ref('Hello')
         chunks = parser.parse_file(vue_file, FileId(42))
 
         # All chunks should have the correct file_id
-        assert [c.symbol for c in chunks] == ['{{ message }}']
+        assert [c.symbol for c in chunks] == ['message', '{{ message }}']
         assert all(chunk.file_id == FileId(42) for chunk in chunks)
 
         # All chunks should have file_path set
@@ -279,8 +282,8 @@ function handleClick() {
             c for c in chunks if c.metadata and c.metadata.get('vue_section') == 'template'
         ]
 
-        # The script function and the template interpolation are both extracted
-        assert [c.symbol for c in script_chunks] == ['handleClick']
+        # The script's ref and function and the interpolation are all extracted
+        assert [c.symbol for c in script_chunks] == ['message', 'handleClick']
         assert [c.symbol for c in template_chunks] == ['{{ message }}']
         assert template_chunks[0].metadata.get('script_references') == ['message']
 
@@ -1252,7 +1255,7 @@ const message = ref('Hello')
 
         # Should parse quickly (< 100ms)
         assert elapsed < 0.1
-        assert {c.symbol for c in chunks} == {'import_vue', '{{ message }}'}
+        assert {c.symbol for c in chunks} == {'import_vue', 'message', '{{ message }}'}
 
     def test_medium_file_performance(self, parser):
         """Test parsing performance with medium file (100-300 lines)."""
@@ -1394,9 +1397,11 @@ const value = ref(3)
 </script>
 """
         # Should not crash on unknown directives
-        chunks = parser.parse_content(content)
+        chunks = [
+            c for c in parser.parse_content(content)
+            if c.metadata.get('vue_section') == 'template'
+        ]
         assert len(chunks) == 1
-        assert chunks[0].metadata.get('vue_section') == 'template'
         for attr in (
             'v-unknown="someValue"',
             'v-invalid:arg="expression"',
@@ -1470,7 +1475,7 @@ class TestFixturesParsing:
             c for c in chunks
             if c.metadata and c.metadata.get('vue_section') == 'script'
         ]
-        assert [c.symbol for c in script_chunks] == ['Props', 'increment']
+        assert [c.symbol for c in script_chunks] == ['Props', 'props', 'emit', 'increment']
         macros = {m for c in script_chunks for m in c.metadata.get('vue_macros', [])}
         assert {'defineProps', 'defineEmits'} <= macros, macros
 
