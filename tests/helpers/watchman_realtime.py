@@ -18,13 +18,18 @@ from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.services.realtime_path_filter import RealtimePathFilter
 
 
-def build_watchman_service(target_dir: Path) -> tuple[RealtimeIndexingService, object]:
+def build_watchman_service(
+    target_dir: Path, *, realtime_consumer: str | None = None
+) -> tuple[RealtimeIndexingService, object]:
     db_path = target_dir / ".chunkhound" / "test.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    indexing: dict[str, str] = {"realtime_backend": "watchman"}
+    if realtime_consumer is not None:
+        indexing["realtime_consumer"] = realtime_consumer
     config = Config(
         args=SimpleNamespace(path=target_dir),
         database={"path": str(db_path), "provider": "duckdb"},
-        indexing={"realtime_backend": "watchman"},
+        indexing=indexing,
     )
     services = create_services(db_path, config)
     services.provider.connect()
