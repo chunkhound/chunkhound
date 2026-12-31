@@ -1081,6 +1081,18 @@ class TestOpenAIEnvironmentIsolation:
         assert "openai-project" not in headers
         assert "x-openai-route" not in headers
 
+    def test_subclass_default_endpoint_drops_sdk_settings(self, monkeypatch):
+        class SubclassProvider(OpenAICompatibleProvider):
+            def _get_default_base_url(self) -> str | None:
+                return "https://provider.example/v1"
+
+        monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
+        monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
+        client = SubclassProvider(api_key="provider-test-key", model="m")._client
+
+        assert client.organization is None
+        assert client.project is None
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["openai", "deepseek"])
     async def test_custom_base_url_keeps_sdk_settings(self, name, monkeypatch):

@@ -190,11 +190,14 @@ class OpenAICompatibleProvider(LLMProvider):
                     verify=False,
                 )
         self._client = AsyncOpenAI(**client_kwargs)
-        if default_base_url and not base_url:
+        if not base_url and not is_official_openai_endpoint(effective_base_url):
             # The SDK reads OPENAI_ORG_ID, OPENAI_PROJECT_ID and
             # OPENAI_CUSTOM_HEADERS itself, and passing None does not stop it.
             # They belong to OpenAI, and an Authorization line in the custom
-            # headers would replace this provider's key.
+            # headers would replace this provider's key. The constructor always
+            # merges the custom headers in, so only the SDK's private
+            # _custom_headers can drop them. An explicit base_url keeps all
+            # three, because users may set them for their own proxy.
             self._client.organization = None
             self._client.project = None
             self._client._custom_headers = {}
