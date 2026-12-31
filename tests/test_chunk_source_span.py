@@ -205,3 +205,32 @@ def test_yaml_offsets_of_a_rewritten_helm_template(tmp_path: Path) -> None:
             assert stored == code, chunk.symbol
     # Line ranges are the file's lines, not the sanitized text's
     _assert_spans_match(path, located)
+
+
+PDF_FILES = sorted((REPO / "tests" / "fixtures").glob("*.pdf"))
+
+
+@pytest.mark.parametrize("path", PDF_FILES, ids=lambda p: p.name)
+def test_pdf_chunks_leave_byte_offsets_null(path: Path) -> None:
+    # PDF text is extracted and cleaned from a binary format, so byte offsets
+    # into the raw PDF file are not meaningful (#839); consumers use chunk.code.
+    chunks = _parse(path, Language.PDF)
+    if path.name == "test_empty.pdf":
+        assert chunks == []
+        return
+    assert chunks
+    for chunk in chunks:
+        assert chunk.start_byte is None and chunk.end_byte is None, chunk.symbol
+        assert chunk.byte_count is None, chunk.symbol
+        assert chunk.code, chunk.symbol
+
+
+def test_pdf_parse_error_chunk_leaves_byte_offsets_null(tmp_path: Path) -> None:
+    path = tmp_path / "corrupt.pdf"
+    path.write_bytes(b"not a valid pdf")
+    chunks = _parse(path, Language.PDF)
+    assert len(chunks) == 1
+    assert chunks[0].symbol == "pdf_parse_error"
+    assert chunks[0].start_byte is None and chunks[0].end_byte is None
+    assert chunks[0].byte_count is None
+    assert chunks[0].code

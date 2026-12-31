@@ -41,8 +41,12 @@ class Chunk:
         id: Unique chunk identifier (None for new chunks)
         file_path: Path to the source file (for convenience)
         parent_header: Parent header for nested content (markdown)
-        start_byte: Starting byte offset (optional)
-        end_byte: Ending byte offset (optional)
+        start_byte: Starting UTF-8 byte offset in the source file (optional).
+            ``None`` means no verbatim source slice is available (for example,
+            binary-derived PDF chunks or sanitizer-rewritten chunks), so
+            consumers must fall back to ``code``.
+        end_byte: Ending UTF-8 byte offset in the source file (optional;
+            paired with ``start_byte``, ``None`` when no source slice exists).
         created_at: When the chunk was first indexed
         updated_at: When the chunk was last updated
         metadata: Language-specific metadata (visibility, mutability, etc.)
