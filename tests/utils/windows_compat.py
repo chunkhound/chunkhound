@@ -296,9 +296,14 @@ async def poll_until(
         timeout = get_fs_event_timeout()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        result = predicate()
-        if inspect.isawaitable(result):
-            result = await result
+        try:
+            result = predicate()
+            if inspect.isawaitable(result):
+                result = await result
+        except DatabaseTemporarilyUnavailableError:
+            # Predicate read the DB while a Rust batch/compaction held it;
+            # that means "not yet", not failure. Other errors propagate.
+            result = False
         if result:
             return True
         await asyncio.sleep(interval)
