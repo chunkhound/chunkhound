@@ -130,9 +130,12 @@ def test_path_filter_and_threshold_still_apply(indexed) -> None:
         in_beta, _expected(vectors, query, lambda c: paths[c] == "beta")[:_PAGE]
     )
 
-    floor = _expected(vectors, query)[4][1]
+    # The database scores FLOAT vectors, so a threshold equal to a score can
+    # fall either side of that chunk; halfway to the next score keeps five.
+    ranked = _expected(vectors, query)
+    floor = (ranked[4][1] + ranked[5][1]) / 2
     above, _ = _search(provider, query, page_size=50, threshold=floor)
-    _assert_same(above, [e for e in _expected(vectors, query) if e[1] >= floor - 1e-6])
+    _assert_same(above, ranked[:5])
 
 
 def test_malformed_vector_is_skipped_by_every_similarity_lookup(indexed) -> None:
