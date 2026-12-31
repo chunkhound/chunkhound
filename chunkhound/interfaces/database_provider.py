@@ -594,22 +594,6 @@ class DatabaseProvider(Protocol):
         """
         ...
 
-    # File Processing Integration
-    async def process_file(
-        self, file_path: Path, skip_embeddings: bool = False
-    ) -> dict[str, Any]:
-        """Process a file end-to-end: parse, chunk, and store in database."""
-        ...
-
-    async def process_directory(
-        self,
-        directory: Path,
-        patterns: list[str] | None = None,
-        exclude_patterns: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """Process all supported files in a directory."""
-        ...
-
     # Compaction / Fragmentation
     def compact_database(self) -> int:
         """Compact the database file to eliminate fragmentation.

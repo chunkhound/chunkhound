@@ -525,7 +525,8 @@ impl RealtimeConsumerCore {
         }
     }
 
-    /// Paths currently queued, awaiting a batch.
+    /// Paths currently queued, awaiting a batch. Test-only accessor.
+    #[cfg(test)]
     pub fn pending_files(&self) -> Vec<PathBuf> {
         self.pending.keys().cloned().collect()
     }
@@ -540,6 +541,8 @@ impl RealtimeConsumerCore {
     }
 
     /// Folder prefixes recorded for reconciliation, in request order.
+    /// Test-only accessor.
+    #[cfg(test)]
     pub fn folder_requests(&self) -> Vec<PathBuf> {
         self.folder_requests
             .iter()

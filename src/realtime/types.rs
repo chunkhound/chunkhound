@@ -112,10 +112,6 @@ impl Batch {
             + self.dirs_to_index.len()
             + self.dirs_to_delete.len()
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 /// Result of handing an event to the consumer.

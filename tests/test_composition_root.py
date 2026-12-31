@@ -57,27 +57,6 @@ def test_directly_built_provider_works_without_the_global_registry(tmp_path):
         provider.close()
 
 
-async def test_directory_processing_reports_composition_failure_once(
-    tmp_path, monkeypatch
-):
-    source = tmp_path / "src"
-    source.mkdir()
-    for name in ("a.py", "b.py", "c.py"):
-        (source / name).write_text("def f():\n    return 1\n")
-
-    def refuse(self, provider, config, embedding_manager=None):
-        raise RuntimeError("cannot compose services")
-
-    monkeypatch.setattr(ProviderRegistry, "configure_existing", refuse)
-    provider = DuckDBProvider(tmp_path / "db.duckdb", tmp_path)
-
-    result = await provider.process_directory(source)
-
-    assert result["status"] == "error"
-    assert "cannot compose services" in result["error"]
-    assert "errors" not in result
-
-
 def test_provider_that_cannot_compose_does_not_open_its_database(tmp_path, monkeypatch):
     def refuse(self, provider, config, embedding_manager=None):
         raise RuntimeError("cannot compose services")
