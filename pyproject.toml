@@ -133,11 +133,8 @@ dependencies = [
     # Response.charset workaround). Bumping requires re-validating the
     # response-event race ordering and the async-handler dispatch path.
     "zendriver==0.15.3",
-    # 7.1.0a5 is the first release with IgnoreMatcher.realtime_target and
-    # IgnoreMatcher.walk_files, which realtime indexing calls. It also has
-    # AnalyticsRecorder, which chunkhound/core/analytics/recorder.py calls on
-    # every analytics-wrapped command.
-    "chunkhound-native>=7.1.0a5",
+    # 7.1.0a6 is the first release with RustRealtimeConsumer, which realtime needs.
+    "chunkhound-native>=7.1.0a6",
     "curl-cffi>=0.9.0",
 ]
 
