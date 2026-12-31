@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-import chunkhound.services.realtime.service as realtime_service_module
 import pytest
 
 from chunkhound.core.config.config import Config
@@ -19,13 +18,11 @@ from chunkhound.services.realtime_path_filter import RealtimePathFilter
 
 
 def build_watchman_service(
-    target_dir: Path, *, realtime_consumer: str | None = None
+    target_dir: Path,
 ) -> tuple[RealtimeIndexingService, object]:
     db_path = target_dir / ".chunkhound" / "test.db"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     indexing: dict[str, str] = {"realtime_backend": "watchman"}
-    if realtime_consumer is not None:
-        indexing["realtime_consumer"] = realtime_consumer
     config = Config(
         args=SimpleNamespace(path=target_dir),
         database={"path": str(db_path), "provider": "duckdb"},
@@ -170,6 +167,8 @@ async def start_isolated_watchman_translation(
     service._effective_backend = "watchman"
     service.monitoring_ready.set()
     service._monitoring_ready_at = service._utc_now()
-    service.event_consumer_task = asyncio.create_task(service._consume_events())
-    service.process_task = asyncio.create_task(service._process_loop())
+    # The Rust consumer is the only consumer: start it the way start() does
+    # so adapter events flow context -> submit_producer_event -> native.
+    service._realtime_loop = asyncio.get_running_loop()
+    service.start_rust_consumer()
     return adapter

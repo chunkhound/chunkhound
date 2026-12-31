@@ -1,18 +1,3 @@
-from .adapters import (
-    PollingRealtimeAdapter,
-    WatchdogRealtimeAdapter,
-    WatchmanRealtimeAdapter,
-)
-from .events import (
-    HotPathPressure,
-    QueueResultCallback,
-    RealtimeMutation,
-    SimpleEventHandler,
-    normalize_file_path,
-)
-from .service import RealtimeIndexingService, RealtimeMonitorAdapter
-from .startup import RealtimeStartupStatusTracker
-from ..realtime_path_filter import RealtimePathFilter, RealtimePathFilterSettings
 from ...watchman import (
     PrivateWatchmanSidecar,
     WatchmanCliSession,
@@ -24,15 +9,26 @@ from ...watchman import (
     discover_nested_linux_mount_roots,
     discover_nested_windows_junction_scopes,
 )
+from ..realtime_path_filter import RealtimePathFilter, RealtimePathFilterSettings
+from .adapters import (
+    PollingRealtimeAdapter,
+    WatchdogRealtimeAdapter,
+    WatchmanRealtimeAdapter,
+)
+from .events import (
+    QueueResultCallback,
+    SimpleEventHandler,
+    normalize_file_path,
+)
+from .service import RealtimeIndexingService, RealtimeMonitorAdapter
+from .startup import RealtimeStartupStatusTracker
 
 __all__ = [
-    "HotPathPressure",
     "PollingRealtimeAdapter",
     "PrivateWatchmanSidecar",
     "QueueResultCallback",
     "RealtimeIndexingService",
     "RealtimeMonitorAdapter",
-    "RealtimeMutation",
     "RealtimePathFilter",
     "RealtimePathFilterSettings",
     "RealtimeStartupStatusTracker",

@@ -391,10 +391,6 @@ class DuckDBProvider(SerialDatabaseProvider):
                     "refused until it finishes"
                 )
 
-            # Compose before opening anything, so a composition failure leaves
-            # no connection or file lock behind.
-            self._initialize_shared_instances()
-
             # Validate stored indexed-root identity before any file-backed DB
             # open, WAL replay, extension load, or schema touch happens.
             self.ensure_indexed_root_identity(

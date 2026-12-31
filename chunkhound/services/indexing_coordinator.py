@@ -94,26 +94,6 @@ class DiscoveryResult(list[Path]):
         self.incomplete = incomplete
 
 
-def _mem_available_bytes() -> int:
-    """Return available memory in bytes, or 0 if unavailable."""
-    try:
-        import psutil
-
-        return int(getattr(psutil.virtual_memory(), "available", 0)) or 0
-    except Exception:
-        pass
-    try:
-        with open("/proc/meminfo", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        return int(parts[1]) * 1024  # kB → B
-    except Exception:
-        pass
-    return 0
-
-
 # Fallback CPU count when os.cpu_count() returns None
 DEFAULT_CPU_COUNT = 4
 
@@ -413,61 +393,6 @@ class IndexingCoordinator(BaseService):
         if idx is None:
             return "python", True
         return idx.gitignore_backend, idx.workspace_gitignore_nonrepo
-
-    def _determine_db_batch_size(self, pending_inserts: list[Chunk]) -> int:
-        """Compute an insert batch size using env/config or dynamic memory heuristics.
-
-        Priority:
-        - Env CHUNKHOUND_DB_BATCH_SIZE when set (>0)
-        - Config indexing.db_batch_size when set (>0)
-        - Dynamic: use a fraction of available memory with sane limits.
-        """
-        # 1) Environment override
-        try:
-            env_bs = int(os.environ.get("CHUNKHOUND_DB_BATCH_SIZE", "0") or "0")
-            if env_bs > 0:
-                return max(1, min(env_bs, 20000))
-        except Exception:
-            pass
-
-        # 2) Config override
-        try:
-            if self.config and getattr(self.config, "indexing", None):
-                cfg_bs = int(getattr(self.config.indexing, "db_batch_size", 0) or 0)
-                if cfg_bs > 0:
-                    return max(1, min(cfg_bs, 20000))
-        except Exception:
-            pass
-
-        # 3) Dynamic heuristic
-        # - Budget 10% of available RAM (min 64MB, max 512MB)
-        # - Estimate average bytes per chunk from a sample (code length dominates)
-        # - Constrain final batch size to [1000, 20000]
-        avail = _mem_available_bytes()
-        if avail <= 0:
-            # Fallback when unknown: adopt a conservative default
-            avail = 512 * 1024 * 1024  # 512MB
-
-        # Budget: 10% of available, clamped
-        budget = int(avail * 0.10)
-        budget = max(64 * 1024 * 1024, min(budget, 512 * 1024 * 1024))  # 64MB..512MB
-
-        # Estimate bytes per chunk from a small sample (code length dominates payload)
-        sample = pending_inserts[: min(200, len(pending_inserts))]
-        if not sample:
-            return 5000
-        total_bytes = 0
-        for ch in sample:
-            code = getattr(ch, "code", "") or ""
-            total_bytes += (
-                len(code.encode("utf-8", errors="ignore")) + 256
-            )  # overhead estimate
-        avg = max(512, total_bytes // len(sample))
-
-        # Compute batch size and clamp
-        est = max(1, budget // avg)
-        est = max(1000, min(int(est), 20000))
-        return est
 
     async def _get_file_lock(self, file_path: Path) -> asyncio.Lock:
         """Get or create a lock for the given file path.

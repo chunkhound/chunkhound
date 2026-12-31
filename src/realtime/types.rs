@@ -112,10 +112,6 @@ impl Batch {
             + self.dirs_to_index.len()
             + self.dirs_to_delete.len()
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 /// Result of handing an event to the consumer.
@@ -245,6 +241,9 @@ pub struct Stats {
     /// nothing is pending.
     pub next_flush_at: Option<f64>,
     pub event_buffer_len: usize,
+    /// Effective bounded-buffer capacity the consumer was built with; the
+    /// single source for the status `event_queue.maxsize` field.
+    pub event_buffer_capacity: usize,
     pub accepted_events: u64,
     pub dropped_events: u64,
     pub overflow_bursts: u64,

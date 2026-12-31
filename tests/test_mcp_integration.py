@@ -15,6 +15,9 @@ import pytest
 from chunkhound.core.config.config import Config
 from chunkhound.database_factory import create_services
 from chunkhound.mcp_server.tools import execute_tool, search_impl
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.utils.windows_compat import (
     get_fs_event_timeout,
@@ -60,12 +63,6 @@ class TestMCPIntegration:
                 "include": ["*.py", "*.js"],
                 "exclude": ["*.log"],
                 "realtime_backend": realtime_backend_for_tests(),
-                # These tests were written against the Python consumer's
-                # per-file latency (fs-event timeouts << the Rust batch
-                # window). Pin the rollback consumer explicitly now that
-                # Rust is the default (M4a); Rust-default end-to-end
-                # coverage lives in tests/realtime/.
-                "realtime_consumer": "python",
             },
         )
 
@@ -126,7 +123,7 @@ def unique_mcp_test_function():
 """)
 
         # Wait for the file to be indexed before issuing semantic queries
-        timeout = get_fs_event_timeout()
+        timeout = max(15.0, get_fs_event_timeout())
         indexed = await realtime_service.wait_for_file_indexed(
             new_file, timeout=timeout
         )
@@ -166,7 +163,7 @@ def unique_mcp_test_function():
 
         # Wait for file to be indexed
         found = await realtime_service.wait_for_file_indexed(
-            test_file, timeout=get_fs_event_timeout()
+            test_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Initial content should be found"
 
@@ -182,7 +179,7 @@ def modified_unique_regex_pattern():
 
         # Wait for modified file to be re-indexed
         found = await realtime_service.wait_for_file_indexed(
-            test_file, timeout=get_fs_event_timeout()
+            test_file, timeout=max(15.0, get_fs_event_timeout())
         )
 
         assert found, "MCP regex search should find modified content"
@@ -214,12 +211,20 @@ class StatsTestClass_{i}:
 """)
 
         # Wait for files to be processed with polling
-        timeout = get_fs_event_timeout() * 1.5  # Extra margin for multiple files
+        timeout = (
+            max(15.0, get_fs_event_timeout()) * 1.5
+        )  # Extra margin for multiple files
         deadline = time.monotonic() + timeout
         updated_stats = None
 
         while time.monotonic() < deadline:
-            updated_stats = services.provider.get_stats()
+            try:
+                updated_stats = services.provider.get_stats()
+            except DatabaseTemporarilyUnavailableError:
+                # A Rust realtime batch currently owns the database; reads
+                # fast-fail until it finishes. That is "not yet", not failure.
+                await asyncio.sleep(0.3)
+                continue
             if updated_stats.get("files", 0) > initial_files:
                 break
             await asyncio.sleep(0.3)
@@ -249,7 +254,9 @@ def delete_test_unique_function():
 """)
 
         # Wait for processing
-        found = await realtime_service.wait_for_file_indexed(delete_file, timeout=get_fs_event_timeout())
+        found = await realtime_service.wait_for_file_indexed(
+            delete_file, timeout=max(15.0, get_fs_event_timeout())
+        )
         assert found, "File should be indexed"
 
         # Verify content is searchable
@@ -261,15 +268,18 @@ def delete_test_unique_function():
             page_size=10,
             offset=0,
         )
-        assert len(before_delete.get("results", [])) > 0, \
+        assert len(before_delete.get("results", [])) > 0, (
             "File should be indexed and searchable before deletion"
+        )
 
         # Delete the file
         realtime_service.reset_file_tracking(delete_file)
         delete_file.unlink()
 
         # Wait for deletion processing
-        removed = await realtime_service.wait_for_file_removed(delete_file, timeout=get_fs_event_timeout())
+        removed = await realtime_service.wait_for_file_removed(
+            delete_file, timeout=max(15.0, get_fs_event_timeout())
+        )
         assert removed, "File should be removed"
 
         # Verify content is no longer searchable
@@ -281,8 +291,9 @@ def delete_test_unique_function():
             page_size=10,
             offset=0,
         )
-        assert len(after_delete.get("results", [])) == 0, \
+        assert len(after_delete.get("results", [])) == 0, (
             "Content should not be found after deletion"
+        )
 
     @pytest.mark.asyncio
     async def test_file_modification_detection_comprehensive(self, mcp_setup):
@@ -298,7 +309,7 @@ def delete_test_unique_function():
 
         # Wait for file to be indexed
         found = await realtime_service.wait_for_file_indexed(
-            test_file, timeout=get_fs_event_timeout()
+            test_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Initial content should be indexed"
 
@@ -341,7 +352,7 @@ class NewlyAddedClass:
 
         # Wait for modified file to be re-indexed
         found = await realtime_service.wait_for_file_indexed(
-            test_file, timeout=get_fs_event_timeout()
+            test_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Modified content should be searchable"
 
@@ -398,7 +409,7 @@ class NewlyAddedClass:
 
         # Wait for file to be indexed
         found = await realtime_service.wait_for_file_indexed(
-            test_file, timeout=get_fs_event_timeout()
+            test_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Initial content should be indexed"
 
@@ -417,7 +428,7 @@ class NewlyAddedClass:
 
         # Wait for modified file to be re-indexed
         found = await realtime_service.wait_for_file_indexed(
-            test_file, timeout=get_fs_event_timeout()
+            test_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Added content should be indexed"
 
