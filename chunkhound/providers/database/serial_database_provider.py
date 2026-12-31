@@ -177,15 +177,11 @@ class SerialDatabaseProvider(ABC):
             self._open()
 
     def _open(self) -> None:
-        """Compose the services if needed, then open the database.
+        """Open the database.
 
         Runs once per readiness attempt; subclasses extend it.
         """
         try:
-            # A directly built provider composes its own services. Compose before
-            # opening, so a composition failure leaves no connection or file lock.
-            self._initialize_shared_instances()
-
             # Execute connection in DB thread to ensure proper initialization
             self._execute_in_db_thread_sync("connect")
 
@@ -323,24 +319,15 @@ class SerialDatabaseProvider(ABC):
         self._embedding_service = embedding_service
         self._services_initialized = True
 
-    def _initialize_shared_instances(self) -> None:
-        """Compose directly constructed providers locally, without reopening them."""
-        if self._services_initialized:
-            return
-        # TODO(#856): delete once every provider is bound by the registry that owns
-        # it; until then a directly built provider needs this standalone graph.
-        # Imported here: the registry and config modules import this interface.
-        from chunkhound.core.config.config import Config
-        from chunkhound.core.config.database_config import DatabaseConfig
-        from chunkhound.registry import ProviderRegistry
-
-        config = Config(
-            target_dir=self._base_directory,
-            database=self.config or DatabaseConfig(),
-            embeddings_disabled=self.embedding_manager is None,
-            skip_layers={"env", "global", "local_config", "config_file", "cli"},
-        )
-        ProviderRegistry().configure_existing(self, config, self.embedding_manager)
+    def _bound_indexing_coordinator(self) -> IndexingCoordinator:
+        """The coordinator of the service graph this provider was bound to."""
+        if self._indexing_coordinator is None:
+            raise RuntimeError(
+                f"{self.__class__.__name__} has no indexing services. Build it "
+                "with chunkhound.database_factory.create_services(), or bind it "
+                "with ProviderRegistry().configure_existing()."
+            )
+        return self._indexing_coordinator
 
     # Default _executor_* methods that subclasses can override
 
@@ -753,11 +740,7 @@ class SerialDatabaseProvider(ABC):
             if not file_path.exists() or not file_path.is_file():
                 raise ValueError(f"File not found or not readable: {file_path}")
 
-            # Use IndexingCoordinator to process the file
-            if not self._indexing_coordinator:
-                raise RuntimeError("IndexingCoordinator not initialized")
-
-            return await self._indexing_coordinator.process_file(
+            return await self._bound_indexing_coordinator().process_file(
                 file_path, skip_embeddings=skip_embeddings
             )
 
@@ -773,6 +756,8 @@ class SerialDatabaseProvider(ABC):
     ) -> dict[str, Any]:
         """Process all supported files in a directory."""
         try:
+            # Checked once, so an unbound provider is one error, not one per file
+            indexing_coordinator = self._bound_indexing_coordinator()
             if patterns is None:
                 patterns = [
                     "**/*.py",
@@ -813,14 +798,11 @@ class SerialDatabaseProvider(ABC):
 
             logger.info(f"Processing {len(unique_files)} files in {directory}")
 
-            # Compose once so a failure surfaces here, not as a per-file error
-            self._initialize_shared_instances()
-
             # Process each file
             for file_path in unique_files:
                 try:
                     # Delegate to IndexingCoordinator for file processing
-                    result = await self._indexing_coordinator.process_file(
+                    result = await indexing_coordinator.process_file(
                         file_path, skip_embeddings=False
                     )
 
