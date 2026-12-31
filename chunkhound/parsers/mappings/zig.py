@@ -111,6 +111,14 @@ class ZigMapping(BaseMapping):
             (variable_declaration
                 (identifier) @name
             ) @definition
+
+            ; A Zig file is itself a struct, so it can declare fields. Fields of
+            ; a named container are already in the chunk of that container.
+            (source_file
+                (container_field
+                    name: (identifier) @name
+                ) @definition
+            )
             """
 
         elif concept == UniversalConcept.BLOCK:
@@ -255,6 +263,10 @@ class ZigMapping(BaseMapping):
                 # For test declarations
                 elif def_node.type == "test_declaration":
                     metadata["kind"] = "test"
+
+                # For fields of the file's own struct
+                elif def_node.type == "container_field":
+                    metadata["kind"] = "field"
 
                 # For variable declarations, check if type or variable
                 elif def_node.type == "variable_declaration":

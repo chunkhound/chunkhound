@@ -72,6 +72,52 @@ def test_zig_struct_parsing(parser_factory):
     assert "init" in {c.symbol for c in chunks if c.chunk_type == ChunkType.FUNCTION}
 
 
+def test_zig_file_struct_fields(parser_factory):
+    """A Zig file is a struct, so its top-level fields are indexed as fields."""
+    parser = parser_factory.create_parser(Language.ZIG)
+
+    sample_code = """const std = @import("std");
+
+/// Frees what the counter owns.
+alloc: std.mem.Allocator,
+
+const Self = @This();
+
+@"type": u8 = 1,
+
+const Options = struct { verbose: bool };
+
+mode: enum {
+    fast,
+    slow,
+} = .fast,
+
+pub fn init(alloc: std.mem.Allocator) Self {
+    return .{ .alloc = alloc };
+}
+"""
+
+    chunks = parser.parse_content(sample_code, "Counter.zig", FileId(1))
+
+    fields = {
+        c.symbol: (c.start_line, c.end_line, c.code)
+        for c in chunks
+        if c.chunk_type == ChunkType.FIELD
+    }
+    assert fields == {
+        "alloc": (
+            3,
+            4,
+            "/// Frees what the counter owns.\nalloc: std.mem.Allocator",
+        ),
+        '@"type"': (8, 8, '@"type": u8 = 1'),
+        "mode": (12, 15, "mode: enum {\n    fast,\n    slow,\n} = .fast"),
+    }
+
+    # The field of a named struct stays in the chunk of that struct.
+    assert [c.symbol for c in chunks if "verbose: bool" in c.code] == ["Options"]
+
+
 def test_zig_enum_parsing(parser_factory):
     """Test parsing Zig enum declarations."""
     parser = parser_factory.create_parser(Language.ZIG)
