@@ -449,7 +449,7 @@ class RealtimeStartupMixin:
         return path.expanduser().absolute()
 
     async def _stop_rust_consumer(self) -> None:
-        """Stop the opt-in Rust consumer off the event loop, bounded in time."""
+        """Stop the Rust consumer off the event loop, bounded in time."""
         with self._rust_consumer_lock:
             consumer = self.rust_consumer
             self.rust_consumer = None
@@ -589,7 +589,7 @@ class RealtimeStartupMixin:
             self._monitor_adapter = self._build_monitor_adapter()
             self.monitoring_ready.clear()
             self._monitoring_ready_at = None
-            # Build the opt-in Rust consumer here, before any producer or
+            # Build the Rust consumer here, before any producer or
             # monitor exists, so a late event after stop() never constructs one.
             self.start_rust_consumer()
 
@@ -879,8 +879,9 @@ class RealtimeStartupMixin:
             # Called on the watchdog thread; the service state lives on the loop.
             loop.call_soon_threadsafe(self._record_inotify_overflow)
 
-        # With the Rust consumer opted in, events are handed to `submit_event`
-        # directly (thread-safe, no loop hop); otherwise the asyncio queue path
+        # With the Rust consumer selected (the default), events are handed
+        # to `submit_event` directly (thread-safe, no loop hop); otherwise
+        # the asyncio queue path
         # is unchanged. `submit_event` records the queue result itself, so the
         # producer-side status counters keep working either way. The consumer
         # was built in start(); ensure_rust_consumer() returns None while the

@@ -1,4 +1,4 @@
-"""Opt-in Rust realtime indexing consumer.
+"""Rust realtime indexing consumer.
 
 Wraps the native ``chunkhound_native.RustRealtimeConsumer`` for the daemon. With
 ``indexing.realtime_consumer = "rust"`` the producer routes events here instead
@@ -15,8 +15,10 @@ of the asyncio ``event_queue``; this class owns the worker's callbacks:
   that discovery reports an incomplete scan (a walk/stat error was tolerated),
   the deletes are skipped and the discovered files are still indexed.
 
-Default behavior is unchanged: nothing constructs this class unless
-``indexing.realtime_consumer`` is ``"rust"`` (the default is ``"python"``).
+This is the default consumer since Milestone 4a: it is constructed unless
+``indexing.realtime_consumer`` is ``"python"``. When the native extension
+cannot be built, the service leaves ``rust_consumer`` as ``None`` and the
+producer falls back to the Python queue path.
 """
 
 import threading
@@ -40,6 +42,26 @@ from chunkhound.services.rust_handover import rust_database_handover
 # batch token, so the join normally finishes quickly; the bound keeps a stuck
 # batch from stalling the daemon's event loop shutdown forever.
 DEFAULT_STOP_TIMEOUT_SECONDS = 5.0
+
+# Fallbacks for the batch flush triggers, used only when the native
+# extension is not importable (unit tests, source checkouts without a
+# build). When it is importable, the defaults below are read from the
+# native module's DEFAULT_MAX_FILES / DEFAULT_MAX_WAIT_SECONDS constants
+# (src/realtime/types.rs) so the two sides cannot drift. The fallback
+# literals must be kept in sync with those Rust constants.
+_FALLBACK_DEFAULT_MAX_FILES = 100
+_FALLBACK_DEFAULT_MAX_WAIT_SECONDS = 3.0
+
+
+def _native_batch_defaults() -> tuple[int, float]:
+    try:
+        from chunkhound_native import (
+            DEFAULT_MAX_FILES,
+            DEFAULT_MAX_WAIT_SECONDS,
+        )
+    except Exception:  # noqa: BLE001 - extension absent; use fallbacks
+        return _FALLBACK_DEFAULT_MAX_FILES, _FALLBACK_DEFAULT_MAX_WAIT_SECONDS
+    return int(DEFAULT_MAX_FILES), float(DEFAULT_MAX_WAIT_SECONDS)
 
 
 def _is_busy(error: Exception) -> bool:
@@ -90,20 +112,29 @@ class RustRealtimeConsumer:
         project_root: Path,
         folder_discovery: Callable[[Path], DiscoveryResult] | None = None,
         resync_callback: Callable[[str, dict[str, Any] | None], None] | None = None,
-        max_files: int = 100,
-        max_wait_seconds: float = 10.0,
+        max_files: int | None = None,
+        max_wait_seconds: float | None = None,
         poll_interval_seconds: float = 0.1,
         event_buffer_capacity: int | None = None,
+        on_batch_completed: Callable[[dict[str, Any], str], None] | None = None,
     ) -> None:
         self._services = services
         self._config = config
         self._project_root = Path(project_root).resolve()
         self._folder_discovery = folder_discovery
         self._resync_callback = resync_callback
-        self._max_files = max_files
-        self._max_wait_seconds = max_wait_seconds
+        default_max_files, default_max_wait = _native_batch_defaults()
+        self._max_files = default_max_files if max_files is None else max_files
+        self._max_wait_seconds = (
+            default_max_wait if max_wait_seconds is None else max_wait_seconds
+        )
         self._poll_interval_seconds = poll_interval_seconds
         self._event_buffer_capacity = event_buffer_capacity
+        # Invoked (on the native worker thread) after each batch run with
+        # the batch dict and its outcome string, so the service can maintain
+        # the same file-tracking records (`wait_for_file_indexed` /
+        # `wait_for_file_removed`) the Python consumer maintained.
+        self._on_batch_completed = on_batch_completed
         self._native: Any | None = None
         self._lock = threading.Lock()
         # True while a batch holds the database for the Rust run; surfaced in
@@ -184,6 +215,11 @@ class RustRealtimeConsumer:
         if native is None:
             return {"state": "uninitialized"}
         snapshot = dict(native.status())
+        # Epoch-second timestamps from the native snapshot become ISO8601,
+        # matching the rest of the health snapshot's timestamp fields.
+        for key in ("last_batch_started_at", "next_flush_at"):
+            if key in snapshot:
+                snapshot[key] = _iso_from_epoch(snapshot.get(key))
         overflow = snapshot.get("overflow")
         if isinstance(overflow, dict):
             overflow = dict(overflow)
@@ -245,6 +281,20 @@ class RustRealtimeConsumer:
         callback(reason, details)
 
     def _run_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
+        result = self._execute_batch(batch)
+        outcome = result.get("outcome") if isinstance(result, dict) else result
+        callback = self._on_batch_completed
+        if callback is not None:
+            try:
+                callback(batch, str(outcome))
+            except Exception as error:
+                # Warning, not debug: a broken callback silently breaks
+                # wait_for_file_indexed / wait_for_file_removed parity, and
+                # that must be visible in daemon logs.
+                logger.warning(f"realtime rust consumer batch callback failed: {error}")
+        return result
+
+    def _execute_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
         """Run one batch and return its outcome or an error dictionary.
 
         The outcome is ``"done"``, ``"database_busy"``, ``"failed"``, or
