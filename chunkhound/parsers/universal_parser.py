@@ -819,9 +819,17 @@ class UniversalParser:
             # True nesting means the entire range of next_chunk is within current_chunk
             # (e.g., methods inside classes, inner classes, functions in namespaces)
             # Adjacent chunks (where end_line == start_line) should still be mergeable
+            # A child on the container's first line (a file whose first line is a
+            # definition) is nested too: merging it would give the container the
+            # child's name and index the remaining children a second time.
+            # Chunks with the same lines, such as two statements on one line, merge.
             is_nested = (
-                next_chunk.start_line > current_chunk.start_line  # Strict inequality
+                next_chunk.start_line >= current_chunk.start_line
                 and next_chunk.end_line <= current_chunk.end_line
+                and (
+                    next_chunk.start_line > current_chunk.start_line
+                    or next_chunk.end_line < current_chunk.end_line
+                )
             )
             if is_nested:
                 result.append(current_chunk)
