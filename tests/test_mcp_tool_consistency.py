@@ -236,9 +236,7 @@ def test_fetchurl_hidden_without_capabilities():
 
     embedding_manager = MagicMock()
     embedding_manager.get_provider.return_value.supports_reranking.return_value = False
-    stub = SimpleNamespace(
-        embedding_manager=embedding_manager, llm_manager=object()
-    )
+    stub = SimpleNamespace(embedding_manager=embedding_manager, llm_manager=object())
     tool_dicts = MCPServerBase._build_filtered_tool_dicts(stub)  # type: ignore[arg-type]
     tool_names = [d["name"] for d in tool_dicts]
 
@@ -877,9 +875,14 @@ async def test_daemon_status_tool_exposes_pending_mutation_backlog_details():
 
 
 @pytest.mark.asyncio
-async def test_daemon_status_tool_exposes_hot_path_event_pressure():
-    """Hot-path pressure detail should surface through daemon_status unchanged."""
+async def test_daemon_status_tool_no_longer_exposes_event_pressure():
+    """event_pressure reported a Python-consumer internal; with the Rust
+    consumer as the only consumer it is gone from daemon_status."""
     from chunkhound.mcp_server.tools import execute_tool
+    from chunkhound.services.realtime.service import RealtimeIndexingService
+
+    realtime_snapshot = RealtimeIndexingService.default_health_snapshot()
+    assert "event_pressure" not in realtime_snapshot
 
     scan_progress = {
         "files_processed": 3,
@@ -888,20 +891,11 @@ async def test_daemon_status_tool_exposes_hot_path_event_pressure():
         "scan_started_at": "2026-03-08T00:00:00",
         "query_ready_at": "2026-03-08T00:00:05",
         "realtime": {
+            **realtime_snapshot,
             "service_state": "running",
             "last_error": None,
             "live_indexing_state": "busy",
             "live_indexing_hint": "Live indexing is actively processing changes.",
-            "event_pressure": {
-                "state": "elevated",
-                "sample_path": "/repo/generated/build.log",
-                "sample_scope": "excluded",
-                "sample_event_type": "modified",
-                "events_in_window": 42,
-                "coalesced_updates": 0,
-                "window_seconds": 30.0,
-                "last_observed_at": "2026-03-08T00:00:04Z",
-            },
             "pipeline": {
                 "last_source_event_at": "2026-03-08T00:00:04Z",
                 "last_source_event_type": "modified",
@@ -933,13 +927,7 @@ async def test_daemon_status_tool_exposes_hot_path_event_pressure():
     realtime = result["scan_progress"]["realtime"]
     assert result["status"] == "ready"
     assert result["query_ready"] is True
-    assert realtime["event_pressure"]["state"] == "elevated"
-    assert realtime["event_pressure"]["sample_path"] == "/repo/generated/build.log"
-    assert realtime["event_pressure"]["sample_scope"] == "excluded"
-    assert realtime["event_pressure"]["sample_event_type"] == "modified"
-    assert realtime["event_pressure"]["events_in_window"] == 42
-    assert realtime["event_pressure"]["coalesced_updates"] == 0
-    assert realtime["event_pressure"]["window_seconds"] == 30.0
+    assert "event_pressure" not in realtime
 
 
 @pytest.mark.asyncio
@@ -1674,8 +1662,7 @@ async def test_synthesis_truncation_propagates_through_common_and_daemon(
             )
             assert stdio_truncated.is_error is True
             assert (
-                _tool_error_payload(stdio_truncated.content[0].text)
-                == expected_error
+                _tool_error_payload(stdio_truncated.content[0].text) == expected_error
             )
             assert stdio_status_before.is_error is False
             assert stdio_status_after.is_error is False

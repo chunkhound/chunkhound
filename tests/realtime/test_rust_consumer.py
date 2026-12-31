@@ -85,35 +85,23 @@ def _install_capturing_native(monkeypatch) -> dict[str, Any]:
     return captured
 
 
-# ── config flag ─────────────────────────────────────────────────────
+# ── config flag (removed in Milestone 4b) ──────────────────────────
 
 
-def test_indexing_config_defaults_realtime_consumer_to_rust():
-    # Milestone 4a: Rust is the default; "python" remains selectable as the
-    # rollback path until Milestone 4b.
-    assert IndexingConfig().realtime_consumer == "rust"
-    assert IndexingConfig(realtime_consumer="python").realtime_consumer == "python"
+def test_realtime_consumer_flag_is_removed(monkeypatch):
+    # Milestone 4b: the Rust consumer is the only consumer; the flag, its
+    # env var and its CLI override are gone.
+    assert "realtime_consumer" not in IndexingConfig.model_fields
 
+    monkeypatch.setenv("CHUNKHOUND_INDEXING__REALTIME_CONSUMER", "python")
+    assert "realtime_consumer" not in IndexingConfig.load_from_env()
 
-def test_indexing_config_loads_realtime_consumer_from_env(monkeypatch):
-    monkeypatch.setenv("CHUNKHOUND_INDEXING__REALTIME_CONSUMER", "rust")
-    config = IndexingConfig.load_from_env()
-    assert config["realtime_consumer"] == "rust"
-
-
-def test_indexing_config_rejects_unknown_realtime_consumer():
-    with pytest.raises(Exception):
-        IndexingConfig(realtime_consumer="java")  # type: ignore[arg-type]
-
-
-def test_cli_flag_and_override_for_realtime_consumer():
     import argparse
 
     parser = argparse.ArgumentParser()
     IndexingConfig.add_cli_arguments(parser)
-    args = parser.parse_args(["--realtime-consumer", "rust"])
-    assert args.realtime_consumer == "rust"
-    assert IndexingConfig.extract_cli_overrides(args)["realtime_consumer"] == "rust"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--realtime-consumer", "python"])
 
 
 # ── native consumer surface ─────────────────────────────────────────
@@ -126,7 +114,9 @@ def test_native_consumer_submit_event_and_status():
         runs.append(batch)
         return "done"
 
-    consumer = _native().RustRealtimeConsumer(runner, max_files=100, max_wait_seconds=10.0)
+    consumer = _native().RustRealtimeConsumer(
+        runner, max_files=100, max_wait_seconds=10.0
+    )
     accepted, reason = consumer.submit_event("modified", "/tmp/does-not-matter.rs")
     assert accepted is True
     assert reason is None
@@ -159,7 +149,9 @@ def test_native_consumer_ignores_unknown_event_type():
 
 
 def test_native_consumer_start_stop_roundtrip():
-    consumer = _native().RustRealtimeConsumer(lambda batch: "done", poll_interval_seconds=0.01)
+    consumer = _native().RustRealtimeConsumer(
+        lambda batch: "done", poll_interval_seconds=0.01
+    )
     consumer.start()
     try:
         assert consumer.status()["started"] is True
@@ -221,13 +213,10 @@ def test_native_consumer_take_resync_requests_drains_without_callback():
 
 
 def test_native_consumer_runner_exception_is_retained_in_last_error():
-
     def runner(batch):
         raise RuntimeError("runner exploded")
 
-    consumer = _native().RustRealtimeConsumer(
-        runner, max_files=1, max_wait_seconds=0.0
-    )
+    consumer = _native().RustRealtimeConsumer(runner, max_files=1, max_wait_seconds=0.0)
     accepted, _reason = consumer.submit_event("deleted", "/tmp/gone.py")
     assert accepted is True
     assert consumer.run_pending() is True
@@ -330,7 +319,7 @@ async def test_rust_resync_requests_coalesce_and_retry_through_dispatcher(
 
     config = Config(
         target_dir=tmp_path,
-        indexing={"realtime_backend": "watchdog", "realtime_consumer": "rust"},
+        indexing={"realtime_backend": "watchdog"},
     )
     service = RealtimeIndexingService(
         cast(Any, SimpleNamespace(provider=_Provider())), config
@@ -419,16 +408,17 @@ def test_event_handler_routes_kept_events_to_submit_callback():
     assert seen == [("modified", Path("/tmp/a.rs"))]
 
 
-def test_event_handler_falls_back_to_queue_without_submit_callback():
-    queue: asyncio.Queue = asyncio.Queue(maxsize=10)
-    loop = asyncio.new_event_loop()
-    try:
-        handler = SimpleEventHandler(queue, None, loop)
-        handler._queue_event("modified", Path("/tmp/a.rs"))
-        loop.run_until_complete(asyncio.sleep(0))
-        assert queue.get_nowait() == ("modified", Path("/tmp/a.rs"))
-    finally:
-        loop.close()
+def test_event_handler_without_submit_callback_records_drop():
+    # Filter-only handler use (no consumer wired): an admitted event has
+    # nowhere to go and is recorded as dropped, never queued.
+    results: list[tuple[str, Path, bool, str | None]] = []
+    handler = SimpleEventHandler(
+        None,
+        None,
+        queue_result_callback=lambda *a: results.append(a),
+    )
+    handler._queue_event("modified", Path("/tmp/a.rs"))
+    assert results == [("modified", Path("/tmp/a.rs"), False, "no_consumer")]
 
 
 # ── adapter folder reconciliation ───────────────────────────────────
@@ -445,11 +435,7 @@ class _FakeProvider:
 
     def list_file_paths_under_directory(self, prefix: str) -> list[str]:
         self.list_calls.append(prefix)
-        return [
-            p
-            for p in self._db_paths
-            if p == prefix or p.startswith(f"{prefix}/")
-        ]
+        return [p for p in self._db_paths if p == prefix or p.startswith(f"{prefix}/")]
 
 
 class _FakeServices:
@@ -529,9 +515,7 @@ def test_collect_supported_files_marks_suppressed_file_error_incomplete(
         target_dir=root,
         indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
     )
-    service = RealtimeIndexingService(
-        cast(Any, SimpleNamespace(provider=None)), config
-    )
+    service = RealtimeIndexingService(cast(Any, SimpleNamespace(provider=None)), config)
     original = SimpleEventHandler._should_index
 
     def failing_should_index(self, file_path):
@@ -539,9 +523,7 @@ def test_collect_supported_files_marks_suppressed_file_error_incomplete(
             raise PermissionError("permission denied")
         return original(self, file_path)
 
-    monkeypatch.setattr(
-        SimpleEventHandler, "_should_index", failing_should_index
-    )
+    monkeypatch.setattr(SimpleEventHandler, "_should_index", failing_should_index)
     result = service._collect_supported_files(root)
 
     assert keep in result
@@ -571,9 +553,7 @@ def test_collect_supported_files_marks_stat_error_incomplete(tmp_path, monkeypat
         target_dir=root,
         indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
     )
-    service = RealtimeIndexingService(
-        cast(Any, SimpleNamespace(provider=None)), config
-    )
+    service = RealtimeIndexingService(cast(Any, SimpleNamespace(provider=None)), config)
     import os
 
     real_os_stat = os.stat
@@ -611,9 +591,7 @@ def test_collect_supported_files_marks_walk_error_incomplete(tmp_path, monkeypat
         target_dir=root,
         indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
     )
-    service = RealtimeIndexingService(
-        cast(Any, SimpleNamespace(provider=None)), config
-    )
+    service = RealtimeIndexingService(cast(Any, SimpleNamespace(provider=None)), config)
     real_scandir = os.scandir
 
     def guarded_scandir(path):
@@ -634,12 +612,10 @@ def test_collect_supported_files_marks_walk_error_incomplete(tmp_path, monkeypat
 class _StubWatchmanService:
     """The service surface ``RealtimeServiceContext.ingest_realtime_event`` uses.
 
-    ``submit_producer_event`` returns the configured verdict — ``True``/``False``
-    when the Rust consumer took the event, ``None`` when the flag is off.
+    ``submit_producer_event`` returns the Rust consumer's verdict.
     """
 
-    def __init__(self, *, routed: bool | None) -> None:
-        self.event_queue: asyncio.Queue = asyncio.Queue(maxsize=10)
+    def __init__(self, *, routed: bool) -> None:
         self._routed = routed
         self.routed_calls: list[tuple[str, Path]] = []
         self.queue_results: list[tuple[str, Path, bool, str | None]] = []
@@ -655,7 +631,7 @@ class _StubWatchmanService:
     def _record_filtered_event(self, event_type: str, file_path: Path) -> None:
         return None
 
-    def submit_producer_event(self, event_type: str, file_path: Path) -> bool | None:
+    def submit_producer_event(self, event_type: str, file_path: Path) -> bool:
         self.routed_calls.append((event_type, file_path))
         return self._routed
 
@@ -680,7 +656,7 @@ def _watchman_context(service: _StubWatchmanService):
     )
 
 
-def test_watchman_ingest_routes_to_rust_consumer_when_enabled():
+def test_watchman_ingest_routes_to_rust_consumer():
     service = _StubWatchmanService(routed=True)
     context = _watchman_context(service)
 
@@ -690,43 +666,37 @@ def test_watchman_ingest_routes_to_rust_consumer_when_enabled():
 
     assert accepted is True
     assert service.routed_calls == [("modified", Path("/tmp/a.rs"))]
-    # The Python event queue is bypassed when the Rust consumer takes it.
-    assert service.event_queue.qsize() == 0
 
 
-def test_watchman_ingest_keeps_python_queue_when_disabled():
-    service = _StubWatchmanService(routed=None)
+def test_watchman_ingest_returns_consumer_verdict_when_dropped():
+    # The consumer's drop is the verdict: there is no Python queue behind it.
+    service = _StubWatchmanService(routed=False)
     context = _watchman_context(service)
 
     accepted = context.ingest_realtime_event(
         "modified", Path("/tmp/a.rs"), should_index=True
     )
 
-    assert accepted is True
-    assert service.event_queue.get_nowait() == ("modified", Path("/tmp/a.rs"))
+    assert accepted is False
+    assert service.routed_calls == [("modified", Path("/tmp/a.rs"))]
 
 
 class _StubPipeline(RealtimePipelineMixin):
     """A pipeline carrying only what ``_route_polling_event`` touches."""
 
-    def __init__(self, *, routed: bool | None) -> None:
+    def __init__(self, *, routed: bool) -> None:
         self._routed = routed
         self.calls: list[tuple[str, Path]] = []
 
-    def submit_producer_event(self, event_type: str, file_path: Path) -> bool | None:
+    def submit_producer_event(self, event_type: str, file_path: Path) -> bool:
         self.calls.append((event_type, file_path))
         return self._routed
 
 
-def test_polling_event_routes_to_rust_consumer_when_enabled():
+def test_polling_event_routes_to_rust_consumer():
     stub = _StubPipeline(routed=True)
     assert stub._route_polling_event("created", Path("/tmp/a.rs")) is True
     assert stub.calls == [("created", Path("/tmp/a.rs"))]
-
-
-def test_polling_event_keeps_python_path_when_disabled():
-    stub = _StubPipeline(routed=None)
-    assert stub._route_polling_event("created", Path("/tmp/a.rs")) is False
 
 
 # ── Milestone 2 follow-up: cancellation, progress and status ────────
@@ -906,12 +876,20 @@ def test_service_reports_rust_backlog_as_busy(tmp_path):
             return dict(self._snapshot)
 
     config = Config(target_dir=tmp_path, indexing={"realtime_backend": "watchdog"})
-    service = RealtimeIndexingService(cast(Any, SimpleNamespace(provider=_Provider())), config)
+    service = RealtimeIndexingService(
+        cast(Any, SimpleNamespace(provider=_Provider())), config
+    )
     service._service_state = "running"
     service._effective_backend = "watchdog"
     service.monitoring_ready.set()
     service.rust_consumer = _Rust(
-        {"state": "running", "started": True, "stopped": False, "pending": 0, "in_flight": 1}
+        {
+            "state": "running",
+            "started": True,
+            "stopped": False,
+            "pending": 0,
+            "in_flight": 1,
+        }
     )
 
     # A Rust-only in-flight batch reads busy even with empty Python queues.
@@ -1011,7 +989,13 @@ def test_service_health_snapshot_reports_rust_full_status(tmp_path):
 
     # Idle again: no database hold is reported.
     service.rust_consumer = _Rust(
-        {"state": "idle", "started": True, "stopped": False, "pending": 0, "in_flight": 0}
+        {
+            "state": "idle",
+            "started": True,
+            "stopped": False,
+            "pending": 0,
+            "in_flight": 0,
+        }
     )
     assert service.health_snapshot()["database_held_by"] is None
 
@@ -1059,7 +1043,6 @@ async def test_rust_batch_completion_wakes_file_indexed_waiters(tmp_path):
         {"files_to_change": [str(failed)], "files_to_delete": []}, "failed"
     )
     assert not await service.wait_for_file_indexed(failed, timeout=5.0)
-
 
 
 # ── PR #831 review: busy detection, loop forwarding, shutdown, missing root ──
@@ -1110,7 +1093,6 @@ def test_submit_queue_result_is_forwarded_to_the_owning_loop():
             results.append((event_type, file_path, accepted, reason))
 
         handler = SimpleEventHandler(
-            None,
             None,
             loop,
             queue_result_callback=record,
@@ -1238,7 +1220,7 @@ def test_stopping_service_never_builds_a_rust_consumer(monkeypatch, tmp_path):
 
     config = Config(
         target_dir=tmp_path,
-        indexing={"realtime_backend": "watchdog", "realtime_consumer": "rust"},
+        indexing={"realtime_backend": "watchdog"},
     )
     service = RealtimeIndexingService(
         cast(Any, SimpleNamespace(provider=_Provider())), config
@@ -1252,16 +1234,17 @@ def test_stopping_service_never_builds_a_rust_consumer(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rc, "RustRealtimeConsumer", _ExplodingConsumer)
 
-    # Nothing is constructed lazily before start() either.
+    # Nothing is constructed lazily before start() either, and a producer
+    # event with no consumer running is dropped, never queued.
     assert service.ensure_rust_consumer() is None
     assert service.rust_consumer_submit() is None
-    assert service.submit_producer_event("created", tmp_path / "a.rs") is None
+    assert service.submit_producer_event("created", tmp_path / "a.rs") is False
 
     service._stopping = True
     assert service.start_rust_consumer() is None
     assert service.ensure_rust_consumer() is None
     assert service.rust_consumer_submit() is None
-    assert service.submit_producer_event("created", tmp_path / "a.rs") is None
+    assert service.submit_producer_event("created", tmp_path / "a.rs") is False
     assert built == []
 
     # The getter hands back an already-started consumer unchanged.
@@ -1271,13 +1254,11 @@ def test_stopping_service_never_builds_a_rust_consumer(monkeypatch, tmp_path):
     assert service.ensure_rust_consumer() is sentinel
 
 
-def test_explicit_python_consumer_never_builds_or_starts_a_native_consumer(
-    monkeypatch, tmp_path
-):
-    """PR #831 review issue 11: with realtime_consumer="python", the Rust
-    path is never entered — on the constructor/start surface itself, not only
-    on the resulting status. (Milestone 4a made Rust the default, so the
-    flag is now set explicitly.)"""
+def test_rust_consumer_start_failure_raises_at_startup(monkeypatch, tmp_path):
+    """Milestone 4b: there is no Python consumer to fall back to, so a native
+    consumer that cannot be built is a loud startup failure, not a silent
+    degradation. (When realtime indexing is disabled, the service is never
+    started and this path is never reached.)"""
     from types import SimpleNamespace
 
     from chunkhound.core.config.config import Config
@@ -1290,38 +1271,24 @@ def test_explicit_python_consumer_never_builds_or_starts_a_native_consumer(
 
     config = Config(
         target_dir=tmp_path,
-        indexing={"realtime_backend": "watchdog", "realtime_consumer": "python"},
+        indexing={"realtime_backend": "watchdog"},
     )
-    assert config.indexing.realtime_consumer == "python"
 
-    built: list[dict[str, Any]] = []
-    started: list[bool] = []
-
-    class _TrackingConsumer:
+    class _MissingNativeConsumer:
         def __init__(self, *args, **kwargs):
-            built.append(dict(kwargs))
+            raise RuntimeError("native consumer not available")
 
-        def start(self):
-            started.append(True)
-
-    monkeypatch.setattr(rc, "RustRealtimeConsumer", _TrackingConsumer)
+    monkeypatch.setattr(rc, "RustRealtimeConsumer", _MissingNativeConsumer)
     service = RealtimeIndexingService(
         cast(Any, SimpleNamespace(provider=_Provider())), config
     )
 
-    assert service._rust_realtime_consumer_enabled() is False
-    assert service.start_rust_consumer() is None
-    assert service.ensure_rust_consumer() is None
-    assert service.rust_consumer_submit() is None
-    assert service.submit_producer_event("created", tmp_path / "a.rs") is None
+    with pytest.raises(RuntimeError, match="failed to start"):
+        service.start_rust_consumer()
     assert service.rust_consumer is None
-    assert built == []
-    assert started == []
 
 
-def test_delete_only_batch_forwards_cancellation_token(
-    monkeypatch, tmp_path
-):
+def test_delete_only_batch_forwards_cancellation_token(monkeypatch, tmp_path):
     """PR #831 review issue 10: the delete-only path forwards the batch token,
     so a cancelled delete-only batch reports cancelled rather than done."""
     from chunkhound.services.realtime import rust_consumer as rc
@@ -1372,9 +1339,7 @@ def test_collect_supported_files_missing_root_is_complete_empty_scan(tmp_path):
         target_dir=root,
         indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
     )
-    service = RealtimeIndexingService(
-        cast(Any, SimpleNamespace(provider=None)), config
-    )
+    service = RealtimeIndexingService(cast(Any, SimpleNamespace(provider=None)), config)
 
     result = service._collect_supported_files(root / "gone")
 
@@ -1382,9 +1347,7 @@ def test_collect_supported_files_missing_root_is_complete_empty_scan(tmp_path):
     assert result.incomplete is False
 
 
-def test_collect_supported_files_treats_vanished_entry_as_absent(
-    tmp_path, monkeypatch
-):
+def test_collect_supported_files_treats_vanished_entry_as_absent(tmp_path, monkeypatch):
     import os
     from types import SimpleNamespace
 
@@ -1408,9 +1371,7 @@ def test_collect_supported_files_treats_vanished_entry_as_absent(
         target_dir=root,
         indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
     )
-    service = RealtimeIndexingService(
-        cast(Any, SimpleNamespace(provider=None)), config
-    )
+    service = RealtimeIndexingService(cast(Any, SimpleNamespace(provider=None)), config)
     real_os_stat = os.stat
 
     def failing_os_stat(path, *args, **kwargs):
@@ -1443,9 +1404,7 @@ def test_adapter_folder_reconcile_missing_root_still_deletes(tmp_path, monkeypat
         target_dir=root,
         indexing={"include": ["*.py"], "realtime_backend": "watchdog"},
     )
-    service = RealtimeIndexingService(
-        cast(Any, SimpleNamespace(provider=None)), config
-    )
+    service = RealtimeIndexingService(cast(Any, SimpleNamespace(provider=None)), config)
     provider = _FakeProvider(["sub/gone.py", "sub/nested/gone.py"])
     captured = _install_capturing_native(monkeypatch)
     consumer = RustRealtimeConsumer(

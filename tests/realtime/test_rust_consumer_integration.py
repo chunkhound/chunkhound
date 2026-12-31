@@ -102,9 +102,7 @@ def _install_capturing_native(monkeypatch) -> dict[str, Any]:
         def complete_overflow_burst(self, success: bool) -> None:
             return None
 
-    monkeypatch.setattr(
-        _native(), "RustRealtimeConsumer", _CapturingNativeConsumer
-    )
+    monkeypatch.setattr(_native(), "RustRealtimeConsumer", _CapturingNativeConsumer)
     return captured
 
 
@@ -120,7 +118,6 @@ def _make_config(tmp_path: Path) -> tuple[Path, Path, Config]:
             "include": ["*.py"],
             "exclude": ["*.log"],
             "realtime_backend": "watchdog",
-            "realtime_consumer": "rust",
         },
         embeddings_disabled=True,
     )
@@ -487,9 +484,7 @@ def test_real_consumer_edit_during_run_lands_next_batch_and_db_recovers(
     assert not _text_hits(provider, "first_version")
 
 
-def test_real_consumer_stop_mid_batch_is_bounded_and_responsive(
-    real_env, monkeypatch
-):
+def test_real_consumer_stop_mid_batch_is_bounded_and_responsive(real_env, monkeypatch):
     """Stopping during an in-flight batch is responsive and leaves the database
     consistent (no partial row, no held lease)."""
     root, _db_dir, _config, _services, provider, start_consumer = real_env
@@ -624,9 +619,7 @@ async def test_failed_batch_retains_error_and_reconnects_database(
         failed_health, message="failed batch reflected in service status"
     )
     assert "simulated pipeline failure" in (health["last_error"] or "")
-    assert "simulated pipeline failure" in (
-        health["rust_consumer"]["last_error"] or ""
-    )
+    assert "simulated pipeline failure" in (health["rust_consumer"]["last_error"] or "")
     assert health["rust_consumer"]["failed"] == 1
     assert str(target) in health["rust_consumer"]["failed_paths"]
 
@@ -751,9 +744,7 @@ def test_real_folder_reconcile_skips_deletes_when_discovery_incomplete(
             raise PermissionError(f"permission denied: {file_path}")
         return original_should_index(self, file_path)
 
-    monkeypatch.setattr(
-        SimpleEventHandler, "_should_index", failing_should_index
-    )
+    monkeypatch.setattr(SimpleEventHandler, "_should_index", failing_should_index)
 
     delete_calls: list[tuple[Any, ...]] = []
     real_delete_paths = _native().delete_paths
@@ -762,9 +753,7 @@ def test_real_folder_reconcile_skips_deletes_when_discovery_incomplete(
         delete_calls.append(args)
         return real_delete_paths(*args, **kwargs)
 
-    monkeypatch.setattr(
-        _native(), "delete_paths", recording_delete_paths
-    )
+    monkeypatch.setattr(_native(), "delete_paths", recording_delete_paths)
 
     fresh = sub / "fresh.py"
     _write(fresh, "def fresh_marker():\n    return 3\n")
@@ -841,9 +830,7 @@ def test_real_folder_reconcile_skips_deletes_on_per_file_stat_error(
         delete_calls.append(args)
         return real_delete_paths(*args, **kwargs)
 
-    monkeypatch.setattr(
-        _native(), "delete_paths", recording_delete_paths
-    )
+    monkeypatch.setattr(_native(), "delete_paths", recording_delete_paths)
 
     fresh = sub / "fresh.py"
     _write(fresh, "def fresh_marker():\n    return 3\n")
@@ -923,10 +910,7 @@ def test_real_folder_reconcile_deletes_after_dangling_symlink_and_vanished_file(
     consumer.submit_event("dir_created", str(sub))
     _wait_until(
         lambda: (
-            all(
-                provider.get_file_by_path(key) is None
-                for key in expected_deletes
-            )
+            all(provider.get_file_by_path(key) is None for key in expected_deletes)
             and bool(_text_hits(provider, "keep_after_reconcile_marker"))
         ),
         message="folder reconcile deleted stale rows after missing entries",
@@ -959,9 +943,7 @@ def test_real_native_delete_paths_returns_actual_deleted_row_count(real_env):
     assert provider.get_file_by_path("sub2/three.py") is not None
 
 
-def test_real_cancelled_delete_only_batch_does_not_report_done(
-    real_env, monkeypatch
-):
+def test_real_cancelled_delete_only_batch_does_not_report_done(real_env, monkeypatch):
     """PR #831 review issue 10: a delete-only batch with a cancelled token must
     map to ``cancelled`` and leave the rows in place, never ``done``."""
     root, _db_dir, config, services, provider, _start_consumer = real_env

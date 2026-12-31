@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -75,29 +75,63 @@ def _realtime(server: _Server) -> dict:
     return server._scan_progress_for_tool("daemon_status")["realtime"]
 
 
+class _FakeRustConsumer:
+    """A stand-in native consumer with a mutable status snapshot."""
+
+    def __init__(self, pending: int) -> None:
+        self.snapshot: dict = {
+            "state": "collecting" if pending else "idle",
+            "started": True,
+            "stopped": False,
+            "pending": pending,
+            "pending_changes": pending,
+            "pending_deletes": 0,
+            "pending_folders": 0,
+            "in_flight": 0,
+            "failed": 0,
+            "failed_paths": [],
+            "suppressed_duplicates": 0,
+            "retries": 0,
+            "batches_run": 0,
+            "last_batch_size": 0,
+            "last_batch_duration_seconds": None,
+            "last_batch_outcome": None,
+            "oldest_pending_age_seconds": 1.0 if pending else None,
+            "event_buffer_len": pending,
+            "accepted_events": pending,
+            "dropped_events": 0,
+            "last_error": None,
+            "overflow": {"state": "idle", "burst_count": 0},
+        }
+
+    def status(self) -> dict:
+        return dict(self.snapshot)
+
+    def stop(self) -> bool:
+        return True
+
+
 @pytest.mark.asyncio
 async def test_status_read_reflects_state_since_the_last_publish(
     server_and_service: tuple[_Server, RealtimeIndexingService, Path],
 ) -> None:
     server, service, root = server_and_service
     path = root / "module.py"
-    # A change is queued and published; then nothing processes it.
-    service.event_queue.put_nowait(("modified", path))
+    # A change is pending in the Rust consumer and published; then nothing
+    # processes it.
+    service.rust_consumer = _FakeRustConsumer(pending=1)
     service._handle_queue_result("modified", path, True, None)
     assert server._scan_progress["realtime"]["live_indexing_state"] == "busy"
 
     # Time passes past the stall threshold with no publish.
-    stale = datetime.now(timezone.utc) - timedelta(
-        seconds=service._STALL_THRESHOLD_SECONDS + 30
-    )
+    stale = datetime.now(UTC) - timedelta(seconds=service._STALL_THRESHOLD_SECONDS + 30)
     service._last_accepted_event_at = stale.replace(microsecond=0).isoformat()
     realtime = _realtime(server)
     assert realtime["live_indexing_state"] == "stalled"
     assert realtime["event_queue"]["size"] == 1
 
-    # The queue drains with no publish.
-    service.event_queue.get_nowait()
-    service.event_queue.task_done()
+    # The consumer's backlog drains with no publish.
+    service.rust_consumer = _FakeRustConsumer(pending=0)  # type: ignore[assignment]
     realtime = _realtime(server)
     assert realtime["live_indexing_state"] == "idle"
     assert realtime["event_queue"]["size"] == 0
