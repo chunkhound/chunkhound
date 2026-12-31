@@ -4075,6 +4075,9 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # total always yields one row, and the LEFT JOIN keeps it when the
             # page is empty, so a page past the end still reports the total.
+            # Copied code has equal scores. Every page is its own query, so
+            # without chunk_id as a tie-breaker a chunk could be on two pages
+            # and another on none.
             query = f"""
                 WITH {ranked},
                 total AS (
@@ -4085,7 +4088,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 page AS (
                     SELECT chunk_id, similarity
                     FROM candidates
-                    ORDER BY similarity DESC NULLS LAST
+                    ORDER BY similarity DESC NULLS LAST, chunk_id
                     LIMIT ? OFFSET ?
                 ),
                 kept AS (
@@ -4112,7 +4115,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 SELECT total.total_count, hits.*
                 FROM total
                 LEFT JOIN hits ON TRUE
-                ORDER BY hits.similarity DESC
+                ORDER BY hits.similarity DESC, hits.chunk_id
             """
 
             params.extend(keep_params)
@@ -4219,7 +4222,8 @@ class DuckDBProvider(SerialDatabaseProvider):
             """
             total_count = conn.execute(count_query, params).fetchone()[0]
 
-            # Get results
+            # Get results. Several chunks can start on the same line, so c.id keeps
+            # their order the same on every page.
             results_query = f"""
                 SELECT
                     c.id as chunk_id,
@@ -4234,7 +4238,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 FROM chunks c
                 JOIN files f ON c.file_id = f.id
                 WHERE {where_clause}
-                ORDER BY f.path, c.start_line
+                ORDER BY f.path, c.start_line, c.id
                 LIMIT ? OFFSET ?
             """
             results = conn.execute(
