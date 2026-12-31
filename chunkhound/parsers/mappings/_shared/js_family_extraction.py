@@ -5,8 +5,9 @@ Provides a single, minimal implementation of the universal extraction trio:
 JS, JSX, TS and TSX mappings.
 
 Besides definitions and comments, the JS family chunks two concepts that only
-occur at the top level of a file: IMPORT (import statements) and BLOCK (call
-statements such as `describe(...)`, `it(...)`, an IIFE or `app.listen(...)`).
+occur at the top level of a file: IMPORT (import statements) and BLOCK (other
+statements such as `describe(...)`, an IIFE, `app.listen(...)`, `exports.x = y`
+or `if (...) {...}`).
 """
 
 from typing import Any
@@ -22,6 +23,11 @@ _FUNCTION_VALUE_TYPES = frozenset({"arrow_function", "function_expression"})
 _CAPTURED_VALUE_TYPES = _FUNCTION_VALUE_TYPES | frozenset(
     "object array number string true false null undefined".split()
 )
+
+# Values that make a top-level assignment a definition, like Foo.prototype.bar =
+# function () {}, and not just a statement
+_FUNCTION_ASSIGNMENT_TYPES = _FUNCTION_VALUE_TYPES | {"generator_function"}
+_DEFINED_VALUE_TYPES = _FUNCTION_ASSIGNMENT_TYPES | {"class", "object", "array"}
 
 # Definitions that get a chunk of their own at any depth
 _NESTED_DEFINITION_TYPES = frozenset(
@@ -55,6 +61,8 @@ class JSFamilyExtraction:
                 return name_text or "definition"
             if "definition" in captures:
                 node = captures["definition"]
+                if node.type == "assignment_expression":
+                    return self._assignment_name(node, source)
                 if declaration := self._exported_declaration(node):
                     name_node = declaration.child_by_field_name("name")
                     name: str = self.get_node_text(name_node, source)  # type: ignore[attr-defined]
@@ -62,8 +70,6 @@ class JSFamilyExtraction:
                 text = self.get_node_text(node, source).strip()  # type: ignore[attr-defined]
                 if text.startswith("export default"):
                     return "export_default"
-                if "module.exports" in text:
-                    return "module_exports"
                 line = node.start_point[0] + 1
                 return f"definition_line_{line}"
 
@@ -75,7 +81,7 @@ class JSFamilyExtraction:
             return f"import_line_{node.start_point[0] + 1}"
 
         if concept == UniversalConcept.BLOCK and "definition" in captures:
-            return self._call_statement_name(captures["definition"], source)
+            return self._top_level_statement_name(captures["definition"], source)
 
         if concept == UniversalConcept.COMMENT and "definition" in captures:
             node = captures["definition"]
@@ -210,6 +216,27 @@ class JSFamilyExtraction:
             callee = callee.named_child(0)
         return callee is not None and callee.type in _FUNCTION_VALUE_TYPES
 
+    def _needs_no_block(self, statement: TSNode) -> bool:
+        """Whether a top-level statement needs no BLOCK chunk.
+
+        It is a directive, other queries capture it, or it is a bundle on one
+        line such as ``!function () {...}()``. The parser cuts nested definitions
+        out of a block by whole lines, so that bundle would be indexed twice.
+        """
+        expression = statement
+        if statement.type == "expression_statement":
+            expression = statement.named_child(0) or statement
+        if expression.type in {"call_expression", "await_expression"}:
+            return False
+        if expression.type in {"string", "internal_module"}:
+            return True  # "use strict", namespace X {...}
+        if expression.type == "assignment_expression" and (
+            self._assigned_value(expression).type in _DEFINED_VALUE_TYPES
+        ):
+            return True
+        on_one_line = statement.start_point[0] == statement.end_point[0]
+        return on_one_line and self._contains_definition(statement)
+
     def _contains_definition(self, node: TSNode) -> bool:
         """Whether a named function or class is declared anywhere inside node."""
         pending = list(node.named_children)
@@ -220,26 +247,58 @@ class JSFamilyExtraction:
             pending.extend(child.named_children)
         return False
 
-    def _call_statement_name(self, statement: TSNode, source: str) -> str:
-        """Name a top-level call statement.
+    def _assigned_value(self, node: TSNode) -> TSNode:
+        """What an assignment assigns: ``c`` in ``a = b = c``."""
+        while node.type == "assignment_expression":
+            value = node.child_by_field_name("right")
+            if value is None:
+                break
+            node = value
+        return node
+
+    def _assignment_name(self, assignment: TSNode, source: str) -> str:
+        """The first target of an assignment, or ``definition_line_N``.
+
+        ``module_exports`` when the statement also sets ``module.exports``, as in
+        ``exports = module.exports = ...``.
+        """
+        targets: list[str] = []
+        node: TSNode | None = assignment
+        while node is not None and "assignment_expression" in node.type:
+            target = self.get_node_text(node.child_by_field_name("left"), source)  # type: ignore[attr-defined]
+            targets.append(target.strip())
+            node = node.child_by_field_name("right")
+        if "module.exports" in targets:
+            return "module_exports"
+        if "\n" in targets[0]:
+            return f"definition_line_{assignment.start_point[0] + 1}"
+        return targets[0]
+
+    def _top_level_statement_name(self, statement: TSNode, source: str) -> str:
+        """Name a top-level statement.
 
         ``callee`` or ``callee("first string argument")`` for a named callee,
-        ``iife_line_N`` for an immediately invoked function expression, and
-        ``statement_line_N`` for any other callee.
+        the target for an assignment, ``iife_line_N`` for an immediately invoked
+        function expression, and ``statement_line_N`` for anything else.
         """
         line = statement.start_point[0] + 1
-        call = statement.named_child(0)
-        if call is not None and call.type == "await_expression":
-            call = call.named_child(0)
+        call = (
+            statement.named_child(0)
+            if statement.type == "expression_statement"
+            else None
+        )
+        if call is not None and "assignment_expression" in call.type:
+            return self._assignment_name(call, source)
+        # await main(), !function () {...}(), (function () {...}())
+        while call is not None and call.type in {
+            "await_expression",
+            "unary_expression",
+            "parenthesized_expression",
+        }:
+            call = call.child_by_field_name("argument") or call.named_child(0)
+        if self._is_iife(call):
+            return f"iife_line_{line}"
         callee = call.child_by_field_name("function") if call is not None else None
-        if callee is not None and callee.type == "parenthesized_expression":
-            inner = callee.named_child(0)
-            if inner is not None and inner.type in {
-                "function_expression",
-                "function",
-                "arrow_function",
-            }:
-                return f"iife_line_{line}"
         if callee is None or callee.type not in {"identifier", "member_expression"}:
             return f"statement_line_{line}"
         name: str = self.get_node_text(callee, source).strip()  # type: ignore[attr-defined]
@@ -278,12 +337,18 @@ class JSFamilyExtraction:
         meta: dict[str, Any] = {"concept": concept.value}
 
         if concept == UniversalConcept.BLOCK:
-            # BLOCK is only ever a top-level call statement in the JS family.
+            # BLOCK is only ever a top-level statement in the JS family.
             meta[TOP_LEVEL_STATEMENT] = True
 
         if concept == UniversalConcept.DEFINITION and "definition" in captures:
             node = captures["definition"]
             init = captures.get("init")
+            if node.type == "assignment_expression":
+                init = self._assigned_value(node)
+                if init.type in _FUNCTION_ASSIGNMENT_TYPES:
+                    meta["kind"] = "function"
+                elif init.type == "class":
+                    meta["kind"] = "class"
             # An export is typed like the declaration it wraps
             if declaration := self._exported_declaration(node):
                 node = declaration
@@ -297,7 +362,7 @@ class JSFamilyExtraction:
                     meta["chunk_type_hint"] = "object"
                 elif node_type == "array":
                     meta["chunk_type_hint"] = "array"
-                else:
+                elif "kind" not in meta:
                     for i in range(getattr(target, "child_count", 0)):
                         child = target.child(i)
                         if not child:
@@ -340,16 +405,22 @@ class JSFamilyExtraction:
         """The code of the chunk, or "" for a match that must not become one.
 
         TOP_LEVEL_VARIABLES also matches statements that other queries capture.
+        TOP_LEVEL_ASSIGNMENTS and TOP_LEVEL_STATEMENTS share the assignments:
+        see _DEFINED_VALUE_TYPES.
         """
         source = content.decode("utf-8", errors="replace")
         node = captures.get("definition") or next(iter(captures.values()), None)
-        if (
-            node is not None
-            and "top_level_variable" in captures
-            and self._needs_no_variable_chunk(node, source)
-        ):
+        if node is None:
             return ""
-        return self.get_node_text(node, source) if node is not None else ""  # type: ignore[attr-defined]
+        if concept == UniversalConcept.BLOCK:
+            skip = self._needs_no_block(node)
+        elif node.type == "assignment_expression":
+            skip = self._assigned_value(node).type not in _DEFINED_VALUE_TYPES
+        else:
+            skip = "top_level_variable" in captures and self._needs_no_variable_chunk(
+                node, source
+            )
+        return "" if skip else self.get_node_text(node, source)  # type: ignore[attr-defined]
 
     def extract_constants(
         self,
