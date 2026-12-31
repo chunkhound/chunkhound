@@ -519,12 +519,17 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         maintained per file. Folder-expansion contents are not in the batch
         dict (only their folder prefix is), so waits on those files fall
         back to their caller's timeout — tracked in #878.
+
+        A completed run is also an index change for embedding repair: the run
+        stores chunks without vectors when the provider fails.
         """
         loop = self._realtime_loop
         if loop is None or loop.is_closed():
             return
 
         async def _apply() -> None:
+            if outcome == "done":
+                self._record_rust_index_change(batch)
             async with self._file_condition:
                 if outcome == "done":
                     for path in batch.get("files_to_change", []):
@@ -555,6 +560,16 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             asyncio.run_coroutine_threadsafe(_apply(), loop)
         except RuntimeError:  # pragma: no cover - loop closed mid-shutdown
             return
+
+    def _record_rust_index_change(self, batch: dict[str, Any]) -> None:
+        """Have coverage measured, and missing vectors repaired, after a run."""
+        self.record_index_change()
+        if not self._index_reconciled:
+            self._watcher_indexed.update(
+                self._normalize_mutation_path(path)
+                for path in batch.get("files_to_change", [])
+            )
+        self._request_coverage_check()
 
     def _schedule_rust_resync_request(
         self, reason: str, details: dict[str, Any] | None = None

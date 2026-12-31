@@ -59,6 +59,7 @@ class RealtimePipelineMixin:
     _watcher_indexed: set[Path]
     _unindexed_changes: set[Path]
     _deletes_in_progress: set[tuple[str, str]]
+    rust_consumer: Any | None
 
     def _emit_status_update(self) -> None:
         try:
@@ -1825,11 +1826,24 @@ class RealtimePipelineMixin:
             return []
         return pending
 
-    def _paths_pending_deletion(self, file_paths: set[str]) -> set[str]:
-        """The indexed files that a queued, running or retrying delete covers."""
-        mutations = self._pending_mutations.keys() | self._deletes_in_progress
+    def _unapplied_mutations(self) -> set[tuple[str, str]]:
+        """The (operation, path) work whose effect the index does not show yet.
+
+        The one account of pending work that repair reads. Each consumer records
+        its own here: queued, running, retrying and failed.
+        """
+        unapplied = self._pending_mutations.keys() | self._deletes_in_progress
+        unapplied |= {("change", str(path)) for path in self._unindexed_changes}
+        if self.rust_consumer is not None:
+            unapplied |= self.rust_consumer.unapplied_work()
+        return unapplied
+
+    def _paths_pending_deletion(
+        self, file_paths: set[str], unapplied: set[tuple[str, str]]
+    ) -> set[str]:
+        """The indexed files that an unapplied delete covers."""
         files, directories = (
-            self._indexed_paths(path for op, path in mutations if op == operation)
+            self._indexed_paths(path for op, path in unapplied if op == operation)
             for operation in ("delete", "dir_delete")
         )
         if not files and not directories:
@@ -1849,10 +1863,10 @@ class RealtimePipelineMixin:
     def _chunks_to_send(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The chunks of a whole-index pass whose text may be sent now."""
         paths = {chunk["path"] for chunk in chunks}
-        blocked = self._paths_pending_deletion(paths)
-        blocked |= self._indexed_paths(self._unindexed_changes)
+        unapplied = self._unapplied_mutations()
+        blocked = self._paths_pending_deletion(paths, unapplied)
         blocked |= self._indexed_paths(
-            path for op, path in self._pending_mutations if op in {"change", "scan"}
+            path for op, path in unapplied if op in {"change", "scan"}
         )
         if not self._index_reconciled:
             # Any other row may belong to a file removed while nothing watched.
