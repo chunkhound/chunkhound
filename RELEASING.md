@@ -143,7 +143,7 @@ explicit tag. Multiple tags on a source commit cannot select a different version
 Every official alpha, beta, RC, and stable `chunkhound` artifact requires the
 matching `chunkhound-native` version exactly, including when a wheel is rebuilt
 from the published sdist. This release-artifact rule does not change the
-`chunkhound-native>=7.1.0a5` dependency range used by ordinary local, editable, and
+`chunkhound-native>=7.1.0a6` dependency range used by ordinary local, editable, and
 non-release builds. If the installed native lacks the methods realtime indexing
 needs, realtime is off and `daemon_status` names the missing methods. Alpha-specific
 allocation and approval routing remain separate from artifact dependency pairing.
