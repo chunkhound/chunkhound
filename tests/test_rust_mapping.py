@@ -17,7 +17,10 @@ def extract(source, concept=UniversalConcept.DEFINITION):
 @pytest.mark.parametrize(
     "source, names",
     [
-        ("impl Foo { fn a(&self) {} fn b(&self) {} }", ["impl_Foo", "a", "b"]),
+        (
+            "impl Foo { fn a(&self) {} fn b(&self) {} }",
+            ["impl_Foo", "Foo::a", "Foo::b"],
+        ),
         ("impl fmt::Display for Foo {}", ["impl_Display_for_Foo"]),
         ("impl<T> Shape<T> for ns::Box<T> {}", ["impl_Shape_for_Box"]),
         ("union Value { i: u32, f: f32 }", ["Value"]),
@@ -31,14 +34,33 @@ def test_definition_names(source, names):
 
 
 @pytest.mark.parametrize(
-    "source",
-    ["impl Foo { fn new() -> Self { Foo } }", "union Value { i: u32, f: f32 }"],
+    "source, symbol",
+    [
+        ("impl Foo { fn new() -> Self { Foo } }", "impl_Foo"),
+        ("union Value { i: u32, f: f32 }", "Value"),
+    ],
 )
-def test_impl_and_union_are_not_functions(source):
+def test_impl_and_union_are_not_functions(source, symbol):
     parser = get_parser_factory().create_parser(Language.RUST)
     chunks = parser.parse_content(source, "lib.rs", FileId(1))
     types = {chunk.symbol: chunk.chunk_type for chunk in chunks}
-    assert ChunkType.CLASS in (types.get("impl_Foo"), types.get("Value"))
+    assert types[symbol] == ChunkType.CLASS
+
+
+def test_methods_are_named_after_their_type_once():
+    source = "impl<T> Shape for ns::Box<T> { fn area(&self) { fn helper() {} } }"
+    chunks = extract(source)
+    assert [chunk.name for chunk in chunks][1:] == ["ns::Box::area", "helper"]
+    assert chunks[1].metadata["impl_type"] == "ns::Box"
+
+
+@pytest.mark.parametrize(
+    "source, aliased",
+    [("use a::{b as c, d};", True), ("use a::b as c;", True), ("use a::{b, d};", None)],
+)
+def test_aliased_imports(source, aliased):
+    [chunk] = extract(source, UniversalConcept.IMPORT)
+    assert chunk.metadata.get("is_aliased") is aliased
 
 
 def test_parameters_as_written():
@@ -59,6 +81,7 @@ def test_parameters_as_written():
         ("pub use crate::shapes::*;", "use_shapes_all"),
         ("use std::io::{self, Read};", "use_io"),
         ("use serde;", "use_serde"),
+        ("use std::io::Write as _;", "use_Write"),
         ("mod config;", "mod_config"),
         ("extern crate serde;", "extern_crate_serde"),
     ],
@@ -130,5 +153,34 @@ def test_super_in_an_inline_module_is_the_file_itself(workspace, source, expecte
     (shapes / "circle.rs").write_text(source)
     mapping = get_parser_factory().create_parser(Language.RUST).extractor.mapping
     [statement] = [c.content for c in extract(source, UniversalConcept.IMPORT)]
+    resolved = mapping.resolve_import_paths(statement, workspace, shapes / "circle.rs")
+    assert resolved == [shapes / path for path in expected]
+
+
+@pytest.mark.parametrize(
+    "source, statement, expected",
+    [
+        (
+            "use super::Shape; \nmod t {\n    use super::Z;\n}\n",
+            "use super::Shape;",
+            ["mod.rs"],
+        ),
+        ("mod a { mod b {\n    use super::X;\n} }\n", "use super::X;", []),
+        (
+            "mod a { mod b {\n    use super::super::super::Shape;\n} }\n",
+            "use super::super::super::Shape;",
+            ["mod.rs"],
+        ),
+        (
+            "use super::Shape;\nmod t {\n    use super::Shape;\n}\n",
+            "use super::Shape;",
+            ["mod.rs"],
+        ),
+    ],
+)
+def test_super_counts_the_inline_modules(workspace, source, statement, expected):
+    shapes = workspace / "crates/core/src/shapes"
+    (shapes / "circle.rs").write_text(source)
+    mapping = get_parser_factory().create_parser(Language.RUST).extractor.mapping
     resolved = mapping.resolve_import_paths(statement, workspace, shapes / "circle.rs")
     assert resolved == [shapes / path for path in expected]

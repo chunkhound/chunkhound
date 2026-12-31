@@ -9,7 +9,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+import tree_sitter_rust as ts_rust
+from tree_sitter import Language as TSLanguage
 from tree_sitter import Node
+from tree_sitter import Parser as TSParser
 
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
@@ -209,7 +212,11 @@ class RustMapping(BaseMapping):
 
         if concept == UniversalConcept.DEFINITION:
             if "name" in captures:
-                return self.get_node_text(captures["name"], source).strip()
+                name = self.get_node_text(captures["name"], source).strip()
+                # Methods of an impl block are called Foo::new
+                def_node = captures.get("definition")
+                impl_type = self._enclosing_impl_type(def_node, source)
+                return f"{impl_type}::{name}" if impl_type else name
 
             if "impl_type" in captures:
                 # impl<T> Shape for Box<T> is called impl_Shape_for_Box
@@ -281,13 +288,30 @@ class RustMapping(BaseMapping):
             node = node.child_by_field_name("type") or node
         return self.get_node_text(node, source).strip().split("::")[-1]
 
+    def _enclosing_impl_type(self, node: Node | None, source: str) -> str | None:
+        """Get the type of the impl block that a method is directly in."""
+        if node is None or node.type != "function_item" or node.parent is None:
+            return None
+        impl = node.parent.parent
+        if impl is None or impl.type != "impl_item":
+            return None
+        type_node = impl.child_by_field_name("type")
+        if type_node is None:
+            return None
+        return self.get_node_text(type_node, source).strip().split("<")[0]
+
     def _use_name(self, node: Node, source: str) -> str:
         """Get the name a use declaration brings into scope.
 
         For several names it is the module that they come from.
         """
         if node.type == "use_as_clause":
-            node = node.child_by_field_name("alias") or node
+            alias = node.child_by_field_name("alias")
+            # use foo::Bar as _ brings no name into scope, so keep the original
+            if alias is not None and self.get_node_text(alias, source) != "_":
+                node = alias
+            else:
+                node = node.child_by_field_name("path") or node
         elif node.type == "use_wildcard":
             # The path is its only child: use super::*
             path = next(iter(node.named_children), None)
@@ -297,9 +321,10 @@ class RustMapping(BaseMapping):
             return "_".join(names)
         elif node.type == "scoped_use_list":
             path = node.child_by_field_name("path")
-            if path is None:
-                path = node.child_by_field_name("list") or node
-            return self._use_name(path, source) if path != node else "group"
+            if path is None:  # use ::{a, b}
+                braces = node.child_by_field_name("list")
+                return self._use_name(braces, source) if braces else "group"
+            return self._use_name(path, source)
         return self.get_node_text(node, source).strip().split("::")[-1]
 
     def extract_content(
@@ -342,6 +367,8 @@ class RustMapping(BaseMapping):
                     metadata["kind"] = "function"
                     params = self._extract_function_parameters(def_node, source)
                     metadata["parameters"] = params
+                    if impl_type := self._enclosing_impl_type(def_node, source):
+                        metadata["impl_type"] = impl_type
                     return_type = self._extract_function_return_type(def_node, source)
                     if return_type:
                         metadata["return_type"] = return_type
@@ -462,8 +489,10 @@ class RustMapping(BaseMapping):
                     metadata["is_glob"] = True
 
                 # Detect aliased imports
-                if use_node.type == "use_as_clause":
+                nodes = self.walk_tree(use_node)
+                if any(n and n.type == "use_as_clause" for n in nodes):
                     metadata["is_aliased"] = True
+                if use_node.type == "use_as_clause":
                     parts = use_text.split(" as ")
                     if len(parts) == 2:
                         metadata["original_name"] = parts[0].strip()
@@ -748,47 +777,77 @@ class RustMapping(BaseMapping):
             return []
 
         resolved: list[Path] = []
+        inline: list[list[str]] | None = None
         for path in _expand_use(use_match.group(1)):
             parts = path.split("::")
-            directory = module_dir
-            if parts[0] == "crate":
-                directory = _crate_dir(source_file, base_dir)
-            elif parts[0] not in ("self", "super"):
+            # The inline modules (mod tests { ... }) that the statement is in. The
+            # same statement can be in more than one place.
+            scopes: list[list[str]] = [[]]
+            if parts[0] in ("self", "super"):
+                if inline is None:
+                    inline = _inline_modules(import_text, source_file)
+                scopes = inline
+            elif parts[0] != "crate":
                 # Another crate, or a module of this file
-                if _module_file(directory, parts[0]) is None:
+                if _module_file(module_dir, parts[0]) is None:
                     continue
-                parts.insert(0, "self")
-            if parts[0] == "super":
-                parts.insert(0, "self")
-                if _is_nested(import_text, source_file):
-                    # In mod tests { use super::*; } super is this file
-                    parts.pop(1)
-            while len(parts) > 1 and parts[1] == "super":
-                directory = directory.parent
-                parts.pop(1)
 
-            found = _root_file(directory)
-            for part in parts[1:]:
-                module = _module_file(directory, part)
-                if module is None:
-                    # The rest are items of this module
-                    break
-                found = module
-                directory /= part
-            if found and found != source_file and found not in resolved:
-                resolved.append(found)
+            for scope in scopes:
+                modules, rest = list(scope), list(parts)
+                directory = module_dir
+                if rest[0] == "crate":
+                    directory = _crate_dir(source_file, base_dir)
+                    rest.pop(0)
+                elif rest[0] == "self":
+                    rest.pop(0)
+                while rest and rest[0] == "super":
+                    # super leaves the inline modules first, and then the file
+                    if modules:
+                        modules.pop()
+                    else:
+                        directory = directory.parent
+                    rest.pop(0)
+                directory = directory.joinpath(*modules)
+
+                found = _root_file(directory)
+                for part in rest:
+                    module = _module_file(directory, part)
+                    if module is None:
+                        # The rest are items of this module
+                        break
+                    found = module
+                    directory /= part
+                if found and found != source_file and found not in resolved:
+                    resolved.append(found)
 
         return resolved
 
 
-def _is_nested(statement: str, source_file: Path) -> bool:
-    """Whether a statement is only inside of a block, like mod tests { ... }."""
+def _inline_modules(statement: str, source_file: Path) -> list[list[str]]:
+    """Get the names of the inline modules around each use of a statement."""
     try:
-        lines = source_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        source = source_file.read_bytes().replace(b"\r", b"")
     except OSError:
-        return False
-    first_line = statement.strip().splitlines()[0]
-    return first_line not in lines and any(first_line == line.strip() for line in lines)
+        return [[]]
+    wanted = statement.replace("\r", "").strip().encode()
+
+    found: list[list[str]] = []
+    nodes = [TSParser(TSLanguage(ts_rust.language())).parse(source).root_node]
+    while nodes:
+        node = nodes.pop()
+        if node.type != "use_declaration" or node.text != wanted:
+            nodes.extend(node.named_children)
+            continue
+        modules: list[str] = []
+        parent = node.parent
+        while parent is not None:
+            name = parent.child_by_field_name("name")
+            if parent.type == "mod_item" and name is not None and name.text:
+                modules.insert(0, name.text.decode("utf-8", errors="replace"))
+            parent = parent.parent
+        if modules not in found:
+            found.append(modules)
+    return found or [[]]
 
 
 def _module_file(directory: Path, name: str) -> Path | None:
