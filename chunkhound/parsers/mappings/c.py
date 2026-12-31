@@ -18,6 +18,7 @@ from chunkhound.parsers.mappings._shared.c_declarators import (
     declared_names,
     definition_kind,
     definition_type,
+    joined_names,
     parameters,
     return_type,
 )
@@ -159,8 +160,8 @@ class CMapping(BaseMapping):
         Returns:
             Function name or fallback name if extraction fails
         """
-        if node is not None and (names := declared_names(node)):
-            return ", ".join(names)
+        if node is not None and (name := joined_names(node)):
+            return name
         return self.get_fallback_name(node, "function")
 
     def extract_class_name(self, node: TSNode | None, source: str) -> str:
