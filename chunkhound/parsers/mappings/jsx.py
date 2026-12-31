@@ -20,6 +20,7 @@ from chunkhound.parsers.mappings._shared.js_query_patterns import (
     COMMONJS_NESTED_EXPORTS,
     GENERATOR_FUNCTION_DECLARATION,
     LEXICAL_DECLARATION_CONFIG,
+    TOP_LEVEL_VARIABLES,
     VAR_DECLARATION_CONFIG,
 )
 from chunkhound.parsers.mappings.javascript import JavaScriptMapping
@@ -197,6 +198,7 @@ class JSXMapping(JavaScriptMapping):
                 """,
                     GENERATOR_FUNCTION_DECLARATION,
                     LEXICAL_DECLARATION_CONFIG,
+                    TOP_LEVEL_VARIABLES,
                     VAR_DECLARATION_CONFIG,
                     # Top-level const/let function/arrow
                     """

@@ -74,7 +74,7 @@ def test_realtime_nested_subrepo_boundary_respected(tmp_path: Path) -> None:
         }
     )
 
-    handler = SimpleEventHandler(event_queue=None, config=cfg, loop=None)
+    handler = SimpleEventHandler(config=cfg, loop=None)
     path_filter = RealtimePathFilter(config=cfg, root_path=root)
 
     # Path inside nested repo should be included despite parent ignore of folder name
@@ -119,7 +119,7 @@ def test_realtime_nonrepo_workspace_gitignore_overlay(
         }
     )
 
-    handler = SimpleEventHandler(event_queue=None, config=cfg, loop=None)
+    handler = SimpleEventHandler(config=cfg, loop=None)
     path_filter = RealtimePathFilter(config=cfg, root_path=ws)
 
     # Repo file is admitted on every backend.
@@ -176,7 +176,7 @@ def test_realtime_path_filter_honors_libgit2_backend(tmp_path: Path) -> None:
         }
     )
 
-    handler = SimpleEventHandler(event_queue=None, config=cfg, loop=None)
+    handler = SimpleEventHandler(config=cfg, loop=None)
     path_filter = RealtimePathFilter(config=cfg, root_path=repo)
 
     oracle = git_ignored(["foo/x.py", "bar/y.py"], repo)
