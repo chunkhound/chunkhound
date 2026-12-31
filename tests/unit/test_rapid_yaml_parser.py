@@ -151,6 +151,54 @@ def test_env_flag_disables_rapid_yaml(monkeypatch):
     os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
     reason="RapidYAML disabled via environment",
 )
+@pytest.mark.parametrize(
+    ("block", "lines"),
+    [
+        pytest.param(
+            "  deploy:\n    mode: global{0}\n    replicas: 2{0}\n",
+            {"deploy": 2, "deploy.mode": 3, "deploy.replicas": 4},
+            id="scalar",
+        ),
+        pytest.param(
+            "  ports:\n    - name: http{0}\n      port: 80{0}\n",
+            {"ports": 2, "ports.name": 3, "ports.name.port": 4},
+            id="list-item",
+        ),
+        pytest.param(
+            "  deploy:\n    mode: global{0}\n    hosts: [a, b]{0}\n",
+            {"deploy": 2, "deploy.mode": 3, "deploy.hosts": 4},
+            id="inline-sequence",
+        ),
+        pytest.param(
+            "  deploy:\n    mode: global{0}\n    hosts:\n      - a{0}\n",
+            {"deploy": 2, "deploy.mode": 3, "deploy.hosts": 4},
+            id="block-sequence",
+        ),
+    ],
+)
+def test_repeated_lines_belong_to_their_own_parent(block, lines):
+    pytest.importorskip("ryml")
+    parser = RapidYamlParser(_build_fallback_parser())
+
+    # Both blocks hold the same keys and values. The comments only keep the
+    # chunks of db apart, as chunks with the same text are stored once.
+    web = "web:\n" + block.format("")
+    content = web + "db:\n" + block.format("  # db")
+    offset = len(web.splitlines())
+
+    chunks = parser.parse_content(content, None, FileId(3))
+    observed = {(c.symbol, int(c.start_line)) for c in chunks}
+    assert observed == (
+        {("web", 1), ("db", 1 + offset)}
+        | {(f"web.{key}", line) for key, line in lines.items()}
+        | {(f"db.{key}", line + offset) for key, line in lines.items()}
+    )
+
+
+@pytest.mark.skipif(
+    os.environ.get("CHUNKHOUND_YAML_ENGINE", "").lower() == "tree",
+    reason="RapidYAML disabled via environment",
+)
 def test_rapid_yaml_parser_denylist_memo(tmp_path):
     try:
         import ryml  # noqa: F401
