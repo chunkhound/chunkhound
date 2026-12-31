@@ -430,7 +430,7 @@ class IndexingConfig(BaseModel):
             default=None,
             help=(
                 "Override the realtime indexing consumer for this run: "
-                "python (default) | rust (opt-in, Milestone 2)"
+                "rust (default) | python (rollback)"
             ),
         )
         parser.add_argument(
@@ -529,7 +529,6 @@ class IndexingConfig(BaseModel):
                     Literal["python", "rust"],
                     val,
                 )
-
 
         # Exclude mode (combined | config_only | gitignore_only)
         if em := os.getenv("CHUNKHOUND_INDEXING__EXCLUDE_MODE"):

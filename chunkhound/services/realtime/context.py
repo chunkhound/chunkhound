@@ -107,7 +107,7 @@ class RealtimeServiceContext:
         ):
             self._service._record_filtered_event(event_type, file_path)
             return False
-        # Rust consumer opted in: hand the event straight to `submit_event`
+        # Rust consumer selected: hand the event straight to `submit_event`
         # (thread-safe, no asyncio queue). `submit_producer_event` returns
         # `None` when the flag is off, keeping the Python path byte-for-byte
         # unchanged.

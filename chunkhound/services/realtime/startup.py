@@ -449,7 +449,7 @@ class RealtimeStartupMixin:
         return path.expanduser().absolute()
 
     async def _stop_rust_consumer(self) -> None:
-        """Stop the opt-in Rust consumer off the event loop, bounded in time."""
+        """Stop the Rust consumer off the event loop, bounded in time."""
         with self._rust_consumer_lock:
             consumer = self.rust_consumer
             self.rust_consumer = None
@@ -589,7 +589,7 @@ class RealtimeStartupMixin:
             self._monitor_adapter = self._build_monitor_adapter()
             self.monitoring_ready.clear()
             self._monitoring_ready_at = None
-            # Build the opt-in Rust consumer here, before any producer or
+            # Build the Rust consumer here, before any producer or
             # monitor exists, so a late event after stop() never constructs one.
             self.start_rust_consumer()
 

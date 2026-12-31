@@ -12,6 +12,9 @@ from typing import Any
 
 from loguru import logger
 
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 from chunkhound.utils.windows_constants import (
     IS_WINDOWS,
     WINDOWS_DB_CLEANUP_DELAY,
@@ -339,7 +342,12 @@ async def wait_for_indexed(
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
-        record = provider.get_file_by_path(path_str)
+        try:
+            record = provider.get_file_by_path(path_str)
+        except DatabaseTemporarilyUnavailableError:
+            # A Rust realtime batch (or compaction) currently owns the
+            # database; reads fast-fail until it finishes. Not indexed *yet*.
+            record = None
         if record is not None:
             return True
         await asyncio.sleep(poll_interval)
@@ -358,7 +366,10 @@ def wait_for_indexed_sync(
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
-        record = provider.get_file_by_path(path_str)
+        try:
+            record = provider.get_file_by_path(path_str)
+        except DatabaseTemporarilyUnavailableError:
+            record = None
         if record is not None:
             return True
         time.sleep(poll_interval)
@@ -391,7 +402,12 @@ async def wait_for_removed(
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
-        record = provider.get_file_by_path(path_str)
+        try:
+            record = provider.get_file_by_path(path_str)
+        except DatabaseTemporarilyUnavailableError:
+            # Unknown while another owner holds the database; keep polling.
+            await asyncio.sleep(poll_interval)
+            continue
         if record is None:
             return True
         await asyncio.sleep(poll_interval)

@@ -1,4 +1,4 @@
-"""Opt-in Rust realtime indexing consumer.
+"""Rust realtime indexing consumer.
 
 Wraps the native ``chunkhound_native.RustRealtimeConsumer`` for the daemon. With
 ``indexing.realtime_consumer = "rust"`` the producer routes events here instead
@@ -42,6 +42,26 @@ from chunkhound.services.rust_handover import rust_database_handover
 # batch token, so the join normally finishes quickly; the bound keeps a stuck
 # batch from stalling the daemon's event loop shutdown forever.
 DEFAULT_STOP_TIMEOUT_SECONDS = 5.0
+
+# Fallbacks for the batch flush triggers, used only when the native
+# extension is not importable (unit tests, source checkouts without a
+# build). When it is importable, the defaults below are read from the
+# native module's DEFAULT_MAX_FILES / DEFAULT_MAX_WAIT_SECONDS constants
+# (src/realtime/types.rs) so the two sides cannot drift. The fallback
+# literals must be kept in sync with those Rust constants.
+_FALLBACK_DEFAULT_MAX_FILES = 100
+_FALLBACK_DEFAULT_MAX_WAIT_SECONDS = 3.0
+
+
+def _native_batch_defaults() -> tuple[int, float]:
+    try:
+        from chunkhound_native import (
+            DEFAULT_MAX_FILES,
+            DEFAULT_MAX_WAIT_SECONDS,
+        )
+    except Exception:  # noqa: BLE001 - extension absent; use fallbacks
+        return _FALLBACK_DEFAULT_MAX_FILES, _FALLBACK_DEFAULT_MAX_WAIT_SECONDS
+    return int(DEFAULT_MAX_FILES), float(DEFAULT_MAX_WAIT_SECONDS)
 
 
 def _is_busy(error: Exception) -> bool:
@@ -92,8 +112,8 @@ class RustRealtimeConsumer:
         project_root: Path,
         folder_discovery: Callable[[Path], DiscoveryResult] | None = None,
         resync_callback: Callable[[str, dict[str, Any] | None], None] | None = None,
-        max_files: int = 100,
-        max_wait_seconds: float = 3.0,
+        max_files: int | None = None,
+        max_wait_seconds: float | None = None,
         poll_interval_seconds: float = 0.1,
         event_buffer_capacity: int | None = None,
         on_batch_completed: Callable[[dict[str, Any], str], None] | None = None,
@@ -103,8 +123,11 @@ class RustRealtimeConsumer:
         self._project_root = Path(project_root).resolve()
         self._folder_discovery = folder_discovery
         self._resync_callback = resync_callback
-        self._max_files = max_files
-        self._max_wait_seconds = max_wait_seconds
+        default_max_files, default_max_wait = _native_batch_defaults()
+        self._max_files = default_max_files if max_files is None else max_files
+        self._max_wait_seconds = (
+            default_max_wait if max_wait_seconds is None else max_wait_seconds
+        )
         self._poll_interval_seconds = poll_interval_seconds
         self._event_buffer_capacity = event_buffer_capacity
         # Invoked (on the native worker thread) after each batch run with
@@ -264,8 +287,11 @@ class RustRealtimeConsumer:
         if callback is not None:
             try:
                 callback(batch, str(outcome))
-            except Exception as error:  # pragma: no cover - defensive
-                logger.debug(f"realtime rust consumer batch callback failed: {error}")
+            except Exception as error:
+                # Warning, not debug: a broken callback silently breaks
+                # wait_for_file_indexed / wait_for_file_removed parity, and
+                # that must be visible in daemon logs.
+                logger.warning(f"realtime rust consumer batch callback failed: {error}")
         return result
 
     def _execute_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:

@@ -788,10 +788,11 @@ fn stats_report_batch_composition_duration_and_flush_deadline() {
     assert_eq!(stats.pending_folders, 0);
     assert_eq!(stats.oldest_pending_age_seconds, Some(0.6));
     // Oldest pending entry was queued at 0.0 and becomes ready at 0.5; the
-    // age trigger (default max_wait 10s in this config unless overridden by
-    // core_with) bounds the deadline from below by its ready time.
+    // age trigger in this config is core_with's explicit 10.0s max_wait
+    // (not DEFAULT_MAX_WAIT_SECONDS, which is 3.0s), so the deadline is
+    // max(first_queued_at + max_wait, ready_at) = max(10.0, 0.5).
     let deadline = stats.next_flush_at.expect("deadline while pending");
-    assert!(deadline >= 0.5, "deadline {deadline} precedes ready time");
+    assert_eq!(deadline, 10.0);
 
     core.on_run_finished(batch.id, RunOutcome::Done, 2.6);
     let stats = core.stats(2.6);

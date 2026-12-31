@@ -104,7 +104,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     _FILTERED_STATUS_INTERVAL_SECONDS = 0.5
     _WATCHDOG_SETUP_TIMEOUT_SECONDS = 5.0
     _MONITORING_READY_TIMEOUT_SECONDS = 10.0
-    # Upper bound on the off-loop stop wait for the opt-in Rust consumer (one
+    # Upper bound on the off-loop stop wait for the Rust consumer (one
     # second over RustRealtimeConsumer's own join bound).
     _RUST_CONSUMER_STOP_TIMEOUT_SECONDS = 6.0
     _POLLING_STARTUP_SETTLE_SECONDS = 0.5
@@ -384,7 +384,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         }
 
     def start_rust_consumer(self) -> Any | None:
-        """Build and start the opt-in Rust consumer for this ``start()`` run.
+        """Build and start the Rust consumer for this ``start()`` run.
 
         Constructed eagerly from ``start()`` (not lazily on the first producer
         event), so a producer event that arrives after ``stop()`` can never
@@ -401,10 +401,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                     from .rust_consumer import RustRealtimeConsumer
 
                     provider = self.services.provider
-                    # Batch flush triggers (100 files / 3s) stay wrapper
-                    # defaults, mirroring the Python consumer's hardcoded
-                    # timing constants — there are no user config handles
-                    # for them on either side.
+                    # Batch flush triggers use the native defaults
+                    # (DEFAULT_MAX_FILES / DEFAULT_MAX_WAIT_SECONDS in
+                    # src/realtime/types.rs, 100 files / 3s) — there are no
+                    # user config handles for them on either side.
                     consumer = RustRealtimeConsumer(
                         services=self.services,
                         config=self.config,
@@ -433,7 +433,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             return self.rust_consumer
 
     def ensure_rust_consumer(self) -> Any | None:
-        """Return the opt-in Rust consumer started by ``start()``, if any.
+        """Return the Rust consumer started by ``start()``, if any.
 
         Never builds one: the consumer is created in :meth:`start_rust_consumer`
         from ``start()`` and cleared by ``stop()``, so a late producer event
@@ -446,7 +446,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         return self.rust_consumer
 
     def rust_consumer_submit(self) -> Any:
-        """Return the opt-in Rust consumer's ``submit_event``, or ``None``.
+        """Return the Rust consumer's ``submit_event``, or ``None``.
 
         ``None`` means the flag is off (or the service is stopping) and the
         caller must keep the Python path unchanged.
@@ -500,7 +500,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         failed run records it failed — the same records the Python consumer
         maintained per file. Folder-expansion contents are not in the batch
         dict (only their folder prefix is), so waits on those files fall
-        back to their caller's timeout, as they did before.
+        back to their caller's timeout — tracked in #878.
         """
         loop = self._realtime_loop
         if loop is None or loop.is_closed():
@@ -523,7 +523,13 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                     for key in ("files_to_change", "files_to_delete"):
                         for path in batch.get(key, []):
                             self.failed_files.add(normalize_file_path(path))
+                elif outcome == "database_busy":
+                    # The core requeues the batch with backoff and retries it,
+                    # so its files are neither indexed nor failed yet. Record
+                    # nothing; the eventual done/failed outcome settles them.
+                    return
                 else:
+                    # "cancelled" (shutdown) and any unknown outcome: drop.
                     return
                 self._file_condition.notify_all()
 
@@ -800,6 +806,80 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         """
         return copy.deepcopy(self._build_health_snapshot())
 
+    @staticmethod
+    def _rust_snapshot_int(rust_snapshot: dict[str, Any], key: str) -> int:
+        return int(rust_snapshot.get(key) or 0)
+
+    def _apply_rust_status(
+        self, status: dict[str, Any], rust_snapshot: dict[str, Any]
+    ) -> None:
+        """Mirror a Rust consumer snapshot into the common health shape.
+
+        While the Rust consumer runs, the common backlog shapes describe its
+        pending work, not the (idle) Python queues. The ``embed`` operation
+        is gone because embedding happens inside the batch run, and
+        ``event_pressure`` reported a Python-consumer internal, so it is
+        dropped.
+        """
+
+        def rust_int(key: str) -> int:
+            return self._rust_snapshot_int(rust_snapshot, key)
+
+        status["rust_consumer"] = rust_snapshot
+        if "event_buffer_len" in rust_snapshot:
+            status["event_queue"]["size"] = rust_int("event_buffer_len")
+        if "accepted_events" in rust_snapshot:
+            status["event_queue"]["accepted"] = rust_int("accepted_events")
+        if "dropped_events" in rust_snapshot:
+            status["event_queue"]["dropped"] = rust_int("dropped_events")
+        overflow = rust_snapshot.get("overflow")
+        if isinstance(overflow, dict):
+            status["event_queue"]["overflow"].update(overflow)
+        if rust_snapshot.get("last_error") and not status.get("last_error"):
+            status["last_error"] = rust_snapshot["last_error"]
+        rust_state = str(rust_snapshot.get("state") or "")
+        pending = rust_int("pending")
+        pending_folders = rust_int("pending_folders")
+        status["queue_size"] = pending
+        status["pending_files"] = pending
+        status["failed_files"] = rust_int("failed")
+        pending_mutations = status.setdefault(
+            "pending_mutations", self._default_pending_mutation_snapshot()
+        )
+        pending_mutations.update(
+            {
+                "total": pending + pending_folders,
+                "unique_paths": pending,
+                "counts_by_operation": {
+                    "change": rust_int("pending_changes"),
+                    "delete": rust_int("pending_deletes"),
+                    "dir_reconcile": pending_folders,
+                },
+                "oldest_pending_age_seconds": (
+                    int(rust_snapshot["oldest_pending_age_seconds"])
+                    if isinstance(
+                        rust_snapshot.get("oldest_pending_age_seconds"),
+                        (int, float),
+                    )
+                    else None
+                ),
+            }
+        )
+        pending_mutations["recovery_phase"], pending_mutations["resync_reason"] = (
+            self._pending_mutation_recovery_phase(pending + pending_folders)
+        )
+        status["pipeline"]["suppressed_duplicate_count"] = rust_int(
+            "suppressed_duplicates"
+        )
+        status.pop("event_pressure", None)
+        # A running batch holds the database for an expected, short window
+        # (the Rust pipeline handover). Report it as such; it is not
+        # degradation, and ``query_ready`` is unaffected (see
+        # ``derive_daemon_status``).
+        status["database_held_by"] = (
+            "realtime_batch" if rust_state in {"running", "releasing"} else None
+        )
+
     def _build_health_snapshot(self) -> dict[str, Any]:
         monitoring_active = False
         if self.observer and self.observer.is_alive():
@@ -914,79 +994,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         # yield two different views within the same health snapshot.
         rust_snapshot = self._rust_consumer_snapshot()
         if rust_snapshot is not None:
-            status["rust_consumer"] = rust_snapshot
-            # The Rust buffer and overflow burst are the source of truth while
-            # the flag is on; mirror them into the common status shape.
-            if "event_buffer_len" in rust_snapshot:
-                status["event_queue"]["size"] = int(
-                    rust_snapshot.get("event_buffer_len") or 0
-                )
-            if "accepted_events" in rust_snapshot:
-                status["event_queue"]["accepted"] = int(
-                    rust_snapshot.get("accepted_events") or 0
-                )
-            if "dropped_events" in rust_snapshot:
-                status["event_queue"]["dropped"] = int(
-                    rust_snapshot.get("dropped_events") or 0
-                )
-            overflow = rust_snapshot.get("overflow")
-            if isinstance(overflow, dict):
-                status["event_queue"]["overflow"].update(overflow)
-            if rust_snapshot.get("last_error") and not status["last_error"]:
-                status["last_error"] = rust_snapshot["last_error"]
-            # Milestone 4a full status model: while the Rust consumer runs,
-            # the common backlog shapes describe its pending work, not the
-            # (idle) Python queues. The `embed` operation is gone because
-            # embedding happens inside the batch run, and `event_pressure`
-            # reported a Python-consumer internal, so it is dropped.
-            rust_state = str(rust_snapshot.get("state") or "")
-            pending = int(rust_snapshot.get("pending", 0) or 0)
-            pending_folders = int(rust_snapshot.get("pending_folders", 0) or 0)
-            status["queue_size"] = pending
-            status["pending_files"] = pending
-            status["failed_files"] = int(rust_snapshot.get("failed", 0) or 0)
-            pending_mutations = status["pending_mutations"]
-            pending_mutations.update(
-                {
-                    "total": pending + pending_folders,
-                    "unique_paths": pending,
-                    "counts_by_operation": {
-                        "change": int(
-                            rust_snapshot.get("pending_changes", 0) or 0
-                        ),
-                        "delete": int(
-                            rust_snapshot.get("pending_deletes", 0) or 0
-                        ),
-                        "dir_reconcile": pending_folders,
-                    },
-                    "oldest_pending_age_seconds": (
-                        int(rust_snapshot["oldest_pending_age_seconds"])
-                        if isinstance(
-                            rust_snapshot.get("oldest_pending_age_seconds"),
-                            (int, float),
-                        )
-                        else None
-                    ),
-                }
-            )
-            pending_mutations["recovery_phase"], pending_mutations[
-                "resync_reason"
-            ] = self._pending_mutation_recovery_phase(
-                pending + pending_folders
-            )
-            status["pipeline"]["suppressed_duplicate_count"] = int(
-                rust_snapshot.get("suppressed_duplicates", 0) or 0
-            )
-            status.pop("event_pressure", None)
-            # A running batch holds the database for an expected, short
-            # window (the Rust pipeline handover). Report it as such; it is
-            # not degradation, and ``query_ready`` is unaffected (see
-            # ``derive_daemon_status``).
-            status["database_held_by"] = (
-                "realtime_batch"
-                if rust_state in {"running", "releasing"}
-                else None
-            )
+            self._apply_rust_status(status, rust_snapshot)
         elif self._rust_consumer_start_error is not None:
             # Rust is selected but the native consumer could not be built;
             # the Python consumer is serving. Say so instead of reporting
@@ -1347,7 +1355,8 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         return progress if idle_seconds > ceiling else None
 
     def _effective_overflow_state(self, snapshot: dict[str, Any] | None) -> str:
-        """Overflow state from the Rust snapshot when opted in, else Python's."""
+        """Overflow state from the Rust snapshot when Rust is selected,
+        else Python's."""
         if isinstance(snapshot, dict):
             overflow = snapshot.get("overflow")
             if isinstance(overflow, dict) and overflow.get("state"):
