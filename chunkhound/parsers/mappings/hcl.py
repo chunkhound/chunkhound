@@ -24,6 +24,12 @@ class HclMapping(BaseMapping):
 
     def __init__(self) -> None:
         super().__init__(Language.HCL)
+        # Every definition carries all the constants of its file, because chunks with
+        # equal text are deduplicated. The extractor passes the same `bytes` object
+        # for all of them, so comparing identity is enough to read each file once.
+        # Only the last file is kept. The pair is replaced in one assignment, so
+        # threads that share the mapping can at worst read a file again.
+        self._file_constants: tuple[bytes, list[dict[str, str]]] = (b"", [])
 
     # --- BaseMapping abstract API (not directly used by the universal adapter) ---
     def get_function_query(self) -> str:
@@ -432,92 +438,79 @@ class HclMapping(BaseMapping):
         if concept != UniversalConcept.DEFINITION:
             return None
 
-        source = content.decode("utf-8")
-        constants = []
+        last_content, constants = self._file_constants
+        if last_content is not content:
+            constants = self._read_file_constants(captures["definition"], content)
+            self._file_constants = (content, constants)
+        return constants or None
 
-        # Extract from variable blocks
-        var_pattern = r'variable\s+"([^"]+)"\s*\{([^}]+)\}'
-        for match in re.finditer(var_pattern, source):
-            var_name = match.group(1)
-            var_body = match.group(2)
+    def _read_file_constants(self, node: Node, content: bytes) -> list[dict[str, str]]:
+        """Read the constants of every block in the file that contains `node`."""
+        while node.parent is not None:
+            node = node.parent
 
-            # Extract default value if present
-            default_match = re.search(r"default\s*=\s*([^}\n]+)", var_body)
-            if not default_match:
-                continue
+        found: dict[str, list[dict[str, str]]] = {
+            kind: [] for kind in ("variable", "locals", "output", "data")
+        }
+        pending = [node]
+        while pending:
+            node = pending.pop()
+            if node.type == "block":
+                kind, labels = self._block_header(node, content)
+                if kind in found:
+                    values = self._block_values(node, content)
+                    found[kind] += self._block_constants(kind, labels, values)
+            # Blocks can be nested, such as `data` inside `check`. ERROR is included on
+            # purpose: after a syntax error, valid blocks can end up inside that node.
+            pending += [
+                child
+                for child in reversed(node.children)
+                if child.type in ("body", "block", "ERROR")
+            ]
+        return [entry for entries in found.values() for entry in entries]
 
-            var_value = default_match.group(1).strip()
+    def _block_constants(
+        self, kind: str, labels: list[str], values: dict[str, str]
+    ) -> list[dict[str, str]]:
+        """Return the constants defined by one block with these attribute values."""
+        match kind, labels:
+            case "variable", [name] if "default" in values:
+                entry = {"name": f"var.{name}", "value": values["default"]}
+                if "type" in values:
+                    entry["type"] = values["type"]
+                return [entry]
+            case "locals", []:
+                return [{"name": f"local.{k}", "value": v} for k, v in values.items()]
+            case "output", [name] if "value" in values:
+                return [{"name": f"output.{name}", "value": values["value"]}]
+            case "data", [data_type, name]:
+                # Data sources don't have default values
+                return [{"name": f"data.{data_type}.{name}", "value": ""}]
+        return []
 
-            # Remove trailing comments and clean up
-            var_value = re.sub(r"#.*$", "", var_value).strip()
-            var_value = re.sub(r"//.*$", "", var_value).strip()
-
-            # Truncate if longer than limit
-            if len(var_value) > MAX_CONSTANT_VALUE_LENGTH:
-                var_value = var_value[:MAX_CONSTANT_VALUE_LENGTH]
-
-            const_entry = {"name": f"var.{var_name}", "value": var_value}
-
-            # Extract type if present
-            type_match = re.search(r"type\s*=\s*([^}\n]+)", var_body)
-            if type_match:
-                var_type = type_match.group(1).strip()
-                var_type = re.sub(r"#.*$", "", var_type).strip()
-                var_type = re.sub(r"//.*$", "", var_type).strip()
-                if len(var_type) > MAX_CONSTANT_VALUE_LENGTH:
-                    var_type = var_type[:MAX_CONSTANT_VALUE_LENGTH]
-                const_entry["type"] = var_type
-
-            constants.append(const_entry)
-
-        # Extract from locals blocks
-        locals_pattern = r"locals\s*\{([^}]+)\}"
-        for match in re.finditer(locals_pattern, source):
-            locals_body = match.group(1)
-
-            # Extract key = value pairs
-            pair_pattern = r"([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([^}\n]+)"
-            for pair_match in re.finditer(pair_pattern, locals_body):
-                local_name = pair_match.group(1)
-                local_value = pair_match.group(2).strip()
-
-                # Remove trailing comments and clean up
-                local_value = re.sub(r"#.*$", "", local_value).strip()
-                local_value = re.sub(r"//.*$", "", local_value).strip()
-
-                # Truncate if longer than limit
-                if len(local_value) > MAX_CONSTANT_VALUE_LENGTH:
-                    local_value = local_value[:MAX_CONSTANT_VALUE_LENGTH]
-
-                constants.append({"name": f"local.{local_name}", "value": local_value})
-
-        # Extract from output blocks
-        output_pattern = r'output\s+"([^"]+)"\s*\{[^}]*value\s*=\s*([^}\n]+)'
-        for match in re.finditer(output_pattern, source):
-            output_name = match.group(1)
-            output_value = match.group(2).strip()
-
-            # Remove trailing comments and clean up
-            output_value = re.sub(r"#.*$", "", output_value).strip()
-            output_value = re.sub(r"//.*$", "", output_value).strip()
-
-            # Truncate if longer than limit
-            if len(output_value) > MAX_CONSTANT_VALUE_LENGTH:
-                output_value = output_value[:MAX_CONSTANT_VALUE_LENGTH]
-
-            constants.append({"name": f"output.{output_name}", "value": output_value})
-
-        # Extract from data blocks
-        data_pattern = r'data\s+"([^"]+)"\s+"([^"]+)"\s*\{'
-        for match in re.finditer(data_pattern, source):
-            data_type = match.group(1)
-            data_name = match.group(2)
-
-            constants.append(
-                {
-                    "name": f"data.{data_type}.{data_name}",
-                    "value": "",  # Data sources don't have default values
-                }
+    def _block_values(self, block: Node, content: bytes) -> dict[str, str]:
+        """Map the block's own attributes, not those of nested ones, to their values."""
+        return {
+            self.get_node_text(attribute.children[0], content): self._constant_value(
+                attribute.children[-1], content
             )
+            for body in block.children
+            if body.type == "body"
+            for attribute in body.children
+            if attribute.type == "attribute"
+        }
 
-        return constants if constants else None
+    def _constant_value(self, value: Node, content: bytes) -> str:
+        """Return the first line of an expression, without comments."""
+        text = content[value.start_byte : value.end_byte].split(b"\n", 1)[0]
+        pending = [value]
+        while pending:
+            node = pending.pop()  # Last one first, so earlier positions stay valid
+            start = node.start_byte - value.start_byte
+            if start >= len(text):
+                continue  # Starts after the first line
+            if node.type == "comment":
+                # If it ends on a later line, the slice after it is empty
+                text = text[:start] + b" " + text[node.end_byte - value.start_byte :]
+            pending += node.children
+        return text.decode("utf-8").strip()[:MAX_CONSTANT_VALUE_LENGTH]

@@ -7,6 +7,7 @@ with no mocks. Following the pattern from test_hcl_mapping.py.
 import pytest
 
 from chunkhound.core.types.common import FileId, Language
+from chunkhound.parsers.mappings.hcl import HclMapping
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.parsers.universal_engine import UniversalConcept
 
@@ -1327,3 +1328,156 @@ local DEFAULT_TIMEOUT = 30
     constants = parse_file_constants(code, "config.lua", Language.LUA)
     names = {c["name"] for c in constants}
     assert len(names.intersection({"MAX_VALUE", "API_KEY", "DEFAULT_TIMEOUT"})) >= 1
+
+
+# =============================================================================
+# HCL Constant Tests
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "written, expected",
+    [
+        ('"https://api.example.com"', '"https://api.example.com"'),
+        ('"#ff0000"', '"#ff0000"'),
+        ('"a//b" # note', '"a//b"'),
+        ('"a#b" // note "x"', '"a#b"'),
+        ('"/* text */" /* note */', '"/* text */"'),
+        ("/* note */ 5", "5"),
+        ("8080 # it's 5\" }", "8080"),
+        (r'"say \"hi\" // there" # note', r'"say \"hi\" // there"'),
+        (r'"back\\" # note', r'"back\\"'),
+        ('"https://${var.host}/v1" # note', '"https://${var.host}/v1"'),
+        ('"${f("http://x#1")}/y" // note', '"${f("http://x#1")}/y"'),
+        ('"${"a}b"}#x" # note', '"${"a}b"}#x"'),
+        ('"${m({a = "}"}, 1)}//y" # note', '"${m({a = "}"}, 1)}//y"'),
+        ('"$${" # }"', '"$${"'),
+        ('"%%{a" # }"', '"%%{a"'),
+        ("<<-EOT\n  A=1 # \"\n  url: http://${h}/ }\n  EOT", "<<-EOT"),
+        ("{}", "{}"),
+        ('{\n  a = "}" # note\n  b = { c = 1 }\n}', "{"),
+        ("[1, /* two\n  lines */ 2]", "[1,"),
+        ("[/* one */ 1, /* two\n  lines */ 2]", "[  1,"),
+        ("/* two\n  lines */ 5", "5"),
+    ],
+    ids=[
+        "url",
+        "hash",
+        "hash_comment",
+        "slash_comment",
+        "block_comment",
+        "leading_block_comment",
+        "quote_and_brace_in_comment",
+        "escaped_quotes",
+        "escaped_backslash",
+        "interpolation",
+        "string_in_interpolation",
+        "brace_in_nested_string",
+        "object_in_interpolation",
+        "escaped_interpolation",
+        "escaped_directive",
+        "heredoc",
+        "empty_object",
+        "nested_object",
+        "multiline_comment_inside",
+        "comments_on_the_first_line",
+        "leading_multiline_comment",
+    ],
+)
+def test_hcl_constants_keep_text_and_drop_comments(parse_constants, written, expected):
+    """Only real comments are dropped, and entries after the value survive."""
+    code = f"""
+variable "v" {{
+  default = {written}
+  type    = string // note
+}}
+locals {{
+  first = {written}
+  last  = 1
+}}
+output "o" {{
+  value = {written}
+}}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {c["name"]: c["value"] for c in constants} == {
+        "var.v": expected,
+        "local.first": expected,
+        "local.last": "1",
+        "output.o": expected,
+    }
+    assert {c["type"] for c in constants if c["name"] == "var.v"} == {"string"}
+
+
+def test_hcl_variables_with_the_same_default_are_all_kept(parse_file_constants):
+    """Chunks with equal text are deduplicated, but their constants are not lost."""
+    code = """
+variable "first" {
+  default = ""
+}
+variable "second" {
+  default = ""
+}
+"""
+    constants = parse_file_constants(code, "variables.tf", Language.HCL)
+    assert {c["name"] for c in constants} == {"var.first", "var.second"}
+
+
+def test_hcl_nested_data_block_is_extracted(parse_constants):
+    """A `data` block inside `check` is a constant, and the `check` itself is not."""
+    code = """
+check "health" {
+  data "http" "site" {
+    url = "https://example.com"
+  }
+  assert {
+    condition = data.http.site.status_code == 200
+  }
+}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {(c["name"], c["value"]) for c in constants} == {("data.http.site", "")}
+
+
+def test_hcl_constants_around_a_syntax_error_are_kept(parse_constants):
+    """Here tree-sitter puts the valid block before the error in an ERROR node."""
+    code = """
+variable "before" {
+  default = 1
+}
+{
+  default = 2
+}
+variable "after" {
+  default = 3
+}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {c["name"]: c["value"] for c in constants} == {
+        "var.before": "1",
+        "var.after": "3",
+    }
+
+
+def test_hcl_constants_are_read_once_per_file(monkeypatch):
+    """Reading them again for every definition is quadratic in the file size."""
+    reads = []
+    read_file_constants = HclMapping._read_file_constants
+
+    def counting_read(self, node, content):
+        reads.append(content)
+        return read_file_constants(self, node, content)
+
+    monkeypatch.setattr(HclMapping, "_read_file_constants", counting_read)
+    parser = ParserFactory().create_parser(Language.HCL)
+
+    files = [
+        "".join(f'variable "{name}{i}" {{\n  default = {i}\n}}\n' for i in range(20))
+        for name in ("a", "b")
+    ]
+    for code, name in zip(files, ("a", "b")):
+        chunks = parser.parse_content(code, f"{name}.tf", FileId(1))
+        constants = [c for chunk in chunks for c in chunk.metadata.get("constants", [])]
+        assert {c["name"] for c in constants} == {f"var.{name}{i}" for i in range(20)}
+
+    assert reads == [code.encode() for code in files]
