@@ -14,7 +14,7 @@ LEXICAL_DECLARATION_CONFIG = """
 ) @definition
 """
 
-# var with any value type (JS/JSX only, any scope)
+# var with any value type (any scope)
 VAR_DECLARATION_CONFIG = """
 ; var with any value type (any scope)
 (variable_declaration
@@ -45,7 +45,9 @@ GENERATOR_FUNCTION_DECLARATION = """
 """
 
 # Top-level imports (UniversalConcept.IMPORT): ES imports, re-exports from
-# another module and CommonJS require
+# another module and CommonJS require. _is_require() and
+# _needs_no_variable_chunk() (js_family_extraction.py) repeat the pattern for
+# const x = require("module"): keep them in step.
 TOP_LEVEL_IMPORTS = """
 ; Top-level import statements
 (program

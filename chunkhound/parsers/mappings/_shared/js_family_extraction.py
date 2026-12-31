@@ -23,6 +23,14 @@ _CAPTURED_VALUE_TYPES = _FUNCTION_VALUE_TYPES | frozenset(
     "object array number string true false null undefined".split()
 )
 
+# Definitions that get a chunk of their own at any depth
+_NESTED_DEFINITION_TYPES = frozenset(
+    "function_declaration generator_function_declaration class_declaration".split()
+)
+
+# A longer destructuring pattern would make the symbol a copy of the statement
+_MAX_NAMES_IN_SYMBOL = 10
+
 
 class JSFamilyExtraction:
     """Mixin: shared extraction helpers for JS-family mappings."""
@@ -38,6 +46,10 @@ class JSFamilyExtraction:
         source = content.decode("utf-8", errors="replace")
 
         if concept == UniversalConcept.DEFINITION:
+            if "definition" in captures and (
+                names := self._statement_name(captures["definition"], source)
+            ):
+                return names
             if "name" in captures:
                 name_text = self.get_node_text(captures["name"], source).strip()  # type: ignore[attr-defined]
                 return name_text or "definition"
@@ -48,10 +60,6 @@ class JSFamilyExtraction:
                     name: str = self.get_node_text(name_node, source)  # type: ignore[attr-defined]
                     return name.strip()
                 text = self.get_node_text(node, source).strip()  # type: ignore[attr-defined]
-                if "top_level_variable" in captures and (
-                    names := self._variable_names(node, source)
-                ):
-                    return ", ".join(names)
                 if text.startswith("export default"):
                     return "export_default"
                 if "module.exports" in text:
@@ -140,11 +148,37 @@ class JSFamilyExtraction:
                 visit(declarator.child_by_field_name("name"))
         return names
 
+    def _statement_name(self, node: TSNode, source: str) -> str | None:
+        """All names that a const/let/var statement declares, exported or not.
+
+        None for any other node, and for a statement without a name.
+        """
+        if node.type == "export_statement":
+            node = node.child_by_field_name("declaration") or node
+        if node.type not in {"lexical_declaration", "variable_declaration"}:
+            return None
+        names = list(dict.fromkeys(self._variable_names(node, source)))
+        if len(names) > _MAX_NAMES_IN_SYMBOL:
+            names[_MAX_NAMES_IN_SYMBOL:] = ["..."]
+        return ", ".join(names) or None
+
+    def _is_require(self, node: TSNode, source: str) -> bool:
+        """Whether node is ``require("module")``, as in TOP_LEVEL_IMPORTS."""
+        if node.type != "call_expression":
+            return False
+        callee = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        return (
+            self.get_node_text(callee, source) == "require"  # type: ignore[attr-defined]
+            and arguments is not None
+            and [arg.type for arg in arguments.named_children] == ["string"]
+        )
+
     def _needs_no_variable_chunk(self, declaration: TSNode, source: str) -> bool:
         """Whether a top-level const/let/var needs no chunk for the whole statement.
 
-        Either other queries capture it, or it holds the result of an IIFE. A
-        bundle such as ``var Vue = function () { ... }()`` is one of these, and
+        Either other queries capture it, or it holds the result of an IIFE with
+        definitions of its own. A bundle such as ``var Vue = function () { ... }()``
         would be indexed twice: as the variable and as the functions in it.
         """
         only_functions = True
@@ -161,7 +195,9 @@ class JSFamilyExtraction:
                 return True
             if value.type == "member_expression":
                 value = value.child_by_field_name("object") or value
-            if self._is_require(value, source) or self._is_iife(value):
+            if self._is_require(value, source) or (
+                self._is_iife(value) and self._contains_definition(value)
+            ):
                 return True
         return only_functions
 
@@ -174,17 +210,15 @@ class JSFamilyExtraction:
             callee = callee.named_child(0)
         return callee is not None and callee.type in _FUNCTION_VALUE_TYPES
 
-    def _is_require(self, node: TSNode, source: str) -> bool:
-        """Whether node is ``require("module")``, as in TOP_LEVEL_IMPORTS."""
-        if node.type != "call_expression":
-            return False
-        callee = node.child_by_field_name("function")
-        arguments = node.child_by_field_name("arguments")
-        return (
-            self.get_node_text(callee, source) == "require"  # type: ignore[attr-defined]
-            and arguments is not None
-            and [arg.type for arg in arguments.named_children] == ["string"]
-        )
+    def _contains_definition(self, node: TSNode) -> bool:
+        """Whether a named function or class is declared anywhere inside node."""
+        pending = list(node.named_children)
+        while pending:
+            child = pending.pop()
+            if child.type in _NESTED_DEFINITION_TYPES:
+                return True
+            pending.extend(child.named_children)
+        return False
 
     def _call_statement_name(self, statement: TSNode, source: str) -> str:
         """Name a top-level call statement.
@@ -303,6 +337,10 @@ class JSFamilyExtraction:
         captures: dict[str, TSNode],
         content: bytes,
     ) -> str:
+        """The code of the chunk, or "" for a match that must not become one.
+
+        TOP_LEVEL_VARIABLES also matches statements that other queries capture.
+        """
         source = content.decode("utf-8", errors="replace")
         node = captures.get("definition") or next(iter(captures.values()), None)
         if (
