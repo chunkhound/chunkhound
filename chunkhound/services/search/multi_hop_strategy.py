@@ -20,6 +20,7 @@ Best for:
 """
 
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from loguru import logger
@@ -71,6 +72,8 @@ class MultiHopStrategy:
         path_filter: str | None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform dynamic multi-hop semantic search with reranking.
 
@@ -82,6 +85,8 @@ class MultiHopStrategy:
             provider: Embedding provider name
             model: Embedding model name
             path_filter: Optional relative path to limit search scope
+            chunk_types: Optional chunk types to limit the search to
+            languages: Optional languages to limit the search to
             time_limit: Optional time limit in seconds (default: 5.0)
             result_limit: Optional result limit (default: 500, None = unlimited)
 
@@ -132,6 +137,8 @@ class MultiHopStrategy:
             provider=provider,
             model=model,
             path_filter=path_filter,
+            chunk_types=chunk_types,
+            languages=languages,
         )
 
         # Rerank initial results
@@ -231,6 +238,8 @@ class MultiHopStrategy:
                         limit=neighbor_limit,
                         threshold=None,
                         path_filter=path_filter,
+                        chunk_types=chunk_types,
+                        languages=languages,
                     )
 
                     # Filter out already seen chunks.

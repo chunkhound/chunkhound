@@ -11,7 +11,7 @@ import inspect
 import re
 import ssl
 import urllib.error
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
@@ -26,6 +26,7 @@ from typing import (
 )
 
 from chunkhound.core.config.config import Config
+from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.database_factory import DatabaseServices
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.llm_manager import LLMManager
@@ -509,6 +510,9 @@ GIT HISTORY SEARCH (type='semantic' only):
 Note: commit_range, commit_hash, and last_n_commits are mutually exclusive — provide at most one.
 - strategy: Optional semantic strategy. Omit it to let the provider choose. 'single_hop' runs one vector search with no expansion or reranking — fast, for callers that rerank results themselves. 'multi_hop' forces expansion with reranking. A valid value has no effect for type='regex'; an invalid value raises. Rejected with commit_range, commit_hash or last_n_commits unless vector_source='db' (so vector_source='both' is rejected too).
 
+FILTERS:
+- chunk_types / languages: Optional. Only return chunks of these types (e.g. ["function", "method", "class"]) or languages (e.g. ["python"]). Use them to leave out comments, imports and variables when you look for definitions.
+
 OUTPUT: {results: [{file_path, content, start_line, end_line}], pagination}"""
 
 SEARCH_DESCRIPTION_NO_RESEARCH = """Pinpoint specific code locations — find exact symbols, patterns, or concepts in the indexed codebase. Returns structurally-parsed code chunks (functions, classes) — large definitions may span multiple results.
@@ -524,6 +528,9 @@ DECISION GUIDE:
 - Concept or behavior → semantic
 
 STRATEGY (type='semantic'): Optional. Omit it to let the provider choose. 'single_hop' runs one vector search with no expansion or reranking — fast, for callers that rerank results themselves. 'multi_hop' forces expansion with reranking. A valid value has no effect for type='regex'; an invalid value raises.
+
+FILTERS:
+- chunk_types / languages: Optional. Only return chunks of these types (e.g. ["function", "method", "class"]) or languages (e.g. ["python"]). Use them to leave out comments, imports and variables when you look for definitions.
 
 OUTPUT: Markdown blocks — file path, line range, symbol name, code block, pagination footer."""
 
@@ -698,6 +705,34 @@ async def _inject_diff_service(
     )
 
 
+def search_scope(
+    chunk_types: Sequence[str] | None, languages: Sequence[str] | None
+) -> tuple[list[str] | None, list[str] | None]:
+    """The chunk type and language filters of a search, normalized.
+
+    An unknown value raises, as it would match nothing and look like an empty
+    result.
+    """
+
+    def check(
+        name: str, values: Sequence[str] | None, enum: type[ChunkType] | type[Language]
+    ) -> list[str] | None:
+        if not values:
+            return None
+        wanted = [value.strip().lower() for value in values]
+        valid = {member.value for member in enum}
+        if unknown := sorted(set(wanted) - valid):
+            raise ValueError(
+                f"Unknown {name}: {', '.join(unknown)}. "
+                f"Valid values: {', '.join(sorted(valid))}."
+            )
+        return wanted
+
+    return check("chunk_types", chunk_types, ChunkType), check(
+        "languages", languages, Language
+    )
+
+
 @register_tool(
     description=SEARCH_DESCRIPTION,
     requires_embeddings=False,
@@ -716,6 +751,8 @@ async def search_impl(
     last_n_commits: int | None = None,
     vector_source: str = "diff",
     strategy: Literal["single_hop", "multi_hop"] | None = None,
+    chunk_types: list[str] | None = None,
+    languages: list[str] | None = None,
 ) -> SearchResponse:
     """Unified search dispatching to regex or semantic based on type.
 
@@ -732,6 +769,8 @@ async def search_impl(
         last_n_commits: Integer shorthand — searches the last N commits reachable from HEAD (merge commits count; a value above the available history is clamped to the full history; the CLI prints a warning, MCP callers see no notice; with merged branches the range can include substantially more than N commits, up to ~100 extra in a large repository, from the merged branches or the mainline).
         vector_source: Controls search scope when commit input given. 'diff' (default) searches only changed code. 'both' merges diff and DB results. 'db' ignores commit input and searches DB only.
         strategy: Semantic search strategy. Omit it to choose by provider: multi-hop expansion with reranking when the provider can rerank, else single-hop. 'single_hop' runs one vector search with no expansion or reranking — sub-second, for callers that rerank results themselves. 'multi_hop' forces expansion with reranking; if the provider cannot rerank, the service logs a warning and uses single-hop. Cannot be combined with commit_range, commit_hash or last_n_commits unless vector_source='db'. A valid value has no effect for type='regex'; an invalid value raises.
+        chunk_types: Only return chunks of these types, e.g. ["function", "method", "class"]. An unknown type raises with the list of valid ones. Cannot be combined with commit_range, commit_hash or last_n_commits unless vector_source='db'.
+        languages: Only return chunks of files in these languages, e.g. ["python", "typescript"]. Same rules as chunk_types.
 
     Returns:
         Dict with 'results' and 'pagination' keys
@@ -751,6 +790,8 @@ async def search_impl(
             f"Invalid search strategy: '{strategy}'. "
             "Must be 'single_hop' or 'multi_hop'."
         )
+
+    chunk_types, languages = search_scope(chunk_types, languages)
 
     # Validate and constrain parameters
     page_size = max(1, min(page_size, 100))
@@ -813,6 +854,8 @@ async def search_impl(
             model=model_name,
             path_filter=path,
             force_strategy=strategy,
+            chunk_types=chunk_types,
+            languages=languages,
         )
     else:  # regex
         # Perform regex search; pass query so results are scored by cosine similarity
@@ -822,6 +865,8 @@ async def search_impl(
             offset=offset,
             path_filter=path,
             query=query,
+            chunk_types=chunk_types,
+            languages=languages,
         )
 
     # Convert file paths to native platform format

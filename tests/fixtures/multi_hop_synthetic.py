@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -141,6 +142,8 @@ class SyntheticGraphDatabase:
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         chunk_ids = self._query_results[tuple(query_embedding)]
         results = [
@@ -159,6 +162,8 @@ class SyntheticGraphDatabase:
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         results = [
             self._chunk_to_result(self._chunks[neighbor_id])

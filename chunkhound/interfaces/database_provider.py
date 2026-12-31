@@ -1,6 +1,6 @@
 """DatabaseProvider protocol for ChunkHound - abstract interface for database implementations."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -376,6 +376,8 @@ class DatabaseProvider(Protocol):
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic vector search.
 
@@ -387,6 +389,8 @@ class DatabaseProvider(Protocol):
             offset: Starting position for pagination
             threshold: Optional similarity threshold
             path_filter: Optional relative path to limit search scope (e.g., 'src/', 'tests/')
+            chunk_types: Optional chunk types to search in (e.g., ["function"])
+            languages: Optional languages to search in (e.g., ["python"])
 
         Returns:
             Tuple of (results, pagination_metadata)
@@ -401,6 +405,8 @@ class DatabaseProvider(Protocol):
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given chunk using its embedding.
 
@@ -411,6 +417,8 @@ class DatabaseProvider(Protocol):
             limit: Maximum number of results to return
             threshold: Optional similarity threshold
             path_filter: Optional relative path to limit search scope
+            chunk_types: Optional chunk types to search in (e.g., ["function"])
+            languages: Optional languages to search in (e.g., ["python"])
 
         Returns:
             List of similar chunks with scores and metadata
@@ -447,6 +455,8 @@ class DatabaseProvider(Protocol):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content.
 
@@ -455,6 +465,8 @@ class DatabaseProvider(Protocol):
             page_size: Number of results per page
             offset: Starting position for pagination
             path_filter: Optional relative path to limit search scope (e.g., 'src/', 'tests/')
+            chunk_types: Optional chunk types to search in (e.g., ["function"])
+            languages: Optional languages to search in (e.g., ["python"])
 
         Returns:
             Tuple of (results, pagination_metadata)
@@ -467,6 +479,8 @@ class DatabaseProvider(Protocol):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content (asynchronous)."""
         ...

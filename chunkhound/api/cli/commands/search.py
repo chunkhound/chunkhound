@@ -11,7 +11,7 @@ from chunkhound.core.config.config import Config
 from chunkhound.core.config.embedding_factory import EmbeddingProviderFactory
 from chunkhound.database_factory import create_services
 from chunkhound.embeddings import EmbeddingManager
-from chunkhound.mcp_server.tools import search_impl
+from chunkhound.mcp_server.tools import search_impl, search_scope
 
 from ..utils.rich_output import RichOutputFormatter
 
@@ -112,6 +112,8 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
                 commit_hash=getattr(args, "commit_hash", None),
                 last_n_commits=getattr(args, "last_n_commits", None),
                 vector_source=getattr(args, "vector_source", "diff"),
+                chunk_types=args.chunk_types,
+                languages=args.languages,
             )
             result_dict = cast(dict[str, Any], result)
         else:
@@ -141,6 +143,8 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
                     "Configure a default provider in config."
                 )
 
+            chunk_types, languages = search_scope(args.chunk_types, args.languages)
+
             # Call service directly with force_strategy
             results, pagination = await services.search_service.search_semantic(
                 query=args.query,
@@ -151,6 +155,8 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
                 model=model_name,
                 path_filter=args.path_filter,
                 force_strategy=force_strategy,
+                chunk_types=chunk_types,
+                languages=languages,
             )
             result_dict = {"results": results, "pagination": pagination}
 

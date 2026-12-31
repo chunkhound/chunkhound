@@ -1,5 +1,6 @@
 """Structural protocol shared by database and transient search services."""
 
+from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -17,6 +18,8 @@ class SearchServiceProtocol(Protocol):
         force_strategy: str | None = None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
     def search_regex(
@@ -25,6 +28,8 @@ class SearchServiceProtocol(Protocol):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
     async def search_regex_async(
@@ -34,6 +39,8 @@ class SearchServiceProtocol(Protocol):
         offset: int = 0,
         path_filter: str | None = None,
         query: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
     async def search_hybrid(

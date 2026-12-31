@@ -11,6 +11,7 @@ Best for:
 - Queries where top HNSW results are sufficient
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 from loguru import logger
@@ -45,6 +46,8 @@ class SingleHopStrategy:
         provider: str,
         model: str,
         path_filter: str | None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform standard single-hop semantic search.
 
@@ -56,6 +59,8 @@ class SingleHopStrategy:
             provider: Embedding provider name
             model: Embedding model name
             path_filter: Optional relative path to limit search scope
+            chunk_types: Optional chunk types to limit the search to
+            languages: Optional languages to limit the search to
 
         Returns:
             Tuple of (results, pagination_metadata)
@@ -76,6 +81,8 @@ class SingleHopStrategy:
             offset=offset,
             threshold=threshold,
             path_filter=path_filter,
+            chunk_types=chunk_types,
+            languages=languages,
         )
 
         logger.info(f"Standard semantic search completed: {len(results)} results found")

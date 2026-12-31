@@ -33,6 +33,7 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
             'chunkhound search "authentication flow"',
             'chunkhound search --regex "def.*auth"',
             'chunkhound search "database connection" --path-filter src/db/',
+            'chunkhound search "retry logic" --chunk-type function --language python',
             'chunkhound search "error handling" --page-size 5 --offset 10',
             'chunkhound search "database migration" --commit-range main..HEAD',
         ),
@@ -106,6 +107,27 @@ def add_search_subparser(subparsers: Any) -> argparse.ArgumentParser:
         type=str,
         help=PATH_FILTER_HELP,
         examples=("--path-filter src/db/",),
+    )
+
+    add_documented_argument(
+        search_parser,
+        "--chunk-type",
+        dest="chunk_types",
+        action="append",
+        metavar="TYPE",
+        help="Only show chunks of this type, such as function, method or class "
+        "(can be specified multiple times)",
+        examples=("--chunk-type function --chunk-type method",),
+    )
+    add_documented_argument(
+        search_parser,
+        "--language",
+        dest="languages",
+        action="append",
+        metavar="LANGUAGE",
+        help="Only show chunks of files in this language, such as python "
+        "(can be specified multiple times)",
+        examples=("--language python",),
     )
 
     # Git diff / commit-range arguments
