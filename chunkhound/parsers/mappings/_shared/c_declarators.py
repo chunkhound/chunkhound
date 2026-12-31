@@ -87,6 +87,11 @@ def declared_names(node: TSNode) -> list[str]:
     return names
 
 
+def joined_names(node: TSNode) -> str:
+    """Get the declared names as one string: ``int a, b;`` is ``a, b``."""
+    return ", ".join(declared_names(node))
+
+
 def _declarator_name(declarator: TSNode) -> str:
     node = declarator
     while inner := _inner(node):
