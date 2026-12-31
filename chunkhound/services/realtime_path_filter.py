@@ -223,10 +223,11 @@ class RealtimePathFilter:
     def should_index(self, file_path: Path, *, check_target: bool = True) -> bool:
         """Return whether a path should enter the realtime indexing pipeline.
 
-        Check the logical name first. By default, also check in-root targets.
-        Watchman supplies names from discovered scopes and drops link entries.
-        On any platform a target outside the root keeps its admitted logical
-        name here. This method does not validate the subscription.
+        Check the logical name first. By default, also reject a file link, as a
+        walk does, and check in-root targets of a file behind a linked
+        directory. Watchman supplies names from discovered scopes, so on any
+        platform a file there whose target is outside the root keeps its
+        admitted logical name. This method does not validate the subscription.
 
         Deletes and walks use only the name (``check_target=False``). Watchdog
         checks writes separately with ``watchdog_path``.
@@ -237,6 +238,8 @@ class RealtimePathFilter:
             return False
         if not check_target:
             return True
+        if file_path.is_symlink():
+            return False
         return self._realtime_target(file_path, logical_scope=True) is not None
 
     def watchdog_path(self, path: Path, event_type: str) -> Path | None:
