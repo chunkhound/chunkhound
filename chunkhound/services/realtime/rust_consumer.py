@@ -93,7 +93,7 @@ class RustRealtimeConsumer:
         folder_discovery: Callable[[Path], DiscoveryResult] | None = None,
         resync_callback: Callable[[str, dict[str, Any] | None], None] | None = None,
         max_files: int = 100,
-        max_wait_seconds: float = 10.0,
+        max_wait_seconds: float = 5.0,
         poll_interval_seconds: float = 0.1,
         event_buffer_capacity: int | None = None,
         on_batch_completed: Callable[[dict[str, Any], str], None] | None = None,

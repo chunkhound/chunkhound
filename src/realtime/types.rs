@@ -25,7 +25,7 @@ pub const MAX_RETRY_BUDGET: u32 = 5;
 /// Default flush trigger: number of ready files.
 pub const DEFAULT_MAX_FILES: usize = 100;
 /// Default flush trigger: age of the oldest pending file, in seconds.
-pub const DEFAULT_MAX_WAIT_SECONDS: f64 = 10.0;
+pub const DEFAULT_MAX_WAIT_SECONDS: f64 = 5.0;
 /// Upper bound on the dedup history, mirroring the Python `len == 1000` cleanup
 /// threshold and `_EVENT_HISTORY_RETENTION_SECONDS` = 10 s retention window
 /// (pipeline.py:1249-1250).

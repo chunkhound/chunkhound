@@ -401,7 +401,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                     from .rust_consumer import RustRealtimeConsumer
 
                     provider = self.services.provider
-                    # Batch flush triggers (100 files / 10s) stay wrapper
+                    # Batch flush triggers (100 files / 5s) stay wrapper
                     # defaults, mirroring the Python consumer's hardcoded
                     # timing constants — there are no user config handles
                     # for them on either side.
