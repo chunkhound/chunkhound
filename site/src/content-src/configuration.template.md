@@ -663,6 +663,7 @@ The `llm` section is configured independently of `embedding`: you can set `llm.p
 | HaryAI | `haryai` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-flash`) | Must be set explicitly (configurator defaults to `deepseek-flash`) | [HaryAI](https://haryai.com/en/docs/api) OpenAI-compatible API; models for your key are listed at `GET /v1/models` (chat models have `model_type` `text`). Registry providers require explicit `model`. |
 | Voight | `voight` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `qwen/qwen3.8-27b`) | Must be set explicitly (configurator defaults to `qwen/qwen3.8-27b`) | [Voight](https://docs.voight.xyz/gateway/quickstart) OpenAI-compatible API; model IDs are `provider/model`, listed at `GET /v1/models`. Registry providers require explicit `model`. |
 | Nodecode | `nodecode` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `nodecode-cyber-v1`) | Must be set explicitly (configurator defaults to `nodecode-cyber-v1`) | [Cyber v1](https://nodecode.ai/docs/cyber) via Chat Completions. Configure embeddings separately. |
+| AI API (aiapi.network) | `aiapi-network` | `CHUNKHOUND_LLM_API_KEY` | Must be set explicitly (configurator defaults to `deepseek-v4.1-flash-1214`) | Must be set explicitly (configurator defaults to `deepseek-v4.1-flash-1214`) | [AI API](https://docs.aiapi.network) OpenAI-compatible API; models for your key are listed at `GET /v1/models` (chat models have `type` `text`). For embeddings, use `embedding.provider` `openai` with `base_url` `https://api.aiapi.network/v1` and an embedding model such as `text-embedding-3-small`. It has no rerank endpoint, so research also needs a separate reranker. Registry providers require explicit `model`. |
 
 > [!NOTE]
 > **Output limits:** ChunkHound does not apply output-token limits to the Antigravity CLI provider. A numeric `max_completion_tokens` is ignored (a warning is logged), so a response can be longer than the budget a caller asked for.
@@ -1314,3 +1315,11 @@ If either is missing, the MCP `fetchurl` tool is not registered (capability gati
 | `max_retries` | int (1–10) | 3 | Fetch attempts including the first. Uses exponential backoff with full jitter capped at 8s. Browser-transport death consumes an attempt slot and downgrades remaining attempts to `urllib`. |
 
 > **CLI vs MCP:** The three knobs above are exposed as `--fetchurl-*` flags on the CLI (`chunkhound fetchurl`). The MCP `fetchurl` tool accepts only `url` and `query` — knob overrides must come from config or `CHUNKHOUND_FETCHURL_*` env vars.
+
+## Hub
+
+The `hub` section configures pulling a prebuilt index from a hub. No command uses it yet.
+
+{{CONFIG_TABLE:hub}}
+
+Each option can also be set with `CHUNKHOUND_HUB__URL`, `CHUNKHOUND_HUB__DOWNLOAD_TIMEOUT_SECONDS` and `CHUNKHOUND_HUB__ARCHIVE_LIMITS__<LIMIT>` (for example `CHUNKHOUND_HUB__ARCHIVE_LIMITS__MAX_MEMBERS`).

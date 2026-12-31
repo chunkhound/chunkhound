@@ -28,6 +28,11 @@ async def realtime_setup(request, monkeypatch):
                 "include": ["*.py", "*.js"],
                 "exclude": ["*.log"],
                 "realtime_backend": realtime_backend_for_tests(),
+                # Its suites assert Python-consumer internals (event
+                # pressure, Python overflow bursts, debounce state). Pin
+                # the rollback consumer explicitly now that Rust is the
+                # default (M4a); rewritten black-box / removed in M4b.
+                "realtime_consumer": "python",
             },
         )
         manager = None

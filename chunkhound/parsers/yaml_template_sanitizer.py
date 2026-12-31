@@ -63,6 +63,9 @@ class SanitizedYaml:
     rewrites: list[TemplateRewrite] = field(default_factory=list)
     pre_skip: bool = False
     pre_skip_reason: str | None = None
+    # Input line (1-based) that each line of text came from. Empty when the
+    # text has the same lines as the input.
+    source_lines: tuple[int, ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -127,6 +130,7 @@ def sanitize_helm_templates(content: str) -> SanitizedYaml:
     # Multiline complex key pattern: a line that's just '?' (possibly spaces)
     i = 0
     out_lines: list[str] = []
+    out_origins: list[int] = []
     while i < len(lines):
         core, nl = _split_newline(lines[i])
         indent, stripped = _split_indent(core)
@@ -134,6 +138,7 @@ def sanitize_helm_templates(content: str) -> SanitizedYaml:
         # Single-line complex key salvage
         m = cx_single.match(core)
         if m:
+            out_origins.append(i + 1)
             out_lines.append(
                 f'{m.group("indent")}"__CH_TPL_CKEY__": {m.group("rest")}{nl}'
             )
@@ -159,6 +164,7 @@ def sanitize_helm_templates(content: str) -> SanitizedYaml:
                 c2, nl2 = colon_line
                 # Replace the whole region with a scalar key
                 after = c2.split(":", 1)[1]
+                out_origins.append(i + 1)
                 out_lines.append(f'{indent}"__CH_TPL_CKEY__":{after}{nl2}')
                 i = j
                 continue
@@ -167,10 +173,12 @@ def sanitize_helm_templates(content: str) -> SanitizedYaml:
         # Templated key token anywhere in line → salvage
         if templated_key_token.search(core):
             new_core = templated_key_token.sub('"__CH_TPL_KEY__":', core)
+            out_origins.append(i + 1)
             out_lines.append(new_core + nl if not core.endswith(nl) else new_core)
             i += 1
             continue
 
+        out_origins.append(i + 1)
         out_lines.append(lines[i])
         i += 1
 
@@ -261,7 +269,13 @@ def sanitize_helm_templates(content: str) -> SanitizedYaml:
         )
 
     sanitized_text = "".join(sanitized)
-    return SanitizedYaml(text=sanitized_text, rewrites=rewrites)
+    # Each pass-1 line became one piece, which a rewrite may spread over lines
+    source_lines: list[int] = []
+    for origin, piece in zip(out_origins, sanitized):
+        source_lines.extend([origin] * (len(piece.splitlines()) or 1))
+    return SanitizedYaml(
+        text=sanitized_text, rewrites=rewrites, source_lines=tuple(source_lines)
+    )
 
 
 def _rewrite_line(

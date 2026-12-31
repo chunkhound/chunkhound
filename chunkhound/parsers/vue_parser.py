@@ -9,6 +9,7 @@ from pathlib import Path
 
 from chunkhound.core.models.chunk import Chunk
 from chunkhound.core.types.common import (
+    ByteOffset,
     FileId,
     Language,
     LineNumber,
@@ -23,8 +24,43 @@ from chunkhound.parsers.mappings.vue import VueMapping
 from chunkhound.parsers.mappings.vue_template import VueTemplateMapping
 from chunkhound.parsers.parser_factory import create_parser_for_language
 from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
-from chunkhound.parsers.universal_parser import UniversalParser
+from chunkhound.parsers.universal_parser import UniversalParser, _SourceText
 from chunkhound.parsers.vue_cross_ref import add_cross_references
+
+
+def _with_byte_offsets(chunks: list[Chunk], content: str) -> list[Chunk]:
+    """Point each chunk's byte range at its text in the whole Vue file (#840).
+
+    Sections are parsed on their own, so the offsets a section parser reports
+    are relative to that section (and text chunks have none). Locate each
+    chunk's text within its file lines, the whole lines when the text was
+    rewritten, and count UTF-8 bytes.
+    """
+    if not content:
+        return chunks
+    source = _SourceText(content)
+    result = []
+    for chunk in chunks:
+        probe = UniversalChunk(
+            concept=UniversalConcept.BLOCK,
+            name=chunk.symbol or "",
+            content=chunk.code or "",
+            start_line=int(chunk.start_line),
+            end_line=int(chunk.end_line),
+            metadata={},
+            language_node_type=chunk.chunk_type.value,
+        )
+        span = source.locate(probe) or source.lines_span(
+            probe.start_line, probe.end_line
+        )
+        result.append(
+            replace(
+                chunk,
+                start_byte=ByteOffset(source.byte_offset(span[0])),
+                end_byte=ByteOffset(source.byte_offset(span[1])),
+            )
+        )
+    return result
 
 
 class VueParser:
@@ -282,7 +318,7 @@ class VueParser:
             chunks.extend(script_chunks)
             chunks.extend(template_chunks)
 
-        return chunks
+        return _with_byte_offsets(chunks, content)
 
     def _parse_template_content(
         self,

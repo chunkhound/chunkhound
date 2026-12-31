@@ -72,6 +72,7 @@ def _manager_provider(
         ("haryai", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("voight", "max_tokens", OutputLimitCapability.UNKNOWN),
         ("nodecode", "max_tokens", OutputLimitCapability.UNKNOWN),
+        ("aiapi-network", "max_tokens", OutputLimitCapability.UNKNOWN),
     ],
 )
 async def test_canonical_builtin_provider_managed_request_respects_cap_policy(
@@ -212,6 +213,7 @@ async def test_gmicloud_cap_field_is_chosen_for_each_role_model() -> None:
         ("haryai", "max_tokens"),
         ("voight", "max_tokens"),
         ("nodecode", "max_tokens"),
+        ("aiapi-network", "max_tokens"),
     ],
 )
 async def test_custom_builtin_endpoint_uses_fallback_cap(

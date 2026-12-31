@@ -58,7 +58,8 @@ class SvelteMapping(TypeScriptMapping):
 
         Returns:
             Dictionary with 'script', 'template', 'style' keys, each containing
-            list of (attributes, section_content, start_line) tuples
+            list of (attributes, section_content, start_line) tuples, where
+            start_line is the line section_content starts on
         """
         sections: dict[str, list[tuple[str, str, int]]] = {
             "script": [],
@@ -74,7 +75,7 @@ class SvelteMapping(TypeScriptMapping):
         for match in self.SCRIPT_PATTERN.finditer(content):
             attrs = match.group(1).strip()
             script_content = match.group(2)
-            start_line = content[: match.start()].count("\n") + 1
+            start_line = content[: match.start(2)].count("\n") + 1
             sections["script"].append((attrs, script_content, start_line))
             excluded_ranges.append((match.start(), match.end()))
 
@@ -82,7 +83,7 @@ class SvelteMapping(TypeScriptMapping):
         for match in self.STYLE_PATTERN.finditer(content):
             attrs = match.group(1).strip()
             style_content = match.group(2)
-            start_line = content[: match.start()].count("\n") + 1
+            start_line = content[: match.start(2)].count("\n") + 1
             sections["style"].append((attrs, style_content, start_line))
             excluded_ranges.append((match.start(), match.end()))
 

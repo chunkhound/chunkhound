@@ -1108,7 +1108,11 @@ async def test_watchman_multi_scope_translation_deduplicates_across_subscription
         lambda target_path: (nested_mount.resolve(),),
     )
 
-    service, services = _build_watchman_service(target_dir)
+    # Pins the Python consumer: the assertions below count service.add_file
+    # enqueue calls and Python pipeline suppressed-duplicate records, which
+    # the Rust consumer (the default) bypasses by submitting straight to the
+    # native core. Black-box dedup coverage under Rust lives in tests/realtime/.
+    service, services = _build_watchman_service(target_dir, realtime_consumer="python")
     add_file_calls: list[tuple[Path, str]] = []
 
     original_add_file = service.add_file

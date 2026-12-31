@@ -152,6 +152,15 @@ class Database:
                 self._search_service = create_search_service()
                 self._embedding_service = create_embedding_service()
 
+            # Bind the provider to the services this wrapper exposes; an unbound
+            # provider would compose a second graph with default settings on
+            # connect().
+            self._provider.bind_services(
+                self._indexing_coordinator,
+                self._search_service,
+                self._embedding_service,
+            )
+
         self._file_discovery_cache = FileDiscoveryCache()
 
     def connect(self) -> None:

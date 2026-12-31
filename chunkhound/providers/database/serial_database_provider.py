@@ -13,6 +13,11 @@ from chunkhound.core.models import Chunk, File
 from chunkhound.core.types.common import ChunkId
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.file_discovery_cache import FileDiscoveryCache
+from chunkhound.providers.database.lifecycle import (
+    Readiness,
+    owns_readiness,
+    readiness_owner,
+)
 from chunkhound.providers.database.serial_executor import SerialDatabaseExecutor
 from chunkhound.utils.logging_guard import log_if_not_mcp
 
@@ -22,6 +27,10 @@ if TYPE_CHECKING:
     from chunkhound.services.embedding_service import EmbeddingService
     from chunkhound.services.indexing_coordinator import IndexingCoordinator
     from chunkhound.services.search_service import SearchService
+
+# Executor operations that open or close the connection themselves, so they must
+# not wait for the database to be open.
+_LIFECYCLE_OPERATIONS = frozenset({"connect", "disconnect"})
 
 
 class SerialDatabaseProvider(ABC):
@@ -78,6 +87,10 @@ class SerialDatabaseProvider(ABC):
         # Base directory for path normalization (immutable after initialization)
         self._base_directory: Path = base_directory
 
+        # The database opens on connect() or on the first operation.
+        self._readiness = Readiness()
+        self._closed = False
+
     @abstractmethod
     def _create_connection(self) -> Any:
         """Create and return a database connection.
@@ -122,13 +135,59 @@ class SerialDatabaseProvider(ABC):
         return None
 
     def connect(self) -> None:
-        """Establish database connection and initialize schema."""
+        """Open the database now, even if it is already open.
+
+        This reopens the connection after a compaction or a Rust run released
+        it. A failed open leaves the provider usable: the next ``connect()`` or
+        ``ensure_ready*`` call tries again.
+        """
+        self._ensure_ready(force=True)
+
+    def ensure_ready(self) -> None:
+        """Open the database if it is not open yet.
+
+        Idempotent. Concurrent callers share one open and all get its failure.
+        """
+        self._ensure_ready(force=False)
+
+    async def ensure_ready_async(self) -> None:
+        """Open the database if it is not open yet, without blocking the loop."""
+        if owns_readiness(self):
+            return
+        self._raise_if_closed()
+        claim = self._readiness.claim(force=False)
+        if claim is not None:
+            await self._readiness.wait_async(claim, self._open_ready)
+
+    def _ensure_ready(self, *, force: bool) -> None:
+        if owns_readiness(self):
+            return
+        self._raise_if_closed()
+        claim = self._readiness.claim(force)
+        if claim is not None:
+            self._readiness.wait(claim, self._open_ready)
+
+    def _raise_if_closed(self) -> None:
+        # close() shuts the executor down, so the database cannot be reopened.
+        if self._closed:
+            raise RuntimeError(f"{self.__class__.__name__} is closed")
+
+    def _open_ready(self) -> None:
+        with readiness_owner(self):
+            self._open()
+
+    def _open(self) -> None:
+        """Compose the services if needed, then open the database.
+
+        Runs once per readiness attempt; subclasses extend it.
+        """
         try:
+            # A directly built provider composes its own services. Compose before
+            # opening, so a composition failure leaves no connection or file lock.
+            self._initialize_shared_instances()
+
             # Execute connection in DB thread to ensure proper initialization
             self._execute_in_db_thread_sync("connect")
-
-            # Initialize shared service instances for performance
-            self._initialize_shared_instances()
 
             logger.info(f"{self.__class__.__name__} initialization complete")
 
@@ -145,9 +204,17 @@ class SerialDatabaseProvider(ABC):
 
     def disconnect(self, skip_checkpoint: bool = False) -> None:
         """Close database connection with optional checkpointing."""
+        if self._closed:
+            return
+        opened = self._readiness.ready
+        self._closed = True
+        self._readiness.reset()
         try:
-            # Perform final operations in DB thread
-            self._execute_in_db_thread_sync("disconnect", skip_checkpoint)
+            # Perform final operations in DB thread. A provider that never opened
+            # has nothing to checkpoint, and running the disconnect would open a
+            # connection just to close it; the shutdown below closes any left.
+            if opened:
+                self._execute_in_db_thread_sync("disconnect", skip_checkpoint)
         finally:
             # Clear thread-local storage
             self._executor.clear_thread_local()
@@ -167,6 +234,8 @@ class SerialDatabaseProvider(ABC):
                 in that case — Python's DuckDB connection would still be open
                 on the same file Rust is about to write to.
         """
+        # Whatever the outcome, the connection must be reopened before use.
+        self._readiness.reset()
         try:
             self._execute_in_db_thread_sync(
                 "disconnect", False, _bypass_rust_pipeline_guard=True
@@ -207,62 +276,71 @@ class SerialDatabaseProvider(ABC):
         return self._executor.is_compaction_in_progress()
 
     def _execute_in_db_thread_sync(self, operation_name: str, *args, **kwargs) -> Any:
-        """Execute operation synchronously in DB thread."""
+        """Execute operation synchronously in DB thread, once the database is open."""
+        if self._opens_before(operation_name):
+            self.ensure_ready()
         return self._executor.execute_sync(self, operation_name, *args, **kwargs)
 
     async def _execute_in_db_thread(self, operation_name: str, *args, **kwargs) -> Any:
-        """Execute operation asynchronously in DB thread."""
+        """Execute operation asynchronously in DB thread, once the database is open."""
+        if self._opens_before(operation_name):
+            await self.ensure_ready_async()
         return await self._executor.execute_async(self, operation_name, *args, **kwargs)
+
+    def _opens_before(self, operation_name: str) -> bool:
+        """Whether the database must be opened before running the operation.
+
+        While a compaction or a Rust run holds the database file, the executor
+        rejects the operation with its usual error, so there is nothing to open.
+        """
+        return not (
+            operation_name in _LIFECYCLE_OPERATIONS
+            or self.is_compaction_in_progress()
+            or self.is_rust_pipeline_in_progress()
+        )
 
     def get_base_directory(self) -> Path:
         """Get the current base directory for path normalization."""
         return self._base_directory
 
-    def _initialize_shared_instances(self):
-        """Initialize service layer components and legacy compatibility objects."""
-        logger.debug("Initializing service layer components")
-
-        try:
-            # Lazy import from registry to avoid circular dependency
-            import importlib
-
-            registry_module = importlib.import_module("chunkhound.registry")
-            get_registry = getattr(registry_module, "get_registry")
-            create_indexing_coordinator = getattr(
-                registry_module, "create_indexing_coordinator"
-            )
-            create_search_service = getattr(registry_module, "create_search_service")
-            create_embedding_service = getattr(
-                registry_module, "create_embedding_service"
-            )
-
-            # Get registry and register self as database provider
-            # NOTE: ProviderRegistry.register_provider expects an instance, not a factory.
-            # Using a lambda here caused the registry to hold a function object, leading
-            # to AttributeError when services attempted to call provider.connect().
-            # Register the instance directly to maintain correct type semantics.
-            registry = get_registry()
-            registry.register_provider("database", self, singleton=True)
-
-            # Initialize service layer components from registry
+    def bind_services(
+        self,
+        indexing_coordinator: "IndexingCoordinator",
+        search_service: "SearchService",
+        embedding_service: "EmbeddingService",
+    ) -> None:
+        """Bind this provider to exactly one owner-retained service graph."""
+        if self._services_initialized:
             if (
-                not hasattr(self, "_indexing_coordinator")
-                or self._indexing_coordinator is None
+                self._indexing_coordinator is not indexing_coordinator
+                or self._search_service is not search_service
+                or self._embedding_service is not embedding_service
             ):
-                self._indexing_coordinator = create_indexing_coordinator()
-            if not hasattr(self, "_search_service") or self._search_service is None:
-                self._search_service = create_search_service()
-            if (
-                not hasattr(self, "_embedding_service")
-                or self._embedding_service is None
-            ):
-                self._embedding_service = create_embedding_service()
+                raise RuntimeError("Provider already belongs to a service graph")
+            return
+        self._indexing_coordinator = indexing_coordinator
+        self._search_service = search_service
+        self._embedding_service = embedding_service
+        self._services_initialized = True
 
-            logger.debug("Service layer components initialized successfully")
+    def _initialize_shared_instances(self) -> None:
+        """Compose directly constructed providers locally, without reopening them."""
+        if self._services_initialized:
+            return
+        # TODO(#856): delete once every provider is bound by the registry that owns
+        # it; until then a directly built provider needs this standalone graph.
+        # Imported here: the registry and config modules import this interface.
+        from chunkhound.core.config.config import Config
+        from chunkhound.core.config.database_config import DatabaseConfig
+        from chunkhound.registry import ProviderRegistry
 
-        except Exception as e:
-            logger.error(f"Failed to initialize service layer components: {e}")
-            # Don't raise the exception, just log it - allows test initialization to continue
+        config = Config(
+            target_dir=self._base_directory,
+            database=self.config or DatabaseConfig(),
+            embeddings_disabled=self.embedding_manager is None,
+            skip_layers={"env", "global", "local_config", "config_file", "cli"},
+        )
+        ProviderRegistry().configure_existing(self, config, self.embedding_manager)
 
     # Default _executor_* methods that subclasses can override
 
@@ -735,17 +813,12 @@ class SerialDatabaseProvider(ABC):
 
             logger.info(f"Processing {len(unique_files)} files in {directory}")
 
+            # Compose once so a failure surfaces here, not as a per-file error
+            self._initialize_shared_instances()
+
             # Process each file
             for file_path in unique_files:
                 try:
-                    # Ensure service layer is initialized
-                    if not self._indexing_coordinator:
-                        self._initialize_shared_instances()
-
-                    if not self._indexing_coordinator:
-                        errors.append(f"{file_path}: IndexingCoordinator not available")
-                        continue
-
                     # Delegate to IndexingCoordinator for file processing
                     result = await self._indexing_coordinator.process_file(
                         file_path, skip_embeddings=False

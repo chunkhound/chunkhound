@@ -111,3 +111,36 @@ def test_pre_skip_block_scalar_threshold(monkeypatch):
     sanitized = ys.sanitize_helm_templates(text)
     assert sanitized.pre_skip is True
     assert sanitized.pre_skip_reason == "block_scalar_template_heavy"
+
+
+def test_source_lines_map_rewritten_lines_back_to_the_input():
+    sanitized, original = _prepare(
+        """
+        {{- if .Values.enabled }}
+        metadata:
+          labels: {{- include "demo.labels" . | nindent 4 }}
+          name: {{ .Release.Name }}
+          static: value
+        {{- end }}
+        """
+    )
+    lines = sanitized.text.splitlines()
+    assert len(sanitized.source_lines) == len(lines)
+    # labels expands to three lines and name to two, the rest map one to one
+    assert sanitized.source_lines == (1, 2, 3, 3, 3, 4, 4, 5, 6)
+    assert lines[sanitized.source_lines.index(5)] == "  static: value"
+
+
+def test_source_lines_of_a_folded_complex_key():
+    sanitized, _ = _prepare(
+        """
+        ?
+          multi
+        : {{ .Values.x }}
+        after: 1
+        """
+    )
+    lines = sanitized.text.splitlines()
+    assert len(sanitized.source_lines) == len(lines)
+    assert sanitized.source_lines[0] == 1
+    assert lines[sanitized.source_lines.index(4)] == "after: 1"

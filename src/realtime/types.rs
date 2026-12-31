@@ -25,7 +25,7 @@ pub const MAX_RETRY_BUDGET: u32 = 5;
 /// Default flush trigger: number of ready files.
 pub const DEFAULT_MAX_FILES: usize = 100;
 /// Default flush trigger: age of the oldest pending file, in seconds.
-pub const DEFAULT_MAX_WAIT_SECONDS: f64 = 10.0;
+pub const DEFAULT_MAX_WAIT_SECONDS: f64 = 3.0;
 /// Upper bound on the dedup history, mirroring the Python `len == 1000` cleanup
 /// threshold and `_EVENT_HISTORY_RETENTION_SECONDS` = 10 s retention window
 /// (pipeline.py:1249-1250).
@@ -211,6 +211,12 @@ impl RunFinished {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stats {
     pub pending: usize,
+    /// Pending entries by operation, for the full status model (M4a): the
+    /// `pending_mutations` counts of the old Python snapshot, minus the
+    /// `embed` operation that no longer exists separate from a run.
+    pub pending_changes: usize,
+    pub pending_deletes: usize,
+    pub pending_folders: usize,
     pub in_flight: usize,
     pub suppressed_duplicates: u64,
     pub retries: u64,
@@ -221,8 +227,23 @@ pub struct Stats {
     /// `record_failed`.
     pub failed: usize,
     pub last_batch_size: usize,
+    /// Composition of the most recently started batch (core counts; folder
+    /// expansion additions are runtime-side and not included).
+    pub last_batch_files_to_change: usize,
+    pub last_batch_files_to_delete: usize,
+    pub last_batch_dirs: usize,
     pub last_batch_age_seconds: Option<f64>,
+    pub last_batch_started_at: Option<f64>,
+    /// Duration of the most recently finished batch attempt. Updated whenever
+    /// a run reports an outcome; `None` until the first batch finishes.
+    pub last_batch_duration_seconds: Option<f64>,
     pub last_batch_outcome: Option<RunOutcome>,
+    /// Age of the oldest pending entry; the age flush trigger is measured
+    /// from it.
+    pub oldest_pending_age_seconds: Option<f64>,
+    /// Earliest epoch at which the age trigger could next fire. `None` when
+    /// nothing is pending.
+    pub next_flush_at: Option<f64>,
     pub event_buffer_len: usize,
     pub accepted_events: u64,
     pub dropped_events: u64,

@@ -109,6 +109,11 @@ pub(crate) struct PipelineConfig {
 
     // Feature toggles
     pub skip_embeddings: bool,
+    /// Realtime chunk-diff mode (Milestone 3). When true the store phase
+    /// deletes and re-inserts only the chunks that changed, keeping unchanged
+    /// chunks and their embeddings; when false (bulk default) every upserted
+    /// file has all its chunks replaced, exactly as before.
+    pub chunk_diff: bool,
 
     // Pass-through (parse callback)
     pub per_file_timeout_secs: f64,
@@ -152,6 +157,7 @@ impl PipelineConfig {
             do_cleanup: extract_or(dict, "do_cleanup", true)?,
             cleanup_scope: extract_required_opt(dict, "cleanup_scope")?,
             skip_embeddings: extract_or(dict, "skip_embeddings", false)?,
+            chunk_diff: extract_or(dict, "chunk_diff", false)?,
 
             per_file_timeout_secs: extract_or(dict, "per_file_timeout_secs", 3.0)?,
             per_file_timeout_min_size_kb: extract_or(dict, "per_file_timeout_min_size_kb", 128u64)?

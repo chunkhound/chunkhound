@@ -245,7 +245,7 @@ class SimpleEventHandler:
         self._filtered_event_callback = filtered_event_callback
         self._admission_callback = admission_callback
         self._events_lost_callback = events_lost_callback
-        # With the Rust consumer opted in, events are handed to the
+        # With the Rust consumer selected, events are handed to the
         # native `submit_event` directly from the observer thread, so the
         # `loop.call_soon_threadsafe` hop the asyncio queue needs disappears.
         # None (the default) keeps today's Python-queue path unchanged.
@@ -394,7 +394,7 @@ class SimpleEventHandler:
 
     def _queue_event(self, event_type: str, file_path: Path) -> None:
         """Queue an event for async processing."""
-        # Rust consumer opted in: hand the event straight to the native
+        # Rust consumer selected: hand the event straight to the native
         # `submit_event`. It is thread-safe and needs no event loop, so the
         # observer thread calls it directly — no `call_soon_threadsafe`, no
         # asyncio queue. The callback returns (accepted, reason) and records the

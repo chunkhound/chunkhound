@@ -500,3 +500,26 @@ async def test_delete_batch_compaction_retry_budget_exhaustion(
     assert str(file_b) in service.failed_files
     assert service._last_error is not None
     assert "retry budget exhausted" in service._last_error
+
+
+def test_delete_admission_admits_when_database_is_held_by_rust_batch(
+    service: RealtimeIndexingService, tmp_path: Path
+) -> None:
+    """A delete arriving while a Rust batch holds the DB must not be dropped.
+
+    The admission lookup fast-fails with DatabaseRustPipelineInProgressError
+    during the hold (the Rust consumer is the default since M4a). Dropping
+    the delete would leave the row orphaned until a resync; admitting it is
+    safe because deleting an untracked path is a no-op downstream.
+    """
+    target = tmp_path / "maybe_tracked.py"
+
+    def held_lookup(_path: str) -> None:
+        raise DatabaseRustPipelineInProgressError("rust pipeline owns the DB")
+
+    service.services.provider.get_file_by_path = held_lookup  # type: ignore[attr-defined]
+
+    assert (
+        service._should_admit_realtime_event("deleted", target, should_index=False)
+        is True
+    )

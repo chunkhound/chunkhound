@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 
 use duckdb::Connection;
 
-use super::DuckDbHnswBackend;
+use super::{placeholders, DuckDbHnswBackend};
 use crate::error::DbError;
-use crate::types::DbFileEntry;
+use crate::types::{DbChunkEntry, DbFileEntry};
 
 /// Columns read by the pipeline's diff phase
 /// (`pipeline::differ::compute_diff_cancellable`).
@@ -23,7 +23,15 @@ use crate::types::DbFileEntry;
 const FILE_STATE_SELECT: &str =
     "SELECT id, path, EXTRACT(EPOCH FROM modified_time::TIMESTAMPTZ), size, content_hash FROM files";
 
-pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbError> {
+/// Open a short-lived raw connection to `db_path`, running the same crash
+/// recovery prelude as `read_file_states`. This is *not* a read-only
+/// connection: `Connection::open` is read-write (the recovery prelude may
+/// rename files aside/restore a swap, and DuckDB may checkpoint the WAL);
+/// callers here only issue SELECTs, but the connection itself is not
+/// opened read-only. Returns `Ok(None)` when the database file does not
+/// exist yet (recovery may have restored a swapped-in replacement first,
+/// so existence is only checked after it).
+fn open_raw_connection(db_path: &Path) -> Result<Option<Connection>, DbError> {
     // Recover any crashed compaction swap *before* reading, mirroring
     // `open()`'s own recovery step (mod.rs). This function opens its own raw
     // connection rather than going through `open()`, so without this call a
@@ -37,10 +45,16 @@ pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbErr
     let recovered = DuckDbHnswBackend::recover_swap_intent(db_path)?;
     DuckDbHnswBackend::discard_incomplete_compact_if_phase1(recovered, db_path);
     if !db_path.exists() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     // The caller's lease must outlive this connection.
-    let conn = Connection::open(db_path)?;
+    Ok(Some(Connection::open(db_path)?))
+}
+
+pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbError> {
+    let Some(conn) = open_raw_connection(db_path)? else {
+        return Ok(Vec::new());
+    };
     let mut stmt = conn.prepare(FILE_STATE_SELECT)?;
     let rows = stmt
         .query_map([], |row| {
@@ -54,6 +68,66 @@ pub(super) fn read_file_states(db_path: &Path) -> Result<Vec<DbFileEntry>, DbErr
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Existing chunk rows for the given file ids, ordered per file the same way
+/// Python's `_executor_get_chunks_by_file_id` orders them (`start_line`,
+/// `start_byte`), so the realtime chunk-diff plan chooses the same duplicate
+/// chunk ids as the Python path.
+pub(super) fn read_file_chunks(
+    db_path: &Path,
+    file_ids: &[i64],
+) -> Result<Vec<DbChunkEntry>, DbError> {
+    if file_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(conn) = open_raw_connection(db_path)? else {
+        return Ok(Vec::new());
+    };
+    read_file_chunks_with_conn(&conn, file_ids)
+}
+
+/// `read_file_chunks` over an already-open connection. Used when the
+/// backend itself holds the database open (the pipeline store thread
+/// revalidating its chunk-diff baseline): opening a second raw connection
+/// would be rejected by DuckDB on Windows while the writer connection is
+/// live.
+pub(super) fn read_file_chunks_with_conn(
+    conn: &Connection,
+    file_ids: &[i64],
+) -> Result<Vec<DbChunkEntry>, DbError> {
+    if file_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for batch in file_ids.chunks(DuckDbHnswBackend::IN_LIST_BATCH) {
+        let ph = placeholders(batch.len());
+        let sql = format!(
+            "SELECT id, file_id, code, start_line, end_line, start_byte, end_byte \
+             FROM chunks WHERE file_id IN ({ph}) \
+             ORDER BY file_id, start_line, start_byte"
+        );
+        let params: Vec<duckdb::types::Value> = batch
+            .iter()
+            .map(|&id| duckdb::types::Value::BigInt(id))
+            .collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(duckdb::params_from_iter(params), |row| {
+                Ok(DbChunkEntry {
+                    id: row.get(0)?,
+                    file_id: row.get(1)?,
+                    code: row.get(2)?,
+                    start_line: row.get(3)?,
+                    end_line: row.get(4)?,
+                    start_byte: row.get(5)?,
+                    end_byte: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.extend(rows);
+    }
+    Ok(entries)
 }
 
 /// Mirrors `indexing_coordinator.py`'s `_check_disk_usage_limit` for a
@@ -271,5 +345,108 @@ mod disk_usage_limit_tests {
         write_file_of_size(&db_path, 10 * 1024 * 1024); // 10 MB
         let result = check_disk_usage_limit(&db_path, Some(5.0));
         assert_eq!(result, Some((10.0, 5.0)));
+    }
+}
+
+#[cfg(test)]
+mod read_file_chunks_tests {
+    use super::*;
+
+    #[test]
+    fn missing_database_returns_no_entries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("missing.duckdb");
+        let entries = read_file_chunks(&db_path, &[1, 2, 3]).expect("missing DB reads as empty");
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn ordering_and_batches_beyond_in_list_batch() {
+        // `read_file_chunks` must return rows ordered by (file_id, start_line,
+        // start_byte) — the order that makes the chunk-diff plan pick the
+        // same duplicate ids as Python — regardless of insertion or request
+        // order, and must span more than one IN_LIST_BATCH chunk.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("t.duckdb");
+        // File 1 (special, inserted out of order) plus 505 single-chunk files
+        // => 506 file ids, crossing the 500-wide IN-list batch boundary.
+        let extra_files: i64 = 505;
+        let max_file_id = 1 + extra_files;
+        {
+            let conn = Connection::open(&db_path).expect("open for write");
+            conn.execute_batch(
+                "CREATE TABLE files (id BIGINT, path TEXT); \
+                 CREATE TABLE chunks (id BIGINT, file_id BIGINT, code TEXT, \
+                 start_line BIGINT, end_line BIGINT, start_byte BIGINT, end_byte BIGINT);",
+            )
+            .expect("schema");
+            let mut files_sql = vec!["(1, 'special.py')".to_string()];
+            let mut chunks_sql = vec![
+                "(101, 1, 'late-line', 30, 30, 0, 0)".to_string(),
+                "(102, 1, 'line10-byte50', 10, 10, 50, 60)".to_string(),
+                "(103, 1, 'line5', 5, 5, 99, 100)".to_string(),
+                "(104, 1, 'line10-byte10', 10, 10, 10, 20)".to_string(),
+            ];
+            for file_id in 2..=max_file_id {
+                files_sql.push(format!("({file_id}, 'f{file_id}.py')"));
+                chunks_sql.push(format!(
+                    "({}, {file_id}, 'c{file_id}', 1, 1, 0, 0)",
+                    1000 + file_id
+                ));
+            }
+            conn.execute_batch(&format!(
+                "INSERT INTO files (id, path) VALUES {}; \
+                 INSERT INTO chunks (id, file_id, code, start_line, end_line, start_byte, end_byte) VALUES {};",
+                files_sql.join(", "),
+                chunks_sql.join(", "),
+            ))
+            .expect("seed rows");
+        }
+
+        // Ascending request (the production shape): entries come back
+        // grouped by ascending file_id across both batches.
+        let ids: Vec<i64> = (1..=max_file_id).collect();
+        let entries = read_file_chunks(&db_path, &ids).expect("read chunks");
+        assert_eq!(entries.len(), 4 + extra_files as usize);
+        assert!(
+            entries.windows(2).all(|w| w[0].file_id <= w[1].file_id),
+            "entries must be grouped by ascending file_id across batches"
+        );
+        let special: Vec<(&str, Option<i64>, Option<i64>)> = entries[..4]
+            .iter()
+            .map(|e| (e.code.as_str(), e.start_line, e.start_byte))
+            .collect();
+        assert_eq!(
+            special,
+            vec![
+                ("line5", Some(5), Some(99)),
+                ("line10-byte10", Some(10), Some(10)),
+                ("line10-byte50", Some(10), Some(50)),
+                ("late-line", Some(30), Some(0)),
+            ]
+        );
+        assert_eq!(
+            entries.last().expect("last entry").file_id,
+            max_file_id,
+            "file ids past the first IN-list batch must be included"
+        );
+
+        // Reversed request: batches run in request order, so the overall
+        // sequence is batch-grouped, but each file's own rows must still be
+        // in (start_line, start_byte) order — that per-file subsequence is
+        // what the chunk-diff baseline grouping relies on.
+        let mut reversed_ids = ids;
+        reversed_ids.reverse();
+        let reversed = read_file_chunks(&db_path, &reversed_ids).expect("read reversed");
+        assert_eq!(reversed.len(), entries.len());
+        let special_reversed: Vec<&str> = reversed
+            .iter()
+            .filter(|e| e.file_id == 1)
+            .map(|e| e.code.as_str())
+            .collect();
+        assert_eq!(
+            special_reversed,
+            vec!["line5", "line10-byte10", "line10-byte50", "late-line"]
+        );
     }
 }

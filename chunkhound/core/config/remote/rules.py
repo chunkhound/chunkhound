@@ -27,21 +27,19 @@ Unknown top-level paths log a WARNING (``schema_error``) and skip the rule
 rather than being silently dropped. Silent drops would let a typo like
 ``embeding.provider`` land as a no-op with no operator signal — the whole
 point of a rule loop is to be able to see what did and didn't take effect.
-The same check runs on the second segment (e.g., ``embedding.provder``),
-because sub-models ignore unknown fields (pydantic's default; some also
-set ``extra="ignore"`` explicitly for local-config forward compatibility)
-and would otherwise silently absorb the typo. This applies to ``remove``
-as well: removing an unknown leaf now surfaces as ``schema_error`` rather
-than the previous ``no-op`` audit line — the leaf can't legitimately
-exist under the schema, so silence would still hide the typo. Parent-level
-``merge``/``set`` payloads (e.g. ``id=embedding, op=merge,
-value={provder: ...}``) are recursively checked against the target
-sub-model's fields — an unknown nested key surfaces as ``schema_error``
-before mutation, preventing typos from being persisted to the global JSON.
-
-The depth-2 assumption above (Config → sub-model → leaf) is enforced by
-a shape-invariant tripwire in ``test_rules.py`` — if a sub-config gains
-a nested ``BaseModel`` field the test fails, listing what to re-verify.
+The same check runs on every deeper segment that names a sub-model field
+(e.g., ``embedding.provder``, or ``hub.archive_limits.max_membrs`` inside
+a nested sub-model), because sub-models ignore unknown fields (pydantic's
+default; some also set ``extra="ignore"`` explicitly for local-config
+forward compatibility) and would otherwise silently absorb the typo. This
+applies to ``remove`` as well: removing an unknown leaf now surfaces as
+``schema_error`` rather than the previous ``no-op`` audit line — the leaf
+can't legitimately exist under the schema, so silence would still hide
+the typo. ``merge``/``set`` payloads addressed to a sub-model (e.g.
+``id=embedding, op=merge, value={provder: ...}``, or
+``id=hub.archive_limits``) are recursively checked against that model's
+fields — an unknown nested key surfaces as ``schema_error`` before
+mutation, preventing typos from being persisted to the global JSON.
 """
 
 import copy
@@ -225,6 +223,28 @@ def _unwrap_optional_basemodel(annotation: Any) -> type[BaseModel] | None:
     return None
 
 
+def _resolve_path(
+    sub_model: type[BaseModel], segments: list[str]
+) -> tuple[type[BaseModel] | None, bool]:
+    """Walk ``segments`` below the top level through nested sub-models.
+
+    Returns ``(model, known)``. ``model`` is the sub-model the path
+    addresses, or None when the path ends at (or runs past) a non-model
+    field. ``known`` is False when a segment is not a field of the model
+    it is looked up in. The walk stops at a non-model field: a dict-typed
+    leaf may carry any keys, and ``_validate_sub_model`` checks the value
+    of a scalar leaf.
+    """
+    model: type[BaseModel] | None = sub_model
+    for segment in segments[1:]:
+        if model is None:
+            break
+        if segment not in model.model_fields:
+            return None, False
+        model = _unwrap_optional_basemodel(model.model_fields[segment].annotation)
+    return model, True
+
+
 def _check_payload_keys(
     model: type[BaseModel],
     payload: Any,
@@ -389,10 +409,12 @@ def apply_rule(
         )
         return
 
-    # Reject depth-2 typos up front; sub-models set ``extra="ignore"`` and
-    # would silently absorb them (see module docstring for full rationale).
+    # Reject path typos up front, at any depth of nested sub-models;
+    # sub-models set ``extra="ignore"`` and would silently absorb them
+    # (see module docstring for full rationale).
     sub_model = ENCLOSING_SUB_MODEL[top_segment]
-    if len(segments) >= 2 and segments[1] not in sub_model.model_fields:
+    target_model, known = _resolve_path(sub_model, segments)
+    if not known:
         log_if_not_mcp(
             "WARNING",
             "Remote-config {} schema_error: unknown path {!r}",
@@ -401,19 +423,19 @@ def apply_rule(
         )
         return
 
-    # Reject unknown keys inside a parent-level merge/set payload for the
-    # same reason (extra="ignore" would drop them silently, then persist
-    # the raw payload dict to global JSON via deep_merge). Only runs when
-    # the rule addresses the sub-model itself (``id=<top>``) — deeper
-    # paths target a scalar/leaf whose value-shape is validated by
-    # ``_validate_sub_model``; running the payload check against
-    # ``sub_model`` there would misread a dict value for a scalar leaf
-    # as an unknown top-level field, and would reject legitimate rules
-    # targeting a future dict-typed leaf (e.g. ``dict[str, str]``).
-    if op in {"merge", "set"} and len(segments) == 1:
+    # Reject unknown keys inside a merge/set payload for the same reason
+    # (extra="ignore" would drop them silently, then persist the raw
+    # payload dict to global JSON via deep_merge). Only runs when the rule
+    # addresses a sub-model (``id=<top>`` or ``id=<top>.<nested model>``)
+    # — paths ending at a leaf have their value-shape validated by
+    # ``_validate_sub_model``; running the payload check there would
+    # misread a dict value for a scalar leaf as an unknown field, and
+    # would reject legitimate rules targeting a future dict-typed leaf
+    # (e.g. ``dict[str, str]``).
+    if op in {"merge", "set"} and target_model is not None:
         value = rule.get("value")
         if isinstance(value, dict):
-            unknown = _check_payload_keys(sub_model, value, segments)
+            unknown = _check_payload_keys(target_model, value, segments)
             if unknown is not None:
                 log_if_not_mcp(
                     "WARNING",

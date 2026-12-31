@@ -1,6 +1,6 @@
 use crate::cancellation::StopToken;
 use crate::error::DbError;
-use crate::types::{BatchResult, DbFileEntry, DbWriterBatch};
+use crate::types::{BatchResult, DbChunkEntry, DbFileEntry, DbWriterBatch};
 
 /// Smallest legal `DbConfig::insert_batch_size`: one row per INSERT statement.
 /// Delete-only entry points pass this because they never insert chunks; naming
@@ -63,6 +63,17 @@ pub trait DbBackend: Send {
     /// `ensure_all_hnsw_indexes()`) -- callers may invoke this on a backend
     /// that was only just `create_backend()`'d and never `.open()`ed.
     fn read_file_states(&self) -> Result<Vec<DbFileEntry>, DbError> {
+        Ok(Vec::new())
+    }
+
+    /// Existing chunk rows for the given file ids, ordered per file by
+    /// `(start_line, start_byte)` — the same order Python's
+    /// `_executor_get_chunks_by_file_id` uses, so the chunk-diff match picks
+    /// the same duplicate chunk ids. Deliberately `&self` (no writer
+    /// connection is opened), like `read_file_states`. Default: empty
+    /// (backends without a DuckDB read path treat every chunk as new).
+    fn read_file_chunks(&self, file_ids: &[i64]) -> Result<Vec<DbChunkEntry>, DbError> {
+        let _ = file_ids;
         Ok(Vec::new())
     }
 
