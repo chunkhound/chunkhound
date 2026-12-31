@@ -517,6 +517,7 @@ impl RealtimeConsumerCore {
                 .map(|e| (e.first_queued_at + self.config.max_wait_seconds).max(e.ready_at))
                 .min_by(f64::total_cmp),
             event_buffer_len: self.event_buffer.len(),
+            event_buffer_capacity: self.config.event_buffer_capacity,
             accepted_events: self.accepted_events,
             dropped_events: self.dropped_events,
             overflow_bursts: self.overflow_burst_count,
@@ -524,7 +525,8 @@ impl RealtimeConsumerCore {
         }
     }
 
-    /// Paths currently queued, awaiting a batch.
+    /// Paths currently queued, awaiting a batch. Test-only accessor.
+    #[cfg(test)]
     pub fn pending_files(&self) -> Vec<PathBuf> {
         self.pending.keys().cloned().collect()
     }
@@ -539,6 +541,8 @@ impl RealtimeConsumerCore {
     }
 
     /// Folder prefixes recorded for reconciliation, in request order.
+    /// Test-only accessor.
+    #[cfg(test)]
     pub fn folder_requests(&self) -> Vec<PathBuf> {
         self.folder_requests
             .iter()

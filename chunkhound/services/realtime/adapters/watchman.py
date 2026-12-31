@@ -435,21 +435,6 @@ class WatchmanRealtimeAdapter:
         self._context.record_translation_error()
         self._context.set_warning(warning)
 
-    def _record_translation_issue(
-        self,
-        payload: dict[str, object] | None,
-        message: str,
-    ) -> None:
-        if payload is None:
-            self._warn_translation_issue(message)
-            return
-        self._record_translation_loss_of_sync(
-            "translation_failure",
-            payload,
-            message,
-            failure_kind="translation_issue",
-        )
-
     def _record_translation_loss_of_sync(
         self,
         reason: str,

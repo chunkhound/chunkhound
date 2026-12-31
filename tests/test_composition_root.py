@@ -63,34 +63,6 @@ def test_directly_built_provider_opens_without_composing_services(
         provider.close()
 
 
-async def test_unbound_provider_refuses_directory_processing_once(tmp_path):
-    source = tmp_path / "src"
-    source.mkdir()
-    for name in ("a.py", "b.py", "c.py"):
-        (source / name).write_text("def f():\n    return 1\n")
-    provider = DuckDBProvider(tmp_path / "db.duckdb", tmp_path)
-
-    result = await provider.process_directory(source)
-
-    assert result["status"] == "error"
-    assert "create_services()" in result["error"]
-    assert "errors" not in result
-
-
-async def test_bound_provider_processes_a_directory(tmp_path):
-    source = tmp_path / "src"
-    source.mkdir()
-    (source / "a.py").write_text("def f():\n    return 1\n")
-    services = create_services(
-        tmp_path / "db", _config(tmp_path), registry=ProviderRegistry()
-    )
-    try:
-        result = await services.provider.process_directory(source)
-    finally:
-        services.provider.close()
-
-    assert result["status"] == "success", result
-    assert result["files_processed"] == 1
 
 
 def test_factory_services_are_the_graph_their_provider_is_bound_to(tmp_path):

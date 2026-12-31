@@ -10,7 +10,6 @@ metadata (chmod and touch use the same signal) and stays a change.
 
 from __future__ import annotations
 
-import asyncio
 import sys
 from pathlib import Path
 
@@ -96,10 +95,10 @@ def _assert_windows_notify_filter_omits_last_access(observer: object) -> None:
 
 
 async def _windows_access_time_stays_quiet(
-    source: Path, queue: asyncio.Queue[tuple[str, Path]]
+    source: Path, submitted: list[tuple[str, Path]]
 ) -> None:
     _set_access_time_only(source)
-    await _assert_quiet(queue)
+    await _assert_quiet(submitted)
 
 
 @pytest.mark.asyncio

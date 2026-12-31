@@ -169,18 +169,6 @@ class Database:
     # - Proper batching (parse→embed→store workflow)
     # =============================================================================
 
-    async def process_file(
-        self, file_path: Path, skip_embeddings: bool = False
-    ) -> dict[str, Any]:
-        """Process a file end-to-end: parse, chunk, and store in database.
-
-        # DELEGATION: IndexingCoordinator handles the complex workflow
-        # WORKFLOW: Parse(CPU) → Chunk(CPU) → Embed(IO) → Store(Serial)
-        # CONSTRAINT: One file at a time to prevent DB contention
-        # PERFORMANCE: Batching happens inside coordinator
-        """
-        return await self._indexing_coordinator.process_file(file_path, skip_embeddings)
-
     async def process_directory(
         self,
         directory: Path,

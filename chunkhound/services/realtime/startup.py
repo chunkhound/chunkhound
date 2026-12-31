@@ -472,23 +472,6 @@ class RealtimeStartupMixin:
         except Exception as error:  # pragma: no cover - defensive
             logger.warning(f"Realtime Rust consumer stop failed: {error}")
 
-    async def _cancel_processing_tasks(self) -> None:
-        if self.event_consumer_task:
-            self.event_consumer_task.cancel()
-            try:
-                await self.event_consumer_task
-            except asyncio.CancelledError:
-                pass
-            self.event_consumer_task = None
-
-        if self.process_task:
-            self.process_task.cancel()
-            try:
-                await self.process_task
-            except asyncio.CancelledError:
-                pass
-            self.process_task = None
-
     async def _stop_observer(self) -> None:
         if self.observer:
             self.observer.stop()
@@ -606,10 +589,6 @@ class RealtimeStartupMixin:
             loop = asyncio.get_event_loop()
             self._realtime_loop = loop
 
-            # Start all necessary tasks
-            self.event_consumer_task = asyncio.create_task(self._consume_events())
-            self.process_task = asyncio.create_task(self._process_loop())
-
             await self._monitor_adapter.start(effective_watch_path, loop)
             if not self._start_still_owned(start_generation):
                 return
@@ -643,7 +622,6 @@ class RealtimeStartupMixin:
             self._emit_status_update()
         except Exception as error:
             self._fail_startup_phase("realtime_start", str(error))
-            await self._cancel_processing_tasks()
             await self._stop_rust_consumer()
             raise
         finally:
@@ -677,8 +655,6 @@ class RealtimeStartupMixin:
         self._watchdog_bootstrap_future = None
         self._watchdog_bootstrap_abort = threading.Event()
 
-        await self._cancel_processing_tasks()
-
         if self._resync_dispatch_task:
             self._resync_dispatch_task.cancel()
             try:
@@ -687,31 +663,12 @@ class RealtimeStartupMixin:
                 pass
             self._resync_dispatch_task = None
 
-        # Cancel all active debounce tasks
-        # Defensive: clear all deduplication state (debounce + scan-tracked files).
-        # pending_files tracks both change-debounced and scan-priority files; stop() is
-        # the only place that purges scan entries.
-        self._pending_debounce.clear()
-        self.pending_files.clear()
         await self._transient_tasks.cancel_all()
 
-        self._pending_debounce.clear()
-        self._pending_mutations.clear()
-        self._pending_path_counts.clear()
-        self.pending_files.clear()
-        self._next_source_generation = 0
-        self._latest_source_generation_by_path.clear()
-        self._event_pressure_by_path.clear()
         # cancel_all() above cancelled any pending trailing filtered-status
         # publish; the final update below carries its counters.
         self._filtered_status_flush_pending = False
         self._filtered_status_last_emit = float("-inf")
-        self._active_change_generations.clear()
-        self._reserved_follow_up_change_generations.clear()
-        self.file_queue = asyncio.PriorityQueue()
-        self.event_queue = asyncio.Queue(maxsize=self._EVENT_QUEUE_MAXSIZE)
-        self._queue_sequence = 0
-        self._next_mutation_id = 0
 
         self._service_state = "stopped"
         self._monitor_adapter = None
@@ -879,21 +836,17 @@ class RealtimeStartupMixin:
             # Called on the watchdog thread; the service state lives on the loop.
             loop.call_soon_threadsafe(self._record_inotify_overflow)
 
-        # With the Rust consumer selected (the default), events are handed
-        # to `submit_event` directly (thread-safe, no loop hop); otherwise
-        # the asyncio queue path
-        # is unchanged. `submit_event` records the queue result itself, so the
-        # producer-side status counters keep working either way. The consumer
-        # was built in start(); ensure_rust_consumer() returns None while the
-        # service is stopping, keeping the queue path in that case.
-        submit_callback = None
-        if self._rust_realtime_consumer_enabled():
-            consumer = self.ensure_rust_consumer()
-            if consumer is not None:
-                submit_callback = consumer.submit_event
+        # Events are handed to `submit_event` directly (thread-safe, no loop
+        # hop). `submit_event` records the queue result itself, so the
+        # producer-side status counters keep working. The consumer was built
+        # in start() (which fails loudly if it cannot be); it is None only
+        # while the service is stopping (or when this bootstrap is driven
+        # directly without start(), as in filter-only handler tests), in
+        # which case the handler records a `no_consumer` drop.
+        consumer = self.ensure_rust_consumer()
+        submit_callback = consumer.submit_event if consumer is not None else None
 
         event_handler = SimpleEventHandler(
-            self.event_queue,
             self.config,
             loop,
             root_path=watch_path,
@@ -939,8 +892,3 @@ class RealtimeStartupMixin:
         self._stop_bootstrap_observer(observer)
         raise RuntimeError("Observer failed to start within timeout")
 
-    async def _add_subdirectories_progressively(self, root_path: Path) -> None:
-        """No longer needed - using recursive monitoring."""
-        logger.debug(
-            "Progressive directory addition skipped (using recursive monitoring)"
-        )
