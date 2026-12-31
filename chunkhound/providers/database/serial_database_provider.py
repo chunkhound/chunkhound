@@ -177,15 +177,11 @@ class SerialDatabaseProvider(ABC):
             self._open()
 
     def _open(self) -> None:
-        """Compose the services if needed, then open the database.
+        """Open the database.
 
         Runs once per readiness attempt; subclasses extend it.
         """
         try:
-            # A directly built provider composes its own services. Compose before
-            # opening, so a composition failure leaves no connection or file lock.
-            self._initialize_shared_instances()
-
             # Execute connection in DB thread to ensure proper initialization
             self._execute_in_db_thread_sync("connect")
 
@@ -322,25 +318,6 @@ class SerialDatabaseProvider(ABC):
         self._search_service = search_service
         self._embedding_service = embedding_service
         self._services_initialized = True
-
-    def _initialize_shared_instances(self) -> None:
-        """Compose directly constructed providers locally, without reopening them."""
-        if self._services_initialized:
-            return
-        # TODO(#856): delete once every provider is bound by the registry that owns
-        # it; until then a directly built provider needs this standalone graph.
-        # Imported here: the registry and config modules import this interface.
-        from chunkhound.core.config.config import Config
-        from chunkhound.core.config.database_config import DatabaseConfig
-        from chunkhound.registry import ProviderRegistry
-
-        config = Config(
-            target_dir=self._base_directory,
-            database=self.config or DatabaseConfig(),
-            embeddings_disabled=self.embedding_manager is None,
-            skip_layers={"env", "global", "local_config", "config_file", "cli"},
-        )
-        ProviderRegistry().configure_existing(self, config, self.embedding_manager)
 
     # Default _executor_* methods that subclasses can override
 
