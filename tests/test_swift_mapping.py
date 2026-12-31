@@ -1496,3 +1496,81 @@ class TestSwiftSymbols:
             {"name": "b", "value": "max(2, 3)", "type": "Int"},
             {"name": "c", "value": '"x" + "y"'},
         ]
+
+
+class TestSwiftTopLevelCode:
+    """main.swift, scripts and Package.swift have code outside any declaration."""
+
+    def test_top_level_code_is_indexed(self):
+        """Test that no line of a script is missing from the index."""
+        content = """import Vapor
+
+let app = try await Application.make(.detect())
+app.serverConfiguration.port = 8080
+app.get("users", ":id") { req async throws -> User in
+    try await User.find(req.parameters.get("id"), on: req.db)
+}
+guard let path = CommandLine.arguments.last else { exit(1) }
+if app.environment == .development { seed() }
+for name in names { register(name) }
+while queue.isBusy { wait() }
+repeat { poll() } while !queue.isDone
+switch mode {
+case .once: runOnce()
+default: runForever()
+}
+do { try migrate() } catch { print(error) }
+defer { cleanup() }
+await warmUp()
+#registerPlugins
+try await app.execute()
+"""
+        indexed = "\n".join(c.code for c in parse_swift(content))
+
+        missing = [line for line in content.splitlines() if line not in indexed]
+        assert missing == []
+
+    @pytest.mark.parametrize(
+        ("statement", "symbol"),
+        [
+            ('app.get("users") { _ in "OK" }', "app.get"),
+            ("try await app.execute()", "app.execute"),
+            ("app.server.port = 8080", "app.server.port"),
+            ("_ = try connect()", "connect"),
+            ('#Preview("Dark") {\n    ContentView()\n}', "#Preview"),
+            ("if isDebug {\n    seed()\n}", "statement_line_3"),
+        ],
+    )
+    def test_statement_symbol(self, statement, symbol):
+        """Test that a statement is named by what it calls or assigns to."""
+        chunks = parse_swift(f"import App\n\n{statement}\n")
+
+        assert_chunk_contains(chunks, statement, ChunkType.BLOCK, symbol)
+
+    def test_nested_function_is_not_indexed_twice(self):
+        """Test that a function in a top-level statement is only its own chunk."""
+        chunks = parse_swift(
+            "if isDebug {\n"
+            "    func seed() {\n"
+            '        print("inside the function")\n'
+            "    }\n"
+            "    seed()\n"
+            "}\n"
+        )
+
+        assert_chunk_contains(chunks, "func seed()", ChunkType.FUNCTION, "seed")
+        indexed = "\n".join(c.code for c in chunks)
+        assert indexed.count("inside the function") == 1
+
+    def test_macro_declaration(self):
+        """Test that a macro is found under its own name."""
+        chunks = parse_swift(
+            "@freestanding(expression)\n"
+            "public macro stringify<T>(_ value: T) -> (T, String) =\n"
+            '    #externalMacro(module: "Macros", type: "StringifyMacro")\n'
+        )
+
+        macro = assert_chunk_contains(
+            chunks, "macro stringify", ChunkType.MACRO, "stringify"
+        )
+        assert "StringifyMacro" in macro.code

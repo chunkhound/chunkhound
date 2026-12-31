@@ -9,8 +9,11 @@ for the unified parser system. It handles Swift's unique features including:
 - Property wrappers (@State, @Published, etc.)
 - Functions and methods
 - Enums with associated values
+- Macro declarations
+- Top-level code, as in main.swift, Package.swift and #Preview blocks
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +21,26 @@ from loguru import logger
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
-from chunkhound.parsers.universal_engine import UniversalConcept
+from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
 
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
+
+# Code that runs with the file: main.swift, scripts, Package.swift. The grammar
+# parses `#Preview { ... }` and `defer { ... }` as calls.
+_TOP_LEVEL_STATEMENT_TYPES = (
+    "assignment",
+    "await_expression",
+    "call_expression",
+    "do_statement",
+    "for_statement",
+    "guard_statement",
+    "if_statement",
+    "macro_invocation",
+    "repeat_while_statement",
+    "switch_statement",
+    "try_expression",
+    "while_statement",
+)
 
 
 class SwiftMapping(BaseMapping):
@@ -401,6 +421,38 @@ class SwiftMapping(BaseMapping):
                 return True
         return False
 
+    def _extract_statement_name(self, node: TSNode, source: str) -> str:
+        """Name a top-level statement by what it calls or assigns to.
+
+        Args:
+            node: Tree-sitter node of the statement
+            source: Source code string
+
+        Returns:
+            `app.get` for `try await app.get("x") { ... }`, `app.port` for
+            `app.port = 80`, `statement_line_<n>` for control flow
+        """
+        target: TSNode | None = node
+        while target and (
+            target.type in ("try_expression", "await_expression")
+            # `_ = run()` assigns to nothing
+            or target.type == "assignment"
+            and self.get_node_text(target.children[0], source) == "_"
+        ):
+            target = target.named_child(target.named_child_count - 1)
+
+        if target and target.type == "assignment":
+            target = target.named_child(0)
+        elif target and target.type not in ("call_expression", "macro_invocation"):
+            target = None
+
+        if target:
+            # Up to the first argument list or closure
+            name = re.split(r"[({]", self.get_node_text(target, source), maxsplit=1)[0]
+            if name.strip():
+                return " ".join(name.split())
+        return f"statement_line_{node.start_point[0] + 1}"
+
     def should_include_node(self, node: TSNode | None, source: str) -> bool:
         """Determine if a Swift node should be included as a chunk.
 
@@ -464,7 +516,13 @@ class SwiftMapping(BaseMapping):
             (enum_class_body (subscript_declaration) @definition)
 
             (typealias_declaration) @definition
+
+            (macro_declaration) @definition
             """
+
+        elif concept == UniversalConcept.BLOCK:
+            statements = " ".join(f"({t})" for t in _TOP_LEVEL_STATEMENT_TYPES)
+            return f"(source_file [{statements}] @definition)"
 
         elif concept == UniversalConcept.COMMENT:
             return """
@@ -534,7 +592,18 @@ class SwiftMapping(BaseMapping):
                     if name_node:
                         return self.get_node_text(name_node, source).strip()
 
+                # Macros
+                elif def_node.type == "macro_declaration":
+                    name_node = self.find_child_by_type(def_node, "simple_identifier")
+                    if name_node:
+                        return self.get_node_text(name_node, source).strip()
+
             return "unnamed_definition"
+
+        elif concept == UniversalConcept.BLOCK:
+            if "definition" in captures:
+                return self._extract_statement_name(captures["definition"], source)
+            return "unnamed_block"
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
@@ -707,6 +776,12 @@ class SwiftMapping(BaseMapping):
 
                 elif def_node.type == "typealias_declaration":
                     metadata["kind"] = "type_alias"
+
+                elif def_node.type == "macro_declaration":
+                    metadata["kind"] = "macro"
+
+        elif concept == UniversalConcept.BLOCK:
+            metadata[TOP_LEVEL_STATEMENT] = True
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
