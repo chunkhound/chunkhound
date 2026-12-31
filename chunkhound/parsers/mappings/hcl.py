@@ -25,7 +25,10 @@ class HclMapping(BaseMapping):
     def __init__(self) -> None:
         super().__init__(Language.HCL)
         # Every definition carries all the constants of its file, because chunks with
-        # equal text are deduplicated. Kept for the last file, so it is read once.
+        # equal text are deduplicated. The extractor passes the same `bytes` object
+        # for all of them, so comparing identity is enough to read each file once.
+        # Only the last file is kept. The pair is replaced in one assignment, so
+        # threads that share the mapping can at worst read a file again.
         self._file_constants: tuple[bytes, list[dict[str, str]]] = (b"", [])
 
     # --- BaseMapping abstract API (not directly used by the universal adapter) ---
@@ -457,7 +460,8 @@ class HclMapping(BaseMapping):
                 if kind in found:
                     values = self._block_values(node, content)
                     found[kind] += self._block_constants(kind, labels, values)
-            # Blocks can be nested, such as `data` inside `check`
+            # Blocks can be nested, such as `data` inside `check`. ERROR is included on
+            # purpose: after a syntax error, valid blocks can end up inside that node.
             pending += [
                 child
                 for child in reversed(node.children)
@@ -504,8 +508,9 @@ class HclMapping(BaseMapping):
             node = pending.pop()  # Last one first, so earlier positions stay valid
             start = node.start_byte - value.start_byte
             if start >= len(text):
-                continue
+                continue  # Starts after the first line
             if node.type == "comment":
+                # If it ends on a later line, the slice after it is empty
                 text = text[:start] + b" " + text[node.end_byte - value.start_byte :]
             pending += node.children
         return text.decode("utf-8").strip()[:MAX_CONSTANT_VALUE_LENGTH]

@@ -7,6 +7,7 @@ with no mocks. Following the pattern from test_hcl_mapping.py.
 import pytest
 
 from chunkhound.core.types.common import FileId, Language
+from chunkhound.parsers.mappings.hcl import HclMapping
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.parsers.universal_engine import UniversalConcept
 
@@ -1355,6 +1356,9 @@ local DEFAULT_TIMEOUT = 30
         ("<<-EOT\n  A=1 # \"\n  url: http://${h}/ }\n  EOT", "<<-EOT"),
         ("{}", "{}"),
         ('{\n  a = "}" # note\n  b = { c = 1 }\n}', "{"),
+        ("[1, /* two\n  lines */ 2]", "[1,"),
+        ("[/* one */ 1, /* two\n  lines */ 2]", "[  1,"),
+        ("/* two\n  lines */ 5", "5"),
     ],
     ids=[
         "url",
@@ -1375,6 +1379,9 @@ local DEFAULT_TIMEOUT = 30
         "heredoc",
         "empty_object",
         "nested_object",
+        "multiline_comment_inside",
+        "comments_on_the_first_line",
+        "leading_multiline_comment",
     ],
 )
 def test_hcl_constants_keep_text_and_drop_comments(parse_constants, written, expected):
@@ -1414,3 +1421,63 @@ variable "second" {
 """
     constants = parse_file_constants(code, "variables.tf", Language.HCL)
     assert {c["name"] for c in constants} == {"var.first", "var.second"}
+
+
+def test_hcl_nested_data_block_is_extracted(parse_constants):
+    """A `data` block inside `check` is a constant, and the `check` itself is not."""
+    code = """
+check "health" {
+  data "http" "site" {
+    url = "https://example.com"
+  }
+  assert {
+    condition = data.http.site.status_code == 200
+  }
+}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {(c["name"], c["value"]) for c in constants} == {("data.http.site", "")}
+
+
+def test_hcl_constants_around_a_syntax_error_are_kept(parse_constants):
+    """Here tree-sitter puts the valid block before the error in an ERROR node."""
+    code = """
+variable "before" {
+  default = 1
+}
+{
+  default = 2
+}
+variable "after" {
+  default = 3
+}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {c["name"]: c["value"] for c in constants} == {
+        "var.before": "1",
+        "var.after": "3",
+    }
+
+
+def test_hcl_constants_are_read_once_per_file(monkeypatch):
+    """Reading them again for every definition is quadratic in the file size."""
+    reads = []
+    read_file_constants = HclMapping._read_file_constants
+
+    def counting_read(self, node, content):
+        reads.append(content)
+        return read_file_constants(self, node, content)
+
+    monkeypatch.setattr(HclMapping, "_read_file_constants", counting_read)
+    parser = ParserFactory().create_parser(Language.HCL)
+
+    files = [
+        "".join(f'variable "{name}{i}" {{\n  default = {i}\n}}\n' for i in range(20))
+        for name in ("a", "b")
+    ]
+    for code, name in zip(files, ("a", "b")):
+        chunks = parser.parse_content(code, f"{name}.tf", FileId(1))
+        constants = [c for chunk in chunks for c in chunk.metadata.get("constants", [])]
+        assert {c["name"] for c in constants} == {f"var.{name}{i}" for i in range(20)}
+
+    assert reads == [code.encode() for code in files]
