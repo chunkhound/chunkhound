@@ -15,6 +15,7 @@ from loguru import logger
 from chunkhound.core.types.common import ChunkType, Language
 
 if TYPE_CHECKING:
+    from chunkhound.core.config.indexing_config import IndexingConfig
     from chunkhound.parsers.universal_engine import UniversalConcept
 
 from tree_sitter import Node as TSNode
@@ -478,6 +479,15 @@ class BaseMapping(ABC):
         if not source_file.is_absolute() and base_dir:
             source_dir = base_dir / source_file.parent
         return source_dir
+
+    def configure_import_resolution(self, indexing: "IndexingConfig | None") -> None:
+        """Tell the mapping which files the project indexes.
+
+        Override where ``resolve_import_paths`` searches the project.
+        """
+
+    def clear_import_cache(self) -> None:
+        """Forget what ``resolve_import_paths`` learned about the project."""
 
     def resolve_import_paths(
         self,

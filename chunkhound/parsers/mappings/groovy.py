@@ -16,15 +16,21 @@ from tree_sitter import Node as TSNode
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+from ._shared.jvm_imports import (
+    GROOVY_EXTENSIONS,
+    JvmImportMapping,
+    JvmImportResolver,
+)
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 
-class GroovyMapping(BaseMapping):
+class GroovyMapping(JvmImportMapping, BaseMapping):
     """Groovy-specific tree-sitter mapping for semantic code extraction."""
 
     def __init__(self) -> None:
         """Initialize Groovy mapping."""
         super().__init__(Language.GROOVY)
+        self._jvm_imports = JvmImportResolver()
 
     def get_function_query(self) -> str:
         """Get tree-sitter query pattern for Groovy method definitions.
@@ -703,25 +709,14 @@ class GroovyMapping(BaseMapping):
         Returns:
             Path to the imported file (empty list if not found)
         """
-        # Extract class path: import com.example.Foo; or import static com.example.Foo.bar;
-        match = re.search(r"import\s+(?:static\s+)?([\w.]+);?", import_text)
+        # A static import, an alias or a wildcard can follow the class
+        match = re.search(r"import\s+(?:static\s+)?([\w.$]+)", import_text)
         if not match:
             return []
 
-        class_path = match.group(1)
-        if not class_path:
-            return []
-
-        # Convert to file path (last part is class name)
-        rel_path = class_path.replace(".", "/") + ".groovy"
-
-        # Try common source directories
-        for prefix in ["", "src/main/groovy/", "src/", "app/src/main/groovy/"]:
-            full_path = base_dir / prefix / rel_path
-            if full_path.exists():
-                return [full_path]
-
-        return []
+        return self._jvm_imports.resolve(
+            match.group(1).rstrip("."), GROOVY_EXTENSIONS, base_dir, source_file
+        )
 
     # LanguageMapping protocol methods
     def get_query_for_concept(self, concept: UniversalConcept) -> str | None:

@@ -15,15 +15,21 @@ from tree_sitter import Node as TSNode
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+from ._shared.jvm_imports import (
+    JAVA_EXTENSIONS,
+    JvmImportMapping,
+    JvmImportResolver,
+)
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
 
-class JavaMapping(BaseMapping):
+class JavaMapping(JvmImportMapping, BaseMapping):
     """Java-specific tree-sitter mapping for semantic code extraction."""
 
     def __init__(self) -> None:
         """Initialize Java mapping."""
         super().__init__(Language.JAVA)
+        self._jvm_imports = JvmImportResolver()
 
     def get_function_query(self) -> str:
         """Get tree-sitter query pattern for Java method definitions.
@@ -464,26 +470,14 @@ class JavaMapping(BaseMapping):
         Returns:
             Path to the imported file (empty list if not found)
         """
-        # Extract class path: import com.example.Foo;
-        # or import static com.example.Foo.bar;
-        match = re.search(r"import\s+(?:static\s+)?([\w.]+);", import_text)
+        # A static import, an alias or a wildcard can follow the class
+        match = re.search(r"import\s+(?:static\s+)?([\w.$]+)", import_text)
         if not match:
             return []
 
-        class_path = match.group(1)
-        if not class_path:
-            return []
-
-        # Convert to file path (last part is class name)
-        rel_path = class_path.replace(".", "/") + ".java"
-
-        # Try common source directories
-        for prefix in ["", "src/main/java/", "src/", "app/src/main/java/"]:
-            full_path = base_dir / prefix / rel_path
-            if full_path.exists():
-                return [full_path]
-
-        return []
+        return self._jvm_imports.resolve(
+            match.group(1).rstrip("."), JAVA_EXTENSIONS, base_dir, source_file
+        )
 
     def extract_constants(
         self,

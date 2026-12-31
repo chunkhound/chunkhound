@@ -27,24 +27,37 @@ Usage:
 """
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.services.research.shared.import_context import ImportContextService
+
+if TYPE_CHECKING:
+    from chunkhound.core.config.indexing_config import IndexingConfig
 
 
 class ImportResolverService:
     """Resolve import statements to source file paths."""
 
-    def __init__(self, parser_factory: ParserFactory):
+    def __init__(
+        self,
+        parser_factory: ParserFactory,
+        indexing: "IndexingConfig | None" = None,
+    ):
         """Initialize import resolver service.
 
         Args:
             parser_factory: Factory for creating parsers
+            indexing: Settings the project is indexed with, so that imports only
+                resolve to files that can be in the database
         """
         self._parser_factory = parser_factory
+        self._indexing = indexing
+        # Mappings used so far, which can keep what they learned about a project
+        self._mappings: set[BaseMapping] = set()
         self._import_context_service = ImportContextService(parser_factory)
         # Cache: (file_path, import_text) -> resolved_paths
         self._resolution_cache: dict[tuple[str, str], list[Path]] = {}
@@ -78,6 +91,9 @@ class ImportResolverService:
             >>> paths
             [Path('/project/src/utils.py')]  # pathlib is external, skipped
         """
+        # A relative base would be joined twice when a mapping anchors to it
+        base_dir = base_dir.absolute()
+
         # Extract imports using ImportContextService
         import_statements = self._import_context_service.get_file_imports(
             file_path, content
@@ -96,6 +112,9 @@ class ImportResolverService:
             return []
 
         mapping = parser.extractor.mapping
+        if isinstance(mapping, BaseMapping):
+            mapping.configure_import_resolution(self._indexing)
+            self._mappings.add(mapping)
         # Mappings anchor dotted imports to source_file.parent, so a relative
         # database path would resolve imports against the process working directory.
         source_file = Path(file_path)
@@ -157,6 +176,8 @@ class ImportResolverService:
 
         self._import_context_service.clear_cache()
         self._resolution_cache.clear()
+        for mapping in self._mappings:
+            mapping.clear_import_cache()
 
         logger.debug(
             f"Cleared import resolver caches "

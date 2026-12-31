@@ -25,7 +25,7 @@ def _create_import_resolver(config: Config) -> "ImportResolverService | None":
         ImportResolverService,
     )
 
-    return ImportResolverService(ParserFactory())
+    return ImportResolverService(ParserFactory(), config.indexing)
 
 
 def _create_v1_service(

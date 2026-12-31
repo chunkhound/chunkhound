@@ -78,6 +78,22 @@ def _compile_gitignore_lines(
     return spec, _spec_rules(spec, [dir_only for _pattern, dir_only in lines])
 
 
+def global_gitignore_excludes() -> list[str]:
+    """Global gitignore patterns that are safe in a flat exclude list.
+
+    Negations are dropped because a flat list cannot invert, and so are
+    catch-all wildcards, which would exclude everything without them.
+    """
+    catch_all = ("*", "**/*", "**/**", "**")
+    patterns = []
+    for pattern in _collect_global_gitignore_patterns():
+        if pattern in catch_all:
+            logger.debug(f"Skipping overly broad global gitignore pattern: {pattern}")
+        elif not pattern.startswith("!"):
+            patterns.append(pattern)
+    return patterns
+
+
 def _collect_global_gitignore_patterns() -> list[str]:
     """Collect patterns from the global gitignore file.
 
