@@ -123,6 +123,24 @@ class SqlMapping(BaseMapping):
             return self.get_node_text(ident, source).strip()
         return ""
 
+    def _statement_tail(self, definition: TSNode) -> TSNode | None:
+        """The last node of the statement that the grammar could not parse.
+
+        At syntax that tree-sitter-sql does not know, such as the column type
+        TIMESTAMPTZ(6), the definition ends and the rest of the statement
+        follows as ERROR nodes. None if the definition is complete.
+        """
+        statement = definition.parent
+        tail: TSNode | None = None
+        following = statement.next_sibling if statement else None
+        while following is not None and following.type == "ERROR":
+            for child in following.children:
+                if child.type == ";":
+                    return child  # the rest belongs to later statements
+            tail = following
+            following = following.next_sibling
+        return tail
+
     # LanguageMapping protocol methods
     def get_query_for_concept(self, concept: UniversalConcept) -> str | None:
         """Get tree-sitter query for universal concept in SQL."""
@@ -201,7 +219,10 @@ class SqlMapping(BaseMapping):
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, TSNode], content: bytes
     ) -> str:
-        """Extract content from captures for this concept."""
+        """Extract content from captures for this concept.
+
+        A definition runs to the end of its statement, see _statement_tail.
+        """
 
         source = content.decode("utf-8")
 
@@ -213,7 +234,11 @@ class SqlMapping(BaseMapping):
             return self.get_node_text(node, source)
         elif "definition" in captures:
             node = captures["definition"]
-            return self.get_node_text(node, source)
+            tail = self._statement_tail(node)
+            if tail is None:
+                return self.get_node_text(node, source)
+            captures["definition_end"] = tail
+            return content[node.start_byte : tail.end_byte].decode("utf-8")
         elif captures:
             node = list(captures.values())[0]
             return self.get_node_text(node, source)

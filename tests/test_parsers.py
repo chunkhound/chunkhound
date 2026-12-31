@@ -389,6 +389,64 @@ class TestSqlMetadata:
         ]
         assert chunks[0].code == sql.rstrip(";")
 
+    @pytest.mark.parametrize(
+        ("statement", "symbol"),
+        [
+            (
+                """CREATE TABLE "account" (
+    "id" UUID NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL,
+    "owner" TEXT DEFAULT ';'
+);""",
+                'table_"account"',
+            ),
+            (
+                """CREATE TABLE città (
+    a TIMESTAMPTZ(6) NOT NULL, -- set by the app; never null
+    è INT
+);""",
+                "table_città",
+            ),
+            ("ALTER TABLE x ADD INDEX i (a, b);", "alter_table_x"),
+            ("ALTER TABLE x DROP FOREIGN KEY fk_owner;", "alter_table_x"),
+            ("CREATE TABLE x (id INT) ENGINE = Log ORDER BY id;", "table_x"),
+        ],
+    )
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    def test_sql_statement_with_unknown_syntax_is_indexed_to_its_end(
+        self, statement, symbol, newline
+    ):
+        """What the grammar cannot parse still belongs to its statement."""
+        # The view is not a neighbour that small chunks are merged with
+        sql = f"{statement}\n\n\n\n\n\n\nCREATE VIEW v AS SELECT 1;"
+        parser = get_parser_factory().create_parser(Language.SQL)
+
+        chunks = parser.parse_content(
+            sql.replace("\n", newline), "migration.sql", FileId(1)
+        )
+
+        chunks = [c for c in chunks if c.chunk_type != ChunkType.COMMENT]
+        end = statement.count("\n") + 1
+        assert [(c.symbol, c.start_line, c.end_line) for c in chunks] == [
+            (symbol, 1, end),
+            ("view_v", end + 7, end + 7),
+        ]
+        assert chunks[0].code == statement.rstrip(";")
+
+    def test_sql_unparsed_rest_does_not_reach_into_the_next_statement(self):
+        """The rest of a statement stops at its semicolon."""
+        sql = "ALTER TABLE x ADD INDEX i (a);\nDROP TABLE y;"
+        parser = get_parser_factory().create_parser(Language.SQL)
+        content = sql.encode()
+        root = parser.engine.parse_to_ast(sql).root_node
+
+        chunks = parser.extractor.extract_all_concepts(root, content)
+
+        assert [c.content for c in chunks] == [
+            "ALTER TABLE x ADD INDEX i (a)",
+            "DROP TABLE y",
+        ]
+
     def test_every_sql_definition_row_matches_a_real_statement(self):
         """Each row of the table names a node that the installed grammar produces."""
         statements = {
