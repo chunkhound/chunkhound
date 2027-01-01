@@ -390,10 +390,13 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
         if resolved_max_tokens is not None:
             request_params["max_output_tokens"] = resolved_max_tokens
 
-        response_schema = json_schema
+        validation_schema = json_schema
         if self._supports_structured_outputs:
-            response_schema = normalize_schema_for_structured_outputs(
+            wire_schema = normalize_schema_for_structured_outputs(
                 json_schema, require_all_properties=True
+            )
+            validation_schema = normalize_schema_for_structured_outputs(
+                json_schema, widen_optional_properties=True
             )
             # Responses API uses text.format for native structured outputs.
             request_params["text"] = {
@@ -401,7 +404,7 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
                     "type": "json_schema",
                     "name": "structured_response",
                     "strict": True,
-                    "schema": response_schema,
+                    "schema": wire_schema,
                 }
             }
         else:
@@ -477,7 +480,7 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
                 )
 
             # Parse JSON
-            parsed = self._parse_structured_response(content, response_schema)
+            parsed = self._parse_structured_response(content, validation_schema)
             return parsed
 
         except json.JSONDecodeError as e:

@@ -1006,6 +1006,8 @@ class TestStructuredOutputContract:
         gap_item = wire_schema["properties"]["gaps"]["items"]
         assert gap_item["additionalProperties"] is False
         assert gap_item["required"] == ["query", "confidence"]
+        assert "minimum" not in gap_item["properties"]["confidence"]
+        assert "maximum" not in gap_item["properties"]["confidence"]
 
         meta_def = wire_schema["$defs"]["Meta"]
         assert meta_def["additionalProperties"] is False
@@ -1021,6 +1023,18 @@ class TestStructuredOutputContract:
         assert (
             caller_schema["$defs"]["Meta"]["additionalProperties"]
             is snapshot["defs_ap"]
+        )
+        assert (
+            caller_schema["properties"]["gaps"]["items"]["properties"]["confidence"][
+                "minimum"
+            ]
+            == 0.0
+        )
+        assert (
+            caller_schema["properties"]["gaps"]["items"]["properties"]["confidence"][
+                "maximum"
+            ]
+            == 1.0
         )
 
     @pytest.mark.asyncio
@@ -1259,14 +1273,81 @@ class TestStructuredOutputContract:
         result = await provider.complete_structured("?", json_schema=caller_schema)
 
         assert result == {"queries": [{"query": "q", "aspect": None}]}
-        wire_obj = mock_openai.call_args[1]["response_format"]["json_schema"][
+        wire_queries = mock_openai.call_args[1]["response_format"]["json_schema"][
             "schema"
-        ]["properties"]["queries"]["items"]["anyOf"][1]
+        ]["properties"]["queries"]
+        assert "minItems" not in wire_queries
+        assert "maxItems" not in wire_queries
+        wire_obj = wire_queries["items"]["anyOf"][1]
         assert wire_obj["required"] == ["query", "aspect"]
         assert wire_obj["properties"]["aspect"] == {"type": ["string", "null"]}
+        assert caller_schema["properties"]["queries"]["minItems"] == 1
+        assert caller_schema["properties"]["queries"]["maxItems"] == 3
         assert caller_schema["properties"]["queries"]["items"]["anyOf"][1][
             "required"
         ] == ["query"]
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_accepts_omitted_optional_property(
+        self, mock_openai
+    ):
+        """Strict wire promotes optional keys while validation accepts omitting them."""
+        mock_openai.return_value = self._make_resp('{"query": "q1"}')
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "aspect": {"type": "string"},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"query": "q1"}
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["required"] == ["query", "aspect"]
+        assert wire["properties"]["aspect"] == {"type": ["string", "null"]}
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_oneof_ref_nullable_and_typed_enum_null(
+        self, mock_openai
+    ):
+        """Wire mode avoids duplicate oneOf null and handles typed enum with None."""
+        mock_openai.return_value = self._make_resp(
+            '{"oneof_ref": null, "typed_enum": null}'
+        )
+        caller_schema = {
+            "$defs": {
+                "NullableStr": {"type": ["string", "null"]},
+            },
+            "type": "object",
+            "properties": {
+                "oneof_ref": {
+                    "oneOf": [
+                        {"$ref": "#/$defs/NullableStr"},
+                        {"type": "integer"},
+                    ]
+                },
+                "typed_enum": {"type": "string", "enum": ["x", None]},
+            },
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"oneof_ref": None, "typed_enum": None}
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["properties"]["oneof_ref"]["oneOf"] == [
+            {"$ref": "#/$defs/NullableStr"},
+            {"type": "integer"},
+        ]
+        assert wire["properties"]["typed_enum"] == {
+            "type": ["string", "null"],
+            "enum": ["x", None],
+        }
 
     @pytest.mark.asyncio
     async def test_complete_structured_typed_normalizes_for_strict_mode(
@@ -1375,6 +1456,55 @@ class TestStructuredOutputContract:
             )
         )
         with pytest.raises(RuntimeError, match="schema validation failed at title"):
+            await provider.complete_structured_typed("?", Payload)
+
+    @pytest.mark.asyncio
+    async def test_complete_structured_typed_union_branches_by_field_type(
+        self, mock_openai
+    ):
+        """Union members with shared keys match by type before restoring defaults."""
+        from pydantic import BaseModel, Field
+
+        class Text(BaseModel):
+            code: str
+            tags: list[str] = Field(default_factory=list)
+
+        class Numeric(BaseModel):
+            code: int
+            tags: list[str] = Field(default_factory=list)
+
+        class Wrapper(BaseModel):
+            item: Text | Numeric
+
+        provider = _provider(supports_structured_outputs=True)
+
+        mock_openai.return_value = self._make_resp(
+            '{"item": {"code": "hello", "tags": null}}'
+        )
+        parsed_text = await provider.complete_structured_typed("?", Wrapper)
+        assert parsed_text == Wrapper(item=Text(code="hello", tags=[]))
+
+        mock_openai.return_value = self._make_resp(
+            '{"item": {"code": 42, "tags": null}}'
+        )
+        parsed_num = await provider.complete_structured_typed("?", Wrapper)
+        assert parsed_num == Wrapper(item=Numeric(code=42, tags=[]))
+
+    @pytest.mark.asyncio
+    async def test_non_strict_complete_structured_typed_rejects_null_default_factory(
+        self, mock_openai
+    ):
+        """sso=False does not strip promoted nulls; null on non-nullable list fails."""
+        from pydantic import BaseModel, Field
+
+        class Payload(BaseModel):
+            title: str
+            tags: list[str] = Field(default_factory=list)
+
+        mock_openai.return_value = self._make_resp('{"title": "ok", "tags": null}')
+        provider = _provider(supports_structured_outputs=False)
+
+        with pytest.raises(RuntimeError, match="schema validation failed at tags"):
             await provider.complete_structured_typed("?", Payload)
 
     @pytest.mark.asyncio

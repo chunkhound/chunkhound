@@ -533,14 +533,108 @@ class TestOpenAILLMProvider:
         result = await provider.complete_structured("Generate queries", caller_schema)
 
         assert result == {"queries": [{"query": "q", "aspect": None}]}
-        wire_obj = mock_openai_client.responses.create.call_args[1]["text"]["format"][
-            "schema"
-        ]["properties"]["queries"]["items"]["anyOf"][1]
+        wire_queries = mock_openai_client.responses.create.call_args[1]["text"][
+            "format"
+        ]["schema"]["properties"]["queries"]
+        assert "minItems" not in wire_queries
+        assert "maxItems" not in wire_queries
+        wire_obj = wire_queries["items"]["anyOf"][1]
         assert wire_obj["required"] == ["query", "aspect"]
         assert wire_obj["properties"]["aspect"] == {"type": ["string", "null"]}
+        assert caller_schema["properties"]["queries"]["minItems"] == 1
+        assert caller_schema["properties"]["queries"]["maxItems"] == 3
         assert caller_schema["properties"]["queries"]["items"]["anyOf"][1][
             "required"
         ] == ["query"]
+
+    @pytest.mark.asyncio
+    async def test_responses_accepts_omitted_optional_property(
+        self, mock_openai_client
+    ):
+        """Responses validation accepts omitted optional keys; wire stays strict."""
+        mock_resp = AsyncMock()
+        mock_resp.output = [
+            AsyncMock(
+                type="message",
+                content=[
+                    AsyncMock(
+                        type="output_text",
+                        text='{"queries": [{"query": "q"}]}',
+                    )
+                ],
+            )
+        ]
+        mock_resp.usage = AsyncMock(input_tokens=10, output_tokens=20, total_tokens=30)
+        mock_resp.status = "completed"
+        mock_openai_client.responses.create.return_value = mock_resp
+
+        provider = OpenAILLMProvider(api_key="sk-test", model="gpt-5")
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "aspect": {"type": "string"},
+                        },
+                        "required": ["query"],
+                        "additionalProperties": False,
+                    },
+                }
+            },
+            "required": ["queries"],
+        }
+
+        result = await provider.complete_structured("Generate queries", caller_schema)
+
+        assert result == {"queries": [{"query": "q"}]}
+        wire_obj = mock_openai_client.responses.create.call_args[1]["text"]["format"][
+            "schema"
+        ]["properties"]["queries"]["items"]
+        assert wire_obj["required"] == ["query", "aspect"]
+        assert wire_obj["properties"]["aspect"] == {"type": ["string", "null"]}
+
+    @pytest.mark.asyncio
+    async def test_responses_complete_structured_typed_union_by_field_type(
+        self, mock_openai_client
+    ):
+        """Responses API matches typed union branches before restoring defaults."""
+        from pydantic import BaseModel, Field
+
+        class Text(BaseModel):
+            code: str
+            tags: list[str] = Field(default_factory=list)
+
+        class Numeric(BaseModel):
+            code: int
+            tags: list[str] = Field(default_factory=list)
+
+        class Wrapper(BaseModel):
+            item: Text | Numeric
+
+        mock_resp = AsyncMock()
+        mock_resp.output = [
+            AsyncMock(
+                type="message",
+                content=[
+                    AsyncMock(
+                        type="output_text",
+                        text='{"item": {"code": "hello", "tags": null}}',
+                    )
+                ],
+            )
+        ]
+        mock_resp.usage = AsyncMock(input_tokens=10, output_tokens=20, total_tokens=30)
+        mock_resp.status = "completed"
+        mock_openai_client.responses.create.return_value = mock_resp
+
+        provider = OpenAILLMProvider(api_key="sk-test", model="gpt-5")
+        parsed = await provider.complete_structured_typed("Generate", Wrapper)
+
+        assert parsed == Wrapper(item=Text(code="hello", tags=[]))
 
     @pytest.mark.asyncio
     async def test_responses_complete_structured_typed_handles_default_factory_nulls(

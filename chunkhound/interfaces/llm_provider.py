@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, TypeVar
 
+from jsonschema import FormatChecker
+from jsonschema.validators import validator_for
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -17,6 +19,9 @@ T = TypeVar("T", bound=BaseModel)
 
 _SCHEMA_DICT_KEYS = ("$defs", "definitions", "properties")
 _SCHEMA_LIST_KEYS = ("anyOf", "oneOf", "prefixItems")
+_STRICT_UNSUPPORTED_KEYWORDS = frozenset(
+    {"minItems", "maxItems", "minimum", "maximum"}
+)
 
 # Bounded LRU dedupe cache so repeated requests with non-false
 # additionalProperties do not spam ERROR/WARNING logs on every call.
@@ -70,21 +75,18 @@ def _is_schema_nullable(
             resolved = _resolve_schema_ref(schema, root_schema, seen_refs)
             if resolved is not schema:
                 return _is_schema_nullable(resolved, root_schema, seen_refs | {ref})
+    if "enum" in schema and isinstance(schema["enum"], list):
+        return None in schema["enum"]
+    if "const" in schema:
+        return schema["const"] is None
     schema_type = schema.get("type")
     type_allows_null = schema_type == "null" or (
         isinstance(schema_type, list) and "null" in schema_type
     )
     if type_allows_null:
-        enum_values = schema.get("enum")
-        if isinstance(enum_values, list):
-            return None in enum_values
         return True
     if schema_type is not None:
         return False
-    if "enum" in schema and isinstance(schema["enum"], list):
-        return None in schema["enum"]
-    if "const" in schema:
-        return schema["const"] is None
     for union_key in ("anyOf", "oneOf"):
         branches = schema.get(union_key)
         if isinstance(branches, list):
@@ -96,43 +98,36 @@ def _is_schema_nullable(
     return False
 
 
-def _branch_matches_object(
-    value: dict[str, Any],
+def _branch_matches_value(
+    value: Any,
     branch: dict[str, Any],
     root_schema: dict[str, Any],
+    validation_root: dict[str, Any],
 ) -> bool:
-    """Return True when ``value`` is consistent with an object union branch."""
-    props = branch.get("properties")
-    if not isinstance(props, dict) or not set(value).issubset(props):
-        return False
-    existing_required = branch.get("required")
-    if isinstance(existing_required, list):
-        for req_key in existing_required:
-            if not isinstance(req_key, str):
-                continue
-            if req_key not in value:
-                return False
-            prop_schema = props.get(req_key)
-            if (
-                value[req_key] is None
-                and isinstance(prop_schema, dict)
-                and not _is_schema_nullable(prop_schema, root_schema)
-            ):
-                return False
-    for key, prop_schema in props.items():
-        if key in value and isinstance(prop_schema, dict):
-            if "const" in prop_schema and value[key] != prop_schema["const"]:
-                return False
-            enum_values = prop_schema.get("enum")
-            if isinstance(enum_values, list) and value[key] not in enum_values:
-                return False
-    return True
+    """Return True when ``value`` validates against ``branch`` in validation mode."""
+    candidate = _normalize_schema_node(
+        branch,
+        root_schema=root_schema,
+        require_all_properties=False,
+        widen_optional_properties=True,
+        log_additional_properties=False,
+    )
+    for defs_key in ("$defs", "definitions"):
+        defs = validation_root.get(defs_key)
+        if isinstance(defs, dict) and defs_key not in candidate:
+            candidate[defs_key] = defs
+    if "$schema" in root_schema and "$schema" not in candidate:
+        candidate["$schema"] = root_schema["$schema"]
+    validator_cls = validator_for(candidate)
+    validator = validator_cls(candidate, format_checker=FormatChecker())
+    return bool(validator.is_valid(value))
 
 
 def _strip_promoted_nulls(
     value: Any,
     schema: dict[str, Any],
     root_schema: dict[str, Any] | None = None,
+    validation_root: dict[str, Any] | None = None,
 ) -> Any:
     """Strip ``None`` for optional non-nullable properties widened by strict mode.
 
@@ -146,6 +141,18 @@ def _strip_promoted_nulls(
     """
     root = schema if root_schema is None else root_schema
     node = _resolve_schema_ref(schema, root)
+
+    def _get_validation_root() -> dict[str, Any]:
+        nonlocal validation_root
+        if validation_root is None:
+            validation_root = _normalize_schema_node(
+                root,
+                root_schema=root,
+                require_all_properties=False,
+                widen_optional_properties=True,
+                log_additional_properties=False,
+            )
+        return validation_root
 
     if isinstance(value, dict):
         if not isinstance(node.get("properties"), dict):
@@ -168,10 +175,11 @@ def _strip_promoted_nulls(
                     node = object_branches[0]
                     break
                 if len(object_branches) > 1:
+                    val_root = _get_validation_root()
                     matching = [
                         branch
                         for branch in object_branches
-                        if _branch_matches_object(value, branch, root)
+                        if _branch_matches_value(value, branch, root, val_root)
                     ]
                     if len(matching) == 1:
                         node = matching[0]
@@ -199,7 +207,7 @@ def _strip_promoted_nulls(
                 continue
             if isinstance(prop_schema, dict):
                 cleaned[prop_name] = _strip_promoted_nulls(
-                    prop_value, prop_schema, root
+                    prop_value, prop_schema, root, validation_root
                 )
             else:
                 cleaned[prop_name] = prop_value
@@ -223,6 +231,16 @@ def _strip_promoted_nulls(
                 if len(array_branches) == 1:
                     node = array_branches[0]
                     break
+                if len(array_branches) > 1:
+                    val_root = _get_validation_root()
+                    matching_arrays = [
+                        branch
+                        for branch in array_branches
+                        if _branch_matches_value(value, branch, root, val_root)
+                    ]
+                    if len(matching_arrays) == 1:
+                        node = matching_arrays[0]
+                        break
 
         prefix_items = node.get("prefixItems")
         items = node.get("items")
@@ -231,18 +249,25 @@ def _strip_promoted_nulls(
             for idx, elem in enumerate(value):
                 if idx < len(prefix_items) and isinstance(prefix_items[idx], dict):
                     result_list.append(
-                        _strip_promoted_nulls(elem, prefix_items[idx], root)
+                        _strip_promoted_nulls(
+                            elem, prefix_items[idx], root, validation_root
+                        )
                     )
                 elif isinstance(items, dict):
-                    result_list.append(_strip_promoted_nulls(elem, items, root))
+                    result_list.append(
+                        _strip_promoted_nulls(elem, items, root, validation_root)
+                    )
                 else:
                     result_list.append(elem)
             return result_list
         if isinstance(items, dict):
-            return [_strip_promoted_nulls(elem, items, root) for elem in value]
+            return [
+                _strip_promoted_nulls(elem, items, root, validation_root)
+                for elem in value
+            ]
         if isinstance(items, list):
             return [
-                _strip_promoted_nulls(elem, items[idx], root)
+                _strip_promoted_nulls(elem, items[idx], root, validation_root)
                 if idx < len(items) and isinstance(items[idx], dict)
                 else elem
                 for idx, elem in enumerate(value)
@@ -252,10 +277,26 @@ def _strip_promoted_nulls(
     return value
 
 
-def _make_schema_nullable(schema: dict[str, Any]) -> dict[str, Any]:
+def _make_schema_nullable(
+    schema: dict[str, Any],
+    root_schema: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return a copy of ``schema`` that also accepts ``null``."""
-    if _is_schema_nullable(schema):
-        return schema
+    if _is_schema_nullable(schema, root_schema):
+        schema_type = schema.get("type")
+        type_allows_null = schema_type == "null" or (
+            isinstance(schema_type, list) and "null" in schema_type
+        )
+        if schema_type is None or type_allows_null:
+            return schema
+        # Typed enum/const nodes containing None (e.g. {"type": "string",
+        # "enum": ["x", None]}) still need "null" in "type" to validate null.
+        updated = copy.deepcopy(schema)
+        if isinstance(schema_type, str):
+            updated["type"] = [schema_type, "null"]
+        elif isinstance(schema_type, list):
+            updated["type"] = [*schema_type, "null"]
+        return updated
 
     updated = copy.deepcopy(schema)
     has_type = "type" in updated
@@ -329,57 +370,27 @@ def _dedupe_required(required: list[Any]) -> list[Any]:
     return deduped
 
 
-def normalize_schema_for_structured_outputs(
-    schema: dict[str, Any], *, require_all_properties: bool = False
+def _normalize_schema_node(
+    schema: dict[str, Any],
+    *,
+    root_schema: dict[str, Any],
+    require_all_properties: bool,
+    widen_optional_properties: bool,
+    log_additional_properties: bool = True,
 ) -> dict[str, Any]:
-    """Return a normalized copy of a JSON schema for structured outputs.
-
-    Forces ``additionalProperties: false`` on object schemas (``type == "object"``,
-    ``"object"`` in a ``type`` list, or a mapping-valued ``properties`` field).
-    This is required by Anthropic's and OpenAI's structured outputs APIs.
-
-    Deduplicates string entries in ``required`` in both default and strict modes
-    while preserving order. When ``require_all_properties`` is true (OpenAI
-    ``strict: true``), also sets each object's ``required`` array to every key
-    in ``properties`` (dropping keys not in ``properties``) and makes each
-    promoted originally-optional property nullable if it is not already nullable
-    and does not declare a non-null ``default``. Properties that were already
-    in the caller's ``required`` list are not widened to nullable.
-
-    Recurses only through shape-declaring keywords: ``$defs``, ``definitions``,
-    ``properties``, ``items`` (dict or list), ``prefixItems``, ``anyOf``, and
-    ``oneOf``. Constraint, condition, and composition keywords (``allOf``,
-    ``contains``, ``not``, ``if``, ``then``, ``else``, ``patternProperties``,
-    and ``dependentSchemas``) are deep-copied untouched to preserve schema
-    semantics, including on the shared Anthropic path.
-
-    Note:
-        Free-form map schemas (dict-valued ``additionalProperties``, such as
-        Pydantic ``dict[str, X]``) are unsupported by strict structured outputs
-        and are collapsed to ``false`` (logged at ``ERROR`` per distinct value
-        while present in a bounded LRU cache, then at ``DEBUG``). Other OpenAI
-        strict-mode restrictions (root-level ``anyOf``, ``if``/``then``/``else``,
-        ``patternProperties``, ``dependentSchemas``, and certain numeric bounds)
-        are out of scope for this helper.
-
-    Args:
-        schema: JSON schema dictionary to normalize
-        require_all_properties: When true, populate ``required`` with every key
-            in ``properties`` and make promoted optional properties without a
-            non-null ``default`` nullable
-
-    Returns:
-        Normalized copy of the schema
-    """
-    if not isinstance(schema, dict):
-        return schema  # type: ignore[unreachable]  # Defensive guard for runtime
-
+    """Recursively normalize a JSON schema node with root ``$ref`` scope."""
     result: dict[str, Any] = {}
     for key, value in schema.items():
+        if require_all_properties and key in _STRICT_UNSUPPORTED_KEYWORDS:
+            continue
         if key in _SCHEMA_DICT_KEYS and isinstance(value, dict):
             result[key] = {
-                entry_name: normalize_schema_for_structured_outputs(
-                    entry_schema, require_all_properties=require_all_properties
+                entry_name: _normalize_schema_node(
+                    entry_schema,
+                    root_schema=root_schema,
+                    require_all_properties=require_all_properties,
+                    widen_optional_properties=widen_optional_properties,
+                    log_additional_properties=log_additional_properties,
                 )
                 if isinstance(entry_schema, dict)
                 else copy.deepcopy(entry_schema)
@@ -387,13 +398,21 @@ def normalize_schema_for_structured_outputs(
             }
         elif key == "items":
             if isinstance(value, dict):
-                result[key] = normalize_schema_for_structured_outputs(
-                    value, require_all_properties=require_all_properties
+                result[key] = _normalize_schema_node(
+                    value,
+                    root_schema=root_schema,
+                    require_all_properties=require_all_properties,
+                    widen_optional_properties=widen_optional_properties,
+                    log_additional_properties=log_additional_properties,
                 )
             elif isinstance(value, list):
                 result[key] = [
-                    normalize_schema_for_structured_outputs(
-                        item, require_all_properties=require_all_properties
+                    _normalize_schema_node(
+                        item,
+                        root_schema=root_schema,
+                        require_all_properties=require_all_properties,
+                        widen_optional_properties=widen_optional_properties,
+                        log_additional_properties=log_additional_properties,
                     )
                     if isinstance(item, dict)
                     else copy.deepcopy(item)
@@ -403,8 +422,12 @@ def normalize_schema_for_structured_outputs(
                 result[key] = copy.deepcopy(value)
         elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
             result[key] = [
-                normalize_schema_for_structured_outputs(
-                    sub_schema, require_all_properties=require_all_properties
+                _normalize_schema_node(
+                    sub_schema,
+                    root_schema=root_schema,
+                    require_all_properties=require_all_properties,
+                    widen_optional_properties=widen_optional_properties,
+                    log_additional_properties=log_additional_properties,
                 )
                 if isinstance(sub_schema, dict)
                 else copy.deepcopy(sub_schema)
@@ -421,13 +444,19 @@ def normalize_schema_for_structured_outputs(
     )
     if is_object:
         existing = result.get("additionalProperties")
-        if existing is not None and existing is not False:
+        if (
+            existing is not None
+            and existing is not False
+            and log_additional_properties
+        ):
             _log_forced_additional_properties(existing)
         result["additionalProperties"] = False
 
         existing_required = result.get("required")
         properties = result.get("properties")
-        if require_all_properties and isinstance(properties, dict):
+        if (require_all_properties or widen_optional_properties) and isinstance(
+            properties, dict
+        ):
             ordered_required: list[str] = []
             seen: set[str] = set()
             if isinstance(existing_required, list):
@@ -442,20 +471,92 @@ def normalize_schema_for_structured_outputs(
             updated_properties = dict(properties)
             for prop_name, prop_schema in properties.items():
                 if prop_name not in seen:
-                    ordered_required.append(prop_name)
+                    if require_all_properties:
+                        ordered_required.append(prop_name)
                     seen.add(prop_name)
                     if isinstance(prop_schema, dict) and not _has_non_null_default(
                         prop_schema
                     ):
                         updated_properties[prop_name] = _make_schema_nullable(
-                            prop_schema
+                            prop_schema, root_schema=root_schema
                         )
             result["properties"] = updated_properties
-            result["required"] = ordered_required
+            if require_all_properties:
+                result["required"] = ordered_required
+            elif isinstance(existing_required, list):
+                result["required"] = _dedupe_required(existing_required)
         elif isinstance(existing_required, list):
             result["required"] = _dedupe_required(existing_required)
 
     return result
+
+
+def normalize_schema_for_structured_outputs(
+    schema: dict[str, Any],
+    *,
+    require_all_properties: bool = False,
+    widen_optional_properties: bool = False,
+) -> dict[str, Any]:
+    """Return a normalized copy of a JSON schema for structured outputs.
+
+    Forces ``additionalProperties: false`` on object schemas (``type == "object"``,
+    ``"object"`` in a ``type`` list, or a mapping-valued ``properties`` field).
+    This is required by Anthropic's and OpenAI's structured outputs APIs.
+
+    Deduplicates string entries in ``required`` in all modes while preserving
+    order. When ``require_all_properties`` is true (OpenAI ``strict: true``
+    wire schema), also sets each object's ``required`` array to every key in
+    ``properties`` (dropping keys not in ``properties``), makes each promoted
+    originally-optional property nullable if it is not already nullable and does
+    not declare a non-null ``default``, and strips OpenAI-unsupported bound
+    keywords (``minItems``, ``maxItems``, ``minimum``, ``maximum``). When
+    ``widen_optional_properties`` is true without ``require_all_properties``
+    (local response validation for strict-mode providers), widens originally-
+    optional properties without a non-null ``default`` to nullable while keeping
+    the caller's deduped ``required`` list and bound keywords so both promoted
+    ``null`` values and omitted optional keys are accepted. Properties that were
+    already in the caller's ``required`` list are never widened to nullable.
+
+    Recurses only through shape-declaring keywords: ``$defs``, ``definitions``,
+    ``properties``, ``items`` (dict or list), ``prefixItems``, ``anyOf``, and
+    ``oneOf``. Constraint, condition, and composition keywords (``allOf``,
+    ``contains``, ``not``, ``if``, ``then``, ``else``, ``patternProperties``,
+    and ``dependentSchemas``) are deep-copied untouched to preserve schema
+    semantics, including on the shared Anthropic path.
+
+    Note:
+        Free-form map schemas (dict-valued ``additionalProperties``, such as
+        Pydantic ``dict[str, X]``) are unsupported by strict structured outputs
+        and are collapsed to ``false`` (logged at ``ERROR`` per distinct value
+        while present in a bounded LRU cache, then at ``DEBUG``). Other OpenAI
+        strict-mode restrictions (root-level ``anyOf``, ``if``/``then``/``else``,
+        ``patternProperties``, ``dependentSchemas``, and other unsupported
+        validation keywords such as ``minLength``/``maxLength``/``pattern``/
+        ``exclusiveMinimum``/``exclusiveMaximum``/``multipleOf``) are out of
+        scope for this helper.
+
+    Args:
+        schema: JSON schema dictionary to normalize
+        require_all_properties: When true, populate ``required`` with every key
+            in ``properties``, widen promoted optional properties without a
+            non-null ``default`` to nullable, and strip OpenAI-unsupported
+            ``minItems``/``maxItems``/``minimum``/``maximum`` keywords
+        widen_optional_properties: When true (without ``require_all_properties``),
+            widen optional properties without a non-null ``default`` to nullable
+            while keeping the caller's deduped ``required`` list and bounds
+
+    Returns:
+        Normalized copy of the schema
+    """
+    if not isinstance(schema, dict):
+        return schema  # type: ignore[unreachable]  # Defensive guard for runtime
+
+    return _normalize_schema_node(
+        schema,
+        root_schema=schema,
+        require_all_properties=require_all_properties,
+        widen_optional_properties=widen_optional_properties,
+    )
 
 
 @dataclass
@@ -669,6 +770,12 @@ class LLMProvider(ABC):
             f"{self.name} provider does not support structured outputs"
         )
 
+    def _normalize_typed_structured_result(
+        self, result: dict[str, Any], schema: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Hook for strict providers that promote optional fields to nullable."""
+        return result
+
     async def complete_structured_typed(
         self,
         prompt: str,
@@ -714,10 +821,9 @@ class LLMProvider(ABC):
             max_completion_tokens=max_completion_tokens,
         )
 
-        # Strip None values for optional non-nullable properties that strict
-        # providers widen to nullable (e.g. Pydantic Field(default_factory=...))
-        # so model_validate invokes the model's default_factory.
-        result = _strip_promoted_nulls(result, schema)
+        # Let strict-mode providers strip promoted nulls before Pydantic validation
+        # without altering validation behavior on non-strict providers.
+        result = self._normalize_typed_structured_result(result, schema)
 
         # Validate and return typed model
         return response_model.model_validate(result)

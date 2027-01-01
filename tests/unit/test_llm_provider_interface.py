@@ -25,7 +25,11 @@ class TestNormalizeSchemaForStructuredOutputs:
     def test_forces_additional_properties_false_with_warning(
         self, caplog, monkeypatch
     ):
-        """Invalid additionalProperties logs WARNING once, then DEBUG."""
+        """Test that invalid additionalProperties is forced to false with warning.
+
+        Anthropic's structured outputs API only supports additionalProperties: false.
+        Any other value should be forced to false with a warning log.
+        """
         monkeypatch.setattr(
             llm_provider_module, "_LOGGED_ADDITIONAL_PROPERTIES", OrderedDict()
         )
@@ -38,7 +42,10 @@ class TestNormalizeSchemaForStructuredOutputs:
         with caplog.at_level(logging.WARNING):
             result = normalize_schema_for_structured_outputs(schema)
 
+        # Should force to false, not preserve
         assert result["additionalProperties"] is False
+
+        # Should log a warning
         assert "additionalProperties=True not supported" in caplog.text
         assert "forcing to false" in caplog.text
 
@@ -98,40 +105,29 @@ class TestNormalizeSchemaForStructuredOutputs:
             for r in caplog.records
         )
 
-    def test_additional_properties_log_cache_evicts_oldest(self, caplog, monkeypatch):
-        """After 64 entries, a 65th unseen value evicts the oldest and still logs."""
-        cache: OrderedDict[tuple[str, str], None] = OrderedDict()
-        monkeypatch.setattr(llm_provider_module, "_LOGGED_ADDITIONAL_PROPERTIES", cache)
-        limit = llm_provider_module._MAX_ADDITIONAL_PROPERTIES_LOG_CACHE
-
-        for idx in range(limit):
+    def test_additional_properties_log_cache_evicts_oldest(self, caplog):
+        """After 64 distinct values, a 65th evicts the oldest and still logs WARNING."""
+        for idx in range(64):
             normalize_schema_for_structured_outputs(
                 {
                     "type": "object",
                     "properties": {},
-                    "additionalProperties": f"bad-{idx}",
+                    "additionalProperties": f"evict-cache-{idx}",
                 }
             )
-
-        assert len(cache) == limit
-        oldest_key = ("value", repr("bad-0"))
-        assert oldest_key in cache
 
         caplog.clear()
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.DEBUG):
             normalize_schema_for_structured_outputs(
                 {
                     "type": "object",
                     "properties": {},
-                    "additionalProperties": f"bad-{limit}",
+                    "additionalProperties": "evict-cache-64",
                 }
             )
 
-        assert len(cache) == limit
-        assert oldest_key not in cache
-        assert ("value", repr(f"bad-{limit}")) in cache
         assert any(
-            r.levelno == logging.WARNING and f"bad-{limit}" in r.message
+            r.levelno == logging.WARNING and "evict-cache-64" in r.message
             for r in caplog.records
         )
 
@@ -142,23 +138,27 @@ class TestNormalizeSchemaForStructuredOutputs:
                 {
                     "type": "object",
                     "properties": {},
-                    "additionalProperties": "bad-0",
+                    "additionalProperties": "evict-cache-0",
                 }
             )
             normalize_schema_for_structured_outputs(
                 {
                     "type": "object",
                     "properties": {},
-                    "additionalProperties": f"bad-{limit}",
+                    "additionalProperties": "evict-cache-64",
                 }
             )
 
         assert any(
-            r.levelno == logging.WARNING and "bad-0" in r.message
+            r.levelno == logging.WARNING and "evict-cache-0" in r.message
+            for r in caplog.records
+        )
+        assert not any(
+            r.levelno >= logging.WARNING and "evict-cache-64" in r.message
             for r in caplog.records
         )
         assert any(
-            r.levelno == logging.DEBUG and f"bad-{limit}" in r.message
+            r.levelno == logging.DEBUG and "evict-cache-64" in r.message
             for r in caplog.records
         )
 
@@ -185,7 +185,10 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         result = normalize_schema_for_structured_outputs(schema)
 
+        # Top level should have additionalProperties
         assert result["additionalProperties"] is False
+
+        # Nested $defs should also have additionalProperties
         assert result["$defs"]["Address"]["additionalProperties"] is False
 
     def test_adds_additional_properties_to_array_items(self):
@@ -205,7 +208,10 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         result = normalize_schema_for_structured_outputs(schema)
 
+        # Top level
         assert result["additionalProperties"] is False
+
+        # Array items
         assert result["properties"]["items"]["items"]["additionalProperties"] is False
 
     def test_adds_additional_properties_to_prefix_items(self):
@@ -225,7 +231,10 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         result = normalize_schema_for_structured_outputs(schema)
 
+        # Top level
         assert result["additionalProperties"] is False
+
+        # prefixItems objects should have additionalProperties
         prefix_items = result["properties"]["endpoints"]["prefixItems"]
         assert prefix_items[0]["additionalProperties"] is False
         assert prefix_items[1]["additionalProperties"] is False
@@ -249,6 +258,7 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         result = normalize_schema_for_structured_outputs(schema)
 
+        # The object in anyOf should have additionalProperties
         any_of_schemas = result["properties"]["value"]["anyOf"]
         object_schema = next(s for s in any_of_schemas if s.get("type") == "object")
         assert object_schema["additionalProperties"] is False
@@ -390,6 +400,7 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         normalize_schema_for_structured_outputs(original)
 
+        # Original should be unchanged
         assert original == original_copy
         assert "additionalProperties" not in original
 
@@ -417,23 +428,15 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         result = normalize_schema_for_structured_outputs(schema)
 
+        # All levels should have additionalProperties
         assert result["additionalProperties"] is False
         assert result["properties"]["level1"]["additionalProperties"] is False
-        assert (
-            result["properties"]["level1"]["properties"]["level2"][
-                "additionalProperties"
-            ]
-            is False
-        )
-        assert (
-            result["properties"]["level1"]["properties"]["level2"]["properties"][
-                "level3"
-            ]["additionalProperties"]
-            is False
-        )
+        assert result["properties"]["level1"]["properties"]["level2"]["additionalProperties"] is False
+        assert result["properties"]["level1"]["properties"]["level2"]["properties"]["level3"]["additionalProperties"] is False
 
     def test_pydantic_model_schema_format(self):
         """Test with a typical Pydantic model schema format."""
+        # This simulates what Pydantic generates for nested models
         schema = {
             "$defs": {
                 "Item": {
@@ -460,7 +463,10 @@ class TestNormalizeSchemaForStructuredOutputs:
 
         result = normalize_schema_for_structured_outputs(schema)
 
+        # Top level should have additionalProperties
         assert result["additionalProperties"] is False
+
+        # $defs/Item should have additionalProperties
         assert result["$defs"]["Item"]["additionalProperties"] is False
 
     def test_require_all_properties_false_by_default(self):
@@ -609,3 +615,201 @@ class TestNormalizeSchemaForStructuredOutputs:
         assert validated == M(
             title="ok", note="default", count=0, flag=False, tag=None
         )
+
+    def test_require_all_properties_detects_ref_nullable_and_typed_enum_null(self):
+        """oneOf+$ref-nullable avoids extra null; type+enum-with-None stays nullable."""
+        import json
+
+        from chunkhound.utils.json_extraction import parse_and_validate_structured_json
+
+        schema = {
+            "$defs": {
+                "NullableStr": {"type": ["string", "null"]},
+            },
+            "type": "object",
+            "properties": {
+                "oneof_ref": {
+                    "oneOf": [
+                        {"$ref": "#/$defs/NullableStr"},
+                        {"type": "integer"},
+                    ]
+                },
+                "direct_ref": {"$ref": "#/$defs/NullableStr"},
+                "typed_enum_null": {"type": "string", "enum": ["x", None]},
+                "typed_const_null": {"type": "string", "const": None},
+            },
+        }
+
+        strict = normalize_schema_for_structured_outputs(
+            schema, require_all_properties=True
+        )
+        props = strict["properties"]
+
+        assert props["oneof_ref"]["oneOf"] == [
+            {"$ref": "#/$defs/NullableStr"},
+            {"type": "integer"},
+        ]
+        assert props["direct_ref"] == {"$ref": "#/$defs/NullableStr"}
+        assert props["typed_enum_null"] == {
+            "type": ["string", "null"],
+            "enum": ["x", None],
+        }
+        assert props["typed_const_null"] == {
+            "type": ["string", "null"],
+            "const": None,
+        }
+
+        payload = {
+            "oneof_ref": None,
+            "direct_ref": None,
+            "typed_enum_null": None,
+            "typed_const_null": None,
+        }
+        validated = parse_and_validate_structured_json(json.dumps(payload), strict)
+        assert validated == payload
+
+        # _strip_promoted_nulls must preserve explicit None for already-nullable fields.
+        stripped = llm_provider_module._strip_promoted_nulls(payload, schema)
+        assert stripped == payload
+
+    def test_widen_optional_properties_keeps_caller_required_and_bounds(self):
+        """Validation-only mode widens optional fields without promoting required."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "aspect": {"type": "string"},
+                "score": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 3,
+                },
+            },
+            "required": ["query", "query"],
+        }
+
+        validation = normalize_schema_for_structured_outputs(
+            schema, widen_optional_properties=True
+        )
+
+        assert validation["additionalProperties"] is False
+        assert validation["required"] == ["query"]
+        assert validation["properties"]["query"] == {"type": "string"}
+        assert validation["properties"]["aspect"] == {"type": ["string", "null"]}
+        assert validation["properties"]["score"] == {
+            "type": ["number", "null"],
+            "minimum": 0.0,
+            "maximum": 1.0,
+        }
+        assert validation["properties"]["tags"] == {
+            "type": ["array", "null"],
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": 3,
+        }
+
+    def test_require_all_properties_strips_openai_unsupported_bounds(self):
+        """Strict mode strips array/number bounds while keeping property names."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 3,
+                },
+                "confidence": {
+                    "type": "number",
+                    "minimum": 0.0,
+                    "maximum": 1.0,
+                },
+                "minimum": {"type": "integer"},
+                "maxItems": {"type": "integer"},
+            },
+            "required": ["queries", "confidence", "minimum", "maxItems"],
+        }
+
+        default_norm = normalize_schema_for_structured_outputs(schema)
+        strict_norm = normalize_schema_for_structured_outputs(
+            schema, require_all_properties=True
+        )
+
+        # Default mode preserves bounds.
+        assert default_norm["properties"]["queries"]["minItems"] == 1
+        assert default_norm["properties"]["queries"]["maxItems"] == 3
+        assert default_norm["properties"]["confidence"]["minimum"] == 0.0
+        assert default_norm["properties"]["confidence"]["maximum"] == 1.0
+
+        # Strict mode strips bound keywords but keeps identically named properties.
+        assert "minItems" not in strict_norm["properties"]["queries"]
+        assert "maxItems" not in strict_norm["properties"]["queries"]
+        assert "minimum" not in strict_norm["properties"]["confidence"]
+        assert "maximum" not in strict_norm["properties"]["confidence"]
+        assert strict_norm["properties"]["minimum"] == {"type": "integer"}
+        assert strict_norm["properties"]["maxItems"] == {"type": "integer"}
+        assert strict_norm["required"] == [
+            "queries",
+            "confidence",
+            "minimum",
+            "maxItems",
+        ]
+
+    async def test_non_strict_provider_rejects_null_for_default_factory_field(self):
+        """Base complete_structured_typed does not strip nulls on non-strict paths."""
+        import pytest
+        from pydantic import BaseModel, Field, ValidationError
+
+        from chunkhound.interfaces.llm_provider import LLMProvider, LLMResponse
+
+        class ModelWithFactory(BaseModel):
+            title: str
+            tags: list[str] = Field(default_factory=list)
+
+        class NonStrictProvider(LLMProvider):
+            @property
+            def name(self) -> str:
+                return "non-strict"
+
+            @property
+            def model(self) -> str:
+                return "test"
+
+            @property
+            def timeout(self) -> int:
+                return 30
+
+            async def complete(
+                self, prompt, system=None, max_completion_tokens=4096, timeout=None
+            ) -> LLMResponse:
+                return LLMResponse(content="ok", tokens_used=1, model="test")
+
+            async def complete_structured(
+                self,
+                prompt,
+                json_schema,
+                system=None,
+                max_completion_tokens=4096,
+                timeout=None,
+            ):
+                return {"title": "ok", "tags": None}
+
+            async def batch_complete(
+                self, prompts, system=None, max_completion_tokens=4096
+            ):
+                return []
+
+            def estimate_tokens(self, text: str) -> int:
+                return len(text)
+
+            async def health_check(self):
+                return {"status": "healthy"}
+
+            def get_usage_stats(self):
+                return {}
+
+        provider = NonStrictProvider()
+        with pytest.raises(ValidationError):
+            await provider.complete_structured_typed("?", ModelWithFactory)
