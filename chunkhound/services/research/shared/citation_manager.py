@@ -42,48 +42,94 @@ from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
+from markdown_it import MarkdownIt
 
-from chunkhound.services.research.shared.models import _CITATION_SEQUENCE_PATTERN
-
-# Pre-compiled regex patterns for citation processing
-_CITATION_PATTERN = re.compile(r"\[\d+\]")  # Matches [N] citations
-
-# Markdown code: a fenced block (an unclosed one runs to the end) or a code span.
-# A closing fence is indented at most 3 spaces past the opening one (a tab never
-# closes it); a backtick fence's info string has no backticks, a tilde one may.
-# A span may cross lines, but not a blank line or a fence.
-_CODE_PATTERN = re.compile(
-    r"^(?P<lead>[ \t>]*)(?P<fence>(?P<ch>[`~])(?P=ch){2,})"
-    r"(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)\n"
-    r"(?P<block>.*?)"
-    r"(?:^(?:(?P=lead)[ ]{0,3}|[ ]{0,3})(?P=fence)(?P=ch)*[ \t\r]*$|\Z)"
-    r"|(?<!`)(?P<ticks>`+)(?!`)"
-    r"(?P<span>(?:(?!\n[ \t]*(?:\n|`{3}|~{3})).)+?)(?<!`)(?P=ticks)(?!`)",
-    re.MULTILINE | re.DOTALL,
+from chunkhound.services.research.shared.models import (
+    _CITATION_PATTERN,
+    _CITATION_SEQUENCE_PATTERN,
 )
+
+# Markdown structure comes from markdown-it, not regexes: fences in list items and
+# block quotes, code spans with their exact backtick runs, and indented code are
+# all CommonMark rules that a hand-rolled pattern kept getting wrong
+_MARKDOWN = MarkdownIt("commonmark")
+_CLOSING_FENCE_PATTERN = re.compile(r"[ \t>]*(?P<fence>[`~]{3,})[ \t\r]*$")
+
+# Comment syntax by fence language: (line markers, has /* */). With a known
+# language a marker starts a comment wherever it stands outside a string, so
+# "x = 10 // y" is no comment in Python and "f();/*[1]*/" is one in C.
+_HASH = (("#",), False)
+_SLASH = (("//",), True)
+_DASH = (("--",), False)
+_LANGUAGE_COMMENTS: dict[str, tuple[tuple[str, ...], bool]] = {
+    **dict.fromkeys(
+        "python py python3 sh bash shell zsh ruby rb yaml yml toml perl r make "
+        "makefile dockerfile elixir nim".split(),
+        _HASH,
+    ),
+    **dict.fromkeys(
+        "c h cpp c++ cc cxx hpp cs csharp c# java js javascript jsx ts typescript "
+        "tsx go golang rust rs swift kotlin kt scala dart groovy objc zig "
+        "solidity".split(),
+        _SLASH,
+    ),
+    **dict.fromkeys("sql lua haskell hs elm ada vhdl".split(), _DASH),
+    "php": (("#", "//"), True),
+    "css": ((), True),
+}
+# Fence languages that label a picture or output, not code: they keep the
+# heuristics of an unlabelled fence
+_NON_CODE_LANGUAGES = frozenset(
+    "text txt plain plaintext ascii diagram mermaid output console log".split()
+)
+_LANGUAGE_PATTERN = re.compile(r"[{.]*([\w+#-]+)")
+
 # In code, [N] is an index or a type when it touches what is around it:
 # parts[1], grid[1][0], [2]int. Box-drawing glyphs delimit diagram labels, and a
 # comment marker may touch the citation: #[1]
 _CODE_RUN = r"(?:\[\d+\])+(?!\[|\w|\.\w)"
 _CODE_CITATION_PATTERN = re.compile(r"(?<![^\s\u2500-\u257f])" + _CODE_RUN)
 _COMMENT_CITATION_PATTERN = re.compile(r"(?<![^\s#/*\-\u2500-\u257f])" + _CODE_RUN)
-# A marker starts a comment only at a word boundary: not in "a//b" or "i--"
+# Without a known language a marker starts a comment only at a word boundary:
+# not in "a//b" or "i--"
 _COMMENT_MARKER_PATTERN = re.compile(r"(?:#|//|--|/\*)(?=\s|$|\[\d)")
 _COMMENT_LINE_PATTERN = re.compile(r"[ \t]*\*(?:\s|$)")
-_BLANK_LINE_PATTERN = re.compile(r"[ \t\r]*(?:\n|\Z)")
 # x = [1], return [1], () => [1]
 _CODE_LIST_PREFIX_PATTERN = re.compile(
     r"(?:=>|[=(\[{,:+?]|\b(?:return|yield|in|and|or|else))\s+$"
 )
+# Labelled code also has arithmetic operands: 2 * [2][0], 10 // [2][0]
+_CODE_OPERAND_PREFIX_PATTERN = re.compile(
+    r"(?:=>|[-=(\[{,:+?*/%&|^<>@~!]|\b(?:return|yield|in|and|or|else|not|is))\s+$"
+)
+# grid[2] [1][0]: a bracket run after a subscript or call is another subscript
+_SUBSCRIPT_TAIL_PATTERN = re.compile(r"[\])][ \t]+$")
 
 
-def _replace_in_code(code: str, replace: Callable[[str], str]) -> str:
+def _fence_language(info: str) -> str:
+    """Language named by a fence's info string ("" when none or a diagram tag)."""
+    match = _LANGUAGE_PATTERN.match(info.strip())
+    language = match.group(1).lower() if match else ""
+    return "" if language in _NON_CODE_LANGUAGES else language
+
+
+def _replace_in_code(
+    code: str, replace: Callable[[str], str], language: str = ""
+) -> str:
     """Rewrite the [N] runs in code that are citations, not indexes or lists.
 
     A run is a citation in a comment, and standing alone elsewhere, unless it is
     a list literal: after an operator or keyword, or inside a bracket left open
     on an earlier line. The scan tracks strings so that "#" in one is no comment.
+    With a fence language the comment syntax is that language's; without one the
+    scan guesses from whitespace, because diagrams and pseudo-code have no syntax.
     """
+    labelled = bool(language)
+    markers, has_block = _LANGUAGE_COMMENTS.get(language, ((), False))
+    known = language in _LANGUAGE_COMMENTS
+    prefix_pattern = (
+        _CODE_OPERAND_PREFIX_PATTERN if labelled else _CODE_LIST_PREFIX_PATTERN
+    )
     out: list[str] = []
     line_start = 0
     depth = 0  # open ( and [ at the start of the current line
@@ -92,31 +138,38 @@ def _replace_in_code(code: str, replace: Callable[[str], str]) -> str:
     in_block = False  # /* ... */
     i = 0
     n = len(code)
-    in_comment = bool(_COMMENT_LINE_PATTERN.match(code))  # to the end of the line
+
+    # " * text" continues a /* */ comment; in Python or SQL it is no comment
+    star_lines = not known or has_block
+    in_comment = star_lines and bool(_COMMENT_LINE_PATTERN.match(code))
     while i < n:
         c = code[i]
         if c == "\n":
             out.append(c)
+            # Only a line ending in an opener or comma continues its bracket; the
+            # blank lines of labelled code do not end a list, as in Python
+            last = code[line_start:i].rstrip()
             i += 1
             line_start = i
-            in_comment = bool(_COMMENT_LINE_PATTERN.match(code, i))
-            # Single-line strings end with the line; a blank line drops any depth
-            # an unbalanced "(" in prose would otherwise carry to the block's end
+            in_comment = star_lines and bool(_COMMENT_LINE_PATTERN.match(code, i))
+            # Single-line strings end with the line
             if len(string) == 1:
                 string = ""
-            if _BLANK_LINE_PATTERN.match(code, i):
+            if (last[-1] not in "([,") if last else not labelled:
                 depth = 0
             line_depth = depth
             continue
-        if c == "[":
+        if c == "[" and not (labelled and string):
             commented = in_comment or in_block
             pattern = _COMMENT_CITATION_PATTERN if commented else _CODE_CITATION_PATTERN
             match = pattern.match(code, i)
             if match:
                 run = match.group()
+                before = code[line_start:i]
                 is_list = not commented and (
                     line_depth > 0
-                    or _CODE_LIST_PREFIX_PATTERN.search(code[line_start:i])
+                    or prefix_pattern.search(before)
+                    or (labelled and _SUBSCRIPT_TAIL_PATTERN.search(before))
                 )
                 out.append(run if is_list else replace(run))
                 i = match.end()
@@ -145,9 +198,16 @@ def _replace_in_code(code: str, replace: Callable[[str], str]) -> str:
             i += len(string)
             continue
         else:
-            marker = _COMMENT_MARKER_PATTERN.match(code, i)
-            if marker and (i == line_start or code[i - 1] in " \t"):
-                if marker.group() == "/*":
+            if known:
+                marker = next((m for m in markers if code.startswith(m, i)), "")
+                if not marker and has_block and code.startswith("/*", i):
+                    marker = "/*"
+            else:
+                found = _COMMENT_MARKER_PATTERN.match(code, i)
+                at_boundary = i == line_start or code[i - 1] in " \t"
+                marker = found.group() if found and at_boundary else ""
+            if marker:
+                if marker == "/*":
                     in_block = True
                 else:
                     in_comment = True
@@ -160,6 +220,50 @@ def _replace_in_code(code: str, replace: Callable[[str], str]) -> str:
     return "".join(out)
 
 
+def _replace_in_prose(text: str, replace: Callable[[str], str]) -> str:
+    """Rewrite citation runs in a paragraph, leaving its code spans to the scanner."""
+
+    def replace_run(match: re.Match[str]) -> str:
+        return replace(match.group())
+
+    parts: list[str] = []
+    position = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] != "`":
+            i += 1
+            continue
+        end = i
+        while end < n and text[end] == "`":
+            end += 1
+        ticks = end - i
+        # The span closes at the next run of exactly as many backticks
+        close = end
+        while close < n:
+            if text[close] != "`":
+                close += 1
+                continue
+            run_end = close
+            while run_end < n and text[run_end] == "`":
+                run_end += 1
+            if run_end - close == ticks:
+                break
+            close = run_end
+        if close >= n:
+            i = end  # no closer: the backticks are literal
+            continue
+        parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:end]))
+        parts.append(_replace_in_code(text[end:close], replace))
+        position = close
+        i = close + ticks
+    parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:]))
+    return "".join(parts)
+
+
 def replace_citations(text: str, replace: Callable[[str], str]) -> str:
     """Rewrite each run of adjacent citations, such as "[3][1]", in markdown text.
 
@@ -170,14 +274,51 @@ def replace_citations(text: str, replace: Callable[[str], str]) -> str:
     def replace_run(match: re.Match[str]) -> str:
         return replace(match.group())
 
+    # (first line, end line, language, prose) for each block whose text is code or
+    # holds code spans; every line outside them is plain prose
+    lines = text.split("\n")
+    blocks: list[tuple[int, int, str | None]] = []
+    for token in _MARKDOWN.parse(text):
+        if token.map is None:
+            continue
+        first, end = token.map
+        if token.type == "fence":
+            # The body ends before the closing fence; an unclosed fence (ended by
+            # its container or the text) has none
+            closing = (
+                _CLOSING_FENCE_PATTERN.match(lines[end - 1])
+                if end - 1 > first
+                else None
+            )
+            if (
+                closing
+                and closing["fence"][0] == token.markup[0]
+                and len(closing["fence"]) >= len(token.markup)
+            ):
+                end -= 1
+            blocks.append((first + 1, end, _fence_language(token.info)))
+        elif token.type == "code_block":
+            blocks.append((first, end, ""))
+        elif token.type == "inline":
+            blocks.append((first, end, None))
+    blocks.sort()
+
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line) + 1)
+    size = len(text)
+
     parts: list[str] = []
     position = 0
-    for code in _CODE_PATTERN.finditer(text):
-        group = "block" if code["fence"] else "span"
-        start, end = code.span(group)
+    for first, end, language in blocks:
+        start, stop = min(starts[first], size), min(starts[end], size)
         parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:start]))
-        parts.append(_replace_in_code(text[start:end], replace))
-        position = end
+        segment = text[start:stop]
+        if language is None:
+            parts.append(_replace_in_prose(segment, replace))
+        else:
+            parts.append(_replace_in_code(segment, replace, language))
+        position = stop
     parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:]))
     return "".join(parts)
 
@@ -252,9 +393,7 @@ class CitationManager:
         return {file_path: idx + 1 for idx, file_path in enumerate(sorted_files)}
 
     @staticmethod
-    def _source_annotation(
-        file_path: str, chunks: list[dict[str, Any]]
-    ) -> str:
+    def _source_annotation(file_path: str, chunks: list[dict[str, Any]]) -> str:
         """Describe historical revisions represented by one citation path."""
         matching = [chunk for chunk in chunks if chunk.get("file_path") == file_path]
         revisions = sorted(

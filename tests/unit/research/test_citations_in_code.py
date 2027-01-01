@@ -55,7 +55,17 @@ def _sort(text: str) -> str:
         "```js\nconst first = () => [1][0];\n```",
         "```python\nmatrix = [\n    [1],\n]\n```",
         "~~~python `foo`\nparts[1]\n~~~",
-        "Use `x = parts[1]\n+ grid[2][1]` here.",
+        "Use `x = parts[1]\n   and grid[2][1]` here.",
+        # Python floor division, not a "//" comment: 10 // [2][0] is 5
+        "```python\nvalue = 10 // [2][0]\n```",
+        # A subscript chain in code may have a space between its brackets
+        "```python\nvalue = grid[2] [1][0]\n```",
+        # A blank line inside a list literal, and a list after "*", are code
+        "```python\nvalues = [\n\n    [2][0],\n]\nvalue = 2 * [2][0]\n```",
+        "- ```python\n  grid[2][1]\n  ```",
+        '```python\nmsg = "index [1] out of range"\n```',
+        "    code_block\n\n    parts[1]\n",
+        "Use ````grid[2][1]\n    ``` example````.",
     ],
     ids=[
         "fence",
@@ -73,6 +83,13 @@ def _sort(text: str) -> str:
         "list on following lines",
         "tilde fence with backtick info",
         "multiline code span",
+        "floor division",
+        "space between subscripts",
+        "list across blank line and after operator",
+        "fence opened on a list item",
+        "bracket run in a string literal",
+        "indented code block",
+        "four-backtick span holding a fence",
     ],
 )
 def test_renumbering_citations_leaves_code_unchanged(code: str) -> None:
@@ -101,6 +118,22 @@ def test_renumbering_citations_leaves_code_unchanged(code: str) -> None:
         ("```c\nf(); //[2][1]\n```", "```c\nf(); //[5][4]\n```"),
         ("```c\nint n; /* [1] */\n```", "```c\nint n; /* [4] */\n```"),
         ("```python\nx = parts[1]  # [1]", "```python\nx = parts[1]  # [4]"),
+        # A comment marker need not have spaces around it in labelled code
+        ("```python\nwhile ready:#[2][1]\n```", "```python\nwhile ready:#[5][4]\n```"),
+        ("```c\nf();/*[2][1]*/\n```", "```c\nf();/*[5][4]*/\n```"),
+        ("```sql\nSELECT 1; --[1]\n```", "```sql\nSELECT 1; --[4]\n```"),
+        # An unclosed fence in a block quote ends with the quote
+        (
+            "> ```python\n> grid[2][1]\n\nSee parser[2] and module[2][1].",
+            "> ```python\n> grid[2][1]\n\nSee parser[5] and module[5][4].",
+        ),
+        # An unbalanced "(" in a diagram does not shield the labels after it
+        (
+            "```\nmain (entry\nParser [2][1]\n| [3] |\n```",
+            "```\nmain (entry\nParser [5][4]\n| [6] |\n```",
+        ),
+        # Escaped backticks are prose, not a span
+        ("Literal \\`parts[2]\\`.", "Literal \\`parts[5]\\`."),
     ],
 )
 def test_citations_are_renumbered_in_text_and_code(text: str, expected: str) -> None:
@@ -110,12 +143,16 @@ def test_citations_are_renumbered_in_text_and_code(text: str, expected: str) -> 
 def test_sorting_citations_leaves_code_unchanged() -> None:
     answer = (
         f"See [3][1], `grid[1][0]`.\n\n{CODE}\n\n"
-        "```c\nreturn m[3][2]; //[2][1]\n```\n\n```\n│[2][1]│\n```"
+        "```c\nreturn m[3][2]; //[2][1]\n```\n\n```\n│[2][1]│\n```\n\n"
+        "```python\nwhile ready:#[2][1]\n```\n\n```c\nf();/*[2][1]*/\n```\n\n"
+        "> ```python\n> grid[2][1]\n\nSee parser[2] and module[2][1]."
     )
 
     assert _sort(answer) == (
         f"See [1][3], `grid[1][0]`.\n\n{CODE}\n\n"
-        "```c\nreturn m[3][2]; //[1][2]\n```\n\n```\n│[1][2]│\n```"
+        "```c\nreturn m[3][2]; //[1][2]\n```\n\n```\n│[1][2]│\n```\n\n"
+        "```python\nwhile ready:#[1][2]\n```\n\n```c\nf();/*[1][2]*/\n```\n\n"
+        "> ```python\n> grid[2][1]\n\nSee parser[2] and module[1][2]."
     )
 
 
