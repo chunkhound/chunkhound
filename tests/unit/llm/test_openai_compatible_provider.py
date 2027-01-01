@@ -1034,14 +1034,17 @@ class TestOpenAIEnvironmentIsolation:
     """OPENAI_* account settings must not reach another provider's endpoint."""
 
     @staticmethod
-    async def _captured_headers(monkeypatch, config, *, registry_default=False):
+    def _set_openai_env(monkeypatch):
         monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
-        monkeypatch.setenv("OPENAI_ORGANIZATION", "org-openai")
         monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
         monkeypatch.setenv(
             "OPENAI_CUSTOM_HEADERS",
             "Authorization: Bearer openai-test-key\nX-OpenAI-Route: test",
         )
+
+    @classmethod
+    async def _captured_headers(cls, monkeypatch, config, *, registry_default=False):
+        cls._set_openai_env(monkeypatch)
         marker = "openai-env-isolation-unique-marker"
         script = ChatCompletionScript(name="headers", marker=marker)
         with OpenAICompatibleTestServer([script]) as server:
@@ -1081,17 +1084,44 @@ class TestOpenAIEnvironmentIsolation:
         assert "openai-project" not in headers
         assert "x-openai-route" not in headers
 
-    def test_subclass_default_endpoint_drops_sdk_settings(self, monkeypatch):
-        class SubclassProvider(OpenAICompatibleProvider):
-            def _get_default_base_url(self) -> str | None:
-                return "https://provider.example/v1"
+    @pytest.mark.asyncio
+    async def test_subclass_default_endpoint_gets_only_its_own_key(self, monkeypatch):
+        self._set_openai_env(monkeypatch)
+        marker = "openai-env-isolation-subclass-marker"
+        script = ChatCompletionScript(name="headers", marker=marker)
+        with OpenAICompatibleTestServer([script]) as server:
 
-        monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
-        monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
-        client = SubclassProvider(api_key="provider-test-key", model="m")._client
+            class SubclassProvider(OpenAICompatibleProvider):
+                def _get_default_base_url(self) -> str | None:
+                    return server.base_url
 
-        assert client.organization is None
-        assert client.project is None
+            provider = SubclassProvider(api_key="provider-test-key", model="m")
+            try:
+                await provider.complete(marker)
+            finally:
+                await provider._client.close()
+            server.assert_all_scripts_consumed()
+            headers = server.requests[0]["headers"]
+
+        assert headers["authorization"] == "Bearer provider-test-key"
+        assert "openai-organization" not in headers
+        assert "openai-project" not in headers
+        assert "x-openai-route" not in headers
+
+    @pytest.mark.asyncio
+    async def test_official_openai_endpoint_keeps_sdk_settings(self, monkeypatch):
+        self._set_openai_env(monkeypatch)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        provider = _bare_manager()._create_provider(
+            {"provider": "openai", "model": "m", "api_key": "openai-test-key"}
+        )
+        client = provider._client
+        try:
+            assert client.base_url.host == "api.openai.com"
+            assert client.organization == "org-openai"
+            assert client.project == "proj-openai"
+        finally:
+            await client.close()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["openai", "deepseek"])
