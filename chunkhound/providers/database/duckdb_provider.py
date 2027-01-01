@@ -27,6 +27,7 @@ from loguru import logger
 from chunkhound.core.exceptions import DatabaseError
 from chunkhound.core.index_format import INDEX_FORMAT_VERSION
 from chunkhound.core.models import Chunk, Embedding, File
+from chunkhound.core.search_scope import normalize_scope_filters
 from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.core.utils import normalize_path_for_lookup
 
@@ -3946,8 +3947,8 @@ class DuckDBProvider(SerialDatabaseProvider):
             # component.
             conditions.append("CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'")
             params.append(self._build_path_like_pattern(normalized_path))
-        chunk_types, languages = self._normalize_scope_filters(
-            chunk_types, languages
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
         )
         for column, values in (
             ("c.chunk_type", chunk_types),
@@ -3958,41 +3959,6 @@ class DuckDBProvider(SerialDatabaseProvider):
                 conditions.append(f"{column} IN ({placeholders})")
                 params.extend(values)
         return conditions, params
-
-    @staticmethod
-    def _normalize_scope_filters(
-        chunk_types: Sequence[str] | None,
-        languages: Sequence[str] | None,
-    ) -> tuple[list[str] | None, list[str] | None]:
-        """Normalize and validate chunk type/language filters.
-
-        Unknown values raise rather than silently matching nothing, which
-        would look as if the code did not exist. Public search methods call
-        this before dispatching to the DB thread, whose executors swallow
-        exceptions into empty results.
-        """
-
-        def check(
-            name: str,
-            values: Sequence[str] | None,
-            enum: type[ChunkType] | type[Language],
-        ) -> list[str] | None:
-            if not values:
-                return None
-            wanted = list(
-                dict.fromkeys(value.strip().lower() for value in values)
-            )
-            valid = {member.value for member in enum}
-            if unknown := sorted(set(wanted) - valid):
-                raise ValueError(
-                    f"Unknown {name}: {', '.join(unknown)}. "
-                    f"Valid values: {', '.join(sorted(valid))}."
-                )
-            return wanted
-
-        return check("chunk_types", chunk_types, ChunkType), check(
-            "languages", languages, Language
-        )
 
     def search_semantic(
         self,
@@ -4012,8 +3978,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         # ACCURACY: Cosine similarity metric
         # OPTIMIZATION: Dimension-specific tables (1536D, 3072D, etc.)
         """
-        chunk_types, languages = self._normalize_scope_filters(
-            chunk_types, languages
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
         )
         return self._execute_in_db_thread_sync(
             "search_semantic",
@@ -4246,8 +4212,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content."""
-        chunk_types, languages = self._normalize_scope_filters(
-            chunk_types, languages
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
         )
         return cast(
             tuple[list[dict[str, Any]], dict[str, Any]],
@@ -4272,8 +4238,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Async regex search; validate filters before the DB-thread dispatch."""
-        chunk_types, languages = self._normalize_scope_filters(
-            chunk_types, languages
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
         )
         return await super().search_regex_async(
             pattern,
@@ -4431,8 +4397,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given chunk using its embedding."""
-        chunk_types, languages = self._normalize_scope_filters(
-            chunk_types, languages
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
         )
         return self._execute_in_db_thread_sync(
             "find_similar_chunks",
@@ -4609,8 +4575,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given embedding vector."""
-        chunk_types, languages = self._normalize_scope_filters(
-            chunk_types, languages
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
         )
         return cast(
             list[dict[str, Any]],

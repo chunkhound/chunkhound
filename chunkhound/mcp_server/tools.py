@@ -26,7 +26,7 @@ from typing import (
 )
 
 from chunkhound.core.config.config import Config
-from chunkhound.core.types.common import ChunkType, Language
+from chunkhound.core.search_scope import normalize_scope_filters
 from chunkhound.database_factory import DatabaseServices
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.llm_manager import LLMManager
@@ -708,29 +708,8 @@ async def _inject_diff_service(
 def search_scope(
     chunk_types: Sequence[str] | None, languages: Sequence[str] | None
 ) -> tuple[list[str] | None, list[str] | None]:
-    """The chunk type and language filters of a search, normalized.
-
-    An unknown value raises, as it would match nothing and look like an empty
-    result.
-    """
-
-    def check(
-        name: str, values: Sequence[str] | None, enum: type[ChunkType] | type[Language]
-    ) -> list[str] | None:
-        if not values:
-            return None
-        wanted = [value.strip().lower() for value in values]
-        valid = {member.value for member in enum}
-        if unknown := sorted(set(wanted) - valid):
-            raise ValueError(
-                f"Unknown {name}: {', '.join(unknown)}. "
-                f"Valid values: {', '.join(sorted(valid))}."
-            )
-        return wanted
-
-    return check("chunk_types", chunk_types, ChunkType), check(
-        "languages", languages, Language
-    )
+    """Normalize the chunk type and language filters used by a search."""
+    return normalize_scope_filters(chunk_types, languages)
 
 
 @register_tool(
