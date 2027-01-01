@@ -3951,7 +3951,8 @@ class DuckDBProvider(SerialDatabaseProvider):
             ("f.language", languages),
         ):
             if values:
-                conditions.append(f"{column} IN ({', '.join('?' * len(values))})")
+                placeholders = ", ".join("?" for _ in values)
+                conditions.append(f"{column} IN ({placeholders})")
                 params.extend(values)
         return conditions, params
 
@@ -4059,17 +4060,17 @@ class DuckDBProvider(SerialDatabaseProvider):
             )
             params: list[Any] = []
 
-            scope, scope_params = self._build_scope_conditions(
+            scope_conditions, scope_params = self._build_scope_conditions(
                 normalized_path, chunk_types, languages
             )
-            if scope:
+            if scope_conditions:
                 params.extend([*scope_params, query_embedding, provider, model])
                 ranked = f"""
                 eligible AS (
                     SELECT c.id AS chunk_id
                     FROM chunks c
                     JOIN files f ON c.file_id = f.id
-                    WHERE {" AND ".join(scope)}
+                    WHERE {" AND ".join(scope_conditions)}
                 ),
                 candidates AS MATERIALIZED (
                     SELECT e.chunk_id, {similarity} AS similarity
@@ -4248,10 +4249,10 @@ class DuckDBProvider(SerialDatabaseProvider):
             where_conditions = ["regexp_matches(c.code, ?)"]
             params = [pattern]
 
-            scope, scope_params = self._build_scope_conditions(
+            scope_conditions, scope_params = self._build_scope_conditions(
                 normalized_path, chunk_types, languages
             )
-            where_conditions.extend(scope)
+            where_conditions.extend(scope_conditions)
             params.extend(scope_params)
 
             where_clause = " AND ".join(where_conditions)
@@ -4464,10 +4465,12 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # Optional path, chunk type and language scoping conditions
             params: list[Any] = [target_embedding, provider, model, chunk_id]
-            scope, scope_params = self._build_scope_conditions(
+            scope_conditions, scope_params = self._build_scope_conditions(
                 normalized_path, chunk_types, languages
             )
-            scope_condition = "".join(f" AND {condition}" for condition in scope)
+            scope_condition = "".join(
+                f" AND {condition}" for condition in scope_conditions
+            )
             params.extend(scope_params)
 
             # Query for similar chunks (exclude the original chunk)
@@ -4583,10 +4586,10 @@ class DuckDBProvider(SerialDatabaseProvider):
             scope_conditions, scope_params = self._build_scope_conditions(
                 normalized_path, chunk_types, languages
             )
-            path_condition = ""
+            scope_condition = ""
             query_params: list[Any] = [query_embedding, provider, model]
             if scope_conditions:
-                path_condition = "AND " + " AND ".join(scope_conditions)
+                scope_condition = "AND " + " AND ".join(scope_conditions)
                 query_params.extend(scope_params)
             query_params.append(limit)
 
@@ -4612,7 +4615,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 JOIN files f ON c.file_id = f.id
                 WHERE e.provider = ?
                 AND e.model = ?
-                {path_condition}
+                {scope_condition}
                 {threshold_condition}
                 ORDER BY distance ASC NULLS LAST
                 LIMIT ?
