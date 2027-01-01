@@ -196,6 +196,25 @@ def test_search_by_embedding_honours_the_filters(search):
     assert {h["language"] for h in hits} == {"python"}
 
 
+def test_database_layer_rejects_unknown_and_normalizes_case(search):
+    # Callers that bypass the MCP/CLI validation (SearchService, the Database
+    # facade, direct provider use) must not silently match nothing for a
+    # typo, nor miss everything for "Function".
+    provider = search.services.provider
+    with pytest.raises(ValueError, match="Unknown chunk_types: functon.*function"):
+        provider.search_regex(QUERY, chunk_types=["functon"])
+    with pytest.raises(ValueError, match="Unknown languages: pyton.*python"):
+        provider.search_regex(QUERY, languages=["pyton"])
+    with pytest.raises(ValueError, match="Unknown chunk_types: functon"):
+        asyncio.run(provider.search_regex_async(QUERY, chunk_types=["functon"]))
+    hits, _ = provider.search_regex(
+        QUERY, page_size=100, chunk_types=[" Function "], languages=["PYTHON"]
+    )
+    assert hits
+    assert {h["chunk_type"] for h in hits} == {"function"}
+    assert {h["language"] for h in hits} == {"python"}
+
+
 def test_agents_see_the_filters_as_lists_of_strings():
     properties = TOOL_REGISTRY["search"].parameters["properties"]
     for name in ("chunk_types", "languages"):

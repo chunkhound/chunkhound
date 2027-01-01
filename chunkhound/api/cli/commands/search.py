@@ -112,8 +112,8 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
                 commit_hash=getattr(args, "commit_hash", None),
                 last_n_commits=getattr(args, "last_n_commits", None),
                 vector_source=getattr(args, "vector_source", "diff"),
-                chunk_types=args.chunk_types,
-                languages=args.languages,
+                chunk_types=getattr(args, "chunk_types", None),
+                languages=getattr(args, "languages", None),
             )
             result_dict = cast(dict[str, Any], result)
         else:
@@ -143,7 +143,9 @@ async def search_command(args: argparse.Namespace, config: Config) -> None:
                     "Configure a default provider in config."
                 )
 
-            chunk_types, languages = search_scope(args.chunk_types, args.languages)
+            chunk_types, languages = search_scope(
+                getattr(args, "chunk_types", None), getattr(args, "languages", None)
+            )
 
             # Call service directly with force_strategy
             results, pagination = await services.search_service.search_semantic(
