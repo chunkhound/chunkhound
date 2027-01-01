@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -708,6 +709,7 @@ class _HandoverProvider:
     def __init__(self) -> None:
         self.flag: bool | None = None
         self.phases: list[str] = []
+        self.rust_pipeline_ownership = threading.Lock()
 
     @property
     def db_path(self) -> str:

@@ -8,6 +8,7 @@ disconnected. See run_rust_pipeline_runner.run_rust_indexing_phase's inline
 comments for the invariant this guards.
 """
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ class FakeDatabaseProvider:
         self.rust_pipeline_active_during_run: bool | None = None
         self.rust_pipeline_active_during_release: bool | None = None
         self.executor = SerialDatabaseExecutor()
+        self.rust_pipeline_ownership = threading.Lock()
 
     @property
     def is_connected(self) -> bool:

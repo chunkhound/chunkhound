@@ -1,5 +1,6 @@
 """DatabaseProvider protocol for ChunkHound - abstract interface for database implementations."""
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -80,17 +81,23 @@ class DatabaseProvider(Protocol):
         """
         ...
 
+    @property
+    def rust_pipeline_ownership(self) -> threading.Lock:
+        """Lock held for the whole of one handover of the file to a Rust run.
+
+        Taken by `chunkhound.services.rust_handover` before the release and
+        kept until the reconnect, so two Rust runs never own the file at once.
+        """
+        ...
+
     def set_rust_pipeline_in_progress(self, active: bool) -> None:
         """Publish whether the Rust pipeline currently owns write access to
         the database file.
 
         This is not set automatically as a side effect of
-        `release_for_rust_pipeline()` — callers must call this with `True`
-        only after that method returns successfully, and with `False` before
-        reconnecting once the Rust pipeline finishes. See
-        `chunkhound.services.rust_pipeline_runner.run_rust_indexing_phase()`
-        for the canonical (and currently sole) caller and the exact
-        set/clear boundaries.
+        `release_for_rust_pipeline()`. `chunkhound.services.rust_handover` is
+        the sole caller: it sets `True` before the release and `False` before
+        the reconnect, both while holding `rust_pipeline_ownership`.
         """
         ...
 
