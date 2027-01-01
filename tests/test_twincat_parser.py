@@ -1179,8 +1179,14 @@ class TestComprehensiveFixture:
         chunks = extract_chunks_from_file(twincat_parser, comprehensive_fixture)
         assert_no_parse_errors(twincat_parser)
         persistent_vars = find_by_metadata(chunks, "persistent", True)
-        # From fixture: nPersistentValue, stSavedState
-        assert len(persistent_vars) >= 1
+        # VAR PERSISTENT declares the first, VAR RETAIN PERSISTENT the second
+        assert [
+            (c.name, c.metadata["kind"], c.start_line, c.end_line)
+            for c in persistent_vars
+        ] == [
+            ("FB_ComprehensiveExample.nPersistentValue", "field", 148, 148),
+            ("FB_ComprehensiveExample.stSavedState", "field", 152, 152),
+        ]
 
     def test_fixture_hardware_variables(self, twincat_parser, comprehensive_fixture):
         """Test fixture extracts AT directive variables with hw_address."""
@@ -1882,8 +1888,11 @@ END_FOR;
         chunks = extract_chunks_from_file(twincat_parser, program_fixture)
         assert_no_parse_errors(twincat_parser)
         block_chunks = find_by_type(chunks, ChunkType.BLOCK)
-        # program_fixture contains IF/CASE/FOR/WHILE/REPEAT
-        assert len(block_chunks) >= 1
+        # The fixture's only control flow is one IF statement
+        assert [
+            (c.name, c.metadata["kind"], c.start_line, c.end_line) for c in block_chunks
+        ] == [("PRG_Example.if_block_16", "if_block", 16, 19)]
+        assert block_chunks[0].metadata["pou_type"] == "PROGRAM"
 
     def test_function_block_block_extraction(self, twincat_parser):
         """Test that FUNCTION_BLOCK extracts BLOCK chunks for control flow."""
@@ -3940,7 +3949,18 @@ class TestCommentExtraction:
         chunks = extract_chunks_from_file(twincat_parser, comment_fixture)
         assert_no_parse_errors(twincat_parser)
         comment_chunks = find_by_type(chunks, ChunkType.COMMENT)
-        assert len(comment_chunks) > 0, "Expected at least one comment chunk"
+        assert [
+            (c.name, c.metadata["comment_type"], c.start_line, c.end_line)
+            for c in comment_chunks
+        ] == [
+            ("FB_CommentExample.comment_line_4", "block", 4, 4),
+            ("FB_CommentExample.comment_line_7", "line", 7, 7),
+            ("FB_CommentExample.comment_line_10", "block", 10, 12),
+            ("FB_CommentExample.comment_line_17", "block", 17, 17),
+            ("FB_CommentExample.comment_line_18", "line", 18, 18),
+            ("FB_CommentExample.comment_line_21", "block", 21, 22),
+            ("FB_CommentExample.comment_line_23", "line", 23, 23),
+        ]
 
     def test_block_comment_type(self, twincat_parser, comment_fixture):
         """Test that block comments have comment_type='block' in metadata."""
@@ -3998,9 +4018,16 @@ class TestCommentExtraction:
         chunks = extract_chunks_from_file(twincat_parser, comment_fixture)
         assert_no_parse_errors(twincat_parser)
         block_comments = find_by_metadata(chunks, "comment_type", "block")
-        # At least one multiline block comment should exist
-        multiline = [c for c in block_comments if c.end_line > c.start_line]
-        assert len(multiline) > 0, "Expected at least one multi-line block comment"
+        multiline = [c for c in block_comments if "\n" in c.content]
+        # One in the VAR section, one in the implementation
+        assert [(c.start_line, c.end_line, c.content) for c in multiline] == [
+            (
+                10,
+                12,
+                "(* Multi-line\n       block comment\n       in VAR section *)",
+            ),
+            (21, 22, "(* Another block comment\n   spanning multiple lines *)"),
+        ]
 
     def test_comment_language_node_type(self, twincat_parser, comment_fixture):
         """Test that all comment chunks have language_node_type indicating Lark origin."""
@@ -4018,8 +4045,27 @@ class TestCommentExtraction:
         chunks = extract_chunks_from_file(twincat_parser, comprehensive_fixture)
         assert_no_parse_errors(twincat_parser)
         comment_chunks = find_by_type(chunks, ChunkType.COMMENT)
-        # Comprehensive fixture has comments
-        assert len(comment_chunks) > 0, "Expected comments in comprehensive fixture"
+        block_comments = find_by_metadata(comment_chunks, "comment_type", "block")
+        assert [(c.name, c.start_line, c.end_line) for c in block_comments] == [
+            ("FB_ComprehensiveExample.comment_line_480", 480, 480),
+            ("FB_ComprehensiveExample.comment_line_482", 482, 485),
+            ("FB_ComprehensiveExample.comment_line_487", 487, 487),
+        ]
+
+        # The fixture has no "//" inside a string or block comment, so every
+        # source line containing one must yield exactly one line comment
+        source_lines = comprehensive_fixture.read_text().splitlines()
+        line_comments = find_by_metadata(comment_chunks, "comment_type", "line")
+        assert [(c.start_line, c.end_line, c.content) for c in line_comments] == [
+            (number, number, line[line.index("//") :].rstrip())
+            for number, line in enumerate(source_lines, start=1)
+            if "//" in line
+        ]
+
+        # Comments inside an action are named after that action
+        names = {c.name for c in line_comments}
+        assert "FB_ComprehensiveExample.ProcessData.comment_line_498" in names
+        assert "FB_ComprehensiveExample.ResetState.comment_line_552" in names
 
 
 # =============================================================================
