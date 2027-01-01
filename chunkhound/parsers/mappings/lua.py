@@ -15,6 +15,8 @@ from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
 
+_IMPORT_FUNCTIONS = ("require", "dofile", "loadfile")
+
 
 class LuaMapping(BaseMapping):
     """Lua-specific tree-sitter mapping for universal concepts."""
@@ -98,6 +100,46 @@ class LuaMapping(BaseMapping):
             return first
         return None
 
+    def _get_import_call(self, node: Node, source: str) -> Node | None:
+        """The call in ``local x = require("path")``, or None for any other node.
+
+        Members of the module count too: ``local x = require("path").a.b``.
+        """
+        if node.type != "variable_declaration":
+            return None
+        assignment = self.find_child_by_type(node, "assignment_statement")
+        if assignment is None:
+            return None
+        values = self.find_child_by_type(assignment, "expression_list")
+        if values is None or values.named_child_count != 1:
+            return None
+        value = values.named_child(0)
+        while value is not None and value.type == "dot_index_expression":
+            value = value.child_by_field_name("table")
+        if value is None or value.type != "function_call":
+            return None
+        function = value.child_by_field_name("name")
+        arguments = value.child_by_field_name("arguments")
+        if function is None or arguments is None:
+            return None
+        if self.get_node_text(function, source) not in _IMPORT_FUNCTIONS:
+            return None
+        path = arguments.named_child(0)
+        return value if path is not None and path.type == "string" else None
+
+    def _is_import_value(self, call: Node, source: str) -> bool:
+        """Whether call is the one that makes its ``local`` statement an import."""
+        statement = call.parent
+        while statement is not None and statement.type in (
+            "dot_index_expression",
+            "expression_list",
+            "assignment_statement",
+        ):
+            statement = statement.parent
+        return statement is not None and (
+            self._get_import_call(statement, source) == call
+        )
+
     # LanguageMapping protocol methods
     def get_query_for_concept(self, concept: UniversalConcept) -> str | None:
         """Get tree-sitter query for universal concept in Lua.
@@ -169,6 +211,9 @@ class LuaMapping(BaseMapping):
 
         elif concept == UniversalConcept.IMPORT:
             return """
+            ; Matches every local: extract_content() drops all but imports.
+            (variable_declaration) @definition
+
             (function_call
                 name: (identifier) @func_name
                 (#match? @func_name "^require$")
@@ -247,6 +292,11 @@ class LuaMapping(BaseMapping):
         elif concept == UniversalConcept.IMPORT:
             if "definition" in captures:
                 def_node = captures["definition"]
+                if def_node.type == "variable_declaration":
+                    # Named after the local, like any other variable
+                    return self.extract_name(
+                        UniversalConcept.DEFINITION, captures, content
+                    )
                 def_text = self.get_node_text(def_node, source).strip()
                 # Extract the module name from require("module") or require 'module'
                 match = re.search(r'require\s*[\(\s]*["\']([^"\']+)["\']', def_text)
@@ -278,7 +328,12 @@ class LuaMapping(BaseMapping):
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
     ) -> str:
-        """Extract content from captures for this concept."""
+        """The code of the chunk, or "" for a match that must not become one.
+
+        ``local x = require("x")`` matches as a definition and as an import. At
+        file level it is an import only. Elsewhere it is both, so that it stays a
+        variable of its function instead of being merged with other imports.
+        """
 
         # Convert bytes to string for processing
         source = content.decode("utf-8")
@@ -288,7 +343,21 @@ class LuaMapping(BaseMapping):
             return self.get_node_text(node, source)
         elif "definition" in captures:
             node = captures["definition"]
-            return self.get_node_text(node, source)
+            if node.type == "variable_declaration":
+                is_import = self._get_import_call(node, source) is not None
+                if concept == UniversalConcept.IMPORT:
+                    keep = is_import
+                else:
+                    at_file_level = (
+                        node.parent is not None and node.parent.type == "chunk"
+                    )
+                    keep = not (is_import and at_file_level)
+            else:
+                # The statement around this call is the import
+                keep = concept != UniversalConcept.IMPORT or not self._is_import_value(
+                    node, source
+                )
+            return self.get_node_text(node, source) if keep else ""
         elif captures:
             # Use the first available capture
             node = list(captures.values())[0]

@@ -6,6 +6,7 @@ from pathlib import Path
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
 from chunkhound.parsers.mappings.lua import LuaMapping
+from chunkhound.services.research.shared.import_context import ImportContextService
 
 
 class TestLuaMapping:
@@ -330,4 +331,105 @@ class TestLuaAssignedFunctions:
             c.symbol
             for c in chunks
             if c.chunk_type in (ChunkType.FUNCTION, ChunkType.VARIABLE)
+        ]
+
+
+class TestLuaImports:
+    """`local x = require("x")` is an import at file level, and only that."""
+
+    @staticmethod
+    def _parse(code):
+        parser = get_parser_factory().create_parser(Language.LUA)
+        return parser.parse_content(code, "init.lua", FileId(1))
+
+    @pytest.mark.parametrize(
+        ("statement", "key", "target"),
+        [
+            ('local x = require("app.config")', "module", "app.config"),
+            ("local x = require 'app.config'", "module", "app.config"),
+            ('local x = require("app.config").defaults.ui', "module", "app.config"),
+            ('local x = dofile("config.lua")', "file", "config.lua"),
+        ],
+    )
+    def test_import_statement_is_one_import_chunk(self, statement, key, target):
+        """The chunk holds the whole line and is found by the name of the local."""
+        chunks = self._parse(statement)
+
+        assert [(c.chunk_type, c.symbol, c.code) for c in chunks] == [
+            (ChunkType.IMPORT, "x", statement)
+        ]
+        assert chunks[0].metadata[key] == target
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            'local x = require("logger")("app")',
+            'local x = require("logger").new("app")',
+            "local x = require(name)",
+            "local x = other.require",
+        ],
+    )
+    def test_other_locals_stay_variables(self, statement):
+        """The result of a call on a module is a value, not the module."""
+        variables = [
+            c for c in self._parse(statement) if c.chunk_type == ChunkType.VARIABLE
+        ]
+
+        assert [(c.symbol, c.code) for c in variables] == [("x", statement)]
+
+    def test_imports_do_not_hide_the_next_variable(self):
+        """A variable after the imports keeps its own name."""
+        chunks = self._parse(
+            'local a = require("a")\nlocal b = require("b")\nlocal max_size = 64\n'
+        )
+
+        assert [
+            (c.chunk_type, c.symbol, c.start_line, c.end_line)
+            for c in chunks
+            if c.chunk_type != ChunkType.NAMESPACE
+        ] == [
+            (ChunkType.IMPORT, "a_b", 1, 2),
+            (ChunkType.VARIABLE, "max_size", 3, 3),
+        ]
+
+    def test_import_in_a_function_is_not_merged_with_those_of_the_file(self):
+        """Otherwise the import chunk would run into the function."""
+        chunks = self._parse(
+            'local a = require("a")\n\n'
+            "local function run()\n"
+            '    local lazy = require("lazy")\n'
+            "    return lazy.x\n"
+            "end\n"
+        )
+
+        assert [c.code for c in chunks if c.chunk_type == ChunkType.IMPORT] == [
+            'local a = require("a")'
+        ]
+        assert "lazy" in {
+            c.symbol for c in chunks if c.chunk_type == ChunkType.VARIABLE
+        }
+
+    def test_research_sees_every_import(self):
+        """Code research follows imports wherever they are written."""
+        code = (
+            'local a = require("a").member\n'
+            'local p, q = require("p"), require("q")\n'
+            'require("plugins").setup({})\n'
+            "local function run()\n"
+            '    local lazy = require("lazy")\n'
+            '    return require("last").run(lazy)\n'
+            "end\n"
+        )
+
+        imports = ImportContextService(get_parser_factory()).get_file_imports(
+            "init.lua", code
+        )
+
+        assert sorted(imports) == [
+            'local a = require("a").member',
+            'local lazy = require("lazy")',
+            'require("last")',
+            'require("p")',
+            'require("plugins")',
+            'require("q")',
         ]
