@@ -368,7 +368,7 @@ def test_rust_lint_is_linux_only_while_cargo_test_keeps_windows() -> None:
     assert windows_tests and all(step["if"] == WINDOWS_ONLY for step in windows_tests)
 
 
-# --- the duplicated job body has to stay in sync -------------------------------
+# --- both shard jobs share one composite action -------------------------------
 
 
 def _step_definitions(job_name: str) -> list[dict[str, Any]]:
@@ -379,7 +379,15 @@ def _step_definitions(job_name: str) -> list[dict[str, Any]]:
 
 
 def test_macos_shards_run_the_same_steps_as_the_other_platforms() -> None:
-    # `tests-macos` repeats the `tests` steps verbatim and its own comment says
-    # they are "kept in sync" by hand.  Until the two share a composite action,
-    # pin them to each other so a later fix to one job cannot miss the other.
-    assert _step_definitions(MACOS_TEST_JOB) == _step_definitions("tests")
+    # Checkout stays in each job (a local action needs it first); everything
+    # after it is the shared run-test-shard composite, fed the same matrix
+    # expressions, so a fix to the shard steps cannot land on one job only.
+    steps = _step_definitions("tests")
+    assert _step_definitions(MACOS_TEST_JOB) == steps
+    assert [step.get("uses") for step in steps] == [
+        "actions/checkout@v6",
+        "./.github/actions/run-test-shard",
+    ]
+    assert steps[0]["with"]["fetch-depth"] == 0  # hatch-vcs needs the tags
+    action = ROOT / ".github" / "actions" / "run-test-shard" / "action.yml"
+    assert action.is_file()

@@ -171,60 +171,21 @@ jobs:
         with:
           fetch-depth: 0  # hatch-vcs derives the package version from git tags
 
-      - uses: ./.github/actions/ci-python-setup
+      - name: Run test shard
+        uses: ./.github/actions/run-test-shard
         with:
+          os: ${{ matrix.os }}
           python-version: ${{ matrix.python }}
-          opencode: "true"
-
-      - name: Test collection check
-        run: >-
-          uv run python scripts/check_ci_shards.py
-          --shards 3 --output ci-evidence/collection -- tests/ --ignore=tests/site
-
-      - name: Run tests
-        id: tests
-        continue-on-error: true
-        env:
-          CHUNKHOUND_REQUIRE_OPENCODE: "1"
-        # The retry action restarts pytest on process-level failures; Windows
-        # keeps its existing individual-test retries. Do not add exclusions or
-        # new flaky annotations to make a timed-out shard appear successful.
-        # Budget setup + attempts * pytest + termination/retry + reporting,
-        # not only attempts * pytest, against the job timeout.
-        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08  # v3
-        with:
-          timeout_minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
-          max_attempts: 2
-          command: >-
-            uv run python scripts/run_ci_attempt.py run
-            --evidence ci-evidence --results test-results.xml --
-            tests/ --ignore=tests/site -v
-            --ci-splits 3 --ci-group ${{ matrix.split }}
-            --timeout=${{ matrix.pytest_timeout_seconds || 300 }}
-            ${{ matrix.pytest_extra_args || '' }}
-
-      - name: Upload test results and attempt evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-${{ matrix.os }}-py${{ matrix.python }}-split${{ matrix.split }}
-          path: ci-evidence/
-          if-no-files-found: warn
-
-      - name: Require a completed test attempt
-        if: always()
-        # Exit status 0/1 only: collection errors, interrupts and killed
-        # attempts cannot use flaky relief.
-        run: uv run python scripts/run_ci_attempt.py require --evidence ci-evidence
-
-      - name: Check flaky annotations
-        if: steps.tests.outcome == 'failure'
-        run: uv run python scripts/check_flaky_annotations.py test-results.xml
+          split: ${{ matrix.split }}
+          pytest-timeout-minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
+          pytest-timeout-seconds: ${{ matrix.pytest_timeout_seconds || 300 }}
+          pytest-extra-args: ${{ matrix.pytest_extra_args || '' }}
+          shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}
 
   # macOS test shards, path-gated on PRs by the `changes` job. A separate job
   # (rather than a leg of the `tests` matrix) keeps the gate expressible as a
   # job-level `if`, so a skipped run reports as "skipped" instead of vanishing
-  # from the checks list. Steps are kept in sync with the `tests` job.
+  # from the checks list. Both jobs run the shared run-test-shard action.
   tests-macos:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.macos == 'true'
@@ -249,53 +210,16 @@ jobs:
         with:
           fetch-depth: 0  # hatch-vcs derives the package version from git tags
 
-      - uses: ./.github/actions/ci-python-setup
+      - name: Run test shard
+        uses: ./.github/actions/run-test-shard
         with:
+          os: ${{ matrix.os }}
           python-version: ${{ matrix.python }}
-          opencode: "true"
-
-      - name: Test collection check
-        run: >-
-          uv run python scripts/check_ci_shards.py
-          --shards 3 --output ci-evidence/collection -- tests/ --ignore=tests/site
-
-      - name: Run tests
-        id: tests
-        continue-on-error: true
-        env:
-          CHUNKHOUND_REQUIRE_OPENCODE: "1"
-        # See the `tests` job: the retry action restarts pytest on process-level
-        # failures; do not add exclusions or new flaky annotations to make a
-        # timed-out shard appear successful.
-        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08  # v3
-        with:
-          timeout_minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
-          max_attempts: 2
-          command: >-
-            uv run python scripts/run_ci_attempt.py run
-            --evidence ci-evidence --results test-results.xml --
-            tests/ --ignore=tests/site -v
-            --ci-splits 3 --ci-group ${{ matrix.split }}
-            --timeout=${{ matrix.pytest_timeout_seconds || 300 }}
-            ${{ matrix.pytest_extra_args || '' }}
-
-      - name: Upload test results and attempt evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-${{ matrix.os }}-py${{ matrix.python }}-split${{ matrix.split }}
-          path: ci-evidence/
-          if-no-files-found: warn
-
-      - name: Require a completed test attempt
-        if: always()
-        # Exit status 0/1 only: collection errors, interrupts and killed
-        # attempts cannot use flaky relief.
-        run: uv run python scripts/run_ci_attempt.py require --evidence ci-evidence
-
-      - name: Check flaky annotations
-        if: steps.tests.outcome == 'failure'
-        run: uv run python scripts/check_flaky_annotations.py test-results.xml
+          split: ${{ matrix.split }}
+          pytest-timeout-minutes: ${{ matrix.pytest_timeout_minutes || 13 }}
+          pytest-timeout-seconds: ${{ matrix.pytest_timeout_seconds || 300 }}
+          pytest-extra-args: ${{ matrix.pytest_extra_args || '' }}
+          shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}
 
   site-tests:
     needs: site-build
