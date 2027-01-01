@@ -243,6 +243,8 @@ class Database:
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: list[str] | None = None,
+        languages: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic similarity search.
 
@@ -256,6 +258,8 @@ class Database:
             offset=offset,
             threshold=threshold,
             path_filter=path_filter,
+            chunk_types=chunk_types,
+            languages=languages,
         )
 
     def search_regex(
@@ -264,13 +268,20 @@ class Database:
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: list[str] | None = None,
+        languages: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Search code chunks using regex pattern.
 
         Delegates to provider for actual search.
         """
         return self._provider.search_regex(
-            pattern=pattern, page_size=page_size, offset=offset, path_filter=path_filter
+            pattern=pattern,
+            page_size=page_size,
+            offset=offset,
+            path_filter=path_filter,
+            chunk_types=chunk_types,
+            languages=languages,
         )
 
     # =============================================================================

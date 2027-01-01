@@ -163,6 +163,39 @@ def test_git_diff_search_refuses_the_filters(search, vector_source):
         asyncio.run(transient.search_semantic("retry", chunk_types=["function"]))
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_filters_with_a_commit_range_are_refused_unless_db_only(search, mode):
+    # Regex ignores the commit input, so it must refuse rather than silently
+    # filter the DB. With vector_source='db' the commit input is ignored by
+    # design and the DB filters apply.
+    with pytest.raises(ValueError, match="cannot be combined with commit_range"):
+        search(**mode, commit_range="HEAD~1..HEAD", chunk_types=["function"])
+    db_only = search(
+        **mode,
+        commit_range="HEAD~1..HEAD",
+        vector_source="db",
+        chunk_types=["function"],
+    )
+    assert {r["chunk_type"] for r in db_only["results"]} == {"function"}
+
+
+def test_search_by_embedding_honours_the_filters(search):
+    provider = search.services.provider
+    embedder = search.services.search_service._embedding_provider
+    vector = asyncio.run(embedder.embed_query([QUERY]))[0]
+    hits = provider.search_by_embedding(
+        vector,
+        embedder.name,
+        embedder.model,
+        limit=100,
+        chunk_types=["function"],
+        languages=["python"],
+    )
+    assert hits
+    assert {h["chunk_type"] for h in hits} == {"function"}
+    assert {h["language"] for h in hits} == {"python"}
+
+
 def test_agents_see_the_filters_as_lists_of_strings():
     properties = TOOL_REGISTRY["search"].parameters["properties"]
     for name in ("chunk_types", "languages"):

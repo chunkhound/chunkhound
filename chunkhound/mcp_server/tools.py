@@ -801,6 +801,19 @@ async def search_impl(
         commit_range, commit_hash, last_n_commits, services
     )
 
+    # The diff index has no chunk types or languages to filter on. Refuse the
+    # filters with a commit input (for regex too, which otherwise ignores the
+    # commit input) unless the search stays in the DB.
+    if (
+        (chunk_types or languages)
+        and effective_commit_range is not None
+        and vector_source != "db"
+    ):
+        raise ValueError(
+            "chunk_types/languages cannot be combined with commit_range/"
+            "commit_hash/last_n_commits unless vector_source='db'."
+        )
+
     # The diff search path has no strategies, so it cannot honor one.
     # vector_source='db' skips the diff path, so the strategy applies there.
     # 'both' runs the DB half (which would honor it) and the diff half (which

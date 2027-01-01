@@ -4533,6 +4533,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given embedding vector."""
         return cast(
@@ -4545,6 +4547,8 @@ class DuckDBProvider(SerialDatabaseProvider):
                 limit,
                 threshold,
                 path_filter,
+                chunk_types,
+                languages,
             ),
         )
 
@@ -4558,6 +4562,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int,
         threshold: float | None,
         path_filter: str | None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Executor method for search_by_embedding - runs in DB thread."""
         try:
@@ -4572,15 +4578,16 @@ class DuckDBProvider(SerialDatabaseProvider):
                 )
                 return []
 
-            # Build path filter condition
+            # Build scope conditions (path, chunk types, languages)
             normalized_path = self._validate_and_normalize_path_filter(path_filter)
+            scope_conditions, scope_params = self._build_scope_conditions(
+                normalized_path, chunk_types, languages
+            )
             path_condition = ""
             query_params: list[Any] = [query_embedding, provider, model]
-
-            if normalized_path is not None:
-                path_pattern = self._build_path_like_pattern(normalized_path)
-                path_condition = "AND CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'"
-                query_params.append(path_pattern)
+            if scope_conditions:
+                path_condition = "AND " + " AND ".join(scope_conditions)
+                query_params.extend(scope_params)
             query_params.append(limit)
 
             # Build threshold condition

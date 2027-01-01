@@ -433,6 +433,8 @@ class DatabaseProvider(Protocol):
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given embedding vector.
 
@@ -443,6 +445,8 @@ class DatabaseProvider(Protocol):
             limit: Maximum number of results to return
             threshold: Optional similarity threshold
             path_filter: Optional relative path to limit search scope
+            chunk_types: Optional chunk types to search in (e.g., ["function"])
+            languages: Optional languages to search in (e.g., ["python"])
 
         Returns:
             List of similar chunks with scores and metadata
