@@ -25,7 +25,7 @@ from chunkhound.embeddings import EmbeddingManager
 from chunkhound.interfaces.llm_provider import (
     PROVIDER_MANAGED_OUTPUT,
     OutputLimitDecisionKind,
-    is_output_truncated_error,
+    OutputTruncatedError,
 )
 from chunkhound.llm_manager import LLMManager
 from chunkhound.services import prompts
@@ -87,7 +87,9 @@ def apply_fact_extraction_note(
         f"facts were extracted from only {attempted - len(failed_clusters)} of "
         f"{attempted} source cluster(s); results may be incomplete"
     )
-    truncated = sum(map(is_output_truncated_error, failed_clusters.values()))
+    truncated = sum(
+        isinstance(error, OutputTruncatedError) for error in failed_clusters.values()
+    )
     if truncated:
         warning += (
             f" — {truncated} ran out of output tokens, consider raising "
@@ -548,7 +550,7 @@ class PluggableResearchService(ProgressEmitterMixin):
 
         result = apply_fact_extraction_note(
             {"answer": answer, "metadata": metadata},
-            attempted=len(cluster_groups),
+            attempted=extraction_result.attempted_clusters,
             failed_clusters=extraction_result.failed_clusters,
         )
         return self._attach_structured_reasoning_note(result)

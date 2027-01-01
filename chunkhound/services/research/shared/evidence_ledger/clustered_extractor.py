@@ -44,12 +44,14 @@ class ClusteredExtractionResult:
         cluster_groups: HDBSCAN cluster groups (reusable for synthesis)
         cluster_metadata: Clustering statistics (num_clusters, avg_tokens_per_cluster, etc.)
         failed_clusters: Error by cluster_id for clusters whose extraction failed
+        attempted_clusters: Number of clusters submitted for extraction
     """
 
     evidence_ledger: EvidenceLedger
     cluster_groups: list[ClusterGroup]
     cluster_metadata: dict[str, Any]
     failed_clusters: dict[int, Exception] = field(default_factory=dict)
+    attempted_clusters: int = 0
 
 
 async def extract_facts_with_clustering(
@@ -88,6 +90,7 @@ async def extract_facts_with_clustering(
         - cluster_groups: HDBSCAN cluster groups (reuse for synthesis)
         - cluster_metadata: Clustering stats (num_clusters, etc.)
         - failed_clusters: Error by cluster_id for clusters whose extraction failed
+        - attempted_clusters: Number of clusters submitted for extraction
     """
     if not files:
         return ClusteredExtractionResult(
@@ -127,7 +130,7 @@ async def extract_facts_with_clustering(
     ]
 
     # Extract facts from all clusters
-    extractor = FactExtractor(llm_provider, max_completion_tokens)
+    extractor = FactExtractor(llm_provider, max_completion_tokens=max_completion_tokens)
     evidence_ledger = await extractor.extract_from_clusters(
         clusters=clusters_for_extraction,
         root_query=root_query,
@@ -139,4 +142,5 @@ async def extract_facts_with_clustering(
         cluster_groups=cluster_groups,
         cluster_metadata=metadata,
         failed_clusters=extractor.failed_clusters,
+        attempted_clusters=len(clusters_for_extraction),
     )

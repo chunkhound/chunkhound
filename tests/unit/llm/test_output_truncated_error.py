@@ -1,4 +1,4 @@
-"""Every provider's output-cap failure is recognised as a truncation."""
+"""Providers signal output-token exhaustion with a typed exception."""
 
 from types import SimpleNamespace
 from typing import Any
@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from google.genai import types
 
-from chunkhound.interfaces.llm_provider import LLMProvider, is_output_truncated_error
+from chunkhound.interfaces.llm_provider import LLMProvider, OutputTruncatedError
 from chunkhound.providers.llm.anthropic_llm_provider import AnthropicLLMProvider
 from chunkhound.providers.llm.gemini_llm_provider import GeminiLLMProvider
 from chunkhound.providers.llm.openai_compatible_provider import OpenAICompatibleProvider
@@ -98,11 +98,10 @@ _CASES = [
 async def test_output_cap_is_recognised_but_input_overflow_is_not(
     make_provider: Any, truncated: Any
 ) -> None:
-    with pytest.raises(RuntimeError) as cut_off:
+    with pytest.raises(OutputTruncatedError):
         await make_provider(truncated).complete("hello")
-    assert is_output_truncated_error(cut_off.value)
 
     overflow = Exception("input token limit exceeded")
     with pytest.raises(RuntimeError) as rejected:
         await make_provider(overflow).complete("hello")
-    assert not is_output_truncated_error(rejected.value)
+    assert not isinstance(rejected.value, OutputTruncatedError)

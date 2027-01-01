@@ -25,7 +25,7 @@ _DEFAULT_MAX_CHUNKS_PER_FILE_REPR = 5
 _DEFAULT_MAX_TOKENS_PER_FILE_REPR = 2000
 _DEFAULT_QUERY_EXPANSION_ENABLED = True
 _DEFAULT_NUM_EXPANDED_QUERIES = 2
-DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS = 8_000  # models.py reads this one
+_DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS = 8_000
 # Use the query-expansion utility budget as the depth exploration default.
 _DEFAULT_DEPTH_EXPLORATION_MAX_COMPLETION_TOKENS = 10_000
 
@@ -237,13 +237,14 @@ class ResearchConfig(BaseSettings):
 
     # Phase 3: Synthesis Parameters
     extraction_max_completion_tokens: int = Field(
-        default=DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS,
+        default=_DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS,
         ge=1,
         le=50_000,
         description=(
-            "Maximum completion token budget for extracting facts from one source "
-            "cluster (includes reasoning tokens for thinking models). A truncated "
-            "extraction is retried once with twice this budget (1-50000)"
+            "Initial completion token budget (1-50,000) for extracting facts from "
+            "one source cluster, including reasoning tokens. A truncated extraction "
+            "is retried once at twice this budget (up to 100,000 tokens). If the "
+            "provider rejects the retry budget, the cluster is reported as failed."
         ),
     )
 

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from chunkhound.interfaces.llm_provider import is_output_truncated_error
+from chunkhound.interfaces.llm_provider import OutputTruncatedError
 from chunkhound.services.research.shared.models import FACT_EXTRACTION_TOKENS
 
 from .ledger import EvidenceLedger
@@ -295,9 +295,7 @@ class FactExtractor:
             return await self._llm.complete(
                 prompt, system=system, max_completion_tokens=budget
             )
-        except Exception as e:
-            if not is_output_truncated_error(e):
-                raise
+        except OutputTruncatedError:
             logger.warning(
                 f"Fact extraction for cluster {cluster_id} was truncated at "
                 f"{budget:,} completion tokens; retrying once with {budget * 2:,}"
@@ -404,6 +402,9 @@ class FactExtractor:
     ) -> EvidenceLedger:
         """Extract from all clusters in parallel, merge into unified ledger.
 
+        ``failed_clusters`` holds the failures from this batch. Run one batch
+        at a time on a given extractor.
+
         Args:
             clusters: List of (cluster_id, {file_path: content}, max_facts) tuples
             root_query: Research query for context
@@ -412,6 +413,7 @@ class FactExtractor:
         Returns:
             Merged EvidenceLedger with all extracted facts
         """
+        self.failed_clusters = {}
         if not clusters:
             return EvidenceLedger()
 

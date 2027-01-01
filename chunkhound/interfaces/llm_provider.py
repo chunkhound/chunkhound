@@ -1,7 +1,6 @@
 """LLM Provider Interface for ChunkHound deep research."""
 
 import logging
-import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
@@ -90,18 +89,8 @@ class LLMResponse:
     finish_reason: str | None = None
 
 
-# Every provider's complete() raises RuntimeError with this wording when the
-# model hits its output cap; the message is their only shared truncation signal.
-_OUTPUT_TRUNCATED_PATTERN = re.compile(
-    r"response (?:truncated|incomplete) - token limit exceeded"
-)
-
-
-def is_output_truncated_error(error: BaseException) -> bool:
-    """Return whether complete() failed because the output budget ran out."""
-    return isinstance(error, RuntimeError) and bool(
-        _OUTPUT_TRUNCATED_PATTERN.search(str(error))
-    )
+class OutputTruncatedError(RuntimeError):
+    """The provider reports that the response exhausted its output token budget."""
 
 
 class OutputLimitCapability(str, Enum):
@@ -269,6 +258,7 @@ class LLMProvider(ABC):
             LLMResponse with content and metadata
 
         Raises:
+            OutputTruncatedError: If the provider reports output-token exhaustion.
             RuntimeError: If the API call fails for any reason.
         """
         ...

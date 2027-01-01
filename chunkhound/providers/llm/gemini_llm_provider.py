@@ -14,6 +14,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
+    OutputTruncatedError,
 )
 
 try:
@@ -259,7 +260,7 @@ class GeminiLLMProvider(LLMProvider):
                     if resolved_max_tokens is None
                     else f"The output budget was set to {resolved_max_tokens:,} tokens."
                 )
-                raise RuntimeError(
+                raise OutputTruncatedError(
                     "Gemini response truncated - token limit exceeded. "
                     f"{budget_detail} Try breaking your query into smaller, more "
                     "focused questions."

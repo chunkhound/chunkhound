@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.interfaces.llm_provider import LLMResponse, OutputTruncatedError
 from chunkhound.llm_manager import LLMManager
 from chunkhound.services.research.shared.evidence_ledger import FactExtractor
 from chunkhound.services.research.v1.pluggable_research_service import (
@@ -205,7 +206,7 @@ async def test_cancelling_the_retry_propagates() -> None:
 
     async def complete(*_args: Any, max_completion_tokens: int, **_kwargs: Any) -> None:
         if max_completion_tokens == BUDGET:
-            raise RuntimeError("LLM response truncated - token limit exceeded.")
+            raise OutputTruncatedError("output token budget exhausted")
         retrying.set()
         await asyncio.Event().wait()
 
@@ -218,4 +219,19 @@ async def test_cancelling_the_retry_propagates() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert extractor.failed_clusters == {}
+
+
+@pytest.mark.asyncio
+async def test_reusing_extractor_resets_previous_batch_failures() -> None:
+    error = RuntimeError("LLM response truncated - token limit exceeded.")
+    complete = AsyncMock(side_effect=[error, LLMResponse("[]", 2, "test", "stop")])
+    extractor = FactExtractor(SimpleNamespace(complete=complete))
+    clusters = [(0, {"a.py": "code"}, 3)]
+
+    await extractor.extract_from_clusters(clusters, "query")
+    assert extractor.failed_clusters == {0: error}
+    assert complete.await_count == 1
+
+    await extractor.extract_from_clusters(clusters, "query")
     assert extractor.failed_clusters == {}

@@ -3,6 +3,11 @@
 import pytest
 
 from chunkhound.core.config.research_config import ResearchConfig
+from chunkhound.services.research.shared.models import FACT_EXTRACTION_TOKENS
+
+
+def test_extraction_token_budget_matches_service_default() -> None:
+    assert ResearchConfig().extraction_max_completion_tokens == FACT_EXTRACTION_TOKENS
 
 
 def test_load_from_env_parses_extraction_token_budget(
