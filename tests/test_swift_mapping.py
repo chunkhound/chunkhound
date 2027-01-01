@@ -267,10 +267,6 @@ func swap<T>(a: inout T, b: inout T) {
 """
         chunks = parse_swift(content)
 
-        # Note: extract_generic_parameters looks for direct type_identifier
-        # children of type_parameters, whereas tree-sitter-swift wraps each
-        # parameter in a type_parameter node, so metadata["generic_parameters"]
-        # is currently omitted. Pin the FUNCTION chunk and its generic signature.
         func_chunk = assert_chunk_contains(
             chunks, "func swap<T>(a: inout T, b: inout T)", ChunkType.FUNCTION, "swap"
         )
@@ -544,8 +540,6 @@ class Container<T> {
 """
         chunks = parse_swift(content)
 
-        # Note: metadata["generic_parameters"] is omitted because
-        # tree-sitter-swift nests type_identifier inside type_parameter.
         class_chunk = assert_chunk_contains(
             chunks, "class Container<T>", ChunkType.CLASS, "Container"
         )
@@ -845,9 +839,6 @@ func identity<T>(value: T) -> T {
 """
         chunks = parse_swift(content)
 
-        # extract_generic_parameters returns [] under tree-sitter-swift's
-        # type_parameter wrapper, so the symbol stays 'identity' while the
-        # chunk code retains '<T>'.
         assert_chunk_contains(
             chunks, "func identity<T>(value: T) -> T", ChunkType.FUNCTION, "identity"
         )
@@ -1402,3 +1393,184 @@ actor Counter {
         assert_chunk_contains(chunks, "enum Result", ChunkType.CLASS, "Result")
         assert_chunk_contains(chunks, "actor Counter", ChunkType.CLASS, "actor Counter")
         assert_chunk_contains(chunks, "extension URL", ChunkType.CLASS, "extension URL")
+
+
+class TestSwiftSymbols:
+    """Test that declarations are found under the name they are written with."""
+
+    @pytest.mark.parametrize(
+        ("code", "chunk_type", "symbol"),
+        [
+            ("let limit = 5", ChunkType.PROPERTY, "limit"),
+            ("var area: Double { width * height }", ChunkType.PROPERTY, "area"),
+            ("@State private var isOn = false", ChunkType.PROPERTY, "isOn"),
+            ("var (width, height) = size", ChunkType.PROPERTY, "(width, height)"),
+            ("static func == (a: P, b: P) -> Bool { true }", ChunkType.FUNCTION, "=="),
+            ("static func <+> (a: P, b: P) -> P { a }", ChunkType.FUNCTION, "<+>"),
+            (
+                "subscript(row: Int, column name: [String]) -> Int { 0 }",
+                ChunkType.FUNCTION,
+                "subscript(Int, [String])",
+            ),
+            (
+                "typealias Handler = (Int) -> Void",
+                ChunkType.TYPE_ALIAS,
+                "Handler",
+            ),
+        ],
+    )
+    def test_member_symbol(self, code, chunk_type, symbol):
+        """Test that a member gets its own name instead of a placeholder."""
+        chunks = parse_swift(f"struct P {{\n    {code}\n}}\n")
+
+        assert_chunk_contains(chunks, code, chunk_type, symbol)
+
+    def test_generic_parameters_are_metadata(self):
+        """Test that generic parameters are recorded, with or without constraint."""
+        chunks = parse_swift(
+            "class Cache<Key: Hashable, Value> {\n"
+            "    func map<T>(_ f: (Value) -> T) {}\n"
+            "}\n"
+        )
+
+        cache = find_chunk(chunks, ChunkType.CLASS, "Cache")
+        assert cache.metadata["generic_parameters"] == ["Key", "Value"]
+        method = find_chunk(chunks, ChunkType.FUNCTION, "map")
+        assert method.metadata["generic_parameters"] == ["T"]
+
+    @pytest.mark.parametrize(
+        ("parameters", "symbol"),
+        [
+            ("indices: Int...", "subscript(Int...)"),
+            ("value: inout Int", "subscript(inout Int)"),
+        ],
+    )
+    def test_subscript_symbol_keeps_parameter_modifiers(self, parameters, symbol):
+        """Test that overloads differing only in a modifier get their own symbol."""
+        member = f"subscript({parameters}) -> Int {{ 0 }}"
+
+        chunks = parse_swift(f"struct P {{\n    {member}\n}}\n")
+
+        find_chunk(chunks, ChunkType.FUNCTION, symbol)
+
+    def test_protocol_subscript_requirement_is_not_a_function(self):
+        """Test that a requirement without a body is only part of its protocol."""
+        chunks = parse_swift(
+            "protocol Table {\n    subscript(index: Int) -> String { get set }\n}\n"
+        )
+
+        assert [c.symbol for c in chunks] == ["Table"]
+
+    def test_primary_associated_types_are_metadata(self):
+        """Test that a protocol records its generic parameters like a class does."""
+        chunks = parse_swift(
+            "protocol Store<Element> {\n    associatedtype Element\n}\n"
+        )
+
+        store = find_chunk(chunks, symbol="Store")
+        assert store.metadata["generic_parameters"] == ["Element"]
+
+    def test_typed_throws_is_throwing(self):
+        """Test that `throws(E)` counts although the grammar cannot parse it."""
+        chunks = parse_swift("func risky() throws(MyError) {\n    try run()\n}\n")
+
+        assert find_chunk(chunks, symbol="risky").metadata["throws"] is True
+
+    def test_throws_is_read_from_the_signature(self):
+        """Test that the word in a function's body does not make it throwing."""
+        chunks = parse_swift(
+            'func safe() {\n    log("never throws")\n}\n'
+            "\n\n\n\n\n\n"
+            "func risky() throws {\n    try run()\n}\n"
+        )
+
+        assert "throws" not in find_chunk(chunks, symbol="safe").metadata
+        assert find_chunk(chunks, symbol="risky").metadata["throws"] is True
+
+    def test_constants_of_one_declaration(self):
+        """Test that every constant has its own type and its whole value."""
+        chunks = parse_swift('let a = 1, b: Int = max(2, 3), c = "x" + "y"\n')
+
+        assert find_chunk(chunks, symbol="a").metadata["constants"] == [
+            {"name": "a", "value": "1"},
+            {"name": "b", "value": "max(2, 3)", "type": "Int"},
+            {"name": "c", "value": '"x" + "y"'},
+        ]
+
+
+class TestSwiftTopLevelCode:
+    """main.swift, scripts and Package.swift have code outside any declaration."""
+
+    def test_top_level_code_is_indexed(self):
+        """Test that no line of a script is missing from the index."""
+        content = """import Vapor
+
+let app = try await Application.make(.detect())
+app.serverConfiguration.port = 8080
+app.get("users", ":id") { req async throws -> User in
+    try await User.find(req.parameters.get("id"), on: req.db)
+}
+guard let path = CommandLine.arguments.last else { exit(1) }
+if app.environment == .development { seed() }
+for name in names { register(name) }
+while queue.isBusy { wait() }
+repeat { poll() } while !queue.isDone
+switch mode {
+case .once: runOnce()
+default: runForever()
+}
+do { try migrate() } catch { print(error) }
+defer { cleanup() }
+await warmUp()
+#registerPlugins
+try await app.execute()
+"""
+        indexed = "\n".join(c.code for c in parse_swift(content))
+
+        missing = [line for line in content.splitlines() if line not in indexed]
+        assert missing == []
+
+    @pytest.mark.parametrize(
+        ("statement", "symbol"),
+        [
+            ('app.get("users") { _ in "OK" }', "app.get"),
+            ("try await app.execute()", "app.execute"),
+            ("app.server.port = 8080", "app.server.port"),
+            ("_ = try connect()", "connect"),
+            ('#Preview("Dark") {\n    ContentView()\n}', "#Preview"),
+            ("if isDebug {\n    seed()\n}", "statement_line_3"),
+        ],
+    )
+    def test_statement_symbol(self, statement, symbol):
+        """Test that a statement is named by what it calls or assigns to."""
+        chunks = parse_swift(f"import App\n\n{statement}\n")
+
+        assert_chunk_contains(chunks, statement, ChunkType.BLOCK, symbol)
+
+    def test_nested_function_is_not_indexed_twice(self):
+        """Test that a function in a top-level statement is only its own chunk."""
+        chunks = parse_swift(
+            "if isDebug {\n"
+            "    func seed() {\n"
+            '        print("inside the function")\n'
+            "    }\n"
+            "    seed()\n"
+            "}\n"
+        )
+
+        assert_chunk_contains(chunks, "func seed()", ChunkType.FUNCTION, "seed")
+        indexed = "\n".join(c.code for c in chunks)
+        assert indexed.count("inside the function") == 1
+
+    def test_macro_declaration(self):
+        """Test that a macro is found under its own name."""
+        chunks = parse_swift(
+            "@freestanding(expression)\n"
+            "public macro stringify<T>(_ value: T) -> (T, String) =\n"
+            '    #externalMacro(module: "Macros", type: "StringifyMacro")\n'
+        )
+
+        macro = assert_chunk_contains(
+            chunks, "macro stringify", ChunkType.MACRO, "stringify"
+        )
+        assert "StringifyMacro" in macro.code

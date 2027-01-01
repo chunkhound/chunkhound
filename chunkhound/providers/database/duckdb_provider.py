@@ -365,7 +365,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Safely extract file ID from either dict or File model - delegate to file repository."""
         return self._file_repository._extract_file_id(file_record)
 
-    def connect(self) -> None:
+    def _open(self) -> None:
         """Establish database connection and initialize schema with WAL validation."""
         try:
             # Fast-fail if compaction owns the database — connection_manager's
@@ -401,8 +401,14 @@ class DuckDBProvider(SerialDatabaseProvider):
             # Initialize connection manager FIRST - this handles WAL validation
             self._connection_manager.connect()
 
-            # Call parent connect which handles executor initialization
-            super().connect()
+            # The parent opens the executor's connection
+            try:
+                super()._open()
+            except BaseException:
+                # Release the half-open connection, so a retry starts clean
+                # and a failed open does not keep holding the database file.
+                self._connection_manager.disconnect(skip_checkpoint=True)
+                raise
 
         except DatabaseTemporarilyUnavailableError:
             raise
@@ -2021,7 +2027,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         """Executor method for create_vector_index - runs in DB thread."""
         try:
             # Get the correct table name for the dimensions
-            table_name = f"embeddings_{dims}"
+            table_name = _embedding_table_name(dims)
 
             # Ensure the table exists before creating the index
             self._executor_ensure_embedding_table_exists(conn, state, dims)
@@ -3233,11 +3239,21 @@ class DuckDBProvider(SerialDatabaseProvider):
         if not chunks:
             return []
 
+        # Pair each chunk with its id before the insert: DuckDB documents no row
+        # order for INSERT ... RETURNING.
+        chunk_ids = [
+            int(row[0])
+            for row in conn.execute(
+                "SELECT nextval('chunks_id_seq') FROM range(?)", [len(chunks)]
+            ).fetchall()
+        ]
+
         # Prepare data for bulk insert
         chunk_data = []
-        for chunk in chunks:
+        for chunk_id, chunk in zip(chunk_ids, chunks, strict=True):
             chunk_data.append(
                 (
+                    chunk_id,
                     chunk.file_id,
                     chunk.chunk_type.value,
                     chunk.symbol or "",
@@ -3257,6 +3273,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         _t0 = _t.perf_counter()
         conn.execute("""
             CREATE TEMPORARY TABLE IF NOT EXISTS temp_chunks (
+                id INTEGER,
                 file_id INTEGER,
                 chunk_type TEXT,
                 symbol TEXT,
@@ -3275,20 +3292,18 @@ class DuckDBProvider(SerialDatabaseProvider):
         # Bulk insert into temp table
         conn.executemany(
             """
-            INSERT INTO temp_chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO temp_chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
             chunk_data,
         )
         _t2 = _t.perf_counter()
-        # Insert from temp to main table with RETURNING
-        result = conn.execute("""
-            INSERT INTO chunks (file_id, chunk_type, symbol, code, start_line, end_line,
-                              start_byte, end_byte, language, metadata)
+        # Insert from temp to main table
+        conn.execute("""
+            INSERT INTO chunks (id, file_id, chunk_type, symbol, code, start_line,
+                              end_line, start_byte, end_byte, language, metadata)
             SELECT * FROM temp_chunks
-            RETURNING id
         """)
         _t3 = _t.perf_counter()
-        chunk_ids = [row[0] for row in result.fetchall()]
         # Reuse temp table across calls; do not drop here
 
         # Update metrics
@@ -3902,17 +3917,17 @@ class DuckDBProvider(SerialDatabaseProvider):
     def _build_path_like_pattern(normalized_path: str) -> str:
         """Build a LIKE pattern from a normalized path filter.
 
-        Directory patterns (trailing /) keep wildcards on both sides (%/dir/%).
-        File patterns are right-anchored (%/file.py) so module.py does not match
-        module.py.bak.
+        Match whole segments against a path padded with slashes. For an
+        explicit directory, require a character after its slash so the
+        padding alone cannot make a file look like a directory.
 
         Metacharacters (_, %) are escaped so they match literally rather than
         acting as single-character or any-sequence wildcards.
         """
         escaped = escape_like_pattern(normalized_path)
         if escaped.endswith("/"):
-            return f"%/{escaped}%"
-        return f"%/{escaped}"
+            return f"%/{escaped}_%"
+        return f"%/{escaped}/%"
 
     def search_semantic(
         self,
@@ -3960,7 +3975,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # Detect dimensions from query embedding
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions
             if not self._executor_table_exists(conn, state, table_name):
@@ -4023,7 +4038,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                     SELECT c.id AS chunk_id
                     FROM chunks c
                     JOIN files f ON c.file_id = f.id
-                    WHERE CONCAT('/', f.path) LIKE ? ESCAPE '\\'
+                    WHERE CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'
                 ),
                 candidates AS MATERIALIZED (
                     SELECT e.chunk_id, {similarity} AS similarity
@@ -4060,6 +4075,9 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # total always yields one row, and the LEFT JOIN keeps it when the
             # page is empty, so a page past the end still reports the total.
+            # Copied code has equal scores. Every page is its own query, so
+            # without chunk_id as a tie-breaker a chunk could be on two pages
+            # and another on none.
             query = f"""
                 WITH {ranked},
                 total AS (
@@ -4070,7 +4088,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 page AS (
                     SELECT chunk_id, similarity
                     FROM candidates
-                    ORDER BY similarity DESC NULLS LAST
+                    ORDER BY similarity DESC NULLS LAST, chunk_id
                     LIMIT ? OFFSET ?
                 ),
                 kept AS (
@@ -4097,7 +4115,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 SELECT total.total_count, hits.*
                 FROM total
                 LEFT JOIN hits ON TRUE
-                ORDER BY hits.similarity DESC
+                ORDER BY hits.similarity DESC, hits.chunk_id
             """
 
             params.extend(keep_params)
@@ -4190,7 +4208,7 @@ class DuckDBProvider(SerialDatabaseProvider):
             params = [pattern]
 
             if normalized_path is not None:
-                where_conditions.append("CONCAT('/', f.path) LIKE ? ESCAPE '\\'")
+                where_conditions.append("CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'")
                 params.append(self._build_path_like_pattern(normalized_path))
 
             where_clause = " AND ".join(where_conditions)
@@ -4204,7 +4222,8 @@ class DuckDBProvider(SerialDatabaseProvider):
             """
             total_count = conn.execute(count_query, params).fetchone()[0]
 
-            # Get results
+            # Get results. Several chunks can start on the same line, so c.id keeps
+            # their order the same on every page.
             results_query = f"""
                 SELECT
                     c.id as chunk_id,
@@ -4219,7 +4238,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 FROM chunks c
                 JOIN files f ON c.file_id = f.id
                 WHERE {where_clause}
-                ORDER BY f.path, c.start_line
+                ORDER BY f.path, c.start_line, c.id
                 LIMIT ? OFFSET ?
             """
             results = conn.execute(
@@ -4275,7 +4294,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         if not chunk_ids:
             return {}
         dims = len(query_embedding)
-        table_name = f"embeddings_{dims}"
+        table_name = _embedding_table_name(dims)
         if not self._executor_table_exists(conn, state, table_name):
             return {}
         placeholders = ", ".join(["?"] * len(chunk_ids))
@@ -4348,10 +4367,8 @@ class DuckDBProvider(SerialDatabaseProvider):
 
                 if result:
                     target_embedding = result[0]
-                    # Extract dimensions from table name (e.g., "embeddings_1536" -> 1536)
-                    dims_match = re.match(r"embeddings_(\d+)", table)
-                    if dims_match:
-                        dims = int(dims_match.group(1))
+                    dims = _embedding_dims_from_table_name(table)
+                    if dims is not None:
                         table_name = table
                         # logger.debug(f"Found embedding in table {table} for chunk_id={chunk_id}")
                         break
@@ -4400,7 +4417,7 @@ class DuckDBProvider(SerialDatabaseProvider):
             path_condition = ""
             params: list[Any] = [target_embedding, provider, model, chunk_id]
             if normalized_path is not None:
-                path_condition = "AND CONCAT('/', f.path) LIKE ? ESCAPE '\\'"
+                path_condition = "AND CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'"
                 params.append(self._build_path_like_pattern(normalized_path))
 
             # Query for similar chunks (exclude the original chunk)
@@ -4496,7 +4513,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         try:
             # Detect dimensions from query embedding (reuse pattern from search_semantic)
             query_dims = len(query_embedding)
-            table_name = f"embeddings_{query_dims}"
+            table_name = _embedding_table_name(query_dims)
 
             # Check if table exists for these dimensions (reuse existing validation pattern)
             if not self._executor_table_exists(conn, state, table_name):
@@ -4512,7 +4529,7 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             if normalized_path is not None:
                 path_pattern = self._build_path_like_pattern(normalized_path)
-                path_condition = "AND CONCAT('/', f.path) LIKE ? ESCAPE '\\'"
+                path_condition = "AND CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'"
                 query_params.append(path_pattern)
             query_params.append(limit)
 

@@ -113,7 +113,7 @@ class BashMapping(BaseMapping):
             return """
             (command
                 name: (command_name) @cmd_name
-                (#match? @cmd_name "^(source|\\.)$")
+                (#any-of? @cmd_name "source" ".")
             ) @definition
             """
 
@@ -139,6 +139,13 @@ class BashMapping(BaseMapping):
                 name_node = captures["name"]
                 name = self.get_node_text(name_node, source).strip()
                 return name
+
+            # declare, export, local, readonly and typeset
+            def_node = captures.get("definition")
+            if def_node is not None:
+                name = self._declared_name(def_node, source)
+                if name:
+                    return name
 
             return "unnamed_definition"
 
@@ -231,8 +238,8 @@ class BashMapping(BaseMapping):
                         body_text = self.get_node_text(body_node, source)
                         metadata["body_lines"] = len(body_text.splitlines())
 
-                # For variable assignments
-                elif def_node.type == "variable_assignment":
+                # For variable assignments and declarations
+                elif def_node.type in {"variable_assignment", "declaration_command"}:
                     metadata["kind"] = "variable"
                     # Extract variable value if it's a simple assignment
                     for child in self.walk_tree(def_node):
@@ -333,6 +340,20 @@ class BashMapping(BaseMapping):
                     metadata["is_doc_comment"] = True
 
         return metadata
+
+    def _declared_name(self, node: Node, source: str) -> str:
+        """Return the first name a declaration_command declares.
+
+        `export A=1 B=2` is one chunk, named A. Returns "" when no variable is
+        named, as in `declare -f`.
+        """
+        for child in node.named_children:
+            name_node: Node | None = child
+            if child.type == "variable_assignment":
+                name_node = self.find_child_by_type(child, "variable_name")
+            if name_node is not None and name_node.type == "variable_name":
+                return self.get_node_text(name_node, source).strip()
+        return ""
 
     def _extract_pipeline_commands(self, pipeline_node: Node, source: str) -> list[str]:
         """Extract command names from a pipeline."""

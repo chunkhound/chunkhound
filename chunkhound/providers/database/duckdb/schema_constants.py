@@ -42,6 +42,9 @@ _FILES_TABLE_COLUMNS: str = """\
 """
 
 # ── Chunks table ────────────────────────────────────────────────────────
+# start_byte and end_byte are nullable UTF-8 byte offsets into the source file.
+# NULL means no verbatim source slice exists (e.g. binary-derived PDF chunks or
+# sanitizer-rewritten chunks); consumers must fall back to chunks.code.
 
 _CHUNKS_TABLE_COLUMNS: str = """\
     id INTEGER PRIMARY KEY DEFAULT nextval('chunks_id_seq'),
@@ -141,7 +144,12 @@ def fallback_embedding_tables(connection: Any) -> list[str]:
 
 
 def _embedding_table_name(dims: int) -> str:
-    """Return the canonical embedding table name for one dimension count."""
+    """Return the canonical embedding table name for one dimension count.
+
+    The name is fixed on purpose: there is no setting to override it, because the
+    Rust pipeline opens the same database and builds the same name in
+    ``src/db/duckdb_backend/schema.rs`` (``embedding_table_name``).
+    """
     return f"embeddings_{dims}"
 
 

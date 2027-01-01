@@ -15,8 +15,10 @@ from chunkhound.database_factory import create_services
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.utils.windows_compat import (
     get_fs_event_timeout,
+    poll_until,
     realtime_backend_for_tests,
     stabilize_polling_monitor,
+    wait_for_indexed,
 )
 
 
@@ -82,15 +84,14 @@ class TestRealtimeFailures:
         test_file = watch_dir / "realtime_test.py"
         test_file.write_text("def realtime_test(): pass")
 
-        # Wait for debounce delay (0.5s) + processing + database commit
-        await asyncio.sleep(2.0)
-
-        # If threading integration works, file should be processed by real-time monitoring
-        # Use resolved path to match what the real-time service stores
-        file_record = services.provider.get_file_by_path(str(test_file.resolve()))
-        assert file_record is not None, (
-            "Real-time file should be processed by filesystem monitoring"
+        # Poll until the real-time service processes and commits the file.
+        # The Rust consumer flushes on a 3s age trigger plus run time, so
+        # the 3s filesystem-event timeout the Python debounce fit inside is
+        # not enough locally.
+        found = await wait_for_indexed(
+            services.provider, test_file, timeout=max(15.0, get_fs_event_timeout())
         )
+        assert found, "Real-time file should be processed by filesystem monitoring"
 
         await service.stop()
 
@@ -117,33 +118,64 @@ class TestRealtimeFailures:
             )
         except TypeError as e:
             pytest.fail(
-                f"IndexingCoordinator.process_file doesn't support "
-                f"skip_embeddings: {e}"
+                f"IndexingCoordinator.process_file doesn't support skip_embeddings: {e}"
             )
 
     @pytest.mark.asyncio
     async def test_file_debouncing_cleans_up_state(self, realtime_setup):
-        """Test that rapid changes to one file leave no stale debounce state."""
-        service, watch_dir, _, _ = realtime_setup
+        """Rapid changes to one file coalesce: final content only, no stale work.
+
+        The debounce itself lives in the Rust core now; the observable
+        contract is that the last write wins, exactly once, and the consumer
+        drains to idle afterwards.
+        """
+        service, watch_dir, _, services = realtime_setup
         await service.start(watch_dir)
 
         # Wait for initial scan to complete
         await asyncio.sleep(1.0)
 
-        # Rapid writes to the same file — should coalesce into one debounce task
+        # Rapid writes to the same file — should coalesce
         test_file = watch_dir / "reused_file.py"
         for i in range(20):
             test_file.write_text(f"def func_{i}(): pass")
             await asyncio.sleep(0.01)
 
-        # Wait for debounce delay + buffer to let the task complete and clean up
-        await asyncio.sleep(2.0)
-        assert len(service._pending_debounce) == 0, (
-            f"Stale debounce entries after processing: {list(service._pending_debounce)}"
+        # Wait until the file is indexed first so this cannot pass before events arrive
+        indexed = await wait_for_indexed(
+            services.provider, test_file, timeout=max(15.0, get_fs_event_timeout())
         )
-        assert len(service._debounce_tasks) == 0, (
-            f"Leaked debounce tasks after processing: {len(service._debounce_tasks)}"
+        assert indexed, "Rapidly written file should be processed by debouncing"
+
+        def _has_final_write() -> bool:
+            try:
+                record = services.provider.get_file_by_path(str(test_file))
+                if record is None:
+                    return False
+                chunks = services.provider.get_chunks_by_file_id(record["id"])
+            except Exception:
+                return False  # DB held by the batch run; not settled yet.
+            return any(
+                "func_19" in (chunk.get("code", "") or chunk.get("symbol", ""))
+                for chunk in chunks
+            )
+
+        # The first indexed version may predate the last write; the follow-up
+        # batch must land func_19 eventually.
+        assert await poll_until(_has_final_write, timeout=15.0), (
+            "Final rapid write should be the indexed content"
         )
+
+        # And the consumer drains back to idle (no leftover pending work).
+        drained = await poll_until(
+            lambda: (
+                (snapshot := service._rust_consumer_snapshot()) is not None
+                and not snapshot.get("pending")
+                and not snapshot.get("in_flight")
+            ),
+            timeout=15.0,
+        )
+        assert drained, "Consumer did not drain to idle after the burst"
 
     @pytest.mark.asyncio
     async def test_background_scan_conflicts_with_realtime(self, realtime_setup):
@@ -193,7 +225,9 @@ class TestRealtimeFailures:
         # Use platform-appropriate timeout for Windows CI polling mode
         service.reset_file_tracking(subdir_file)
         subdir_file.write_text("def nested(): pass")
-        found = await service.wait_for_file_indexed(subdir_file, timeout=get_fs_event_timeout())
+        found = await service.wait_for_file_indexed(
+            subdir_file, timeout=get_fs_event_timeout()
+        )
         assert found, "Nested files should be detected by recursive monitoring"
 
         await service.stop()
@@ -209,14 +243,14 @@ class TestRealtimeFailures:
         # Wait for file to be indexed
         service.reset_file_tracking(test_file)
         test_file.write_text("def to_be_deleted(): pass")
-        found = await service.wait_for_file_indexed(test_file, timeout=get_fs_event_timeout())
+        found = await service.wait_for_file_indexed(test_file, timeout=15.0)
         assert found, "File should be processed initially"
 
         # Delete the file
         # Wait for deletion processing
         service.reset_file_tracking(test_file)
         test_file.unlink()
-        removed = await service.wait_for_file_removed(test_file, timeout=get_fs_event_timeout())
+        removed = await service.wait_for_file_removed(test_file, timeout=15.0)
         assert removed, "Deleted files should be removed from database"
 
         await service.stop()

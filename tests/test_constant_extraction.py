@@ -7,6 +7,7 @@ with no mocks. Following the pattern from test_hcl_mapping.py.
 import pytest
 
 from chunkhound.core.types.common import FileId, Language
+from chunkhound.parsers.mappings.hcl import HclMapping
 from chunkhound.parsers.parser_factory import ParserFactory
 from chunkhound.parsers.universal_engine import UniversalConcept
 
@@ -471,10 +472,7 @@ def test_rust_const_with_type(parse_constants):
     """Test Rust const includes type annotation."""
     code = "const PI: f64 = 3.14159;"
     constants = parse_constants(code, Language.RUST)
-    assert len(constants) > 0
-    pi_const = next((c for c in constants if c["name"] == "PI"), None)
-    if pi_const and "type" in pi_const:
-        assert "f64" in pi_const["type"]
+    assert constants == [{"name": "PI", "value": "3.14159", "type": "f64"}]
 
 
 def test_rust_static_item(parse_constants):
@@ -489,19 +487,16 @@ def test_rust_mutable_static(parse_constants):
     """Test Rust mutable static has mutable flag."""
     code = "static mut COUNTER: i32 = 0;"
     constants = parse_constants(code, Language.RUST)
-    counter = next((c for c in constants if c["name"] == "COUNTER"), None)
-    if counter:
-        # Check if mutable flag is present
-        assert counter.get("mutable") == "true" or "mut" in str(counter)
+    assert constants == [
+        {"name": "COUNTER", "value": "0", "type": "i32", "mutable": "true"}
+    ]
 
 
 def test_rust_immutable_const_no_mutable_flag(parse_constants):
     """Test Rust immutable const does not have mutable flag."""
     code = "const MAX: i32 = 100;"
     constants = parse_constants(code, Language.RUST)
-    max_const = next((c for c in constants if c["name"] == "MAX"), None)
-    if max_const:
-        assert max_const.get("mutable") != "true"
+    assert constants == [{"name": "MAX", "value": "100", "type": "i32"}]
 
 
 def test_rust_immutable_let_binding(parse_constants):
@@ -526,8 +521,7 @@ def test_rust_immutable_let_with_type(parse_constants):
     constants = parse_constants(code, Language.RUST)
     pi_const = next((c for c in constants if c["name"] == "PI"), None)
     assert pi_const is not None, "Expected immutable let binding 'PI'"
-    if "type" in pi_const:
-        assert "f64" in pi_const["type"]
+    assert pi_const.get("type") == "f64"
 
 
 def test_rust_multiple_let_bindings(parse_constants):
@@ -681,33 +675,25 @@ class Test {
 
 def test_value_truncation_at_50_chars(parse_constants):
     """Test that values over 50 chars are truncated."""
-    # Create a value that's exactly 60 characters
-    long_value = "x" * 60
-    code = f'MAX_VALUE = "{long_value}"'
-    constants = parse_constants(code, Language.PYTHON)
-    if constants:
-        value = constants[0].get("value", "")
-        assert len(value) <= 50, f"Value should be truncated to 50 chars, got {len(value)}"
+    # 49 chars + 2 quotes = 51, one over the limit
+    literal = f'"{"x" * 49}"'
+    constants = parse_constants(f"MAX_VALUE = {literal}", Language.PYTHON)
+    assert constants == [{"name": "MAX_VALUE", "value": literal[:50]}]
 
 
 def test_value_exactly_50_chars_not_truncated(parse_constants):
     """Test that values of exactly 50 chars are not truncated."""
-    # Value inside quotes: 48 chars + 2 quotes = 50
-    exact_value = "x" * 46  # Plus quotes = 48, close to boundary
-    code = f'MAX_VALUE = "{exact_value}"'
-    constants = parse_constants(code, Language.PYTHON)
-    # Should extract without truncation marker
-    if constants:
-        value = constants[0].get("value", "")
-        assert "..." not in value or len(value) <= 50
+    # 48 chars + 2 quotes = 50, the quotes count towards the limit
+    literal = f'"{"x" * 48}"'
+    constants = parse_constants(f"MAX_VALUE = {literal}", Language.PYTHON)
+    assert constants == [{"name": "MAX_VALUE", "value": literal}]
 
 
 def test_empty_string_value(parse_constants):
     """Test empty string constant values."""
     code = 'EMPTY = ""'
     constants = parse_constants(code, Language.PYTHON)
-    if constants:
-        assert constants[0].get("value") == '""' or constants[0].get("value") == ""
+    assert constants == [{"name": "EMPTY", "value": '""'}]
 
 
 # =============================================================================
@@ -826,10 +812,7 @@ const C = 3;
 def test_type_annotation_extraction(parse_constants, language, code, expected_type):
     """Test type annotation extraction for languages that support it."""
     constants = parse_constants(code, language)
-    if constants:
-        const = constants[0]
-        if "type" in const:
-            assert expected_type in const["type"], f"Expected type '{expected_type}' in {const}"
+    assert [c.get("type") for c in constants] == [expected_type]
 
 
 # =============================================================================
@@ -1345,3 +1328,156 @@ local DEFAULT_TIMEOUT = 30
     constants = parse_file_constants(code, "config.lua", Language.LUA)
     names = {c["name"] for c in constants}
     assert len(names.intersection({"MAX_VALUE", "API_KEY", "DEFAULT_TIMEOUT"})) >= 1
+
+
+# =============================================================================
+# HCL Constant Tests
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    "written, expected",
+    [
+        ('"https://api.example.com"', '"https://api.example.com"'),
+        ('"#ff0000"', '"#ff0000"'),
+        ('"a//b" # note', '"a//b"'),
+        ('"a#b" // note "x"', '"a#b"'),
+        ('"/* text */" /* note */', '"/* text */"'),
+        ("/* note */ 5", "5"),
+        ("8080 # it's 5\" }", "8080"),
+        (r'"say \"hi\" // there" # note', r'"say \"hi\" // there"'),
+        (r'"back\\" # note', r'"back\\"'),
+        ('"https://${var.host}/v1" # note', '"https://${var.host}/v1"'),
+        ('"${f("http://x#1")}/y" // note', '"${f("http://x#1")}/y"'),
+        ('"${"a}b"}#x" # note', '"${"a}b"}#x"'),
+        ('"${m({a = "}"}, 1)}//y" # note', '"${m({a = "}"}, 1)}//y"'),
+        ('"$${" # }"', '"$${"'),
+        ('"%%{a" # }"', '"%%{a"'),
+        ("<<-EOT\n  A=1 # \"\n  url: http://${h}/ }\n  EOT", "<<-EOT"),
+        ("{}", "{}"),
+        ('{\n  a = "}" # note\n  b = { c = 1 }\n}', "{"),
+        ("[1, /* two\n  lines */ 2]", "[1,"),
+        ("[/* one */ 1, /* two\n  lines */ 2]", "[  1,"),
+        ("/* two\n  lines */ 5", "5"),
+    ],
+    ids=[
+        "url",
+        "hash",
+        "hash_comment",
+        "slash_comment",
+        "block_comment",
+        "leading_block_comment",
+        "quote_and_brace_in_comment",
+        "escaped_quotes",
+        "escaped_backslash",
+        "interpolation",
+        "string_in_interpolation",
+        "brace_in_nested_string",
+        "object_in_interpolation",
+        "escaped_interpolation",
+        "escaped_directive",
+        "heredoc",
+        "empty_object",
+        "nested_object",
+        "multiline_comment_inside",
+        "comments_on_the_first_line",
+        "leading_multiline_comment",
+    ],
+)
+def test_hcl_constants_keep_text_and_drop_comments(parse_constants, written, expected):
+    """Only real comments are dropped, and entries after the value survive."""
+    code = f"""
+variable "v" {{
+  default = {written}
+  type    = string // note
+}}
+locals {{
+  first = {written}
+  last  = 1
+}}
+output "o" {{
+  value = {written}
+}}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {c["name"]: c["value"] for c in constants} == {
+        "var.v": expected,
+        "local.first": expected,
+        "local.last": "1",
+        "output.o": expected,
+    }
+    assert {c["type"] for c in constants if c["name"] == "var.v"} == {"string"}
+
+
+def test_hcl_variables_with_the_same_default_are_all_kept(parse_file_constants):
+    """Chunks with equal text are deduplicated, but their constants are not lost."""
+    code = """
+variable "first" {
+  default = ""
+}
+variable "second" {
+  default = ""
+}
+"""
+    constants = parse_file_constants(code, "variables.tf", Language.HCL)
+    assert {c["name"] for c in constants} == {"var.first", "var.second"}
+
+
+def test_hcl_nested_data_block_is_extracted(parse_constants):
+    """A `data` block inside `check` is a constant, and the `check` itself is not."""
+    code = """
+check "health" {
+  data "http" "site" {
+    url = "https://example.com"
+  }
+  assert {
+    condition = data.http.site.status_code == 200
+  }
+}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {(c["name"], c["value"]) for c in constants} == {("data.http.site", "")}
+
+
+def test_hcl_constants_around_a_syntax_error_are_kept(parse_constants):
+    """Here tree-sitter puts the valid block before the error in an ERROR node."""
+    code = """
+variable "before" {
+  default = 1
+}
+{
+  default = 2
+}
+variable "after" {
+  default = 3
+}
+"""
+    constants = parse_constants(code, Language.HCL)
+    assert {c["name"]: c["value"] for c in constants} == {
+        "var.before": "1",
+        "var.after": "3",
+    }
+
+
+def test_hcl_constants_are_read_once_per_file(monkeypatch):
+    """Reading them again for every definition is quadratic in the file size."""
+    reads = []
+    read_file_constants = HclMapping._read_file_constants
+
+    def counting_read(self, node, content):
+        reads.append(content)
+        return read_file_constants(self, node, content)
+
+    monkeypatch.setattr(HclMapping, "_read_file_constants", counting_read)
+    parser = ParserFactory().create_parser(Language.HCL)
+
+    files = [
+        "".join(f'variable "{name}{i}" {{\n  default = {i}\n}}\n' for i in range(20))
+        for name in ("a", "b")
+    ]
+    for code, name in zip(files, ("a", "b")):
+        chunks = parser.parse_content(code, f"{name}.tf", FileId(1))
+        constants = [c for chunk in chunks for c in chunk.metadata.get("constants", [])]
+        assert {c["name"] for c in constants} == {f"var.{name}{i}" for i in range(20)}
+
+    assert reads == [code.encode() for code in files]

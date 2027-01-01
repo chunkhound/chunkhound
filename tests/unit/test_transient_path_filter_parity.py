@@ -25,6 +25,8 @@ _MARKER = "path_filter_parity_marker"
 _FILES = [
     "src/foo.py",
     "src/foo.py.bak.py",
+    "src/Acme.Core/billing.py",
+    "src/Acme.CoreExtra/order.py",
     "src/module.py",
     "lib/module.py.bak.py",
     "chunkhound/services/search.py",
@@ -36,6 +38,7 @@ _FILES = [
 _FILTERS = [
     "src/foo.py",
     "module.py",
+    "src/Acme.Core",
     "services",
     "services/",
     "chunkhound/services",
@@ -100,6 +103,8 @@ async def test_transient_regex_path_filter_matches_database(
     diff_paths = {str(r["file_path"]) for r in diff_results}
     assert db_paths, f"database matched nothing for {path_filter!r}"
     assert diff_paths == db_paths
+    if path_filter == "src/Acme.Core":
+        assert db_paths == {"src/Acme.Core/billing.py"}
 
 
 @pytest.mark.asyncio

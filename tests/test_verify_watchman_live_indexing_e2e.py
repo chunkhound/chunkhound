@@ -89,11 +89,14 @@ def test_rollout_gate_workflow_runs_single_aggregate_fallback_proof() -> None:
         "fallback proof should run exactly once in the aggregate job"
     )
 
-    for name, run in step_runs:
-        if "--verify-source-fallback" in run:
-            assert "--source-root" in run, (
-                f"fallback proof step {name!r} must pin --source-root"
-            )
+    fallback_steps = [
+        (name, run) for name, run in step_runs if "--verify-source-fallback" in run
+    ]
+    assert len(fallback_steps) == 1
+    fallback_name, fallback_run = fallback_steps[0]
+    assert "--source-root" in fallback_run, (
+        f"fallback proof step {fallback_name!r} must pin --source-root"
+    )
 
 
 def test_ci_wires_repaired_native_wheel_into_watchman_verification() -> None:

@@ -35,6 +35,7 @@ from pydantic_core import PydanticUndefined
 
 from chunkhound.core.config.database_config import DatabaseConfig
 from chunkhound.core.config.embedding_config import EmbeddingConfig
+from chunkhound.core.config.hub_config import HubConfig
 from chunkhound.core.config.indexing_config import IndexingConfig
 from chunkhound.core.config.llm_config import REMOVED_PROVIDERS, LLMConfig
 from chunkhound.core.config.research_config import ResearchConfig
@@ -63,6 +64,7 @@ SECTIONS: dict[str, Section] = {
         Section("llm", LLMConfig),
         Section("research", ResearchConfig, env_prefix="CHUNKHOUND_RESEARCH_"),
         Section("websearch", WebSearchConfig, env_prefix="CHUNKHOUND_WEBSEARCH_"),
+        Section("hub", HubConfig),
     )
 }
 
@@ -111,6 +113,8 @@ def _render_type(annotation: Any) -> str:
         return " \\| ".join(f'`"{value}"`' for value in values)
     if origin is list:
         return "`string[]`"
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return "`object`"
     if isinstance(annotation, type):
         name = annotation.__name__
         mapping = {"bool": "`boolean`", "int": "`number`", "float": "`number`"}

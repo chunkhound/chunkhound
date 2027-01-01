@@ -74,7 +74,12 @@ class PDFMapping(BaseMapping):
             file_id: Optional file ID for chunk association
 
         Returns:
-            List of Chunk objects with optimal boundaries
+            List of Chunk objects with optimal boundaries. Both ``start_byte``
+            and ``end_byte`` are intentionally ``None`` for all PDF chunks
+            (including fallback error chunks) because extracted and cleaned
+            PDF text has no verbatim byte range in the source PDF file;
+            consumers must treat ``None`` as "no source slice available" and
+            read ``chunk.code`` instead.
         """
         if not PYMUPDF_AVAILABLE:
             # Return a single error chunk when PyMuPDF is not available
@@ -146,13 +151,14 @@ class PDFMapping(BaseMapping):
                             content=page_text,
                             name=f"page_{page_num + 1}_content",
                             start_line=page_start_line,
-                            end_line=current_line + page_lines - 1,
+                            end_line=page_start_line + page_lines - 1,
                             file_path=file_path,
                             file_id=file_id,
                             language=Language.PDF,
                         )
                     )
-                    current_line += page_lines
+                    # The loop above already counted this page's short paragraphs
+                    current_line = page_start_line + page_lines
 
             doc.close()
             return chunks

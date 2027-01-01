@@ -5,13 +5,16 @@ import os
 import subprocess
 import tempfile
 import time
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 from chunkhound.utils.windows_constants import (
     IS_WINDOWS,
     WINDOWS_DB_CLEANUP_DELAY,
@@ -249,15 +252,62 @@ def realtime_backend_for_tests() -> str:
 POLLING_STABILIZATION_DELAY: float = 1.0  # Seconds to wait for first poll iteration
 
 
+LOCAL_FS_EVENT_TIMEOUT: float = 3.0
+XDIST_MIN_FS_EVENT_TIMEOUT: float = 10.0
+XDIST_DEFAULT_FS_EVENT_TIMEOUT: float = 15.0
+XDIST_MAX_FS_EVENT_TIMEOUT: float = 30.0
+XDIST_TIMEOUT_PER_WORKER: float = 0.5
+
+
 def get_fs_event_timeout() -> float:
     """Get appropriate timeout for filesystem event detection.
 
     Returns longer timeouts on Windows CI where ReadDirectoryChangesW
-    can be unreliable.
+    can be unreliable, and scales local timeouts up when running under
+    pytest-xdist workers to absorb CPU and I/O contention.
     """
     if is_ci():
         return 45.0 if IS_WINDOWS else 5.0
-    return 3.0
+    worker_count_raw = os.environ.get("PYTEST_XDIST_WORKER_COUNT")
+    try:
+        worker_count = int(worker_count_raw) if worker_count_raw else 0
+    except ValueError:
+        worker_count = 0
+    if worker_count > 1:
+        scaled = LOCAL_FS_EVENT_TIMEOUT + worker_count * XDIST_TIMEOUT_PER_WORKER
+        return min(
+            XDIST_MAX_FS_EVENT_TIMEOUT, max(XDIST_MIN_FS_EVENT_TIMEOUT, scaled)
+        )
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        return XDIST_DEFAULT_FS_EVENT_TIMEOUT
+    return LOCAL_FS_EVENT_TIMEOUT
+
+
+async def poll_until(
+    predicate: Callable[[], bool | Awaitable[bool]],
+    timeout: float | None = None,
+    interval: float = 0.1,
+) -> bool:
+    """Poll a sync or async predicate until it returns True or timeout expires."""
+    import asyncio
+    import inspect
+
+    if timeout is None:
+        timeout = get_fs_event_timeout()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            result = predicate()
+            if inspect.isawaitable(result):
+                result = await result
+        except DatabaseTemporarilyUnavailableError:
+            # Predicate read the DB while a Rust batch/compaction held it;
+            # that means "not yet", not failure. Other errors propagate.
+            result = False
+        if result:
+            return True
+        await asyncio.sleep(interval)
+    return False
 
 
 async def stabilize_polling_monitor() -> None:
@@ -297,7 +347,12 @@ async def wait_for_indexed(
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
-        record = provider.get_file_by_path(path_str)
+        try:
+            record = provider.get_file_by_path(path_str)
+        except DatabaseTemporarilyUnavailableError:
+            # A Rust realtime batch (or compaction) currently owns the
+            # database; reads fast-fail until it finishes. Not indexed *yet*.
+            record = None
         if record is not None:
             return True
         await asyncio.sleep(poll_interval)
@@ -316,7 +371,10 @@ def wait_for_indexed_sync(
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
-        record = provider.get_file_by_path(path_str)
+        try:
+            record = provider.get_file_by_path(path_str)
+        except DatabaseTemporarilyUnavailableError:
+            record = None
         if record is not None:
             return True
         time.sleep(poll_interval)
@@ -349,7 +407,12 @@ async def wait_for_removed(
     deadline = time.monotonic() + timeout
 
     while time.monotonic() < deadline:
-        record = provider.get_file_by_path(path_str)
+        try:
+            record = provider.get_file_by_path(path_str)
+        except DatabaseTemporarilyUnavailableError:
+            # Unknown while another owner holds the database; keep polling.
+            await asyncio.sleep(poll_interval)
+            continue
         if record is None:
             return True
         await asyncio.sleep(poll_interval)

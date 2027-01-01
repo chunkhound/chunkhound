@@ -11,6 +11,7 @@ Based on inspection of tree-sitter-php (verified via scripts/inspect_php_ast.py)
 - Classes: class_declaration (name child is "name" node)
 - Interfaces: interface_declaration (name child is "name" node)
 - Traits: trait_declaration (name child is "name" node)
+- Enums: enum_declaration (name child is "name" node)
 - Namespaces: namespace_definition (namespace_name child contains "name" nodes)
 - Comments: comment (includes //, /* */, and /** */ styles)
 - Names: name (not "identifier")
@@ -49,7 +50,39 @@ from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
-from chunkhound.parsers.universal_engine import UniversalConcept
+from chunkhound.parsers.universal_engine import TOP_LEVEL_STATEMENT, UniversalConcept
+
+# Statements that run when the file is loaded: route files, hooks, scripts
+_TOP_LEVEL_STATEMENT_TYPES = (
+    "expression_statement",
+    "echo_statement",
+    "if_statement",
+    "while_statement",
+    "do_statement",
+    "for_statement",
+    "foreach_statement",
+    "switch_statement",
+    "try_statement",
+)
+
+# Only direct children of the file: statements inside a braced ``namespace X {}``
+# stay part of the namespace chunk
+_TOP_LEVEL_STATEMENTS = f"""
+(program
+    [
+        {" ".join(f"({node_type})" for node_type in _TOP_LEVEL_STATEMENT_TYPES)}
+    ] @definition
+    ; <?= $title ?> in a template
+    (#not-match? @definition "^[$][a-zA-Z0-9_]+[ ;]*$")
+)
+"""
+
+_CALL_EXPRESSIONS = {
+    "function_call_expression",
+    "scoped_call_expression",
+    "member_call_expression",
+    "nullsafe_member_call_expression",
+}
 
 
 class PHPMapping(BaseMapping):
@@ -57,7 +90,7 @@ class PHPMapping(BaseMapping):
 
     Handles PHP's unique language features including:
     - Namespaces with backslash separators
-    - Classes, interfaces, traits
+    - Classes, interfaces, traits, enums
     - Visibility modifiers (public, private, protected)
     - Type hints and return types
     - PHPDoc comments
@@ -88,7 +121,7 @@ class PHPMapping(BaseMapping):
     def get_class_query(self) -> str:
         """Get tree-sitter query pattern for PHP class-like definitions.
 
-        Captures classes, interfaces, and traits since they're all
+        Captures classes, interfaces, traits, and enums since they're all
         similar structural concepts in PHP.
         """
         return """
@@ -103,6 +136,10 @@ class PHPMapping(BaseMapping):
             (trait_declaration
                 name: (name) @trait_name
             ) @trait_def
+
+            (enum_declaration
+                name: (name) @enum_name
+            ) @enum_def
         """
 
     def get_comment_query(self) -> str:
@@ -166,6 +203,10 @@ class PHPMapping(BaseMapping):
                 name: (name) @name
             ) @definition
 
+            (enum_declaration
+                name: (name) @name
+            ) @definition
+
             (const_declaration) @definition
 
             (expression_statement
@@ -182,7 +223,9 @@ class PHPMapping(BaseMapping):
             """
 
         elif concept == UniversalConcept.BLOCK:
-            return """
+            return f"""
+            {_TOP_LEVEL_STATEMENTS}
+
             (if_statement
                 body: (compound_statement) @block
             )
@@ -212,6 +255,17 @@ class PHPMapping(BaseMapping):
         elif concept == UniversalConcept.IMPORT:
             return """
             (namespace_use_declaration) @definition
+
+            (program
+                (expression_statement
+                    [
+                        (require_expression)
+                        (require_once_expression)
+                        (include_expression)
+                        (include_once_expression)
+                    ]
+                ) @definition
+            )
 
             (namespace_definition
                 name: (namespace_name) @namespace_name
@@ -263,9 +317,16 @@ class PHPMapping(BaseMapping):
                     return self.get_fallback_name(def_node, "interface")
                 elif def_node.type == "trait_declaration":
                     return self.get_fallback_name(def_node, "trait")
+                elif def_node.type == "enum_declaration":
+                    return self.get_fallback_name(def_node, "enum")
                 elif def_node.type == "function_definition":
                     return self.get_fallback_name(def_node, "function")
                 elif def_node.type == "const_declaration":
+                    elements = self.find_children_by_type(def_node, "const_element")
+                    if len(elements) == 1:
+                        name_node = self.find_child_by_type(elements[0], "name")
+                        if name_node:
+                            return self.get_node_text(name_node, source).strip()
                     line = def_node.start_point[0] + 1
                     return f"const_line_{line}"
                 elif def_node.type == "expression_statement":
@@ -279,6 +340,8 @@ class PHPMapping(BaseMapping):
                 node = captures["block"]
                 line = node.start_point[0] + 1
                 return f"block_line_{line}"
+            if "definition" in captures:
+                return self._statement_name(captures["definition"], source)
             return "unnamed_block"
 
         elif concept == UniversalConcept.COMMENT:
@@ -305,6 +368,8 @@ class PHPMapping(BaseMapping):
                 node = captures["definition"]
                 line = node.start_point[0] + 1
                 text = self.get_node_text(node, source).strip()
+                if node.type == "expression_statement":
+                    return f"include_line_{line}"
                 if "use " in text:
                     return f"use_line_{line}"
                 elif "namespace " in text:
@@ -331,6 +396,9 @@ class PHPMapping(BaseMapping):
 
         if concept == UniversalConcept.BLOCK and "block" in captures:
             node = captures["block"]
+            if self._is_in_top_level_statement(node):
+                # Already part of that statement's chunk
+                return ""
             return self.get_node_text(node, source)
         elif "definition" in captures:
             node = captures["definition"]
@@ -387,11 +455,12 @@ class PHPMapping(BaseMapping):
                     if return_type:
                         metadata["return_type"] = return_type
 
-                # Class, interface, or trait
+                # Class, interface, trait, or enum
                 elif def_node.type in (
                     "class_declaration",
                     "interface_declaration",
                     "trait_declaration",
+                    "enum_declaration",
                 ):
                     if def_node.type == "class_declaration":
                         metadata["kind"] = "class"
@@ -404,6 +473,8 @@ class PHPMapping(BaseMapping):
                         metadata["kind"] = "interface"
                     elif def_node.type == "trait_declaration":
                         metadata["kind"] = "trait"
+                    elif def_node.type == "enum_declaration":
+                        metadata["kind"] = "enum"
 
                 # Config returns (e.g., return [ 'key' => env('FOO') ])
                 elif def_node.type == "return_statement":
@@ -430,6 +501,11 @@ class PHPMapping(BaseMapping):
                                     metadata["kind"] = "define"
                                     break
 
+        elif concept == UniversalConcept.BLOCK:
+            if "definition" in captures:
+                metadata["node_type"] = captures["definition"].type
+                metadata[TOP_LEVEL_STATEMENT] = True
+
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
                 comment_node = captures["definition"]
@@ -452,12 +528,76 @@ class PHPMapping(BaseMapping):
                     metadata["import_type"] = "use"
                 elif import_node.type == "namespace_definition":
                     metadata["import_type"] = "namespace"
+                elif import_node.type == "expression_statement":
+                    metadata["import_type"] = "include"
 
                 if "namespace_name" in captures:
                     ns_node = captures["namespace_name"]
                     metadata["namespace"] = self.get_node_text(ns_node, source).strip()
 
         return metadata
+
+    def _statement_name(self, statement: TSNode, source: str) -> str:
+        """Name a top-level statement.
+
+        ``callee`` or ``callee("first string argument")`` for a call, the target
+        for an assignment, and ``statement_line_N`` for anything else. A chain
+        such as ``Route::get('/users', ...)->name(...)`` is named by its first call.
+        """
+        fallback = f"statement_line_{statement.start_point[0] + 1}"
+        if statement.type != "expression_statement":
+            return fallback
+
+        expression = statement.named_child(0)
+        if expression is None:
+            return fallback
+        if expression.type == "assignment_expression":
+            target = expression.child_by_field_name("left")
+            if target is None:
+                return fallback
+            return self.get_node_text(target, source).strip()
+
+        call = expression
+        while (receiver := call.child_by_field_name("object")) is not None:
+            if receiver.type not in _CALL_EXPRESSIONS:
+                break
+            call = receiver
+        arguments = call.child_by_field_name("arguments")
+        if call.type not in _CALL_EXPRESSIONS or arguments is None:
+            return fallback
+
+        callee_length = arguments.start_byte - call.start_byte
+        call_text = self.get_node_text(call, source).encode("utf-8")
+        callee = " ".join(call_text[:callee_length].decode("utf-8").split())
+        if callee.startswith("("):
+            # An immediately invoked closure has no name
+            return fallback
+
+        first = next(
+            (a for a in arguments.named_children if a.type == "argument"), None
+        )
+        literal = (
+            first.named_child(0)
+            if first is not None and first.named_child_count
+            else None
+        )
+        if literal is not None and literal.type in {"string", "encapsed_string"}:
+            text = self.get_node_text(literal, source).strip()[1:-1]
+            return f'{callee}("{text}")'
+        return callee
+
+    def _is_in_top_level_statement(self, node: TSNode) -> bool:
+        """Check that the chunk of a top-level statement already covers node.
+
+        False inside a named function or method, and under any other child of
+        the file such as a braced namespace.
+        """
+        current = node
+        while current.parent is not None and current.parent.type != "program":
+            if current.parent.type in ("function_definition", "method_declaration"):
+                return False
+            current = current.parent
+        return current.type in _TOP_LEVEL_STATEMENT_TYPES
 
     # PHP-specific helper methods for detailed metadata extraction
 
@@ -483,29 +623,17 @@ class PHPMapping(BaseMapping):
         if not params_node:
             return parameters
 
-        # Walk through and find parameter nodes
-        for child in self.walk_tree(params_node):
-            if child and child.type == "simple_parameter":
-                param_info = {}
+        # simple_parameter, variadic_parameter or property_promotion_parameter
+        for param_node in params_node.named_children:
+            name_node = param_node.child_by_field_name("name")
+            if name_node is None:
+                continue
 
-                # Extract parameter name (variable_name starts with $)
-                for param_child in child.children:
-                    if param_child.type == "variable_name":
-                        param_info["name"] = self.get_node_text(
-                            param_child, source
-                        ).strip()
-                    elif param_child.type in (
-                        "primitive_type",
-                        "named_type",
-                        "optional_type",
-                    ):
-                        # Type hint
-                        param_info["type"] = self.get_node_text(
-                            param_child, source
-                        ).strip()
-
-                if param_info:
-                    parameters.append(param_info)
+            param_info = {"name": self.get_node_text(name_node, source).strip()}
+            type_node = param_node.child_by_field_name("type")
+            if type_node is not None:
+                param_info["type"] = self.get_node_text(type_node, source).strip()
+            parameters.append(param_info)
 
         return parameters
 
@@ -522,28 +650,10 @@ class PHPMapping(BaseMapping):
         if func_node is None:
             return None
 
-        # Look for return type (appears after : in function signature)
-        for child in func_node.children:
-            if child and child.type in (
-                "primitive_type",
-                "named_type",
-                "optional_type",
-                "union_type",
-            ):
-                # Check if this is after the parameter list (return type, not
-                # parameter type). Return type appears after formal_parameters
-                params_idx = -1
-                for i, c in enumerate(func_node.children):
-                    if c.type == "formal_parameters":
-                        params_idx = i
-                        break
-
-                # If this type node comes after parameters, it's the return type
-                child_idx = list(func_node.children).index(child)
-                if params_idx >= 0 and child_idx > params_idx:
-                    return self.get_node_text(child, source).strip()
-
-        return None
+        type_node = func_node.child_by_field_name("return_type")
+        if type_node is None:
+            return None
+        return self.get_node_text(type_node, source).strip()
 
     def _extract_visibility(self, node: TSNode, source: str) -> str | None:
         """Extract visibility modifier (public, private, protected).
@@ -690,15 +800,12 @@ class PHPMapping(BaseMapping):
                     if name_node:
                         name = self.get_node_text(name_node, source).strip()
 
-                        # Get the value
+                        # The value is whatever expression follows the name
                         value_text = ""
-                        for value_child in child.children:
-                            if value_child.type in (
-                                "integer",
-                                "float",
-                                "string",
-                                "boolean",
-                                "null",
+                        for value_child in child.named_children:
+                            if (
+                                value_child.type != "comment"
+                                and value_child != name_node
                             ):
                                 value_text = self.get_node_text(
                                     value_child, source
@@ -761,7 +868,11 @@ class PHPMapping(BaseMapping):
     ) -> list[Path]:
         """Resolve import path for PHP.
 
-        Attempts to resolve relative require/include statements.
+        Resolves require/include statements with a constant path, optionally
+        prefixed with ``__DIR__``. Files outside the project are not returned.
+        Only a require/include that is a statement of the file itself reaches
+        this: ``$x = require 'a.php';`` and one inside a braced namespace or a
+        block are not treated as imports.
 
         Args:
             import_text: The import statement text
@@ -771,16 +882,25 @@ class PHPMapping(BaseMapping):
         Returns:
             Path to the imported file (empty list if not found)
         """
-        match = re.search(
-            r'(?:require|include)(?:_once)?\s*\(\s*[\'"](.+?)[\'"]\s*\)', import_text
+        match = re.match(
+            r"""\s*(?:require|include)(?:_once)?\b[\s(]*"""
+            r"""(?:(__DIR__|dirname\s*\(\s*__FILE__\s*\))\s*\.\s*)?"""
+            r"""(['"])(?P<path>[^'"$]+)\2[\s);]*$""",
+            import_text,
         )
         if not match:
             return []
 
-        path = match.group(1)
-        if path.startswith("./") or path.startswith("../"):
-            resolved = (source_file.parent / path).resolve()
-            if resolved.exists():
+        path = match.group("path")
+        if match.group(1) or path.startswith(("./", "../")):
+            candidates = [source_file.parent / path.lstrip("/")]
+        else:
+            candidates = [source_file.parent / path, base_dir / path]
+
+        root = base_dir.resolve()
+        for candidate in candidates:
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(root) and resolved.is_file():
                 return [resolved]
 
         return []

@@ -26,7 +26,6 @@ from tests.helpers.watchman_realtime import (
 from tests.helpers.watchman_realtime import (
     wait_for_removed as _wait_for_removed,
 )
-from tests.utils.windows_compat import wait_for_indexed
 
 # Keep deterministic translation/adapter contract tests runnable without packaged
 # Watchman; mark only tests that start the real Watchman adapter as requiring
@@ -53,6 +52,7 @@ def _subscription_pdu(
         ],
     }
 
+
 async def _wait_for_pipeline_count(
     service: RealtimeIndexingService, field: str, minimum: int
 ) -> dict[str, object]:
@@ -69,13 +69,13 @@ async def _wait_for_pipeline_count(
 async def _wait_for_realtime_idle(
     service: RealtimeIndexingService,
 ) -> dict[str, object]:
-    deadline = asyncio.get_running_loop().time() + 5.0
+    deadline = asyncio.get_running_loop().time() + 15.0
     while asyncio.get_running_loop().time() < deadline:
+        snapshot = service._rust_consumer_snapshot()
         if (
-            service._active_processing_count == 0
-            and service.event_queue.qsize() == 0
-            and service.file_queue.qsize() == 0
-            and not service.pending_files
+            snapshot is not None
+            and not snapshot.get("pending")
+            and not snapshot.get("in_flight")
         ):
             return await service.get_health()
         await asyncio.sleep(0.05)
@@ -183,9 +183,7 @@ async def test_watchman_mount_aware_startup_reuses_primary_session(
                 f"{target_path}"
             )
 
-        async def startup_watch_roots_once(
-            self, roots: list[Path]
-        ) -> tuple[Path, ...]:
+        async def startup_watch_roots_once(self, roots: list[Path]) -> tuple[Path, ...]:
             raise AssertionError(
                 f"unexpected one-shot watch during prepared startup: {roots!r}"
             )
@@ -368,13 +366,12 @@ async def test_watchman_mount_aware_startup_reuses_primary_session(
             for message in debug_messages
         )
         assert any(
-            "RT: watchman scope discovery: windows junction scopes count=0"
-            in message
+            "RT: watchman scope discovery: windows junction scopes count=0" in message
             for message in debug_messages
         )
         assert any(
-            "RT: watchman scope discovery: watch roots mode=prepared_session "
-            "count=1" in message
+            "RT: watchman scope discovery: watch roots mode=prepared_session count=1"
+            in message
             and str(nested_mount) in message
             for message in debug_messages
         )
@@ -480,9 +477,7 @@ async def test_watchman_start_preserves_logical_root_for_junction_scope_discover
                 f"{target_path}"
             )
 
-        async def startup_watch_roots_once(
-            self, roots: list[Path]
-        ) -> tuple[Path, ...]:
+        async def startup_watch_roots_once(self, roots: list[Path]) -> tuple[Path, ...]:
             raise AssertionError(
                 f"unexpected one-shot watch during prepared startup: {roots!r}"
             )
@@ -764,9 +759,7 @@ async def test_watchman_mount_aware_startup_uses_fallback_planning(
             )
             return {"watch": str(target_path.resolve()), "relative_path": None}
 
-        async def startup_watch_roots_once(
-            self, roots: list[Path]
-        ) -> tuple[Path, ...]:
+        async def startup_watch_roots_once(self, roots: list[Path]) -> tuple[Path, ...]:
             operations.append(
                 (
                     "startup_watch_roots_once",
@@ -924,8 +917,7 @@ async def test_watchman_mount_aware_startup_uses_fallback_planning(
         assert adapter._session is TrackingSession._created_sessions[0]
         assert adapter._sessions == TrackingSession._created_sessions
         assert any(
-            "RT: watchman scope discovery: watch roots mode=one_shot count=1"
-            in message
+            "RT: watchman scope discovery: watch roots mode=one_shot count=1" in message
             and str(nested_mount) in message
             for message in debug_messages
         )
@@ -976,7 +968,9 @@ async def test_watchman_subscription_pdu_deletes_indexed_file(tmp_path: Path) ->
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text("def deleted():\n    return 1\n", encoding="utf-8")
 
-        await service.add_file(file_path, priority="priority")
+        queue.put_nowait(
+            _subscription_pdu(name="src/deleted.py", exists=True, is_new=True)
+        )
         assert await _wait_for_logical_indexed(services.provider, file_path)
 
         file_path.unlink()
@@ -1011,8 +1005,14 @@ async def test_watchman_subscription_pdu_deletes_indexed_directory(
         first_file.write_text("def first():\n    return 1\n", encoding="utf-8")
         second_file.write_text("def second():\n    return 2\n", encoding="utf-8")
 
-        await service.add_file(first_file, priority="priority")
-        await service.add_file(second_file, priority="priority")
+        queue.put_nowait(
+            _subscription_pdu(name="src/deleted_dir/first.py", exists=True, is_new=True)
+        )
+        queue.put_nowait(
+            _subscription_pdu(
+                name="src/deleted_dir/second.py", exists=True, is_new=True
+            )
+        )
         assert await _wait_for_logical_indexed(services.provider, first_file)
         assert await _wait_for_logical_indexed(services.provider, second_file)
 
@@ -1082,7 +1082,10 @@ async def test_watchman_relative_root_mapping_and_filtering(
             ),
         )
 
-        assert await wait_for_indexed(services.provider, included)
+        # The Rust consumer flushes on its age trigger (3s) plus run time, so
+        # use the logical waiter (15s, polls through DB holds), not the 3s
+        # filesystem-event timeout the Python debounce fit inside.
+        assert await _wait_for_logical_indexed(services.provider, included)
         assert services.provider.get_file_by_path(str(excluded)) is None
         stats = await _wait_for_pipeline_count(service, "filtered_event_count", 1)
         assert stats["pipeline"]["filtered_event_count"] == 1
@@ -1108,16 +1111,10 @@ async def test_watchman_multi_scope_translation_deduplicates_across_subscription
         lambda target_path: (nested_mount.resolve(),),
     )
 
+    # Dedup across subscriptions is the Rust core's job; the assertions below
+    # observe it through the rust_consumer snapshot (suppressed duplicates)
+    # rather than any Python-side enqueue counting.
     service, services = _build_watchman_service(target_dir)
-    add_file_calls: list[tuple[Path, str]] = []
-
-    original_add_file = service.add_file
-
-    async def counting_add_file(file_path: Path, priority: str = "change") -> bool:
-        add_file_calls.append((file_path, priority))
-        return await original_add_file(file_path, priority)
-
-    monkeypatch.setattr(service, "add_file", counting_add_file)
 
     try:
         await service.start(target_dir)
@@ -1133,7 +1130,6 @@ async def test_watchman_multi_scope_translation_deduplicates_across_subscription
         baseline_suppressed_duplicates = int(
             baseline_stats["pipeline"]["suppressed_duplicate_count"]
         )
-        add_file_calls.clear()
         service.reset_file_tracking(file_path)
 
         queue.put_nowait(
@@ -1189,11 +1185,6 @@ async def test_watchman_multi_scope_translation_deduplicates_across_subscription
                 "relative_root": None,
             },
         ]
-        assert [
-            (queued_path, priority)
-            for queued_path, priority in add_file_calls
-            if priority == "change"
-        ] == [(file_path.resolve(), "change")]
         assert (
             int(stats["pipeline"]["suppressed_duplicate_count"])
             >= baseline_suppressed_duplicates + 1
@@ -1338,9 +1329,7 @@ async def test_watchman_unexpected_file_type_warning_includes_entry_context(
             scope,
         )
 
-        stats = await _wait_for_pipeline_count(
-            service, "translation_error_count", 1
-        )
+        stats = await _wait_for_pipeline_count(service, "translation_error_count", 1)
         warning = stats["last_warning"] or ""
         assert "Skipping unexpected Watchman file type '?'" in warning
         assert "name='src/socket.sock'" in warning
@@ -1409,9 +1398,7 @@ async def test_watchman_scope_mapping_failure_requests_resync(
     callback_calls: list[tuple[str, dict[str, object] | None]] = []
     callback_event = asyncio.Event()
 
-    async def resync_callback(
-        reason: str, details: dict[str, object] | None
-    ) -> None:
+    async def resync_callback(reason: str, details: dict[str, object] | None) -> None:
         callback_calls.append((reason, details))
         callback_event.set()
 
@@ -1475,9 +1462,7 @@ async def test_watchman_scope_mapping_failure_requests_resync(
         assert stats["watchman_loss_of_sync"]["translation_failure_count"] == 1
         assert stats["watchman_loss_of_sync"]["last_reason"] == "scope_mapping_failure"
         assert stats["watchman_loss_of_sync"]["last_details"] == callback_calls[0][1]
-        assert (
-            "did not map to a known scope" in (stats["last_warning"] or "")
-        )
+        assert "did not map to a known scope" in (stats["last_warning"] or "")
     finally:
         await service.stop()
         services.provider.disconnect()
@@ -1493,9 +1478,7 @@ async def test_watchman_translation_failure_requests_resync(
     callback_calls: list[tuple[str, dict[str, object] | None]] = []
     callback_event = asyncio.Event()
 
-    async def resync_callback(
-        reason: str, details: dict[str, object] | None
-    ) -> None:
+    async def resync_callback(reason: str, details: dict[str, object] | None) -> None:
         callback_calls.append((reason, details))
         callback_event.set()
 
@@ -1556,9 +1539,7 @@ async def test_watchman_translation_failure_requests_resync(
         assert stats["watchman_loss_of_sync"]["translation_failure_count"] == 1
         assert stats["watchman_loss_of_sync"]["last_reason"] == "translation_failure"
         assert stats["watchman_loss_of_sync"]["last_details"] == callback_calls[0][1]
-        assert (
-            "without a valid name" in (stats["last_warning"] or "")
-        )
+        assert "without a valid name" in (stats["last_warning"] or "")
     finally:
         await service.stop()
         services.provider.disconnect()
@@ -1680,18 +1661,16 @@ async def test_watchman_junction_scope_translation_preserves_logical_path(
     try:
         monkeypatch.setattr(realtime_service_module.Path, "resolve", fake_resolve)
         adapter = await _start_isolated_watchman_translation(service, target_dir)
-        adapter._scope_path_filters[str(logical_junction)] = (
-            RealtimePathFilter(
-                config=service.config,
-                root_path=logical_junction,
-            )
+        adapter._scope_path_filters[str(logical_junction)] = RealtimePathFilter(
+            config=service.config,
+            root_path=logical_junction,
         )
 
         file_path = logical_junction / "src" / "junctioned.py"
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text("def junctioned():\n    return 1\n", encoding="utf-8")
 
-        assert service._build_mutation("change", file_path).path == file_path
+        assert service._normalize_mutation_path(file_path) == file_path
 
         adapter._translate_subscription_pdu(
             {
@@ -1761,11 +1740,9 @@ async def test_watchman_junction_scope_filter_uses_logical_scope_root(
     try:
         monkeypatch.setattr(realtime_service_module.Path, "resolve", fake_resolve)
         adapter = await _start_isolated_watchman_translation(service, target_dir)
-        adapter._scope_path_filters[str(logical_junction)] = (
-            RealtimePathFilter(
-                config=service.config,
-                root_path=logical_junction,
-            )
+        adapter._scope_path_filters[str(logical_junction)] = RealtimePathFilter(
+            config=service.config,
+            root_path=logical_junction,
         )
 
         blocked_file = logical_junction / "generated" / "blocked.py"
@@ -1794,7 +1771,10 @@ async def test_watchman_junction_scope_filter_uses_logical_scope_root(
         )
 
         stats = await _wait_for_pipeline_count(service, "filtered_event_count", 1)
-        assert service.event_queue.empty()
+        rust_snapshot = stats.get("rust_consumer")
+        assert isinstance(rust_snapshot, dict)
+        assert rust_snapshot.get("pending") == 0
+        assert rust_snapshot.get("in_flight") == 0
         assert stats["pipeline"]["last_source_event_path"] == str(blocked_file)
         assert stats["pipeline"]["last_accepted_event_path"] is None
     finally:

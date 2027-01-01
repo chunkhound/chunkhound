@@ -6,7 +6,7 @@ use duckdb::Connection;
 use crate::database_coordination::lease::Lease;
 use crate::db::{database_path_string, DbBackend, DbConfig};
 use crate::error::DbError;
-use crate::types::{BatchResult, DbFileEntry, DbWriterBatch};
+use crate::types::{BatchResult, DbChunkEntry, DbFileEntry, DbWriterBatch};
 
 mod compaction;
 mod format;
@@ -19,6 +19,17 @@ mod schema;
 mod write;
 
 pub(crate) use read::check_disk_usage_limit;
+
+/// `n` comma-separated `?` bind placeholders for an `IN (...)` list.
+/// Callers must pass `n > 0`: `placeholders(0)` would produce an empty
+/// string, yielding invalid SQL (`IN ()`).
+pub(super) fn placeholders(n: usize) -> String {
+    // A plain `assert!`, not `debug_assert!`: `IN ()` is invalid SQL, and
+    // every call site guards `n > 0` by construction, so a violation is a
+    // programming error that should fail loudly in release builds too.
+    assert!(n > 0, "placeholders(0) would render an invalid IN ()");
+    std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",")
+}
 
 /// Compaction leftovers that recovery inspects, next to the live file.
 pub(crate) const RECOVERY_CANDIDATE_SUFFIXES: [&str; 4] =
@@ -223,6 +234,32 @@ impl crate::db::DbBackend for DuckDbHnswBackend {
         database_path_string(lease.target())?;
         read::read_file_states(lease.target())
     }
+
+    fn read_file_chunks(&self, file_ids: &[i64]) -> Result<Vec<DbChunkEntry>, DbError> {
+        // When this backend already holds the database open (the pipeline
+        // store thread), read through that connection: a second raw
+        // connection is rejected on Windows while the writer is live.
+        // Unopened backends (the pipeline's baseline read, which runs
+        // before any writer opens) take the short-lived raw connection.
+        if self.conn.is_some() {
+            return read::read_file_chunks_with_conn(self.conn_or_err()?, file_ids);
+        }
+        let lease = crate::database_coordination::lease::acquire_shared(std::path::Path::new(
+            &self.config.db_path,
+        ))?;
+        // Reject non-UTF-8 targets as `open()` does, before any recovery step.
+        database_path_string(lease.target())?;
+        read::read_file_chunks(lease.target(), file_ids)
+    }
+
+    fn delete_paths_and_prefixes(
+        &mut self,
+        paths: &[String],
+        prefixes: &[String],
+        stop: &crate::cancellation::StopToken,
+    ) -> Result<u64, DbError> {
+        write::delete_paths_and_prefixes(self, paths, prefixes, stop)
+    }
 }
 
 /// Shared test fixtures used by the test modules in this crate's sibling
@@ -306,6 +343,7 @@ mod test_support {
             content_hash: Some("abc123".into()),
             language: Some("python".into()),
             skip_reason: None,
+            replaced_chunk_ids: None,
             chunks: vec![chunk_record("def foo(): pass", embedding_dims)],
         }
     }
@@ -343,6 +381,7 @@ mod test_support {
             content_hash: Some("abc123".into()),
             language: Some("python".into()),
             skip_reason: None,
+            replaced_chunk_ids: None,
             chunks: (0..chunk_count)
                 .map(|i| chunk_record(&format!("def foo_{i}(): pass"), embedding_dims))
                 .collect(),

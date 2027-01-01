@@ -22,6 +22,9 @@ from chunkhound.core.types.common import Language
 from chunkhound.database_factory import create_services
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.mcp_server.tools import execute_tool, search_impl
+from chunkhound.providers.database.serial_executor import (
+    DatabaseTemporarilyUnavailableError,
+)
 from chunkhound.registry import get_registry
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from tests.fixtures.embedding_server import (
@@ -424,7 +427,7 @@ class ExistingClass:
 
         # Wait for file to be indexed
         found = await realtime_service.wait_for_file_indexed(
-            existing_file, timeout=get_fs_event_timeout()
+            existing_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Existing content should be searchable"
 
@@ -471,7 +474,7 @@ class NewlyAddedClass:
 
         # Wait for file to be indexed
         found = await realtime_service.wait_for_file_indexed(
-            new_file, timeout=get_fs_event_timeout()
+            new_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "New file content should be searchable"
 
@@ -521,7 +524,7 @@ def added_during_edit():
 
         # Wait for modified file to be re-indexed
         found = await realtime_service.wait_for_file_indexed(
-            existing_file, timeout=get_fs_event_timeout()
+            existing_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Added content should be searchable"
 
@@ -564,7 +567,7 @@ def added_during_edit():
 
         # Wait for modified file to be re-indexed
         found = await realtime_service.wait_for_file_indexed(
-            existing_file, timeout=get_fs_event_timeout()
+            existing_file, timeout=max(15.0, get_fs_event_timeout())
         )
         assert found, "Modified content should be searchable"
 
@@ -613,7 +616,7 @@ def added_during_edit():
 
         # Wait for deletion to be processed
         removed = await realtime_service.wait_for_file_removed(
-            delete_target, timeout=get_fs_event_timeout()
+            delete_target, timeout=max(15.0, get_fs_event_timeout())
         )
         assert removed, "Deleted file should be removed"
 
@@ -940,7 +943,12 @@ function qaTestFunction() {
             file_path.write_text(content)
             base_files.append((file_path, f"concurrent_qa_test_{i}"))
 
-        await asyncio.sleep(CONCURRENT_SETUP_WAIT_SECONDS)
+        # The Rust consumer flushes on a 3s age trigger plus run time; wait
+        # for the base files to actually be indexed instead of sleeping.
+        for base_file, _token in base_files:
+            assert await realtime_service.wait_for_file_indexed(
+                base_file, timeout=max(15.0, get_fs_event_timeout())
+            ), f"Base concurrent file should be indexed: {base_file}"
 
         # Function to perform searches during file modifications
         async def search_during_modifications():
@@ -969,6 +977,20 @@ function qaTestFunction() {
                     )
 
                     # Small delay between searches
+                    await asyncio.sleep(SEARCH_ITERATION_DELAY_SECONDS)
+                except DatabaseTemporarilyUnavailableError:
+                    # A Rust realtime batch holds the database for an expected
+                    # window; search fast-fails rather than blocking. That is
+                    # unavailable-this-instant, not a search failure.
+                    search_results.append(
+                        {
+                            "iteration": i,
+                            "result_count": 0,
+                            "search_time": 0.0,
+                            "timestamp": time.time(),
+                            "unavailable_during_batch": True,
+                        }
+                    )
                     await asyncio.sleep(SEARCH_ITERATION_DELAY_SECONDS)
                 except Exception as e:
                     search_results.append(
@@ -1114,7 +1136,9 @@ class RapidClass_{i}:
     return "single_unique_result_qa_test"
 """
         single_file.write_text(single_content)
-        await asyncio.sleep(PAGINATION_SETUP_WAIT_SECONDS)
+        assert await realtime_service.wait_for_file_indexed(
+            single_file, timeout=max(15.0, get_fs_event_timeout())
+        ), "Single pagination file should be indexed"
 
         single_results = await search_impl(
             services=services,
@@ -1349,12 +1373,19 @@ if __name__ == "__main__":
             file_path.write_text(content)
             created_files_for_pagination.append(file_path)
 
-        # Wait for all files to be processed with verification
-        # Poll until we get a stable chunk count
+        # Wait for the batch indexing the pagination files to land, then
+        # poll until the chunk count is stable.
+        assert await realtime_service.wait_for_file_indexed(
+            created_files_for_pagination[-1],
+            timeout=max(20.0, get_fs_event_timeout()),
+        ), "Pagination files should be indexed"
         stable_count = None
         for _ in range(MAX_STABILITY_CHECKS):
             await asyncio.sleep(STABILITY_CHECK_INTERVAL_SECONDS)
-            stats = await services.indexing_coordinator.get_stats()
+            try:
+                stats = await services.indexing_coordinator.get_stats()
+            except DatabaseTemporarilyUnavailableError:
+                continue  # DB held by a batch run; count not settled yet.
             current_chunks = stats.get("chunks", 0)
             if (
                 stable_count == current_chunks
@@ -1529,22 +1560,27 @@ if __name__ == "__main__":
         # Measure indexing time
         timing_test_file.write_text(timing_content)
 
-        # Poll until content is searchable
-        max_wait = SINGLE_FILE_INDEXING_MAX_SECONDS
+        # Poll until content is searchable. The Rust batch window is a 3s
+        # age flush plus run time, and searches fast-fail while it holds
+        # the database — poll through that transient.
+        max_wait = max(15.0, SINGLE_FILE_INDEXING_MAX_SECONDS)
         poll_interval = INDEXING_POLL_INTERVAL_SECONDS
         start_time = time.monotonic()
 
         while (elapsed := time.monotonic() - start_time) < max_wait:
             await asyncio.sleep(poll_interval)
 
-            search_results = await search_impl(
-                services=services,
-                embedding_manager=embedding_manager,
-                type="regex",
-                query="timing_validation_unique_content",
-                page_size=10,
-                offset=0,
-            )
+            try:
+                search_results = await search_impl(
+                    services=services,
+                    embedding_manager=embedding_manager,
+                    type="regex",
+                    query="timing_validation_unique_content",
+                    page_size=10,
+                    offset=0,
+                )
+            except DatabaseTemporarilyUnavailableError:
+                continue
 
             if len(search_results.get("results", [])) > 0:
                 indexing_time = time.monotonic() - start_time

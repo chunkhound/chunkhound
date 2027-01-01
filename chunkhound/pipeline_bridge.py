@@ -947,14 +947,59 @@ async def run_rust_pipeline(
     force_reindex: bool = False,
     skip_embeddings: bool = False,
     do_cleanup: bool = True,
+    chunk_diff: bool = False,
     config: Any = None,
     progress_callback: Any = None,
+    cancellation_token: Any = None,
 ) -> dict[str, Any]:
     """Run the Rust indexing pipeline and return coordinator-compatible stats.
 
-    Called from IndexingCoordinator.process_directory() Phase 3. This is the
-    only bulk-index path. Offloads the call to
-    ``asyncio.to_thread`` so the event loop stays responsive.
+    Called from IndexingCoordinator.process_directory() Phase 3. Resolves the
+    analytics contextvar on the caller's own thread — contextvars cross asyncio
+    Task boundaries but not OS thread boundaries — then offloads the blocking
+    core to ``asyncio.to_thread`` so the event loop stays responsive.
+
+    The opt-in realtime Rust consumer (Milestone 2) calls
+    :func:`run_rust_pipeline_sync` directly from its worker thread instead, so
+    bulk indexing and realtime batches share one code path. ``chunk_diff`` is
+    the realtime-only Milestone 3 mode; bulk indexing leaves it off.
+    """
+    import asyncio
+
+    analytics_current = ch_analytics.get_current()
+    return await asyncio.to_thread(
+        run_rust_pipeline_sync,
+        files_to_process,
+        db_path=db_path,
+        project_root=project_root,
+        cleanup_scope=cleanup_scope,
+        force_reindex=force_reindex,
+        skip_embeddings=skip_embeddings,
+        do_cleanup=do_cleanup,
+        chunk_diff=chunk_diff,
+        config=config,
+        progress_callback=progress_callback,
+        cancellation_token=cancellation_token,
+        analytics_current=analytics_current,
+    )
+
+
+def run_rust_pipeline_sync(
+    files_to_process: list[tuple[Path, str | None]],
+    *,
+    db_path: Path,
+    project_root: Path,
+    cleanup_scope: str | None,
+    force_reindex: bool = False,
+    skip_embeddings: bool = False,
+    do_cleanup: bool = True,
+    chunk_diff: bool = False,
+    config: Any = None,
+    progress_callback: Any = None,
+    cancellation_token: Any = None,
+    analytics_current: Any = None,
+) -> dict[str, Any]:
+    """Blocking Rust pipeline run. See :func:`run_rust_pipeline` for the model.
 
     Args:
         files_to_process: List of (path, content_hash) tuples from change detection.
@@ -972,6 +1017,17 @@ async def run_rust_pipeline(
         config: Coordinator config object (for extracting indexing/embedding settings).
         progress_callback: Optional callable(phase: str, current: int, total: int)
             for streaming progress updates to the coordinator's Rich bars.
+        cancellation_token: Optional native ``PipelineCancellationToken``. When
+            given, the run aborts (``PipelineCancelledError``) if it is cancelled
+            mid-flight; the realtime consumer uses this to end an in-flight
+            batch on daemon shutdown. Bulk callers pass ``None``.
+        chunk_diff: Realtime Milestone 3 mode. When true the Rust pipeline
+            diffs each parsed file's chunks against the stored chunks and only
+            deletes/re-inserts/embeds the changed ones, keeping unchanged rows
+            and their embeddings. Only the realtime consumer sets it; bulk
+            ``chunkhound index`` keeps the replace-all behavior.
+        analytics_current: The analytics contextvar resolved on the caller's
+            thread (see :func:`run_rust_pipeline`).
 
     Returns:
         Coordinator-compatible stats dict:
@@ -979,18 +1035,7 @@ async def run_rust_pipeline(
            "elapsed_secs": float, "files_removed": int, "cleanup_secs": float,
            "errors": list[dict]}``
     """
-    import asyncio
-
     from chunkhound_native import IndexingPipeline
-
-    # Resolved here, on the calling task's own thread, before anything hands
-    # off to asyncio.to_thread or the Rust rayon pool -- contextvars cross
-    # asyncio Task boundaries but not OS thread boundaries, so this must be
-    # read now, then threaded through explicitly from here on (both into
-    # IndexingPipeline.run()'s own analytics_recorder/analytics_handle
-    # params for the native embed path, and into embed_batch_callback's
-    # functools.partial binding for the Python-callback fallback path).
-    analytics_current = ch_analytics.get_current()
 
     # ── Config mapping ──────────────────────────────────────
     indexing_cfg = getattr(config, "indexing", None) if config else None
@@ -1055,6 +1100,7 @@ async def run_rust_pipeline(
         "do_cleanup": do_cleanup,
         "cleanup_scope": cleanup_scope,
         "skip_embeddings": skip_embeddings,
+        "chunk_diff": chunk_diff,
         "per_file_timeout_secs": parse_cfg.per_file_timeout_secs,
         "per_file_timeout_min_size_kb": parse_cfg.per_file_timeout_min_size_kb,
         "detect_embedded_sql": parse_cfg.detect_embedded_sql,
@@ -1127,6 +1173,14 @@ async def run_rust_pipeline(
     # concurrent run's broken pool does not mark this one.
     pool_breaks: list[BrokenProcessPool] = []
 
+    # The opt-in realtime consumer hands in a single-use cancellation token so a
+    # daemon `stop()` can abort this run mid-flight (Milestone 2 shutdown). Bulk
+    # callers pass None, and the keyword is then omitted entirely so the native
+    # `run` call shape — and any test double standing in for it — is unchanged.
+    run_kwargs: dict[str, Any] = {}
+    if cancellation_token is not None:
+        run_kwargs["cancellation_token"] = cancellation_token
+
     # Both the pipeline construction and pipeline.run() raise a plain PyO3
     # PyRuntimeError on failure (see src/pipeline/pipeline.rs), indistinguishable
     # from any other exception IndexingCoordinator.process_directory() can hit.
@@ -1135,9 +1189,10 @@ async def run_rust_pipeline(
     try:
         pipeline = IndexingPipeline(config_dict)
 
-        # Run pipeline in thread pool — pipeline releases the GIL internally
-        report = await asyncio.to_thread(
-            pipeline.run,
+        # Run the pipeline in-process (the caller is already off the event
+        # loop — bulk via asyncio.to_thread, realtime from its worker thread).
+        report = pipeline.run(
+            **run_kwargs,
             files=file_entries,
             parse_batch_callback=functools.partial(
                 parse_batch_callback,
@@ -1169,6 +1224,13 @@ async def run_rust_pipeline(
             ),
         )
     except Exception as e:
+        # A cancelled run is a clean shutdown signal, not a pipeline failure:
+        # re-raise it verbatim so the realtime consumer can map it to its
+        # "cancelled" outcome instead of recording the batch as failed. Matched
+        # by name so this module never needs the native exception object imported
+        # (tests substitute a fake `chunkhound_native` without it).
+        if type(e).__name__ == "PipelineCancelledError":
+            raise
         raise RustPipelineError(reason=str(e), transient=bool(pool_breaks)) from e
     finally:
         # Close this run's own per-thread httpx clients before the process
@@ -1177,7 +1239,7 @@ async def run_rust_pipeline(
         # _shutdown_embed_thread_resources. Passing embed_cache (rather than
         # a shared/global cache) ensures this can never close a
         # concurrently-running sibling run's providers/loops.
-        await asyncio.to_thread(_shutdown_embed_thread_resources, embed_cache)
+        _shutdown_embed_thread_resources(embed_cache)
 
     # Map PipelineReport → coordinator stats dict.
     # `report.errors` entries are Rust-formatted as "{path}: {message}"

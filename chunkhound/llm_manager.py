@@ -231,6 +231,11 @@ class LLMManager:
             )
 
         base_url = config.get("base_url")
+        if base_url is None and spec.requires_base_url:
+            raise ValueError(
+                f"llm.base_url is required for '{name}': the provider has no "
+                "baked-in endpoint. Set `llm.base_url` in your configuration."
+            )
         if (
             base_url is not None
             and spec.structured_reasoning_disable_extra_body is not None
@@ -249,7 +254,7 @@ class LLMManager:
             "ssl_verify": config.get("ssl_verify", True),
             "timeout": config.get("timeout", DEFAULT_LLM_TIMEOUT),
             "max_retries": config.get("max_retries", 3),
-            "max_tokens_param_name": spec.max_tokens_param_name,
+            "max_tokens_param_name": spec.max_tokens_param_for(model_name),
             "synthesis_concurrency": spec.synthesis_concurrency,
             "output_limit_omission": (
                 spec.output_limit_omission

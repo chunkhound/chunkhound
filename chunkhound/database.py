@@ -84,7 +84,7 @@ class Database:
         Args:
             db_path: Path to database file or ":memory:" for in-memory database
             embedding_manager: Optional embedding manager for vector generation
-            config: Optional database configuration (auto-detected if not provided)
+            config: Unused, kept so existing callers keep working
             indexing_coordinator: Pre-configured IndexingCoordinator (recommended)
             search_service: Pre-configured SearchService (recommended)
             embedding_service: Pre-configured EmbeddingService (recommended)
@@ -112,44 +112,26 @@ class Database:
                 "create_database_with_dependencies()"
             )
 
-            # Auto-detect configuration if not provided
-            if config is None:
-                from chunkhound.core.config.config import Config
-
-                try:
-                    full_config = Config.from_environment()
-                    config = full_config.database
-                except Exception:
-                    # Fallback to default configuration
-                    config = DatabaseConfig()
-
-            # Check if registry is already configured with a database provider
-            registry = get_registry()
+            # The global registry must already hold the database provider.
             try:
-                existing_provider = registry.get_provider("database")
-                self._provider = existing_provider
-                self._indexing_coordinator = create_indexing_coordinator()
-                self._search_service = create_search_service()
-                self._embedding_service = create_embedding_service()
-            except ValueError:
-                # Initialize service layer via registry using factory
-                from chunkhound.providers.database_factory import (
-                    DatabaseProviderFactory,
-                )
+                self._provider = get_registry().get_provider("database")
+            except ValueError as exc:
+                raise RuntimeError(
+                    "Legacy Database initialization needs a database provider in "
+                    "the global registry; use create_database_with_dependencies()"
+                ) from exc
+            self._indexing_coordinator = create_indexing_coordinator()
+            self._search_service = create_search_service()
+            self._embedding_service = create_embedding_service()
 
-                self._provider = DatabaseProviderFactory.create_provider(
-                    config, embedding_manager
-                )
-
-                # Register the new provider instance (not a factory)
-                # Using a lambda here caused the registry to store a function, breaking
-                # consumers that expect a provider object with methods like connect().
-                registry.register_provider("database", self._provider, singleton=True)
-
-                # Create services via registry (includes language parser setup)
-                self._indexing_coordinator = create_indexing_coordinator()
-                self._search_service = create_search_service()
-                self._embedding_service = create_embedding_service()
+            # Bind the provider to the services this wrapper exposes; an unbound
+            # provider would compose a second graph with default settings on
+            # connect().
+            self._provider.bind_services(
+                self._indexing_coordinator,
+                self._search_service,
+                self._embedding_service,
+            )
 
         self._file_discovery_cache = FileDiscoveryCache()
 
@@ -186,18 +168,6 @@ class Database:
     # - Transaction boundaries (atomic updates)
     # - Proper batching (parse→embed→store workflow)
     # =============================================================================
-
-    async def process_file(
-        self, file_path: Path, skip_embeddings: bool = False
-    ) -> dict[str, Any]:
-        """Process a file end-to-end: parse, chunk, and store in database.
-
-        # DELEGATION: IndexingCoordinator handles the complex workflow
-        # WORKFLOW: Parse(CPU) → Chunk(CPU) → Embed(IO) → Store(Serial)
-        # CONSTRAINT: One file at a time to prevent DB contention
-        # PERFORMANCE: Batching happens inside coordinator
-        """
-        return await self._indexing_coordinator.process_file(file_path, skip_embeddings)
 
     async def process_directory(
         self,
@@ -434,54 +404,6 @@ class Database:
         results = self._provider.get_chunks_by_file_id(file_id, as_model=False)
         # Ensure we return Dict objects, not Chunk models
         return [result for result in results if isinstance(result, dict)]
-
-    # =============================================================================
-    # Process Coordination Methods - Legacy Support
-    # PATTERN: Connection management for multi-process scenarios
-    # USE_CASE: Allow database detach/reattach for child processes
-    # CRITICAL: Must use connection_lock to prevent race conditions
-    # =============================================================================
-
-    def detach_database(self) -> bool:
-        """Detach database for coordination."""
-        with self._connection_lock:
-            try:
-                self._provider.disconnect()
-                return True
-            except Exception as e:
-                logger.error(f"Failed to detach database: {e}")
-                return False
-
-    def reattach_database(self) -> bool:
-        """Reattach database after coordination."""
-        with self._connection_lock:
-            try:
-                # Reconnect
-                self._provider.connect()
-                return True
-            except Exception as e:
-                logger.error(f"Failed to reattach database: {e}")
-                return False
-
-    def disconnect(self) -> bool:
-        """Disconnect database for coordination."""
-        with self._connection_lock:
-            try:
-                self._provider.disconnect()
-                return True
-            except Exception as e:
-                logger.error(f"Failed to disconnect database: {e}")
-                return False
-
-    def reconnect(self) -> bool:
-        """Reconnect database after coordination."""
-        with self._connection_lock:
-            try:
-                self._provider.connect()
-                return True
-            except Exception as e:
-                logger.error(f"Failed to reconnect database: {e}")
-                return False
 
     # =============================================================================
     # Health Check

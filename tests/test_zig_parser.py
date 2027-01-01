@@ -4,6 +4,7 @@ import pytest
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import ParserFactory
+from chunkhound.services.research.shared.import_context import ImportContextService
 
 
 @pytest.fixture
@@ -72,6 +73,52 @@ def test_zig_struct_parsing(parser_factory):
     assert "init" in {c.symbol for c in chunks if c.chunk_type == ChunkType.FUNCTION}
 
 
+def test_zig_file_struct_fields(parser_factory):
+    """A Zig file is a struct, so its top-level fields are indexed as fields."""
+    parser = parser_factory.create_parser(Language.ZIG)
+
+    sample_code = """const std = @import("std");
+
+/// Frees what the counter owns.
+alloc: std.mem.Allocator,
+
+const Self = @This();
+
+@"type": u8 = 1,
+
+const Options = struct { verbose: bool };
+
+mode: enum {
+    fast,
+    slow,
+} = .fast,
+
+pub fn init(alloc: std.mem.Allocator) Self {
+    return .{ .alloc = alloc };
+}
+"""
+
+    chunks = parser.parse_content(sample_code, "Counter.zig", FileId(1))
+
+    fields = {
+        c.symbol: (c.start_line, c.end_line, c.code)
+        for c in chunks
+        if c.chunk_type == ChunkType.FIELD
+    }
+    assert fields == {
+        "alloc": (
+            3,
+            4,
+            "/// Frees what the counter owns.\nalloc: std.mem.Allocator",
+        ),
+        '@"type"': (8, 8, '@"type": u8 = 1'),
+        "mode": (12, 15, "mode: enum {\n    fast,\n    slow,\n} = .fast"),
+    }
+
+    # The field of a named struct stays in the chunk of that struct.
+    assert [c.symbol for c in chunks if "verbose: bool" in c.code] == ["Options"]
+
+
 def test_zig_enum_parsing(parser_factory):
     """Test parsing Zig enum declarations."""
     parser = parser_factory.create_parser(Language.ZIG)
@@ -111,7 +158,9 @@ def test_zig_import_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    assert "std" in {c.symbol for c in chunks if c.chunk_type == ChunkType.VARIABLE}
+    assert [c.symbol for c in chunks if c.chunk_type == ChunkType.IMPORT] == [
+        "std_builtin_my_module"
+    ]
     for statement in ['@import("std")', '@import("builtin")', '@import("my_module.zig")']:
         assert any(statement in c.code for c in chunks), f"Missing {statement}"
 
@@ -412,29 +461,89 @@ def test_zig_comment_metadata(parser_factory):
         assert module_doc.metadata.get("is_doc_comment") is True
 
 
-def test_zig_import_metadata(parser_factory):
-    """Test that import metadata is correctly extracted."""
+@pytest.mark.parametrize(
+    ("statement", "path"),
+    [
+        ('const std = @import("std");', "std"),
+        ('pub const App = @import("App.zig");', "App.zig"),
+        ('const List = @import("list.zig").List;', "list.zig"),
+        ('const Node: type = @import("list.zig").List.Node;', "list.zig"),
+    ],
+)
+def test_zig_import_metadata(parser_factory, statement, path):
+    """An import, or a member of one, is an import chunk with its path."""
     parser = parser_factory.create_parser(Language.ZIG)
 
-    code = """
-    const std = @import("std");
-    const builtin = @import("builtin");
-    const my_module = @import("my_module.zig");
-    """
+    chunks = parser.parse_content(statement, "test.zig", FileId(1))
+
+    assert [(c.chunk_type, c.code) for c in chunks] == [(ChunkType.IMPORT, statement)]
+    assert chunks[0].metadata["import_path"] == path
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "const Self = @This();",
+        "const size = @sizeOf(usize);",
+        "const Allocator = std.mem.Allocator;",
+        'const data = @embedFile("data.bin");',
+        'const value = @import("a.zig").init(1);',
+    ],
+)
+def test_zig_other_declarations_are_not_imports(parser_factory, statement):
+    """Other builtins, members and calls stay variables."""
+    parser = parser_factory.create_parser(Language.ZIG)
+
+    chunks = parser.parse_content(statement, "test.zig", FileId(1))
+
+    assert [(c.chunk_type, c.code) for c in chunks] == [
+        (ChunkType.VARIABLE, statement)
+    ]
+
+
+def test_zig_imports_do_not_hide_the_next_declaration(parser_factory):
+    """A constant after the imports keeps its own name."""
+    parser = parser_factory.create_parser(Language.ZIG)
+    code = """const std = @import("std");
+const App = @import("App.zig");
+const max_size = 64;
+"""
 
     chunks = parser.parse_content(code, "test.zig", FileId(1))
 
-    # Find std import
-    std_import = next((c for c in chunks if '@import("std")' in c.code), None)
-    assert std_import is not None, "Should find std import"
-    if std_import.metadata.get("import_path"):
-        assert std_import.metadata.get("import_path") == "std"
+    assert [(c.chunk_type, c.symbol) for c in chunks] == [
+        (ChunkType.IMPORT, "std_App"),
+        (ChunkType.VARIABLE, "max_size"),
+    ]
 
-    # Find builtin import
-    builtin_import = next((c for c in chunks if '@import("builtin")' in c.code), None)
-    assert builtin_import is not None, "Should find builtin import"
-    if builtin_import.metadata.get("builtin"):
-        assert builtin_import.metadata.get("builtin") == "builtin"
+
+def test_zig_research_follows_imports_of_a_member(parser_factory, tmp_path):
+    """Import statements at file level and in a function lead to their files."""
+    for name in ("list.zig", "inner.zig"):
+        (tmp_path / name).write_text("")
+    source_file = tmp_path / "main.zig"
+    code = """const List = @import("list.zig").List;
+const size = @sizeOf(usize);
+fn run() void {
+    const inner = @import("inner.zig");
+    _ = inner;
+}
+"""
+
+    imports = ImportContextService(parser_factory).get_file_imports(
+        str(source_file), code
+    )
+
+    assert imports == [
+        'const List = @import("list.zig").List;',
+        'const inner = @import("inner.zig");',
+    ]
+    mapping = parser_factory.create_parser(Language.ZIG).base_mapping
+    assert [
+        path
+        for statement in imports
+        for path in mapping.resolve_import_paths(statement, tmp_path, source_file)
+    ] == [(tmp_path / "list.zig").resolve(), (tmp_path / "inner.zig").resolve()]
 
 
 def test_zig_chunk_types(parser_factory):

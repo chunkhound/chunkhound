@@ -2,9 +2,14 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from chunkhound.core.models import Chunk, Embedding, File
+
+if TYPE_CHECKING:  # services import this module, so a runtime import would cycle
+    from chunkhound.services.embedding_service import EmbeddingService
+    from chunkhound.services.indexing_coordinator import IndexingCoordinator
+    from chunkhound.services.search_service import SearchService
 
 
 class ScopeAggregationProvider(Protocol):
@@ -59,6 +64,19 @@ class DatabaseProvider(Protocol):
                 caller must not hand write ownership to the Rust pipeline
                 while Python's own connection to the same file may still be
                 open, or the database can be corrupted.
+        """
+        ...
+
+    def bind_services(
+        self,
+        indexing_coordinator: "IndexingCoordinator",
+        search_service: "SearchService",
+        embedding_service: "EmbeddingService",
+    ) -> None:
+        """Bind the one service graph this provider's owner composed.
+
+        Called by the composition root (``ProviderRegistry``) before the provider
+        connects. Rebinding the same graph is a no-op; a different graph raises.
         """
         ...
 
@@ -121,6 +139,21 @@ class DatabaseProvider(Protocol):
     # Connection Management
     def connect(self) -> None:
         """Establish database connection and initialize schema."""
+        ...
+
+    def ensure_ready(self) -> None:
+        """Open the database if it is not open yet.
+
+        Idempotent: a ready provider returns at once. Single-flight: concurrent
+        callers share one open attempt. Raises the failure of the attempt it
+        waited on; a failed attempt is not cached, so the next call tries again.
+        A provider can be built and bound without opening its database, and
+        every operation calls this first.
+        """
+        ...
+
+    async def ensure_ready_async(self) -> None:
+        """Async form of ``ensure_ready()``; waits without blocking the loop."""
         ...
 
     def disconnect(self) -> None:
@@ -248,7 +281,7 @@ class DatabaseProvider(Protocol):
         ...
 
     def insert_chunks_batch(self, chunks: list[Chunk]) -> list[int]:
-        """Insert multiple chunks in batch and return chunk IDs."""
+        """Insert multiple chunks in batch and return their IDs in input order."""
         ...
 
     def get_chunk_by_id(
@@ -550,30 +583,15 @@ class DatabaseProvider(Protocol):
         self,
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Store one parsed file and its chunks as one atomic operation.
 
         Upserts the file row, then calls ``plan_chunks(file_id, existing_chunks)``
         for ``(chunk_ids_to_delete, chunks_to_insert)`` and applies both, all in
         one database submission that commits or rolls back as a unit.
-        Returns ``(file_id, is_existing, inserted_chunk_ids)``.
+        Returns ``(file_id, is_existing, inserted_chunks)``, each inserted chunk
+        carrying its new id.
         """
-        ...
-
-    # File Processing Integration
-    async def process_file(
-        self, file_path: Path, skip_embeddings: bool = False
-    ) -> dict[str, Any]:
-        """Process a file end-to-end: parse, chunk, and store in database."""
-        ...
-
-    async def process_directory(
-        self,
-        directory: Path,
-        patterns: list[str] | None = None,
-        exclude_patterns: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """Process all supported files in a directory."""
         ...
 
     # Compaction / Fragmentation

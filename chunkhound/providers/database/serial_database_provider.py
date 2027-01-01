@@ -10,8 +10,14 @@ from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
 from chunkhound.core.models import Chunk, File
+from chunkhound.core.types.common import ChunkId
 from chunkhound.embeddings import EmbeddingManager
 from chunkhound.file_discovery_cache import FileDiscoveryCache
+from chunkhound.providers.database.lifecycle import (
+    Readiness,
+    owns_readiness,
+    readiness_owner,
+)
 from chunkhound.providers.database.serial_executor import SerialDatabaseExecutor
 from chunkhound.utils.logging_guard import log_if_not_mcp
 
@@ -21,6 +27,10 @@ if TYPE_CHECKING:
     from chunkhound.services.embedding_service import EmbeddingService
     from chunkhound.services.indexing_coordinator import IndexingCoordinator
     from chunkhound.services.search_service import SearchService
+
+# Executor operations that open or close the connection themselves, so they must
+# not wait for the database to be open.
+_LIFECYCLE_OPERATIONS = frozenset({"connect", "disconnect"})
 
 
 class SerialDatabaseProvider(ABC):
@@ -77,6 +87,10 @@ class SerialDatabaseProvider(ABC):
         # Base directory for path normalization (immutable after initialization)
         self._base_directory: Path = base_directory
 
+        # The database opens on connect() or on the first operation.
+        self._readiness = Readiness()
+        self._closed = False
+
     @abstractmethod
     def _create_connection(self) -> Any:
         """Create and return a database connection.
@@ -121,13 +135,55 @@ class SerialDatabaseProvider(ABC):
         return None
 
     def connect(self) -> None:
-        """Establish database connection and initialize schema."""
+        """Open the database now, even if it is already open.
+
+        This reopens the connection after a compaction or a Rust run released
+        it. A failed open leaves the provider usable: the next ``connect()`` or
+        ``ensure_ready*`` call tries again.
+        """
+        self._ensure_ready(force=True)
+
+    def ensure_ready(self) -> None:
+        """Open the database if it is not open yet.
+
+        Idempotent. Concurrent callers share one open and all get its failure.
+        """
+        self._ensure_ready(force=False)
+
+    async def ensure_ready_async(self) -> None:
+        """Open the database if it is not open yet, without blocking the loop."""
+        if owns_readiness(self):
+            return
+        self._raise_if_closed()
+        claim = self._readiness.claim(force=False)
+        if claim is not None:
+            await self._readiness.wait_async(claim, self._open_ready)
+
+    def _ensure_ready(self, *, force: bool) -> None:
+        if owns_readiness(self):
+            return
+        self._raise_if_closed()
+        claim = self._readiness.claim(force)
+        if claim is not None:
+            self._readiness.wait(claim, self._open_ready)
+
+    def _raise_if_closed(self) -> None:
+        # close() shuts the executor down, so the database cannot be reopened.
+        if self._closed:
+            raise RuntimeError(f"{self.__class__.__name__} is closed")
+
+    def _open_ready(self) -> None:
+        with readiness_owner(self):
+            self._open()
+
+    def _open(self) -> None:
+        """Open the database.
+
+        Runs once per readiness attempt; subclasses extend it.
+        """
         try:
             # Execute connection in DB thread to ensure proper initialization
             self._execute_in_db_thread_sync("connect")
-
-            # Initialize shared service instances for performance
-            self._initialize_shared_instances()
 
             logger.info(f"{self.__class__.__name__} initialization complete")
 
@@ -144,9 +200,17 @@ class SerialDatabaseProvider(ABC):
 
     def disconnect(self, skip_checkpoint: bool = False) -> None:
         """Close database connection with optional checkpointing."""
+        if self._closed:
+            return
+        opened = self._readiness.ready
+        self._closed = True
+        self._readiness.reset()
         try:
-            # Perform final operations in DB thread
-            self._execute_in_db_thread_sync("disconnect", skip_checkpoint)
+            # Perform final operations in DB thread. A provider that never opened
+            # has nothing to checkpoint, and running the disconnect would open a
+            # connection just to close it; the shutdown below closes any left.
+            if opened:
+                self._execute_in_db_thread_sync("disconnect", skip_checkpoint)
         finally:
             # Clear thread-local storage
             self._executor.clear_thread_local()
@@ -166,6 +230,8 @@ class SerialDatabaseProvider(ABC):
                 in that case — Python's DuckDB connection would still be open
                 on the same file Rust is about to write to.
         """
+        # Whatever the outcome, the connection must be reopened before use.
+        self._readiness.reset()
         try:
             self._execute_in_db_thread_sync(
                 "disconnect", False, _bypass_rust_pipeline_guard=True
@@ -206,62 +272,52 @@ class SerialDatabaseProvider(ABC):
         return self._executor.is_compaction_in_progress()
 
     def _execute_in_db_thread_sync(self, operation_name: str, *args, **kwargs) -> Any:
-        """Execute operation synchronously in DB thread."""
+        """Execute operation synchronously in DB thread, once the database is open."""
+        if self._opens_before(operation_name):
+            self.ensure_ready()
         return self._executor.execute_sync(self, operation_name, *args, **kwargs)
 
     async def _execute_in_db_thread(self, operation_name: str, *args, **kwargs) -> Any:
-        """Execute operation asynchronously in DB thread."""
+        """Execute operation asynchronously in DB thread, once the database is open."""
+        if self._opens_before(operation_name):
+            await self.ensure_ready_async()
         return await self._executor.execute_async(self, operation_name, *args, **kwargs)
+
+    def _opens_before(self, operation_name: str) -> bool:
+        """Whether the database must be opened before running the operation.
+
+        While a compaction or a Rust run holds the database file, the executor
+        rejects the operation with its usual error, so there is nothing to open.
+        """
+        return not (
+            operation_name in _LIFECYCLE_OPERATIONS
+            or self.is_compaction_in_progress()
+            or self.is_rust_pipeline_in_progress()
+        )
 
     def get_base_directory(self) -> Path:
         """Get the current base directory for path normalization."""
         return self._base_directory
 
-    def _initialize_shared_instances(self):
-        """Initialize service layer components and legacy compatibility objects."""
-        logger.debug("Initializing service layer components")
-
-        try:
-            # Lazy import from registry to avoid circular dependency
-            import importlib
-
-            registry_module = importlib.import_module("chunkhound.registry")
-            get_registry = getattr(registry_module, "get_registry")
-            create_indexing_coordinator = getattr(
-                registry_module, "create_indexing_coordinator"
-            )
-            create_search_service = getattr(registry_module, "create_search_service")
-            create_embedding_service = getattr(
-                registry_module, "create_embedding_service"
-            )
-
-            # Get registry and register self as database provider
-            # NOTE: ProviderRegistry.register_provider expects an instance, not a factory.
-            # Using a lambda here caused the registry to hold a function object, leading
-            # to AttributeError when services attempted to call provider.connect().
-            # Register the instance directly to maintain correct type semantics.
-            registry = get_registry()
-            registry.register_provider("database", self, singleton=True)
-
-            # Initialize service layer components from registry
+    def bind_services(
+        self,
+        indexing_coordinator: "IndexingCoordinator",
+        search_service: "SearchService",
+        embedding_service: "EmbeddingService",
+    ) -> None:
+        """Bind this provider to exactly one owner-retained service graph."""
+        if self._services_initialized:
             if (
-                not hasattr(self, "_indexing_coordinator")
-                or self._indexing_coordinator is None
+                self._indexing_coordinator is not indexing_coordinator
+                or self._search_service is not search_service
+                or self._embedding_service is not embedding_service
             ):
-                self._indexing_coordinator = create_indexing_coordinator()
-            if not hasattr(self, "_search_service") or self._search_service is None:
-                self._search_service = create_search_service()
-            if (
-                not hasattr(self, "_embedding_service")
-                or self._embedding_service is None
-            ):
-                self._embedding_service = create_embedding_service()
-
-            logger.debug("Service layer components initialized successfully")
-
-        except Exception as e:
-            logger.error(f"Failed to initialize service layer components: {e}")
-            # Don't raise the exception, just log it - allows test initialization to continue
+                raise RuntimeError("Provider already belongs to a service graph")
+            return
+        self._indexing_coordinator = indexing_coordinator
+        self._search_service = search_service
+        self._embedding_service = embedding_service
+        self._services_initialized = True
 
     # Default _executor_* methods that subclasses can override
 
@@ -420,10 +476,10 @@ class SerialDatabaseProvider(ABC):
         self,
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Store one parsed file and its chunks in ONE executor submission."""
         return cast(
-            tuple[int, bool, list[int]],
+            tuple[int, bool, list[Chunk]],
             await self._execute_in_db_thread("store_file_result", file, plan_chunks),
         )
 
@@ -433,7 +489,7 @@ class SerialDatabaseProvider(ABC):
         state: dict[str, Any],
         file: File,
         plan_chunks: Callable[[int, list[Chunk]], tuple[list[int], list[Chunk]]],
-    ) -> tuple[int, bool, list[int]]:
+    ) -> tuple[int, bool, list[Chunk]]:
         """Upsert a file and apply its chunk changes inside one transaction.
 
         One submission, so no transaction is ever open between executor ops: a
@@ -470,11 +526,15 @@ class SerialDatabaseProvider(ABC):
             delete_ids, to_insert = plan_chunks(file_id, existing_chunks)
             if delete_ids and hasattr(self, "_executor_delete_chunks_batch"):
                 self._executor_delete_chunks_batch(conn, state, delete_ids)
-            inserted = (
+            inserted_ids = (
                 self._executor_insert_chunks_batch(conn, state, to_insert)
                 if to_insert
                 else []
             )
+            inserted = [
+                chunk.with_id(ChunkId(chunk_id))
+                for chunk, chunk_id in zip(to_insert, inserted_ids, strict=True)
+            ]
             if transactional:
                 self._executor_commit_transaction(conn, state, False)
         except BaseException:
@@ -653,136 +713,6 @@ class SerialDatabaseProvider(ABC):
             if self.delete_file_completely(file_path):
                 deleted_count += 1
         return deleted_count
-
-    # File processing integration
-
-    async def process_file(
-        self, file_path: Path, skip_embeddings: bool = False
-    ) -> dict[str, Any]:
-        """Process a file end-to-end: parse, chunk, and store in database.
-
-        Delegates to IndexingCoordinator for actual processing.
-        """
-        try:
-            logger.info(f"Processing file: {file_path}")
-
-            # Check if file exists and is readable
-            if not file_path.exists() or not file_path.is_file():
-                raise ValueError(f"File not found or not readable: {file_path}")
-
-            # Use IndexingCoordinator to process the file
-            if not self._indexing_coordinator:
-                raise RuntimeError("IndexingCoordinator not initialized")
-
-            return await self._indexing_coordinator.process_file(
-                file_path, skip_embeddings=skip_embeddings
-            )
-
-        except Exception as e:
-            logger.error(f"Failed to process file {file_path}: {e}")
-            return {"status": "error", "error": str(e), "chunks": 0}
-
-    async def process_directory(
-        self,
-        directory: Path,
-        patterns: list[str] | None = None,
-        exclude_patterns: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """Process all supported files in a directory."""
-        try:
-            if patterns is None:
-                patterns = [
-                    "**/*.py",
-                    "**/*.java",
-                    "**/*.cs",
-                    "**/*.ts",
-                    "**/*.js",
-                    "**/*.tsx",
-                    "**/*.jsx",
-                    "**/*.md",
-                    "**/*.markdown",
-                ]
-
-            files_processed = 0
-            total_chunks = 0
-            total_embeddings = 0
-            errors = []
-
-            # Find files matching patterns
-            all_files = []
-            for pattern in patterns:
-                files = list(directory.glob(pattern))
-                all_files.extend(files)
-
-            # Remove duplicates and filter out excluded patterns
-            unique_files = list(set(all_files))
-            if exclude_patterns:
-                filtered_files = []
-                for file_path in unique_files:
-                    exclude = False
-                    for exclude_pattern in exclude_patterns:
-                        if file_path.match(exclude_pattern):
-                            exclude = True
-                            break
-                    if not exclude:
-                        filtered_files.append(file_path)
-                unique_files = filtered_files
-
-            logger.info(f"Processing {len(unique_files)} files in {directory}")
-
-            # Process each file
-            for file_path in unique_files:
-                try:
-                    # Ensure service layer is initialized
-                    if not self._indexing_coordinator:
-                        self._initialize_shared_instances()
-
-                    if not self._indexing_coordinator:
-                        errors.append(f"{file_path}: IndexingCoordinator not available")
-                        continue
-
-                    # Delegate to IndexingCoordinator for file processing
-                    result = await self._indexing_coordinator.process_file(
-                        file_path, skip_embeddings=False
-                    )
-
-                    if result["status"] == "success":
-                        files_processed += 1
-                        total_chunks += result.get("chunks", 0)
-                        total_embeddings += result.get("embeddings", 0)
-                    elif result["status"] == "error":
-                        errors.append(
-                            f"{file_path}: {result.get('error', 'Unknown error')}"
-                        )
-                    # Skip files with status "up_to_date", "skipped", etc.
-
-                except Exception as e:
-                    error_msg = f"{file_path}: {str(e)}"
-                    errors.append(error_msg)
-                    logger.error(f"Error processing {file_path}: {e}")
-
-            result = {
-                "status": "success",
-                "files_processed": files_processed,
-                "total_files": len(unique_files),
-                "total_chunks": total_chunks,
-                "total_embeddings": total_embeddings,
-            }
-
-            if errors:
-                result["errors"] = errors
-                result["error_count"] = len(errors)
-
-            logger.info(
-                f"Directory processing complete: {files_processed}/{len(unique_files)} files, "
-                f"{total_chunks} chunks, {total_embeddings} embeddings"
-            )
-
-            return result
-
-        except Exception as e:
-            logger.error(f"Failed to process directory {directory}: {e}")
-            return {"status": "error", "error": str(e), "files_processed": 0}
 
     # Default implementations that raise NotImplementedError
     # Subclasses should implement these as _executor_* methods

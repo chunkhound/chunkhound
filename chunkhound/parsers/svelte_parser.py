@@ -17,12 +17,14 @@ from chunkhound.core.types.common import (
 from chunkhound.parsers.chunk_splitter import (
     CASTConfig,
     ChunkSplitter,
+    chunk_to_universal,
     compute_end_line,
     universal_to_chunk,
 )
 from chunkhound.parsers.mappings.svelte import SvelteMapping
 from chunkhound.parsers.parser_factory import create_parser_for_language
 from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
+from chunkhound.parsers.universal_parser import _resolve_byte_range, _SourceText
 
 
 class SvelteParser:
@@ -46,6 +48,7 @@ class SvelteParser:
     3. Line Number Adjustments:
        - Chunks must show position in original file, not section position
        - Script at line 2 in file, line 1 in section → report line 2
+       - Byte offsets are looked up in the whole file for the same reason
 
     Standard UniversalParser Pattern (Other Languages):
     ---------------------------------------------------
@@ -116,6 +119,7 @@ class SvelteParser:
             List of chunks from all sections
         """
         chunks: list[Chunk] = []
+        source = _SourceText(content)
 
         # Extract sections using regex
         sections = self.svelte_mapping.extract_sections(content)
@@ -156,18 +160,23 @@ class SvelteParser:
                     metadata=updated_metadata,
                 )
 
-                chunks.append(adjusted_chunk)
+                chunks.append(self._with_file_offsets(adjusted_chunk, source))
 
         # Create chunks for template sections (as text blocks)
         for _, template_content, start_line in sections["template"]:
-            if template_content.strip():
-                end_line = compute_end_line(template_content, start_line)
+            text = template_content.strip()
+            if text:
+                # Start on the first line of text: the splitter counts lines from it
+                start_line += template_content[: template_content.index(text)].count(
+                    "\n"
+                )
+                end_line = compute_end_line(text, start_line)
 
                 # Create UniversalChunk for splitting
                 uchunk = UniversalChunk(
                     concept=UniversalConcept.BLOCK,
                     name="svelte_template",
-                    content=template_content,
+                    content=text,
                     start_line=start_line,
                     end_line=end_line,
                     metadata={"svelte_section": "template", "is_svelte_sfc": True},
@@ -179,18 +188,21 @@ class SvelteParser:
                     template_chunk = universal_to_chunk(
                         uc, file_path, file_id, Language.SVELTE
                     )
-                    chunks.append(template_chunk)
+                    chunks.append(self._with_file_offsets(template_chunk, source))
 
         # Create chunks for style sections (as text blocks)
         for _, style_content, start_line in sections["style"]:
-            if style_content.strip():
-                end_line = compute_end_line(style_content, start_line)
+            text = style_content.strip()
+            if text:
+                # Start on the first line of text: the splitter counts lines from it
+                start_line += style_content[: style_content.index(text)].count("\n")
+                end_line = compute_end_line(text, start_line)
 
                 # Create UniversalChunk for splitting
                 uchunk = UniversalChunk(
                     concept=UniversalConcept.BLOCK,
                     name="svelte_style",
-                    content=style_content,
+                    content=text,
                     start_line=start_line,
                     end_line=end_line,
                     metadata={"svelte_section": "style", "is_svelte_sfc": True},
@@ -202,6 +214,12 @@ class SvelteParser:
                     style_chunk = universal_to_chunk(
                         uc, file_path, file_id, Language.SVELTE
                     )
-                    chunks.append(style_chunk)
+                    chunks.append(self._with_file_offsets(style_chunk, source))
 
         return chunks
+
+    @staticmethod
+    def _with_file_offsets(chunk: Chunk, source: _SourceText) -> Chunk:
+        """Point a chunk's byte offsets at its text in the whole component file."""
+        start_byte, end_byte = _resolve_byte_range(source, chunk_to_universal(chunk))
+        return replace(chunk, start_byte=start_byte, end_byte=end_byte)

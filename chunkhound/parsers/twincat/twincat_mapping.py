@@ -103,7 +103,14 @@ class TwinCATMapping(BaseMapping):
         - "pMotor : POINTER TO FB_Motor;" (pointer)
         - "refMotor : REFERENCE TO FB_Motor;" (reference)
         - "pArray : POINTER TO ARRAY[0..9] OF FB_Motor;" (nested)
+        - "motor : FB_Motor := (nSpeed := 1);" (initializer)
+        - "{attribute 'hide'} motor : FB_Motor;" (pragma)
         """
+        # Chunk text is the declaration as written: drop {attribute ...} pragmas
+        # and an initializer (":= value", which has colons of its own)
+        import_text = re.sub(r"\{[^}]*\}", " ", import_text)
+        import_text = import_text.split(":=", 1)[0]
+
         # Extract type part after colon if present (var declaration or type ref)
         if ":" in import_text:
             parts = import_text.split(":")

@@ -94,26 +94,6 @@ class DiscoveryResult(list[Path]):
         self.incomplete = incomplete
 
 
-def _mem_available_bytes() -> int:
-    """Return available memory in bytes, or 0 if unavailable."""
-    try:
-        import psutil
-
-        return int(getattr(psutil.virtual_memory(), "available", 0)) or 0
-    except Exception:
-        pass
-    try:
-        with open("/proc/meminfo", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        return int(parts[1]) * 1024  # kB → B
-    except Exception:
-        pass
-    return 0
-
-
 # Fallback CPU count when os.cpu_count() returns None
 DEFAULT_CPU_COUNT = 4
 
@@ -211,7 +191,7 @@ class IndexingCoordinator(BaseService):
         # Performance optimization: shared instances
         self._parser_cache: dict[Language, UniversalParser] = {}
 
-        # Chunk cache service for content-based comparison
+        # Chunk cache service for comparison by content and position
         self._chunk_cache = ChunkCacheService()
 
         # Chunk size validation (cached for performance)
@@ -414,61 +394,6 @@ class IndexingCoordinator(BaseService):
             return "python", True
         return idx.gitignore_backend, idx.workspace_gitignore_nonrepo
 
-    def _determine_db_batch_size(self, pending_inserts: list[Chunk]) -> int:
-        """Compute an insert batch size using env/config or dynamic memory heuristics.
-
-        Priority:
-        - Env CHUNKHOUND_DB_BATCH_SIZE when set (>0)
-        - Config indexing.db_batch_size when set (>0)
-        - Dynamic: use a fraction of available memory with sane limits.
-        """
-        # 1) Environment override
-        try:
-            env_bs = int(os.environ.get("CHUNKHOUND_DB_BATCH_SIZE", "0") or "0")
-            if env_bs > 0:
-                return max(1, min(env_bs, 20000))
-        except Exception:
-            pass
-
-        # 2) Config override
-        try:
-            if self.config and getattr(self.config, "indexing", None):
-                cfg_bs = int(getattr(self.config.indexing, "db_batch_size", 0) or 0)
-                if cfg_bs > 0:
-                    return max(1, min(cfg_bs, 20000))
-        except Exception:
-            pass
-
-        # 3) Dynamic heuristic
-        # - Budget 10% of available RAM (min 64MB, max 512MB)
-        # - Estimate average bytes per chunk from a sample (code length dominates)
-        # - Constrain final batch size to [1000, 20000]
-        avail = _mem_available_bytes()
-        if avail <= 0:
-            # Fallback when unknown: adopt a conservative default
-            avail = 512 * 1024 * 1024  # 512MB
-
-        # Budget: 10% of available, clamped
-        budget = int(avail * 0.10)
-        budget = max(64 * 1024 * 1024, min(budget, 512 * 1024 * 1024))  # 64MB..512MB
-
-        # Estimate bytes per chunk from a small sample (code length dominates payload)
-        sample = pending_inserts[: min(200, len(pending_inserts))]
-        if not sample:
-            return 5000
-        total_bytes = 0
-        for ch in sample:
-            code = getattr(ch, "code", "") or ""
-            total_bytes += (
-                len(code.encode("utf-8", errors="ignore")) + 256
-            )  # overhead estimate
-        avg = max(512, total_bytes // len(sample))
-
-        # Compute batch size and clamp
-        est = max(1, budget // avg)
-        est = max(1000, min(int(est), 20000))
-        return est
-
     async def _get_file_lock(self, file_path: Path) -> asyncio.Lock:
         """Get or create a lock for the given file path.
 
@@ -605,18 +530,20 @@ class IndexingCoordinator(BaseService):
             embeddings_generated = 0
             embedding_error = None
             if not skip_embeddings and self._embedding_provider:
-                if stats["chunk_ids_needing_embeddings"]:
+                if stats["chunks_needing_embeddings"]:
                     # Generate embeddings
                     # NOTE: Transaction management is handled internally by the database provider
                     # to avoid transaction context issues during concurrent operations
                     try:
-                        embeddings_generated = await self._generate_embeddings(
-                            stats["chunk_ids_needing_embeddings"],
-                            [chunk for r in parsed_results for chunk in r.chunks],
+                        embeddings_generated = await self._generate_embeddings_batch(
+                            [
+                                (chunk.id, chunk.to_dict())
+                                for chunk in stats["chunks_needing_embeddings"]
+                            ]
                         )
 
                         # Verify embeddings were actually generated
-                        expected_embeddings = len(stats["chunk_ids_needing_embeddings"])
+                        expected_embeddings = len(stats["chunks_needing_embeddings"])
                         if embeddings_generated < expected_embeddings:
                             embedding_error = (
                                 f"Only generated {embeddings_generated}/{expected_embeddings} embeddings. "
@@ -944,7 +871,7 @@ class IndexingCoordinator(BaseService):
             "total_files": 0,
             "total_chunks": 0,
             "errors": [],
-            "chunk_ids_needing_embeddings": [],
+            "chunks_needing_embeddings": [],
         }
 
         # Check disk usage limit before storing data
@@ -1038,15 +965,17 @@ class IndexingCoordinator(BaseService):
                     language=result.language,
                     content_hash=getattr(result, "content_hash", None),
                 )
-                file_id, _, ids = await self._db.store_file_result_async(
+                file_id, _, inserted = await self._db.store_file_result_async(
                     file_model, partial(self._plan_chunk_changes, result.chunks)
                 )
 
                 # Track file_id for single-file case
                 file_ids.append(file_id)
-                logger.debug(f"Batch inserted {len(ids)} chunks for file_id {file_id}")
-                stats["chunk_ids_needing_embeddings"].extend(ids)
-                stats["total_chunks"] += len(ids)
+                logger.debug(
+                    f"Batch inserted {len(inserted)} chunks for file_id {file_id}"
+                )
+                stats["chunks_needing_embeddings"].extend(inserted)
+                stats["total_chunks"] += len(inserted)
                 # Count this file as processed successfully (stored or updated)
                 stats["total_files"] += 1
 

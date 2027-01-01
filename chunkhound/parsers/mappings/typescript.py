@@ -15,16 +15,37 @@ from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.parsers.mappings._shared.js_family_extraction import (
     JSFamilyExtraction,
 )
+from chunkhound.parsers.mappings._shared.js_imports import (
+    TS_EXTENSIONS,
+    resolve_js_import,
+)
 from chunkhound.parsers.mappings._shared.js_query_patterns import (
-    COMMONJS_EXPORTS_SHORTHAND,
-    COMMONJS_MODULE_EXPORTS,
-    COMMONJS_NESTED_EXPORTS,
+    GENERATOR_FUNCTION_DECLARATION,
     LEXICAL_DECLARATION_CONFIG,
-    TOP_LEVEL_CALL_STATEMENTS,
+    TOP_LEVEL_ASSIGNMENTS,
     TOP_LEVEL_IMPORTS,
+    TOP_LEVEL_STATEMENTS,
+    TOP_LEVEL_VARIABLES,
+    VAR_DECLARATION_CONFIG,
 )
 from chunkhound.parsers.mappings.base import BaseMapping
 from chunkhound.parsers.universal_engine import UniversalConcept
+
+# Interfaces, type aliases and abstract classes at the top level of a file, a
+# `declare` statement or a module/namespace body. An exported one is part of its
+# export_statement chunk, and one inside a function is part of the function.
+_TYPE_DECLARATION = """[
+    (interface_declaration name: (type_identifier) @name)
+    (type_alias_declaration name: (type_identifier) @name)
+    (abstract_class_declaration name: (type_identifier) @name)
+] @definition"""
+UNEXPORTED_TYPE_DECLARATIONS = f"""
+(program {_TYPE_DECLARATION})
+(ambient_declaration {_TYPE_DECLARATION})
+(ambient_declaration (statement_block {_TYPE_DECLARATION}))
+(module (statement_block {_TYPE_DECLARATION}))
+(internal_module (statement_block {_TYPE_DECLARATION}))
+"""
 
 
 class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
@@ -57,6 +78,24 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
         would shadow JSFamilyExtraction.extract_constants otherwise.
         """
         return JSFamilyExtraction.extract_constants(self, concept, captures, content)
+
+    def extract_metadata(
+        self,
+        concept: "UniversalConcept",
+        captures: dict[str, TSNode],
+        content: bytes,
+    ) -> dict[str, Any]:
+        """Add TypeScript's type declarations to the JS-family metadata."""
+        meta = JSFamilyExtraction.extract_metadata(self, concept, captures, content)
+        definition = captures.get("definition")
+        if definition is not None and definition.type in {
+            "interface_declaration",
+            "type_alias_declaration",
+        }:
+            # Often short and right above the function that uses it. A merged
+            # chunk would carry the type's name and hide the function's.
+            meta["prevent_merge_across_concepts"] = True
+        return meta
 
     def get_function_query(self) -> str:
         """Get tree-sitter query pattern for TypeScript function definitions.
@@ -134,10 +173,14 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
                     name: (identifier) @name
                 ) @definition
 
-                ; Top-level export (default or named)
-                (export_statement) @definition
+                ; Top-level export (default or named), not a re-export
+                (export_statement !source) @definition
                 """,
+                    UNEXPORTED_TYPE_DECLARATIONS,
+                    GENERATOR_FUNCTION_DECLARATION,
                     LEXICAL_DECLARATION_CONFIG,
+                    TOP_LEVEL_VARIABLES,
+                    VAR_DECLARATION_CONFIG,
                     # Top-level function/arrow declarators
                     """
                 (program
@@ -157,9 +200,7 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
                     )
                 )
                 """,
-                    COMMONJS_MODULE_EXPORTS,
-                    COMMONJS_NESTED_EXPORTS,
-                    COMMONJS_EXPORTS_SHORTHAND,
+                    TOP_LEVEL_ASSIGNMENTS,
                 ]
             )
         elif concept == UniversalConcept.COMMENT:
@@ -169,9 +210,9 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
         elif concept == UniversalConcept.IMPORT:
             return TOP_LEVEL_IMPORTS
         elif concept == UniversalConcept.BLOCK:
-            # BLOCK here means a top-level call statement only (describe/it,
-            # an IIFE, main(), app.listen(...)); never a nested block.
-            return TOP_LEVEL_CALL_STATEMENTS
+            # BLOCK here means a top-level statement only (describe/it, an IIFE,
+            # app.listen(...), exports.x = y, if); never a nested block.
+            return TOP_LEVEL_STATEMENTS
         return None
 
     # extract_name / extract_metadata / extract_content are inherited
@@ -764,38 +805,5 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
         Returns:
             Resolved file path (empty list if resolution fails)
         """
-        import re
-
-        # Extract import path
-        match = re.search(r"""from\s+['"](.+?)['"]""", import_text)
-        if not match:
-            return []
-
-        import_path = match.group(1)
-        if not import_path:
-            return []
-
-        # Skip non-relative imports
-        if not import_path.startswith("."):
-            return []
-
         source_dir = self._resolve_source_dir(source_file, base_dir)
-        resolved = (source_dir / import_path).resolve()
-
-        # Try direct path
-        if resolved.exists() and resolved.is_file():
-            return [resolved]
-
-        # Try with TypeScript extensions first, then JS
-        for ext in [".ts", ".tsx", ".d.ts", ".js", ".jsx"]:
-            with_ext = resolved.with_suffix(ext)
-            if with_ext.exists():
-                return [with_ext]
-
-        # Try index file
-        for index in ["index.ts", "index.tsx", "index.js"]:
-            index_path = resolved / index
-            if index_path.exists():
-                return [index_path]
-
-        return []
+        return resolve_js_import(import_text, source_dir, TS_EXTENSIONS)

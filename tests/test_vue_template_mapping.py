@@ -204,11 +204,18 @@ class TestVueParserTemplateDirectives:
             c for c in chunks if c.metadata.get("directive_type") == "interpolation"
         ]
 
-        # Interpolation expressions from the fixture are extracted verbatim
+        # Interpolation expressions from the fixture are extracted verbatim, also
+        # when two of them share a line
         expressions = {
             c.metadata.get("interpolation_expression") for c in interp_chunks
         }
-        assert expressions == {"userName", "item.name", "count", "item.title"}
+        assert expressions == {
+            "userName",
+            "item.name",
+            "item.price",
+            "count",
+            "item.title",
+        }
 
     def test_parse_simple_template(self):
         """Test parsing a simple template with basic directives."""
@@ -268,7 +275,7 @@ const message = ref('Hello')
         ]
         assert [c.symbol for c in template_chunks] == ["vue_template"]
         assert "{{ message }}" in template_chunks[0].code
-        assert len(chunks) == 1
+        assert [c.symbol for c in chunks] == ["message", "vue_template"]
 
 
 class TestVueTemplateMetadata:

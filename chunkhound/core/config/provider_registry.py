@@ -44,6 +44,9 @@ class OpenAICompatibleSpec:
             is accepted
         max_tokens_param_name: API parameter name for output token limit
             (``"max_completion_tokens"`` for newer APIs, ``"max_tokens"`` for older)
+        max_completion_tokens_model_prefix: Models whose ID starts with this use
+            ``"max_completion_tokens"`` regardless of ``max_tokens_param_name``
+            (case-sensitive, matching the IDs the provider lists)
         synthesis_concurrency: Recommended parallel synthesis operations count
         output_limit_omission: Whether the canonical endpoint authoritatively
             supports omitting its output-token cap
@@ -51,6 +54,17 @@ class OpenAICompatibleSpec:
         auth_url: Authentication portal URL
         structured_reasoning_disable_extra_body: Extra request body sent only
             for structured calls when the canonical endpoint accepts it
+        requires_base_url: ``True`` when the provider has no default endpoint,
+            so ``default_base_url`` must be empty and ``llm.base_url`` is
+            mandatory. Keeps "no default endpoint" an explicit, testable fact
+            instead of an empty string that a typo can hide behind.
+        oauth_provider: Name of the OAuth identity provider whose tokens this
+            gateway accepts, when it supports OAuth. ``auth_method: "oauth"``
+            selects this provider. ``None`` means the gateway has no built-in
+            OAuth binding; it is then rejected unless a registered auth provider
+            declares it as its ``gateway``. Set to the same name as the auth
+            provider (for example ``"truefoundry"``) so a token can never be
+            sent to a different vendor's endpoint.
     """
 
     name: str
@@ -58,11 +72,21 @@ class OpenAICompatibleSpec:
     supports_structured_outputs: bool = True
     supports_reasoning_effort: bool = False
     max_tokens_param_name: str = "max_completion_tokens"
+    max_completion_tokens_model_prefix: str | None = None
     synthesis_concurrency: int = 3
     output_limit_omission: OutputLimitCapability = OutputLimitCapability.UNKNOWN
     docs_url: str = ""
     auth_url: str = ""
     structured_reasoning_disable_extra_body: Mapping[str, Any] | None = None
+    requires_base_url: bool = False
+    oauth_provider: str | None = None
+
+    def max_tokens_param_for(self, model: str) -> str:
+        """Return the output-token parameter name to send for ``model``."""
+        prefix = self.max_completion_tokens_model_prefix
+        if prefix and model.startswith(prefix):
+            return "max_completion_tokens"
+        return self.max_tokens_param_name
 
 
 # ── Provider specs ─────────────────────────────────────────────────────────
@@ -171,8 +195,8 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         supports_structured_outputs=False,
         max_tokens_param_name="max_tokens",
         synthesis_concurrency=10,
-        docs_url="https://www.atlascloud.ai/docs",
-        auth_url="https://console.atlascloud.ai/api-keys",
+        docs_url="https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=chunkhound",
+        auth_url="https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=chunkhound",
     ),
     "runcrate": OpenAICompatibleSpec(
         name="runcrate",
@@ -194,12 +218,12 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
     ),
     "uberllm": OpenAICompatibleSpec(
         name="uberllm",
-        default_base_url="https://api.uberllm.dev/v1",
+        default_base_url="https://api.martllm.com/v1",
         supports_structured_outputs=False,
         max_tokens_param_name="max_tokens",
         synthesis_concurrency=10,
-        docs_url="https://uberllm.dev/docs/quickstart",
-        auth_url="https://uberllm.dev/signup",
+        docs_url="https://martllm.com/docs/quickstart",
+        auth_url="https://martllm.com/signup",
     ),
     "aigrow": OpenAICompatibleSpec(
         name="aigrow",
@@ -296,6 +320,106 @@ OPENAI_COMPATIBLE_PROVIDERS: dict[str, OpenAICompatibleSpec] = {
         max_tokens_param_name="max_tokens",
         synthesis_concurrency=5,
         docs_url="https://docs.hopscotchlabs.ai",
-        auth_url="https://hopscotchlabs.ai",
+        auth_url="https://platform.hopscotchlabs.ai/keys",
+    ),
+    # TrueFoundry speaks the OpenAI Chat Completions protocol, but its gateway
+    # URL is deployment-specific, so no default is baked in. An empty
+    # default_base_url makes a missing llm.base_url a clear error at provider
+    # build time instead of a silent fall-through to api.openai.com. It is the
+    # built-in consumer of the OAuth auth framework (see chunkhound/auth).
+    "truefoundry": OpenAICompatibleSpec(
+        name="truefoundry",
+        default_base_url="",
+        requires_base_url=True,
+        # The gateway and the identity provider share the name: a TrueFoundry
+        # gateway accepts TrueFoundry OAuth tokens, and nothing else. Declaring
+        # it lets config validation refuse a token meant for another vendor.
+        oauth_provider="truefoundry",
+        synthesis_concurrency=5,
+        docs_url="",
+        auth_url="",
+    ),
+    "sidehop": OpenAICompatibleSpec(
+        name="sidehop",
+        default_base_url="https://api.sidehop.com/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://sidehop.com/docs/",
+        auth_url="https://sidehop.com/dashboard/settings/keys/",
+    ),
+    "flatkey": OpenAICompatibleSpec(
+        name="flatkey",
+        default_base_url="https://router.flatkey.ai/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://docs.flatkey.ai",
+        auth_url="https://console.flatkey.ai/keys",
+    ),
+    "gmicloud": OpenAICompatibleSpec(
+        name="gmicloud",
+        default_base_url="https://api.gmi-serving.com/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        max_completion_tokens_model_prefix="openai/",
+        # Same value as the Sidehop and Flatkey entries; not a GMI Cloud limit.
+        synthesis_concurrency=5,
+        docs_url="https://docs.gmicloud.ai",
+        auth_url="https://console.gmicloud.ai",
+    ),
+    "xindu": OpenAICompatibleSpec(
+        name="xindu",
+        default_base_url="https://xindu.xyz/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://xindu.xyz/docs",
+        auth_url="https://xindu.xyz",
+    ),
+    "fluence": OpenAICompatibleSpec(
+        name="fluence",
+        default_base_url="https://api.fluence.cloud/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://inference.fluence.cloud",
+        auth_url="https://inference.fluence.cloud/app/keys",
+    ),
+    "haryai": OpenAICompatibleSpec(
+        name="haryai",
+        default_base_url="https://api.haryai.com/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://haryai.com/en/docs/api",
+        auth_url="https://haryai.com/en/dashboard",
+    ),
+    "voight": OpenAICompatibleSpec(
+        name="voight",
+        default_base_url="https://gateway.voight.xyz/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://docs.voight.xyz/gateway/quickstart",
+        auth_url="https://dashboard.voight.xyz/keys",
+    ),
+    "nodecode": OpenAICompatibleSpec(
+        name="nodecode",
+        default_base_url="https://api.nodecode.ai/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://nodecode.ai/docs/cyber",
+        auth_url="https://nodecode.ai/account/keys",
+    ),
+    "aiapi-network": OpenAICompatibleSpec(
+        name="aiapi-network",
+        default_base_url="https://api.aiapi.network/v1",
+        supports_structured_outputs=False,
+        max_tokens_param_name="max_tokens",
+        synthesis_concurrency=5,
+        docs_url="https://docs.aiapi.network",
+        auth_url="https://aiapi.network/keys",
     ),
 }

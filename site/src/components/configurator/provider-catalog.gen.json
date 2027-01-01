@@ -1,6 +1,12 @@
 {
   "llm": [
     {
+      "id": "aiapi-network",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://aiapi.network/keys"
+    },
+    {
       "id": "aigrow",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
@@ -40,7 +46,7 @@
       "id": "atlascloud",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://console.atlascloud.ai/api-keys"
+      "authUrl": "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=chunkhound"
     },
     {
       "id": "bf16",
@@ -73,10 +79,28 @@
       "authUrl": "https://platform.deepseek.com/api_keys"
     },
     {
+      "id": "flatkey",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.flatkey.ai/keys"
+    },
+    {
+      "id": "fluence",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://inference.fluence.cloud/app/keys"
+    },
+    {
       "id": "gemini",
       "requiresModel": true,
       "customEndpointRequiresModel": false,
       "authUrl": ""
+    },
+    {
+      "id": "gmicloud",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://console.gmicloud.ai"
     },
     {
       "id": "grok",
@@ -85,10 +109,16 @@
       "authUrl": "https://console.x.ai/team/default/api-keys"
     },
     {
+      "id": "haryai",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://haryai.com/en/dashboard"
+    },
+    {
       "id": "hopscotch",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://hopscotchlabs.ai"
+      "authUrl": "https://platform.hopscotchlabs.ai/keys"
     },
     {
       "id": "infer",
@@ -113,6 +143,12 @@
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://console.trymorse.ai"
+    },
+    {
+      "id": "nodecode",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://nodecode.ai/account/keys"
     },
     {
       "id": "obscurify-ai",
@@ -163,16 +199,28 @@
       "authUrl": "https://www.runcrate.ai/dashboard/api-keys"
     },
     {
+      "id": "sidehop",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://sidehop.com/dashboard/settings/keys/"
+    },
+    {
       "id": "teamorouter",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://teamorouter.com/dashboard?tab=api-keys"
     },
     {
+      "id": "truefoundry",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": ""
+    },
+    {
       "id": "uberllm",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
-      "authUrl": "https://uberllm.dev/signup"
+      "authUrl": "https://martllm.com/signup"
     },
     {
       "id": "vercel",
@@ -181,10 +229,22 @@
       "authUrl": "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI+Gateway+API+Keys"
     },
     {
+      "id": "voight",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://dashboard.voight.xyz/keys"
+    },
+    {
       "id": "worldrouter",
       "requiresModel": true,
       "customEndpointRequiresModel": true,
       "authUrl": "https://www.worldrouter.ai/dashboard/api-keys"
+    },
+    {
+      "id": "xindu",
+      "requiresModel": true,
+      "customEndpointRequiresModel": true,
+      "authUrl": "https://xindu.xyz"
     }
   ],
   "embedding": [

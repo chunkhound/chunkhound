@@ -6,8 +6,6 @@ from typing import Any
 
 from chunkhound.watchman import WatchmanScopePlan, WatchmanSubscriptionScope
 
-from .events import _enqueue_realtime_event
-
 
 class RealtimeServiceContext:
     def __init__(
@@ -107,13 +105,9 @@ class RealtimeServiceContext:
         ):
             self._service._record_filtered_event(event_type, file_path)
             return False
-        _enqueue_realtime_event(
-            self._service.event_queue,
-            self._service._handle_queue_result,
-            event_type,
-            file_path,
-        )
-        return True
+        # Hand the event straight to the Rust consumer's `submit_event`
+        # (thread-safe, no asyncio queue).
+        return self._service.submit_producer_event(event_type, file_path)
 
     def start_startup_phase(self, phase_name: str) -> None:
         self._service._start_startup_phase(phase_name)

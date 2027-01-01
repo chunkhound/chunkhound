@@ -111,6 +111,14 @@ class ZigMapping(BaseMapping):
             (variable_declaration
                 (identifier) @name
             ) @definition
+
+            ; A Zig file is itself a struct, so it can declare fields. Fields of
+            ; a named container are already in the chunk of that container.
+            (source_file
+                (container_field
+                    name: (identifier) @name
+                ) @definition
+            )
             """
 
         elif concept == UniversalConcept.BLOCK:
@@ -133,11 +141,15 @@ class ZigMapping(BaseMapping):
 
         elif concept == UniversalConcept.IMPORT:
             return """
+            ; Also matches other builtins and members, which a query cannot tell
+            ; apart at any depth: extract_content() drops all but @import.
             (variable_declaration
+                .
                 (identifier) @name
-                (builtin_function
-                    (builtin_identifier) @import_builtin
-                ) @import_call
+                [
+                    (builtin_function)
+                    (field_expression)
+                ]
             ) @definition
             """
 
@@ -196,13 +208,7 @@ class ZigMapping(BaseMapping):
         elif concept == UniversalConcept.IMPORT:
             if "name" in captures:
                 name_node = captures["name"]
-                name = self.get_node_text(name_node, source).strip()
-                return f"import_{name}"
-
-            if "import_builtin" in captures:
-                builtin_node = captures["import_builtin"]
-                builtin_name = self.get_node_text(builtin_node, source).strip()
-                return f"import_{builtin_name}"
+                return self.get_node_text(name_node, source).strip()
 
             return "unnamed_import"
 
@@ -215,13 +221,30 @@ class ZigMapping(BaseMapping):
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
     ) -> str:
-        """Extract content from captures for this concept."""
+        """The code of the chunk, or "" for a match that must not become one.
+
+        The queries for definitions and imports both match every
+        ``const x = @import("x.zig")``. At file level it is an import only.
+        Elsewhere it is both, so that it stays a variable of its function or
+        container instead of being merged with the imports of the file.
+        """
 
         # Convert bytes to string for processing
         source = content.decode("utf-8")
 
         if "definition" in captures:
             node = captures["definition"]
+            if concept in (UniversalConcept.DEFINITION, UniversalConcept.IMPORT):
+                is_import = self._import_path(node, source) is not None
+                if concept == UniversalConcept.IMPORT:
+                    keep = is_import
+                else:
+                    at_file_level = (
+                        node.parent is not None and node.parent.type == "source_file"
+                    )
+                    keep = not (is_import and at_file_level)
+                if not keep:
+                    return ""
             return self.get_node_text(node, source)
         elif captures:
             # Use the first available capture
@@ -256,6 +279,10 @@ class ZigMapping(BaseMapping):
                 elif def_node.type == "test_declaration":
                     metadata["kind"] = "test"
 
+                # For fields of the file's own struct
+                elif def_node.type == "container_field":
+                    metadata["kind"] = "field"
+
                 # For variable declarations, check if type or variable
                 elif def_node.type == "variable_declaration":
                     # Check if it's a container type definition
@@ -285,21 +312,10 @@ class ZigMapping(BaseMapping):
                         metadata["visibility"] = "pub"
 
         elif concept == UniversalConcept.IMPORT:
-            if "import_call" in captures:
-                call_node = captures["import_call"]
-                # Extract import path from string literal in call
-                for child in self.walk_tree(call_node):
-                    if child and child.type == "string_literal":
-                        import_path = (
-                            self.get_node_text(child, source).strip().strip('"')
-                        )
-                        metadata["import_path"] = import_path
-                        break
-
-            if "import_builtin" in captures:
-                builtin_node = captures["import_builtin"]
-                builtin_name = self.get_node_text(builtin_node, source).strip()
-                metadata["builtin"] = builtin_name
+            if "definition" in captures:
+                import_path = self._import_path(captures["definition"], source)
+                if import_path is not None:
+                    metadata["import_path"] = import_path
 
         elif concept == UniversalConcept.COMMENT:
             if "definition" in captures:
@@ -317,6 +333,30 @@ class ZigMapping(BaseMapping):
                     metadata["comment_type"] = "line"
 
         return metadata
+
+    def _import_path(self, node: Node, source: str) -> str | None:
+        """Path in ``const x = @import("path")``, or None for any other node.
+
+        Members of the imported file count too: ``@import("path").a.b``.
+        """
+        if node.type != "variable_declaration" or not node.named_children:
+            return None
+        value = node.named_children[-1]
+        while value.type == "field_expression":
+            inner = value.child_by_field_name("object")
+            if inner is None:
+                return None
+            value = inner
+        if value.type != "builtin_function":
+            return None
+        builtin = self.find_child_by_type(value, "builtin_identifier")
+        arguments = self.find_child_by_type(value, "arguments")
+        if builtin is None or arguments is None:
+            return None
+        path = self.find_child_by_type(arguments, "string")
+        if path is None or self.get_node_text(builtin, source) != "@import":
+            return None
+        return self.get_node_text(path, source).strip('"')
 
     def _is_public(self, node: Node, source: str) -> bool:
         """Check if a declaration has pub visibility."""

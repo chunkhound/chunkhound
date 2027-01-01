@@ -14,6 +14,7 @@ recursive approach to create chunks that:
 - Ensure plug-and-play compatibility with existing systems
 """
 
+from bisect import bisect_right
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,22 @@ _COMPATIBLE_CONCEPT_PAIRS: frozenset[_ConceptPair] = frozenset(
         (UniversalConcept.STRUCTURE, UniversalConcept.DEFINITION),
     }
 )
+
+
+def _is_strictly_nested(container: UniversalChunk, child: UniversalChunk) -> bool:
+    """Whether child's lines are inside container's and container has more lines.
+
+    The child may start on the container's first line, as the first definition
+    of a file does: merging the two would give the file chunk the definition's
+    name and index the file's other definitions a second time. Chunks with the
+    same lines, such as two statements on one line, are not nested and can merge.
+    """
+    return (
+        container.start_line <= child.start_line
+        and child.end_line <= container.end_line
+        and (container.start_line, container.end_line)
+        != (child.start_line, child.end_line)
+    )
 
 
 def _is_top_level_statement(chunk: UniversalChunk) -> bool:
@@ -137,6 +154,78 @@ def _carve_nested_definitions(
                 run_start = None
 
     return result
+
+
+class _SourceText:
+    """Source of one file, with lookups from lines to character and byte offsets."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        # Computed once: walking the lines again per chunk made large files
+        # quadratic (#561).
+        self._char_starts = [0]
+        self._byte_starts = [0]
+        for line in text.split("\n"):
+            self._char_starts.append(self._char_starts[-1] + len(line) + 1)
+            self._byte_starts.append(
+                self._byte_starts[-1] + len(line.encode("utf-8")) + 1
+            )
+
+    def lines_span(self, start_line: int, end_line: int) -> tuple[int, int]:
+        """Character offsets of whole lines, without the last line break."""
+        last = len(self._char_starts) - 2
+        first = min(max(start_line - 1, 0), last)
+        return (
+            self._char_starts[first],
+            self._char_starts[min(max(end_line, first + 1), last + 1)] - 1,
+        )
+
+    def locate(self, chunk: UniversalChunk) -> tuple[int, int] | None:
+        """Character offsets of a chunk's text, or None if a mapping rewrote it."""
+        text = chunk.content.strip()
+        start = self.text.find(text, *self.lines_span(chunk.start_line, chunk.end_line))
+        return None if start < 0 else (start, start + len(text))
+
+    def byte_offset(self, offset: int) -> int:
+        """Byte offset of a character offset in the UTF-8 file."""
+        line = bisect_right(self._char_starts, offset) - 1
+        before = self.text[self._char_starts[line] : offset]
+        return self._byte_starts[line] + len(before.encode("utf-8"))
+
+
+def _resolve_byte_range(
+    source: _SourceText | None, uc: UniversalChunk
+) -> tuple[ByteOffset | None, ByteOffset | None]:
+    """Return UTF-8 (start_byte, end_byte) for ``uc`` within ``source``."""
+    if not source:
+        return None, None
+    # Text a mapping rewrote is not in the source: use its whole lines.
+    span = source.locate(uc) or source.lines_span(uc.start_line, uc.end_line)
+    return (
+        ByteOffset(source.byte_offset(span[0])),
+        ByteOffset(source.byte_offset(span[1])),
+    )
+
+
+def _join_chunks(
+    first: UniversalChunk, second: UniversalChunk, source: _SourceText
+) -> tuple[str, int, int]:
+    """Text, start line and end line of two chunks read as one.
+
+    The text is the source from the start of one chunk to the end of the other.
+    Joining the two texts instead repeated the lines their ranges share and
+    dropped the lines between them. Text that is not in the source (a mapping
+    rewrote it) is still joined.
+    """
+    start_line = min(first.start_line, second.start_line)
+    end_line = max(first.end_line, second.end_line)
+    spans = source.locate(first), source.locate(second)
+    if spans[0] and spans[1]:
+        start, end = min(spans[0][0], spans[1][0]), max(spans[0][1], spans[1][1])
+        return source.text[start:end], start_line, end_line
+    if second.content.strip() in first.content:
+        return first.content, start_line, end_line
+    return first.content + "\n" + second.content, start_line, end_line
 
 
 class UniversalParser:
@@ -267,7 +356,8 @@ class UniversalParser:
             ".eml",
             ".http",
         ]:
-            content = normalize_content(content)
+            # Leading blank lines count as lines of the file
+            content = normalize_content(content, strip_leading=False)
 
         return self.parse_content(content, file_path, file_id)
 
@@ -486,6 +576,7 @@ class UniversalParser:
             chunks_by_concept[chunk.concept].append(chunk)
 
         optimized_chunks = []
+        source = _SourceText(content)
 
         # Process each concept type with appropriate chunking strategy
         for concept, concept_chunks in chunks_by_concept.items():
@@ -501,17 +592,17 @@ class UniversalParser:
                 statements = [c for c in concept_chunks if _is_top_level_statement(c)]
                 others = [c for c in concept_chunks if not _is_top_level_statement(c)]
                 optimized_chunks.extend(self._chunk_definitions(statements))
-                optimized_chunks.extend(self._chunk_blocks(others))
+                optimized_chunks.extend(self._chunk_blocks(others, source))
             elif concept == UniversalConcept.COMMENT:
                 # Comments can be merged with nearby code
-                optimized_chunks.extend(self._chunk_comments(concept_chunks))
+                optimized_chunks.extend(self._chunk_comments(concept_chunks, source))
             else:
                 # Other concepts use default chunking
-                optimized_chunks.extend(self._chunk_blocks(concept_chunks))
+                optimized_chunks.extend(self._chunk_blocks(concept_chunks, source))
 
         # Final pass: merge adjacent chunks that are below threshold
         if self.cast_config.greedy_merge:
-            optimized_chunks = self._greedy_merge_pass(optimized_chunks)
+            optimized_chunks = self._greedy_merge_pass(optimized_chunks, source)
 
         return optimized_chunks
 
@@ -530,7 +621,9 @@ class UniversalParser:
 
         return result
 
-    def _chunk_blocks(self, chunks: list[UniversalChunk]) -> list[UniversalChunk]:
+    def _chunk_blocks(
+        self, chunks: list[UniversalChunk], source: _SourceText
+    ) -> list[UniversalChunk]:
         """Apply cAST chunking to block chunks.
 
         Blocks are more flexible and can be merged aggressively with siblings.
@@ -549,13 +642,13 @@ class UniversalParser:
                 current_group.append(chunk)
             else:
                 # Finalize current group and start new one
-                merged = self._merge_chunk_group(current_group)
+                merged = self._merge_chunk_group(current_group, source)
                 result.extend(merged)
                 current_group = [chunk]
 
         # Don't forget the last group
         if current_group:
-            merged = self._merge_chunk_group(current_group)
+            merged = self._merge_chunk_group(current_group, source)
             result.extend(merged)
 
         # Final validation: ensure all chunks meet size constraints
@@ -565,7 +658,9 @@ class UniversalParser:
 
         return validated_result
 
-    def _chunk_comments(self, chunks: list[UniversalChunk]) -> list[UniversalChunk]:
+    def _chunk_comments(
+        self, chunks: list[UniversalChunk], source: _SourceText
+    ) -> list[UniversalChunk]:
         """Apply cAST chunking to comment chunks.
 
         Comments are merged conservatively - only consecutive comments (gap <= 1)
@@ -590,13 +685,13 @@ class UniversalParser:
                 current_group.append(chunk)
             else:
                 # Gap is too large - finalize current group and start new one
-                merged = self._merge_chunk_group(current_group)
+                merged = self._merge_chunk_group(current_group, source)
                 result.extend(merged)
                 current_group = [chunk]
 
         # Don't forget the last group
         if current_group:
-            merged = self._merge_chunk_group(current_group)
+            merged = self._merge_chunk_group(current_group, source)
             result.extend(merged)
 
         # Final validation: ensure all chunks meet size constraints
@@ -652,7 +747,9 @@ class UniversalParser:
 
         return True
 
-    def _merge_chunk_group(self, group: list[UniversalChunk]) -> list[UniversalChunk]:
+    def _merge_chunk_group(
+        self, group: list[UniversalChunk], source: _SourceText
+    ) -> list[UniversalChunk]:
         """Merge a group of chunks into optimized chunks.
 
         This implements the "merge" part of the split-then-merge algorithm.
@@ -663,12 +760,13 @@ class UniversalParser:
         # Sort by line position
         sorted_group = sorted(group, key=lambda c: c.start_line)
 
-        # Simple merge: combine content without duplication
-        combined_content = sorted_group[0].content
+        combined = sorted_group[0]
         for chunk in sorted_group[1:]:
-            # Only add content if not already included (prevent duplication)
-            if chunk.content.strip() not in combined_content:
-                combined_content += "\n" + chunk.content
+            text, start_line, end_line = _join_chunks(combined, chunk, source)
+            combined = replace(
+                combined, content=text, start_line=start_line, end_line=end_line
+            )
+        combined_content = combined.content
 
         metrics = ChunkMetrics.from_content(combined_content)
         estimated_tokens = estimate_tokens_chunking(combined_content)
@@ -682,7 +780,6 @@ class UniversalParser:
 
         # Create merged chunk
         first_chunk = sorted_group[0]
-        last_chunk = sorted_group[-1]
 
         # Combine names
         unique_names = list(dict.fromkeys(chunk.name for chunk in sorted_group))
@@ -699,15 +796,17 @@ class UniversalParser:
             concept=first_chunk.concept,  # Use primary concept
             name=merged_name,
             content=combined_content,
-            start_line=first_chunk.start_line,
-            end_line=last_chunk.end_line,
+            start_line=combined.start_line,
+            end_line=combined.end_line,
             metadata=merged_metadata,
             language_node_type=first_chunk.language_node_type,
         )
 
         return [merged_chunk]
 
-    def _greedy_merge_pass(self, chunks: list[UniversalChunk]) -> list[UniversalChunk]:
+    def _greedy_merge_pass(
+        self, chunks: list[UniversalChunk], source: _SourceText
+    ) -> list[UniversalChunk]:
         """Final greedy merge pass to maximize information density.
 
         This is the final optimization step of the cAST algorithm.
@@ -732,15 +831,9 @@ class UniversalParser:
                     current_chunk = next_chunk
                     continue
 
-            # Don't merge if next_chunk is nested inside current_chunk
-            # True nesting means the entire range of next_chunk is within current_chunk
-            # (e.g., methods inside classes, inner classes, functions in namespaces)
-            # Adjacent chunks (where end_line == start_line) should still be mergeable
-            is_nested = (
-                next_chunk.start_line > current_chunk.start_line  # Strict inequality
-                and next_chunk.end_line <= current_chunk.end_line
-            )
-            if is_nested:
+            # Don't merge a container with a chunk nested inside it (methods in
+            # classes, definitions in a file chunk). Adjacent chunks still merge.
+            if _is_strictly_nested(current_chunk, next_chunk):
                 result.append(current_chunk)
                 current_chunk = next_chunk
                 continue
@@ -756,15 +849,21 @@ class UniversalParser:
                 current_chunk = next_chunk
                 continue
 
-            # Simple merge logic: only if content is different and fits size limit
-            is_new_content = next_chunk.content.strip() not in current_chunk.content
-            if is_new_content:
-                combined_content = current_chunk.content + "\n" + next_chunk.content
-            else:
-                combined_content = current_chunk.content  # Skip duplicate content
+            combined_content, start_line, end_line = _join_chunks(
+                current_chunk, next_chunk, source
+            )
 
-            metrics = ChunkMetrics.from_content(combined_content)
-            estimated_tokens = estimate_tokens_chunking(combined_content)
+            # Lines in both chunks count twice, so that two chunks that only fit
+            # because they overlap keep their own names.
+            sized_content = combined_content
+            if next_chunk.content.strip() not in current_chunk.content:
+                sized_content = max(
+                    combined_content,
+                    current_chunk.content + "\n" + next_chunk.content,
+                    key=len,
+                )
+            metrics = ChunkMetrics.from_content(sized_content)
+            estimated_tokens = estimate_tokens_chunking(sized_content)
 
             # Check for semantic incompatibility within same concept type.
             # E.g., Makefile variables and rules are both DEFINITION but differ.
@@ -785,6 +884,15 @@ class UniversalParser:
                 # Don't merge rules with each other - each is a discrete semantic unit
                 # (but variables can merge with each other).
                 if current_kind == "rule" and next_kind == "rule":
+                    semantic_mismatch = True
+
+                # {{ a }} {{ b }} on one line of a Vue template: a merged chunk keeps
+                # the metadata of the first, so the second would not be found.
+                if (
+                    next_chunk.start_line == current_chunk.start_line
+                    and "interpolation_expression" in current_chunk.metadata
+                    and "interpolation_expression" in next_chunk.metadata
+                ):
                     semantic_mismatch = True
 
             # Determine maximum allowed gap based on chunk types.
@@ -839,10 +947,8 @@ class UniversalParser:
                     concept=merged_concept,
                     name=merged_name,
                     content=combined_content,
-                    start_line=current_chunk.start_line,
-                    end_line=next_chunk.end_line
-                    if is_new_content
-                    else current_chunk.end_line,
+                    start_line=start_line,
+                    end_line=end_line,
                     metadata=merged_metadata,
                     language_node_type=merged_language_node_type,
                 )
@@ -914,24 +1020,14 @@ class UniversalParser:
         """
         chunks = []
 
-        # Offset of each line start, computed once: re-splitting the whole file
-        # per chunk made large files quadratic (#561).
-        line_starts = [0]
-        if content:
-            for line in content.split("\n"):
-                line_starts.append(line_starts[-1] + len(line) + 1)  # +1 for newline
+        source = _SourceText(content) if content else None
 
         for i, uc in enumerate(universal_chunks):
             # Map UniversalConcept to ChunkType
             chunk_type = self._map_concept_to_chunk_type(uc.concept, uc.metadata)
 
             # Calculate byte offsets if possible
-            start_byte = None
-            end_byte = None
-            if content:
-                line_index = min(max(uc.start_line - 1, 0), len(line_starts) - 1)
-                start_byte = ByteOffset(line_starts[line_index])
-                end_byte = ByteOffset(start_byte + len(uc.content.encode("utf-8")))
+            start_byte, end_byte = _resolve_byte_range(source, uc)
 
             chunk = Chunk(
                 symbol=uc.name,
@@ -976,6 +1072,7 @@ class UniversalParser:
                 "function": ChunkType.FUNCTION,
                 "class": ChunkType.CLASS,
                 "method": ChunkType.METHOD,
+                "property": ChunkType.PROPERTY,
                 "block": ChunkType.BLOCK,
                 "comment": ChunkType.COMMENT,
                 "namespace": ChunkType.NAMESPACE,
@@ -1006,7 +1103,7 @@ class UniversalParser:
                 return ChunkType.METHOD
             elif kind in {"constructor", "initializer"} or "constructor" in node_type:
                 return ChunkType.CONSTRUCTOR
-            elif kind == "struct" or "struct" in node_type:
+            elif kind in {"struct", "union"} or "struct" in node_type:
                 # Structs map to CLASS in languages like Zig, Rust, Go
                 return ChunkType.CLASS
             elif kind == "enum" or "enum" in node_type:
@@ -1029,7 +1126,15 @@ class UniversalParser:
             elif kind == "field" or "field" in node_type:
                 return ChunkType.FIELD
             elif (
-                kind in {"variable", "loop_variable", "constant", "const", "define"}
+                kind
+                in {
+                    "variable",
+                    "loop_variable",
+                    "constant",
+                    "const",
+                    "static",
+                    "define",
+                }
                 or "variable" in node_type
             ):
                 return ChunkType.VARIABLE
@@ -1078,8 +1183,41 @@ class UniversalParser:
         Returns:
             List of text chunks
         """
-        chunks = []
+        chunks: list[Chunk] = []
+        source = _SourceText(content) if content else None
         lines = content.split("\n")
+
+        def _flush_paragraph(
+            paragraph_lines: list[str], start_line: int, end_line: int
+        ) -> None:
+            if not paragraph_lines:
+                return
+            paragraph_content = "\n".join(paragraph_lines)
+            metrics = ChunkMetrics.from_content(paragraph_content)
+            if metrics.non_whitespace_chars < self.cast_config.min_chunk_size:
+                return
+            validated = self.chunk_splitter.validate_text_content(
+                content=paragraph_content,
+                name=f"paragraph_{start_line}",
+                start_line=start_line,
+                end_line=end_line,
+            )
+            for vc in validated:
+                start_byte, end_byte = _resolve_byte_range(source, vc)
+                chunks.append(
+                    Chunk(
+                        symbol=vc.name,
+                        start_line=LineNumber(vc.start_line),
+                        end_line=LineNumber(vc.end_line),
+                        code=vc.content,
+                        chunk_type=ChunkType.PARAGRAPH,
+                        file_id=file_id or FileId(0),
+                        language=Language.TEXT,
+                        file_path=FilePath(str(file_path)) if file_path else None,
+                        start_byte=start_byte,
+                        end_byte=end_byte,
+                    )
+                )
 
         # Simple paragraph-based chunking for text
         current_paragraph: list[str] = []
@@ -1092,44 +1230,13 @@ class UniversalParser:
                     current_start_line = line_num
                 current_paragraph.append(line)
             else:  # Empty line - end current paragraph
-                if current_paragraph:
-                    paragraph_content = "\n".join(current_paragraph)
-
-                    # Only create chunk if it meets minimum size
-                    metrics = ChunkMetrics.from_content(paragraph_content)
-                    if metrics.non_whitespace_chars >= self.cast_config.min_chunk_size:
-                        chunks.extend(
-                            self.chunk_splitter.validate_and_convert_text(
-                                content=paragraph_content,
-                                name=f"paragraph_{current_start_line}",
-                                start_line=current_start_line,
-                                end_line=line_num - 1,
-                                file_path=file_path,
-                                file_id=file_id,
-                                language=Language.TEXT,
-                            )
-                        )
-
-                    current_paragraph = []
+                _flush_paragraph(current_paragraph, current_start_line, line_num - 1)
+                current_paragraph = []
 
             line_num += 1
 
         # Don't forget the last paragraph
-        if current_paragraph:
-            paragraph_content = "\n".join(current_paragraph)
-            metrics = ChunkMetrics.from_content(paragraph_content)
-            if metrics.non_whitespace_chars >= self.cast_config.min_chunk_size:
-                chunks.extend(
-                    self.chunk_splitter.validate_and_convert_text(
-                        content=paragraph_content,
-                        name=f"paragraph_{current_start_line}",
-                        start_line=current_start_line,
-                        end_line=line_num - 1,
-                        file_path=file_path,
-                        file_id=file_id,
-                        language=Language.TEXT,
-                    )
-                )
+        _flush_paragraph(current_paragraph, current_start_line, line_num - 1)
 
         # Update statistics
         self._total_files_parsed += 1

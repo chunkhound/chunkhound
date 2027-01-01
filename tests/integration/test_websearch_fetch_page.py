@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
+from chunkhound.utils.ssrf import SsrfBlockedError
 from chunkhound.utils.websearch_core import (
     _CHROME_PATHS,
     _fetch_page,
@@ -128,6 +129,28 @@ async def test_fetch_page_html_branch(
     assert final == baseline
 
 
+async def test_chrome_blocks_resource_rejected_by_request_policy(
+    chrome_browser: zd.Browser,
+    local_fetch_page_server: tuple[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chrome applies the test policy before sending a same-origin request."""
+    base, received = local_fetch_page_server
+    rejected = asyncio.Event()
+
+    async def policy(url: str) -> None:
+        if url == f"{base}/asset":
+            rejected.set()
+            raise SsrfBlockedError("asset rejected by the test policy")
+
+    monkeypatch.setattr("chunkhound.utils.websearch_core.validate_url", policy)
+    ct, body, _ = await _fetch_page(chrome_browser, f"{base}/guarded")
+    await asyncio.wait_for(rejected.wait(), timeout=5)
+    assert ct == "text/html"
+    assert b"visible" in body
+    assert "/asset" not in received
+
+
 async def test_fetch_page_plain_text_branch(
     chrome_browser: zd.Browser,
     local_fetch_page_server: tuple[str, list[str]],
@@ -206,6 +229,19 @@ def local_fetch_page_server() -> Iterator[tuple[str, list[str]]]:
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 — stdlib API
+            if self.path == "/asset":
+                received.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+                return
+            if self.path == "/guarded":
+                body = b'<html><body>visible<img src="/asset" alt=""></body></html>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == "/html":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")

@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +14,7 @@ from chunkhound.services.realtime_path_filter import RealtimePathFilter
 # The watchdog event types that can mean a file's content changed, and the type
 # the consumer sees for each. This map is the only place a watchdog type is
 # admitted; every other type is dropped where it arrives, before it takes an
-# event-queue slot.
+# event-buffer slot.
 # On Linux, inotify reports every open and close (`opened`, `closed`,
 # `closed_no_write`); a start-up scan or a type-check run reads the whole tree,
 # so letting those through filled the queue, overflowed it and forced a full
@@ -25,7 +23,7 @@ from chunkhound.services.realtime_path_filter import RealtimePathFilter
 # reports only on close). Without them two writes reach the consumer as
 # `modified, modified`, so its duplicate check must neither drop a write made
 # while the file is being processed nor let a dropped duplicate skip the
-# debounce refresh (see `_consume_events`).
+# debounce refresh (in the Rust consumer core).
 # `attrib` is a change: on Windows, watchdog reports an in-place write as
 # `attrib` whenever the record's change time is ahead of its write time, which
 # an ordinary append usually is, so for most writes it is the only signal. On
@@ -112,107 +110,23 @@ class _WatchmanTranslationError(RuntimeError):
         self.failure_kind = failure_kind
 
 
-def _record_realtime_queue_result(
-    queue_result_callback: QueueResultCallback | None,
-    event_type: str,
-    file_path: Path,
-    accepted: bool,
-    reason: str | None,
-) -> None:
-    try:
-        if queue_result_callback:
-            queue_result_callback(event_type, file_path, accepted, reason)
-    except Exception:
-        pass
-
-
-def _enqueue_realtime_event(
-    event_queue: asyncio.Queue[tuple[str, Path]] | None,
-    queue_result_callback: QueueResultCallback | None,
-    event_type: str,
-    file_path: Path,
-) -> None:
-    if event_queue is None:
-        _record_realtime_queue_result(
-            queue_result_callback,
-            event_type,
-            file_path,
-            False,
-            "queue_unavailable",
-        )
-        return
-
-    try:
-        event_queue.put_nowait((event_type, file_path))
-        _record_realtime_queue_result(
-            queue_result_callback,
-            event_type,
-            file_path,
-            True,
-            None,
-        )
-    except asyncio.QueueFull:
-        if queue_result_callback is None:
-            logger.warning(
-                f"Realtime event queue full; dropped {event_type} for {file_path}"
-            )
-        _record_realtime_queue_result(
-            queue_result_callback,
-            event_type,
-            file_path,
-            False,
-            "queue_full",
-        )
-    except Exception as error:
-        logger.warning(f"Failed to queue {event_type} event for {file_path}: {error}")
-        _record_realtime_queue_result(
-            queue_result_callback,
-            event_type,
-            file_path,
-            False,
-            type(error).__name__,
-        )
-
-
 def forward_to_loop(
-    loop: asyncio.AbstractEventLoop, callback: Callable[[str, Path], None]
-) -> Callable[[str, Path], None]:
+    loop: asyncio.AbstractEventLoop, callback: Callable[..., None]
+) -> Callable[..., None]:
     """Run an observer-thread event callback on the service's event loop.
 
     The event loop owns the service's event counters, event-pressure state and
     status snapshots; the watchdog observer calls back from its own thread.
     call_soon_threadsafe runs callbacks in the order they were scheduled, so a
-    source event is still recorded before the queueing of the same event.
+    source event is still recorded before the queueing of the same event. Any
+    positional or keyword arguments are forwarded unchanged, so callbacks with
+    wider signatures (e.g. the queue-result bookkeeping) ride the same path.
     """
 
-    def forward(event_type: str, file_path: Path) -> None:
-        loop.call_soon_threadsafe(callback, event_type, file_path)
+    def forward(*args: Any, **kwargs: Any) -> None:
+        loop.call_soon_threadsafe(callback, *args, **kwargs)
 
     return forward
-
-
-@dataclass(frozen=True, slots=True)
-class RealtimeMutation:
-    """One downstream realtime pipeline operation."""
-
-    mutation_id: int
-    operation: str
-    path: Path
-    first_queued_at: str
-    retry_count: int = 0
-    source_generation: int | None = None
-
-
-@dataclass(slots=True)
-class HotPathPressure:
-    """Bounded rolling event-pressure accounting for one logical path."""
-
-    event_timestamps: deque[float] = field(default_factory=deque)
-    coalesced_timestamps: deque[float] = field(default_factory=deque)
-    last_scope: str | None = None
-    last_event_type: str | None = None
-    last_observed_at: str | None = None
-    last_observed_monotonic: float = 0.0
 
 
 class SimpleEventHandler:
@@ -223,7 +137,6 @@ class SimpleEventHandler:
 
     def __init__(
         self,
-        event_queue: asyncio.Queue[tuple[str, Path]] | None,
         config: Config | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
         root_path: Path | None = None,
@@ -232,8 +145,8 @@ class SimpleEventHandler:
         filtered_event_callback: Callable[[str, Path], None] | None = None,
         admission_callback: AdmissionCallback | None = None,
         events_lost_callback: Callable[[], None] | None = None,
+        submit_callback: Callable[[str, Path], tuple[bool, str | None]] | None = None,
     ):
-        self.event_queue = event_queue
         self.config = config
         self.loop = loop
         self._queue_result_callback = queue_result_callback
@@ -241,6 +154,20 @@ class SimpleEventHandler:
         self._filtered_event_callback = filtered_event_callback
         self._admission_callback = admission_callback
         self._events_lost_callback = events_lost_callback
+        # Events are handed to the native consumer's `submit_event` directly
+        # from the observer thread: it is thread-safe and needs no event loop.
+        # None (filter-only use, e.g. folder discovery) means admitted events
+        # are recorded as dropped with a `no_consumer` reason.
+        self._submit_callback = submit_callback
+        # The observer thread must not touch loop-owned state directly: when a
+        # loop is available the queue-result bookkeeping is forwarded through
+        # forward_to_loop so it runs on the owning loop.
+        if (
+            submit_callback is not None
+            and loop is not None
+            and queue_result_callback is not None
+        ):
+            self._queue_result_callback = forward_to_loop(loop, queue_result_callback)
         if root_path is not None:
             self._root = root_path.resolve()
         else:
@@ -373,29 +300,25 @@ class SimpleEventHandler:
         return self._admission_callback(event_type, file_path, path_allowed)
 
     def _queue_event(self, event_type: str, file_path: Path) -> None:
-        """Queue an event for async processing."""
-        if not self.loop or self.loop.is_closed() or self.event_queue is None:
-            self._record_queue_result(event_type, file_path, False, "loop_unavailable")
+        """Hand an event to the consumer."""
+        # The native `submit_event` is thread-safe and needs no event loop, so
+        # the observer thread calls it directly. It returns (accepted, reason)
+        # and the queue result is recorded here so producer-side status
+        # counters keep working.
+        if self._submit_callback is None:
+            self._record_queue_result(event_type, file_path, False, "no_consumer")
             return
-
         try:
-            self.loop.call_soon_threadsafe(
-                _enqueue_realtime_event,
-                self.event_queue,
-                self._queue_result_callback,
-                event_type,
-                file_path,
-            )
+            accepted, reason = self._submit_callback(str(event_type), file_path)
         except Exception as error:
             logger.warning(
-                f"Failed to queue {event_type} event for {file_path}: {error}"
+                f"Failed to submit {event_type} event for {file_path}: {error}"
             )
             self._record_queue_result(
-                event_type,
-                file_path,
-                False,
-                type(error).__name__,
+                event_type, file_path, False, type(error).__name__
             )
+            return
+        self._record_queue_result(event_type, file_path, accepted, reason)
 
     def _record_queue_result(
         self, event_type: str, file_path: Path, accepted: bool, reason: str | None

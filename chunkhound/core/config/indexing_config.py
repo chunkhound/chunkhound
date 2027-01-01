@@ -47,9 +47,7 @@ class IndexingConfig(BaseModel):
     db_batch_size: int = Field(
         default=100, description="Chunks per database write batch"
     )
-    max_concurrent: int = Field(
-        default=5, description="Max concurrent parser workers"
-    )
+    max_concurrent: int = Field(default=5, description="Max concurrent parser workers")
     cleanup: bool = Field(
         default=True, description="Remove orphaned DB records after indexing"
     )
@@ -83,8 +81,7 @@ class IndexingConfig(BaseModel):
     per_file_timeout_seconds: float = Field(
         default=3.0,
         description=(
-            "Maximum seconds to spend parsing a single file "
-            "(0 disables timeout)"
+            "Maximum seconds to spend parsing a single file (0 disables timeout)"
         ),
     )
     per_file_timeout_min_size_kb: int = Field(
@@ -251,8 +248,8 @@ class IndexingConfig(BaseModel):
         json_schema_extra={
             "docs": (
                 "`combined`, `config_only`, or `gitignore_only`. When an explicit "
-                "`exclude` list is provided, defaults to `\"combined\"`; otherwise "
-                "defaults to `\"gitignore_only\"`"
+                '`exclude` list is provided, defaults to `"combined"`; otherwise '
+                'defaults to `"gitignore_only"`'
             )
         },
     )
@@ -521,7 +518,11 @@ class IndexingConfig(BaseModel):
             config["detect_embedded_sql"] = sql_detect.lower() in ("true", "1", "yes")
 
         if index_unknown := os.getenv("CHUNKHOUND_INDEXING__INDEX_UNKNOWN_FILES"):
-            config["index_unknown_files"] = index_unknown.lower() in ("true", "1", "yes")
+            config["index_unknown_files"] = index_unknown.lower() in (
+                "true",
+                "1",
+                "yes",
+            )
 
         return config
 
