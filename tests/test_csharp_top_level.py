@@ -2,7 +2,6 @@
 
 from chunkhound.core.types.common import ChunkType, FileId, Language
 from chunkhound.parsers.parser_factory import get_parser_factory
-from chunkhound.parsers.universal_engine import UniversalConcept
 
 PROGRAM = """
 using System;
@@ -19,31 +18,67 @@ static int Twice(int a) => a * 2;
 """
 
 
-def extract(source, concept=UniversalConcept.DEFINITION):
-    """Get the chunks of a concept before small ones are merged."""
+def parse(source):
     parser = get_parser_factory().create_parser(Language.CSHARP)
-    root = parser.engine.parse_to_ast(source).root_node
-    return parser.extractor.extract_concept(root, source.encode(), concept)
+    return parser.parse_content(source, "Program.cs", FileId(1))
 
 
-def test_top_level_statements():
-    definitions = [(c.name, c.metadata["kind"]) for c in extract(PROGRAM)]
-    assert definitions[-1] == ("Twice", "function")
-    statements = extract(PROGRAM, UniversalConcept.BLOCK)
-    assert [chunk.name for chunk in statements] == [
+def blocks(source):
+    return [c.symbol for c in parse(source) if c.chunk_type == ChunkType.BLOCK]
+
+
+def test_each_top_level_statement_has_a_chunk():
+    assert blocks(PROGRAM) == [
         'app.MapGet("/users")',
         "app.Use",
         "statement_line_9",
         "app.RunAsync",
     ]
+    functions = [c.symbol for c in parse(PROGRAM) if c.chunk_type == ChunkType.FUNCTION]
+    assert "Twice" in functions
 
 
-def test_top_level_statements_have_a_chunk():
-    parser = get_parser_factory().create_parser(Language.CSHARP)
-    chunks = parser.parse_content(PROGRAM, "Program.cs", FileId(1))
-    blocks = "\n".join(c.code for c in chunks if c.chunk_type == ChunkType.BLOCK)
-    assert 'app.MapGet("/users", () => "all");' in blocks
-    assert "await app.RunAsync();" in blocks
+def test_statements_inside_preprocessor_branches():
+    source = """
+#if DEBUG
+#if TRACE
+app.MapGet("/x", () => "ok");
+static int Twice(int a) => a * 2;
+#endif
+#else
+app.Stop();
+#endif
+class C { void M() {
+#if DEBUG
+    Log();
+    void Inner() { }
+#endif
+} }
+"""
+    assert blocks(source) == ['app.MapGet("/x")', "app.Stop"]
+    symbols = [c.symbol for c in parse(source)]
+    assert "Twice" in symbols
+    assert "Inner" not in symbols
+
+
+def test_any_kind_of_top_level_statement():
+    source = "lock (o) { x++; }\n{ x++; }\nthrow new Exception();\nreturn 42;\n"
+    assert blocks(source) == [f"statement_line_{line}" for line in range(1, 5)]
+
+
+def test_names_of_calls():
+    source = """
+app.MapGet("/a", () => "a").WithName("route");
+app.MapGet("/a\\"b", () => "b");
+app.MapGet(@"/c", () => "c");
+app.MapGet(/* route */ "/d", () => "d");
+"""
+    assert blocks(source) == [
+        'app.MapGet("/a")',
+        'app.MapGet("/a\\"b")',
+        'app.MapGet(@"/c")',
+        'app.MapGet("/d")',
+    ]
 
 
 def test_modifiers_are_those_of_the_declaration():
@@ -53,7 +88,7 @@ public abstract class Shape {
     protected virtual void Draw() { }
 }
 """
-    modifiers = {c.name: c.metadata["modifiers"] for c in extract(source)}
+    modifiers = {c.symbol: c.metadata["modifiers"] for c in parse(source)}
     assert modifiers == {
         "Shape": ["public", "abstract"],
         "Limit": ["private", "static", "readonly"],
@@ -62,22 +97,25 @@ public abstract class Shape {
 
 
 def test_constants_have_name_value_and_type():
+    # Methods keep the fields apart: merged chunks keep only one's metadata
     source = """
 class Limits {
     const int Min = 1, Max = 9;
+    void A() { }
     static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
-    readonly int _size = 5;
-    void Run() { const string Key = "k"; int local = 2; }
+    void B() { const string Key = "k"; int local = 2; }
+    const double Tau = Math.PI * 2;
 }
 """
     constants = [
         (constant["name"], constant["value"], constant["type"])
-        for chunk in extract(source)
+        for chunk in parse(source)
         for constant in chunk.metadata.get("constants", [])
     ]
     assert constants == [
         ("Min", "1", "int"),
         ("Max", "9", "int"),
-        ("Wait", "30", "TimeSpan"),
+        ("Wait", "TimeSpan.FromSeconds(30)", "TimeSpan"),
         ("Key", '"k"', "string"),
+        ("Tau", "Math.PI * 2", "double"),
     ]

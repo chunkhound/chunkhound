@@ -6,7 +6,6 @@ including classes, interfaces, methods, properties, namespaces, attributes,
 and XML documentation comments.
 """
 
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,13 +19,36 @@ from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 if TYPE_CHECKING:
     from chunkhound.parsers.universal_engine import UniversalConcept
 
-_LITERALS = (
-    "integer_literal",
-    "real_literal",
-    "string_literal",
-    "character_literal",
-    "boolean_literal",
-    "null_literal",
+_STRING_LITERALS = ("string_literal", "verbatim_string_literal", "raw_string_literal")
+
+_TOP_LEVEL_STATEMENT_TYPES = (
+    "block",
+    "checked_statement",
+    "do_statement",
+    "expression_statement",
+    "fixed_statement",
+    "for_statement",
+    "foreach_statement",
+    "goto_statement",
+    "if_statement",
+    "labeled_statement",
+    "lock_statement",
+    "return_statement",
+    "switch_statement",
+    "throw_statement",
+    "try_statement",
+    "unsafe_statement",
+    "using_statement",
+    "while_statement",
+)
+
+# What can stand between a top-level statement and the compilation unit. #if
+# holds its statements directly, without a global_statement around them.
+_TOP_LEVEL_WRAPPERS = (
+    "global_statement",
+    "preproc_if",
+    "preproc_elif",
+    "preproc_else",
 )
 
 
@@ -148,7 +170,14 @@ class CSharpMapping(BaseMapping):
         from chunkhound.parsers.universal_engine import UniversalConcept
 
         if concept == UniversalConcept.DEFINITION:
-            return """
+            local_functions = "".join(
+                f"({wrapper} (local_function_statement"
+                " name: (identifier) @name) @definition)"
+                for wrapper in _TOP_LEVEL_WRAPPERS
+            )
+            return (
+                local_functions
+                + """
             (method_declaration
                 name: (identifier) @name
             ) @definition
@@ -204,34 +233,16 @@ class CSharpMapping(BaseMapping):
             (field_declaration) @definition
 
             (local_declaration_statement) @definition
-
-            ; A local function of a Program.cs
-            (global_statement
-                (local_function_statement
-                    name: (identifier) @name
-                ) @definition
-            )
             """
+            )
 
         elif concept == UniversalConcept.BLOCK:
             # Top-level statements of a Program.cs: app.MapGet("/", ...), app.Run()
-            return """
-            (compilation_unit
-                (global_statement
-                    [
-                        (do_statement)
-                        (expression_statement)
-                        (for_statement)
-                        (foreach_statement)
-                        (if_statement)
-                        (switch_statement)
-                        (try_statement)
-                        (using_statement)
-                        (while_statement)
-                    ] @definition
-                )
+            statements = " ".join(f"({t})" for t in _TOP_LEVEL_STATEMENT_TYPES)
+            return "".join(
+                f"({wrapper} [{statements}] @definition)"
+                for wrapper in _TOP_LEVEL_WRAPPERS
             )
-            """
 
         elif concept == UniversalConcept.COMMENT:
             return """
@@ -243,13 +254,16 @@ class CSharpMapping(BaseMapping):
             (using_directive) @definition
             """
 
-        else:  # STRUCTURE
+        elif concept == UniversalConcept.STRUCTURE:
             return """
             (compilation_unit
                 (using_directive)* @imports
                 (namespace_declaration)? @namespace
             ) @definition
             """
+
+        else:
+            return None  # type: ignore[unreachable]
 
     def extract_name(
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
@@ -330,7 +344,10 @@ class CSharpMapping(BaseMapping):
                 return self.get_node_text(node, source).strip()
             return "unnamed_import"
 
-        return "file_structure"
+        elif concept == UniversalConcept.STRUCTURE:
+            return "file_structure"
+
+        return "unnamed"  # type: ignore[unreachable]
 
     def _statement_name(self, node: TSNode, source: str) -> str:
         """Name a top-level statement: app.MapGet("/") or statement_line_<line>."""
@@ -340,21 +357,47 @@ class CSharpMapping(BaseMapping):
         if call is not None and call.type == "await_expression":
             call = next(iter(call.named_children), None)
         if call is not None and call.type == "invocation_expression":
-            function = call.child_by_field_name("function")
-            if function is not None and function.type in (
-                "identifier",
-                "member_access_expression",
-            ):
-                name = "".join(self.get_node_text(function, source).split())
-                arguments = call.child_by_field_name("arguments")
-                if arguments is not None:
-                    text = self.get_node_text(arguments, source)
-                    if first := re.match(r'\(\s*("[^"\n]*")\s*[,)]', text):
-                        return f"{name}({first.group(1)})"
-                # A chain like a.MapGet("/x").WithName("y") has no short name
-                if "(" not in name:
-                    return name
+            if name := self._invocation_name(call, source):
+                return name
         return f"statement_line_{node.start_point[0] + 1}"
+
+    def _invocation_name(self, call: TSNode, source: str) -> str | None:
+        """Name a call, or a chain of calls by its first: a.MapGet("/x").With()."""
+        function = call.child_by_field_name("function")
+        while function is not None and function.type == "member_access_expression":
+            receiver = function.child_by_field_name("expression")
+            if receiver is None or receiver.type != "invocation_expression":
+                break
+            call, function = receiver, receiver.child_by_field_name("function")
+        if function is None:
+            return None
+        if function.type not in ("identifier", "member_access_expression"):
+            return None
+        name = "".join(self.get_node_text(function, source).split())
+        if "(" in name:
+            return None
+        route = self._first_string_argument(call, source)
+        return f"{name}({route})" if route else name
+
+    def _first_string_argument(self, call: TSNode, source: str) -> str | None:
+        """Text of a call's first argument, if it is a string on one line."""
+        arguments = call.child_by_field_name("arguments")
+        for argument in arguments.named_children if arguments else []:
+            if argument.type != "argument":
+                continue
+            value = argument.named_children[-1]
+            if value.type not in _STRING_LITERALS:
+                return None
+            text = self.get_node_text(value, source)
+            return None if "\n" in text else text
+        return None
+
+    def _is_top_level(self, node: TSNode) -> bool:
+        """Whether only preprocessor branches stand between a node and the file."""
+        parent = node.parent
+        while parent is not None and parent.type in _TOP_LEVEL_WRAPPERS:
+            parent = parent.parent
+        return parent is not None and parent.type == "compilation_unit"
 
     def extract_content(
         self, concept: "UniversalConcept", captures: dict[str, TSNode], content: bytes
@@ -364,6 +407,10 @@ class CSharpMapping(BaseMapping):
 
         if "definition" in captures:
             node = captures["definition"]
+            # The queries also match these inside a method's #if: no chunk then
+            if node.type in (*_TOP_LEVEL_STATEMENT_TYPES, "local_function_statement"):
+                if not self._is_top_level(node):
+                    return ""
             return self.get_node_text(node, source)
         elif captures:
             node = list(captures.values())[0]
@@ -430,6 +477,8 @@ class CSharpMapping(BaseMapping):
 
         elif concept == UniversalConcept.BLOCK:
             metadata[TOP_LEVEL_STATEMENT] = True
+            # Each statement keeps its own name: one route is not another
+            metadata["prevent_merge_across_concepts"] = True
 
         return metadata
 
@@ -1002,18 +1051,17 @@ class CSharpMapping(BaseMapping):
     def _declared_constants(
         self, declaration: TSNode, source: str
     ) -> list[dict[str, str]]:
-        """Get name, literal value and type of the variables of a declaration."""
+        """Get name, initializer and type of the variables of a declaration."""
         type_node = declaration.child_by_field_name("type")
         constants = []
         for declarator in declaration.named_children:
             name_node = declarator.child_by_field_name("name")
             if declarator.type != "variable_declarator" or name_node is None:
                 continue
+            parts = [c for c in declarator.named_children if c.type != "comment"]
             value = ""
-            for child in self.walk_tree(declarator):
-                if child and child.type in _LITERALS:
-                    value = self.get_node_text(child, source).strip()
-                    break
+            if len(parts) > 1:
+                value = self.get_node_text(parts[-1], source).strip()
             constant = {
                 "name": self.get_node_text(name_node, source).strip(),
                 "value": value[:MAX_CONSTANT_VALUE_LENGTH],
