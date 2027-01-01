@@ -48,6 +48,14 @@ def _sort(text: str) -> str:
         "The port is `parts[1]`.",
         "The port is ``parts[1]``.",
         "It starts with `axes = [1]`.",
+        # A 4-space indented ``` is content of the fence, not its end
+        '```python\ns = """\n    ```\ngrid[2][1]\n"""\n```',
+        # A # inside a string is no comment, so the list after it stays
+        '```python\nvalues = (" # ",) + ( [2][0],)\n```',
+        "```js\nconst first = () => [1][0];\n```",
+        "```python\nmatrix = [\n    [1],\n]\n```",
+        "~~~python `foo`\nparts[1]\n~~~",
+        "Use `x = parts[1]\n+ grid[2][1]` here.",
     ],
     ids=[
         "fence",
@@ -59,10 +67,17 @@ def _sort(text: str) -> str:
         "code span",
         "double backticks",
         "list in code span",
+        "indented backticks in a string",
+        "hash in a string",
+        "arrow return",
+        "list on following lines",
+        "tilde fence with backtick info",
+        "multiline code span",
     ],
 )
 def test_renumbering_citations_leaves_code_unchanged(code: str) -> None:
     assert _renumber(f"See [1].\n\n{code}") == f"See [4].\n\n{code}"
+    assert _sort(f"See [3][1].\n\n{code}") == f"See [1][3].\n\n{code}"
 
 
 @pytest.mark.parametrize(
@@ -80,6 +95,11 @@ def test_renumbering_citations_leaves_code_unchanged(code: str) -> None:
             "```python\nwhile parts[1]:  # [4]\n    break  # [5], [6]\n```\nEnds [4].",
         ),
         ("```\n│ Parser [2][1] │\n```", "```\n│ Parser [5][4] │\n```"),
+        # Comment markers and diagram glyphs may touch the citation
+        ("```\n│[2][1]│\n```", "```\n│[5][4]│\n```"),
+        ("```python\nx = 1  #[1]\n```", "```python\nx = 1  #[4]\n```"),
+        ("```c\nf(); //[2][1]\n```", "```c\nf(); //[5][4]\n```"),
+        ("```c\nint n; /* [1] */\n```", "```c\nint n; /* [4] */\n```"),
         ("```python\nx = parts[1]  # [1]", "```python\nx = parts[1]  # [4]"),
     ],
 )
@@ -89,11 +109,13 @@ def test_citations_are_renumbered_in_text_and_code(text: str, expected: str) -> 
 
 def test_sorting_citations_leaves_code_unchanged() -> None:
     answer = (
-        f"See [3][1], `grid[1][0]`.\n\n{CODE}\n\n```c\nreturn m[3][2]; // [2][1]\n```"
+        f"See [3][1], `grid[1][0]`.\n\n{CODE}\n\n"
+        "```c\nreturn m[3][2]; //[2][1]\n```\n\n```\n│[2][1]│\n```"
     )
 
     assert _sort(answer) == (
-        f"See [1][3], `grid[1][0]`.\n\n{CODE}\n\n```c\nreturn m[3][2]; // [1][2]\n```"
+        f"See [1][3], `grid[1][0]`.\n\n{CODE}\n\n"
+        "```c\nreturn m[3][2]; //[1][2]\n```\n\n```\n│[1][2]│\n```"
     )
 
 

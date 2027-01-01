@@ -48,21 +48,116 @@ from chunkhound.services.research.shared.models import _CITATION_SEQUENCE_PATTER
 # Pre-compiled regex patterns for citation processing
 _CITATION_PATTERN = re.compile(r"\[\d+\]")  # Matches [N] citations
 
-# Markdown code: a fenced block (an unclosed one runs to the end) or a code span
+# Markdown code: a fenced block (an unclosed one runs to the end) or a code span.
+# A closing fence is indented at most 3 spaces past the opening one (a tab never
+# closes it); a backtick fence's info string has no backticks, a tilde one may.
+# A span may cross lines, but not a blank line or a fence.
 _CODE_PATTERN = re.compile(
-    r"^[ \t>]*(?P<fence>`{3,}|~{3,})[^`\n]*\n"
-    r"(?P<block>.*?)(?:^[ \t>]*(?P=fence)[`~]*[ \t\r]*$|\Z)"
-    r"|(?<!`)(?P<ticks>`+)(?!`)(?P<span>[^\n]+?)(?<!`)(?P=ticks)(?!`)",
+    r"^(?P<lead>[ \t>]*)(?P<fence>(?P<ch>[`~])(?P=ch){2,})"
+    r"(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)\n"
+    r"(?P<block>.*?)"
+    r"(?:^(?:(?P=lead)[ ]{0,3}|[ ]{0,3})(?P=fence)(?P=ch)*[ \t\r]*$|\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`)"
+    r"(?P<span>(?:(?!\n[ \t]*(?:\n|`{3}|~{3})).)+?)(?<!`)(?P=ticks)(?!`)",
     re.MULTILINE | re.DOTALL,
 )
 # In code, [N] is an index or a type when it touches what is around it:
-# parts[1], grid[1][0], [2]int
-_CODE_CITATION_PATTERN = re.compile(r"(?<!\S)(?:\[\d+\])+(?!\[|\w|\.\w)")
-_CODE_COMMENT_PATTERN = re.compile(r"(?:^\s*\*|(?:^|\s)(?:#|//|--|/\*))(?:\s|$)")
-# x = [1], return [1]
+# parts[1], grid[1][0], [2]int. Box-drawing glyphs delimit diagram labels, and a
+# comment marker may touch the citation: #[1]
+_CODE_RUN = r"(?:\[\d+\])+(?!\[|\w|\.\w)"
+_CODE_CITATION_PATTERN = re.compile(r"(?<![^\s\u2500-\u257f])" + _CODE_RUN)
+_COMMENT_CITATION_PATTERN = re.compile(r"(?<![^\s#/*\-\u2500-\u257f])" + _CODE_RUN)
+# A marker starts a comment only at a word boundary: not in "a//b" or "i--"
+_COMMENT_MARKER_PATTERN = re.compile(r"(?:#|//|--|/\*)(?=\s|$|\[\d)")
+_COMMENT_LINE_PATTERN = re.compile(r"[ \t]*\*(?:\s|$)")
+_BLANK_LINE_PATTERN = re.compile(r"[ \t\r]*(?:\n|\Z)")
+# x = [1], return [1], () => [1]
 _CODE_LIST_PREFIX_PATTERN = re.compile(
-    r"(?:[=(\[{,:+?]|\b(?:return|yield|in|and|or|else))\s+$"
+    r"(?:=>|[=(\[{,:+?]|\b(?:return|yield|in|and|or|else))\s+$"
 )
+
+
+def _replace_in_code(code: str, replace: Callable[[str], str]) -> str:
+    """Rewrite the [N] runs in code that are citations, not indexes or lists.
+
+    A run is a citation in a comment, and standing alone elsewhere, unless it is
+    a list literal: after an operator or keyword, or inside a bracket left open
+    on an earlier line. The scan tracks strings so that "#" in one is no comment.
+    """
+    out: list[str] = []
+    line_start = 0
+    depth = 0  # open ( and [ at the start of the current line
+    line_depth = 0
+    string = ""  # the quote that closes the current string
+    in_block = False  # /* ... */
+    i = 0
+    n = len(code)
+    in_comment = bool(_COMMENT_LINE_PATTERN.match(code))  # to the end of the line
+    while i < n:
+        c = code[i]
+        if c == "\n":
+            out.append(c)
+            i += 1
+            line_start = i
+            in_comment = bool(_COMMENT_LINE_PATTERN.match(code, i))
+            # Single-line strings end with the line; a blank line drops any depth
+            # an unbalanced "(" in prose would otherwise carry to the block's end
+            if len(string) == 1:
+                string = ""
+            if _BLANK_LINE_PATTERN.match(code, i):
+                depth = 0
+            line_depth = depth
+            continue
+        if c == "[":
+            commented = in_comment or in_block
+            pattern = _COMMENT_CITATION_PATTERN if commented else _CODE_CITATION_PATTERN
+            match = pattern.match(code, i)
+            if match:
+                run = match.group()
+                is_list = not commented and (
+                    line_depth > 0
+                    or _CODE_LIST_PREFIX_PATTERN.search(code[line_start:i])
+                )
+                out.append(run if is_list else replace(run))
+                i = match.end()
+                continue
+        if in_block:
+            if code.startswith("*/", i):
+                in_block = False
+                out.append("*/")
+                i += 2
+                continue
+        elif in_comment:
+            pass
+        elif string:
+            if c == "\\" and i + 1 < n:
+                out.append(code[i : i + 2])
+                i += 2
+                continue
+            if code.startswith(string, i):
+                out.append(string)
+                i += len(string)
+                string = ""
+                continue
+        elif c in "\"'":
+            string = c * 3 if code.startswith(c * 3, i) else c
+            out.append(string)
+            i += len(string)
+            continue
+        else:
+            marker = _COMMENT_MARKER_PATTERN.match(code, i)
+            if marker and (i == line_start or code[i - 1] in " \t"):
+                if marker.group() == "/*":
+                    in_block = True
+                else:
+                    in_comment = True
+            elif c in "([":
+                depth += 1
+            elif c in ")]":
+                depth = max(depth - 1, 0)
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def replace_citations(text: str, replace: Callable[[str], str]) -> str:
@@ -75,20 +170,13 @@ def replace_citations(text: str, replace: Callable[[str], str]) -> str:
     def replace_run(match: re.Match[str]) -> str:
         return replace(match.group())
 
-    def replace_run_in_code(match: re.Match[str]) -> str:
-        line = match.string[: match.start()].rpartition("\n")[2]
-        in_comment = _CODE_COMMENT_PATTERN.search(line)
-        if not in_comment and _CODE_LIST_PREFIX_PATTERN.search(line):
-            return match.group()
-        return replace(match.group())
-
     parts: list[str] = []
     position = 0
     for code in _CODE_PATTERN.finditer(text):
         group = "block" if code["fence"] else "span"
         start, end = code.span(group)
         parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:start]))
-        parts.append(_CODE_CITATION_PATTERN.sub(replace_run_in_code, text[start:end]))
+        parts.append(_replace_in_code(text[start:end], replace))
         position = end
     parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:]))
     return "".join(parts)
