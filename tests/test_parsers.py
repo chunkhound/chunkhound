@@ -389,6 +389,151 @@ class TestSqlMetadata:
         ]
         assert chunks[0].code == sql.rstrip(";")
 
+    @pytest.mark.parametrize(
+        ("statement", "symbol"),
+        [
+            (
+                """CREATE TABLE "account" (
+    "id" UUID NOT NULL,
+    "created_at" TIMESTAMPTZ(6) NOT NULL,
+    "owner" TEXT DEFAULT ';'
+);""",
+                'table_"account"',
+            ),
+            (
+                """CREATE TABLE città (
+    a TIMESTAMPTZ(6) NOT NULL, -- set by the app; never null
+    è INT
+);""",
+                "table_città",
+            ),
+            ("ALTER TABLE x ADD INDEX i (a, b);", "alter_table_x"),
+            ("ALTER TABLE x DROP FOREIGN KEY fk_owner;", "alter_table_x"),
+            ("CREATE TABLE x (id INT) ENGINE = Log ORDER BY id;", "table_x"),
+        ],
+    )
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    def test_sql_statement_with_unknown_syntax_is_indexed_to_its_end(
+        self, statement, symbol, newline
+    ):
+        """What the grammar cannot parse still belongs to its statement."""
+        # The view is not a neighbour that small chunks are merged with
+        sql = f"{statement}\n\n\n\n\n\n\nCREATE VIEW v AS SELECT 1;"
+        parser = get_parser_factory().create_parser(Language.SQL)
+
+        chunks = parser.parse_content(
+            sql.replace("\n", newline), "migration.sql", FileId(1)
+        )
+
+        chunks = [c for c in chunks if c.chunk_type != ChunkType.COMMENT]
+        end = statement.count("\n") + 1
+        assert [(c.symbol, c.start_line, c.end_line) for c in chunks] == [
+            (symbol, 1, end),
+            ("view_v", end + 7, end + 7),
+        ]
+        assert chunks[0].code == statement.rstrip(";")
+
+    def test_sql_unparsed_rest_does_not_reach_into_the_next_statement(self):
+        """The rest of a statement stops at its semicolon."""
+        sql = "ALTER TABLE x ADD INDEX i (a);\nDROP TABLE y;"
+        parser = get_parser_factory().create_parser(Language.SQL)
+        content = sql.encode()
+        root = parser.engine.parse_to_ast(sql).root_node
+
+        chunks = parser.extractor.extract_all_concepts(root, content)
+
+        assert [c.content for c in chunks] == [
+            "ALTER TABLE x ADD INDEX i (a)",
+            "DROP TABLE y",
+        ]
+
+    @pytest.mark.parametrize(
+        "first_statement",
+        [
+            "ALTER TABLE t ADD INDEX i ((lower(id)));",
+            "ALTER TABLE t ADD INDEX i ((coalesce(id, ';')));",
+            "ALTER TABLE t ADD INDEX i ((f($$a;b$$)));",
+        ],
+    )
+    def test_sql_recovery_stops_at_semicolon_inside_nested_error(self, first_statement):
+        """A semicolon inside a nested ERROR ends the statement, not string literals."""
+        sql = f"{first_statement}\nSELECT 1;"
+        parser = get_parser_factory().create_parser(Language.SQL)
+
+        chunks = parser.parse_content(sql, "migration.sql", FileId(1))
+
+        assert [(c.symbol, c.start_line, c.end_line) for c in chunks] == [
+            ("alter_table_t", 1, 1),
+        ]
+        assert chunks[0].code == first_statement
+
+    def test_sql_complete_definition_with_internal_semicolon_does_not_absorb_next(
+        self,
+    ):
+        """A definition ending with ';' does not scan into following ERROR nodes."""
+        sql = "CREATE FUNCTION f() RETURNS INT RETURN 1;\nDROP TABLE y;"
+        parser = get_parser_factory().create_parser(Language.SQL)
+
+        chunks = parser.parse_content(sql, "migration.sql", FileId(1))
+
+        func_chunks = [c for c in chunks if c.symbol == "function_f"]
+        assert [(c.symbol, c.start_line, c.end_line) for c in func_chunks] == [
+            ("function_f", 1, 1),
+        ]
+        assert func_chunks[0].code == "CREATE FUNCTION f() RETURNS INT RETURN 1;"
+        assert "DROP TABLE y" not in func_chunks[0].code
+
+    @pytest.mark.parametrize(
+        ("first_statement", "first_end_line", "drop_line"),
+        [
+            (
+                "CREATE TABLE x (id INT) ENGINE=MergeTree /* keep */ ORDER BY id;",
+                1,
+                2,
+            ),
+            (
+                "CREATE TABLE x (id INT) ENGINE=MergeTree -- keep\nORDER BY id;",
+                2,
+                3,
+            ),
+        ],
+    )
+    def test_sql_recovery_scans_past_comments_to_error_tail(
+        self, first_statement, first_end_line, drop_line
+    ):
+        """Comments between a definition and its ERROR tail do not truncate it."""
+        sql = f"{first_statement}\nDROP TABLE y;"
+        parser = get_parser_factory().create_parser(Language.SQL)
+
+        chunks = parser.parse_content(sql, "migration.sql", FileId(1))
+
+        assert [(c.symbol, c.start_line, c.end_line) for c in chunks] == [
+            ("table_x", 1, first_end_line),
+            ("drop_table_y", drop_line, drop_line),
+        ]
+        assert chunks[0].code == first_statement.rstrip(";")
+        assert chunks[1].code == "DROP TABLE y"
+
+    def test_sql_recovery_does_not_attach_standalone_comments_without_error_tail(self):
+        """Scanning past comments does not extend a definition when no ERROR follows."""
+        parser = get_parser_factory().create_parser(Language.SQL)
+        for sql in [
+            "CREATE TABLE x (id INT) /* note */ ;\nDROP TABLE y;",
+            "CREATE TABLE x (id INT);\n-- next table\nDROP TABLE y;",
+            "CREATE TABLE x (id INT)\n-- next table\nCREATE TABLE y (id INT);",
+            "CREATE TABLE x (id INT);\n/* note */\nBOGUS SYNTAX;\nDROP TABLE y;",
+        ]:
+            content = sql.encode()
+            root = parser.engine.parse_to_ast(sql).root_node
+            definitions = [
+                c
+                for c in parser.extractor.extract_all_concepts(root, content)
+                if c.name == "table_x"
+            ]
+            assert [(c.start_line, c.end_line, c.content) for c in definitions] == [
+                (1, 1, "CREATE TABLE x (id INT)"),
+            ]
+
     def test_every_sql_definition_row_matches_a_real_statement(self):
         """Each row of the table names a node that the installed grammar produces."""
         statements = {

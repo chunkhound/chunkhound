@@ -67,6 +67,12 @@ _DEFINITIONS: dict[str, tuple[str, str, str | None]] = {
 }
 
 
+_COMMENT_NODES = frozenset({"comment", "marginalia"})
+_NON_DELIMITER_NODES = frozenset(
+    {"comment", "marginalia", "literal", "block", "function_body"}
+)
+
+
 class SqlMapping(BaseMapping):
     """SQL-specific tree-sitter mapping for universal concepts."""
 
@@ -122,6 +128,85 @@ class SqlMapping(BaseMapping):
         if ident:
             return self.get_node_text(ident, source).strip()
         return ""
+
+    @staticmethod
+    def _ends_with_semicolon(node: TSNode) -> bool:
+        """Whether node already ends at a real statement-terminating semicolon."""
+        curr: TSNode | None = node
+        while curr is not None:
+            if curr.is_missing:
+                return False
+            if curr.type == ";":
+                return True
+            next_child: TSNode | None = None
+            for child in reversed(curr.children):
+                if child.is_missing or child.type in _COMMENT_NODES:
+                    continue
+                next_child = child
+                break
+            curr = next_child
+        return False
+
+    @classmethod
+    def _first_semicolon(cls, node: TSNode, content: bytes) -> TSNode | None:
+        """Find the first real statement-terminating ';' inside a recovery subtree."""
+        children = node.children
+        i = 0
+        n = len(children)
+        while i < n:
+            child = children[i]
+            if child.is_missing:
+                i += 1
+                continue
+            if child.type == ";":
+                return child
+            # Skip matched dollar-quoted or backtick-quoted spans inside ERROR nodes
+            if child.type in ("dollar_quote", "`"):
+                tag = content[child.start_byte : child.end_byte]
+                if tag:
+                    close_pos = content.find(tag, child.end_byte, node.end_byte)
+                    if close_pos != -1:
+                        span_end = close_pos + len(tag)
+                        while i + 1 < n and children[i + 1].start_byte < span_end:
+                            i += 1
+                        i += 1
+                        continue
+            if child.type not in _NON_DELIMITER_NODES and (
+                child.type == "ERROR" or child.has_error
+            ):
+                found = cls._first_semicolon(child, content)
+                if found is not None:
+                    return found
+            i += 1
+        return None
+
+    def _statement_tail(self, definition: TSNode, content: bytes) -> TSNode | None:
+        """The last node of the statement that the grammar could not parse.
+
+        At syntax that tree-sitter-sql does not know, such as the column type
+        TIMESTAMPTZ(6), the definition ends and the rest of the statement
+        follows as ERROR nodes. None if the definition is complete.
+        """
+        statement = definition.parent
+        if self._ends_with_semicolon(definition) or (
+            statement is not None and self._ends_with_semicolon(statement)
+        ):
+            return None
+
+        tail: TSNode | None = None
+        following = statement.next_sibling if statement else None
+        while following is not None:
+            if following.is_missing or following.type in _COMMENT_NODES:
+                following = following.next_sibling
+                continue
+            if following.type != "ERROR":
+                break
+            semi = self._first_semicolon(following, content)
+            if semi is not None:
+                return semi  # the rest belongs to later statements
+            tail = following
+            following = following.next_sibling
+        return tail
 
     # LanguageMapping protocol methods
     def get_query_for_concept(self, concept: UniversalConcept) -> str | None:
@@ -201,7 +286,10 @@ class SqlMapping(BaseMapping):
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, TSNode], content: bytes
     ) -> str:
-        """Extract content from captures for this concept."""
+        """Extract content from captures for this concept.
+
+        A definition runs to the end of its statement, see _statement_tail.
+        """
 
         source = content.decode("utf-8")
 
@@ -213,7 +301,11 @@ class SqlMapping(BaseMapping):
             return self.get_node_text(node, source)
         elif "definition" in captures:
             node = captures["definition"]
-            return self.get_node_text(node, source)
+            tail = self._statement_tail(node, content)
+            if tail is None:
+                return self.get_node_text(node, source)
+            captures["definition_end"] = tail
+            return content[node.start_byte : tail.end_byte].decode("utf-8")
         elif captures:
             node = list(captures.values())[0]
             return self.get_node_text(node, source)
