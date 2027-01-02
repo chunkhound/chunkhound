@@ -32,6 +32,8 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
+    _strip_promoted_nulls,
+    normalize_schema_for_structured_outputs,
 )
 from chunkhound.providers.llm.capability_cache import (
     ACCEPTED,
@@ -233,6 +235,15 @@ class OpenAICompatibleProvider(LLMProvider):
     ) -> dict[str, Any]:
         """Parse and validate a structured response against the JSON schema."""
         return parse_and_validate_structured_json(content, json_schema)
+
+    def _normalize_typed_structured_result(
+        self, result: dict[str, Any], schema: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Strip promoted nulls only on native strict structured-output paths."""
+        if not self._supports_structured_outputs:
+            return result
+        cleaned = _strip_promoted_nulls(result, schema)
+        return cleaned if isinstance(cleaned, dict) else result
 
     def _build_chat_completion_kwargs(
         self,
@@ -568,7 +579,16 @@ class OpenAICompatibleProvider(LLMProvider):
         """Generate a structured JSON completion conforming to the given schema.
 
         Uses native ``response_format`` with ``type: "json_schema"`` when the
-        provider supports it (``_supports_structured_outputs = True``).
+        provider supports it (``_supports_structured_outputs = True``), passing
+        the schema through ``normalize_schema_for_structured_outputs(...,
+        require_all_properties=True)`` on all OpenAI-compatible endpoints
+        (including non-OpenAI servers). Local response validation uses
+        ``widen_optional_properties=True`` (without ``require_all_properties``)
+        so both promoted ``null`` values and omitted optional keys are accepted
+        while caller bounds remain enforced. Other unsupported OpenAI
+        strict-mode constructs (root ``anyOf``, ``if``/``then``/``else``,
+        ``patternProperties``, ``dependentSchemas``, and other unsupported
+        string/numeric keywords) are left outside normalization scope.
         Otherwise injects the schema into the system prompt and parses the
         free-form text response — ``extract_json_from_response`` handles
         markdown code blocks and raw JSON alike.
@@ -588,8 +608,15 @@ class OpenAICompatibleProvider(LLMProvider):
         ).max_tokens
         request_timeout = timeout if timeout is not None else self._timeout
 
+        validation_schema = json_schema
         try:
             if self._supports_structured_outputs:
+                wire_schema = normalize_schema_for_structured_outputs(
+                    json_schema, require_all_properties=True
+                )
+                validation_schema = normalize_schema_for_structured_outputs(
+                    json_schema, widen_optional_properties=True
+                )
                 # Native structured outputs path
                 messages = []
                 if system:
@@ -606,7 +633,7 @@ class OpenAICompatibleProvider(LLMProvider):
                             "json_schema": {
                                 "name": "structured_response",
                                 "strict": True,
-                                "schema": json_schema,
+                                "schema": wire_schema,
                             },
                         },
                     )
@@ -696,7 +723,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
             # Parse JSON
             try:
-                return self._parse_structured_response(content, json_schema)
+                return self._parse_structured_response(content, validation_schema)
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse structured output as JSON: {e}")
                 raise RuntimeError(f"Invalid JSON in structured output: {e}") from e

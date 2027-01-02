@@ -601,6 +601,28 @@ class TestGenerateExplorationQueries:
         assert "AGENTS.md" in coerced[0]
 
     @pytest.mark.asyncio
+    async def test_accepts_object_shaped_query_with_null_aspect(
+        self, depth_service, fake_llm_provider
+    ):
+        """Strict-mode nullable optional aspect (aspect=None) is accepted."""
+        original_complete = fake_llm_provider.complete_structured
+
+        async def null_aspect_complete(*args, **kwargs):
+            return {"queries": [{"query": "How does init work?", "aspect": None}]}
+
+        fake_llm_provider.complete_structured = null_aspect_complete
+        try:
+            queries = await depth_service._generate_exploration_queries(
+                root_query="test query",
+                fragments=[{"chunk_id": "c1", "content": "code"}],
+                file_path="AGENTS.md",
+            )
+        finally:
+            fake_llm_provider.complete_structured = original_complete
+
+        assert queries == ["How does init work?"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "item",
         [

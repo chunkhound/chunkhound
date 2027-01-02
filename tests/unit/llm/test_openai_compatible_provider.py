@@ -1124,6 +1124,602 @@ class TestStructuredOutputContract:
         assert call["response_format"]["type"] == "json_schema"
         assert call["reasoning_effort"] == "medium"
 
+    @pytest.mark.asyncio
+    async def test_native_json_schema_normalizes_for_strict_mode(self, mock_openai):
+        """sso=True normalizes caller schemas to satisfy OpenAI strict mode."""
+        mock_openai.return_value = self._make_resp(
+            '{"queries": [{"query": "q1", "aspect": "arch"}], "gaps": []}'
+        )
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "aspect": {"type": "string"},
+                                },
+                                "required": ["query"],
+                            },
+                        ]
+                    },
+                },
+                "gaps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "confidence": {
+                                "type": "number",
+                                "minimum": 0.0,
+                                "maximum": 1.0,
+                            },
+                        },
+                        "required": ["query", "confidence"],
+                    },
+                },
+            },
+            "required": ["queries", "gaps"],
+            "$defs": {
+                "Meta": {
+                    "type": "object",
+                    "properties": {"source": {"type": "string"}},
+                    "additionalProperties": True,
+                }
+            },
+        }
+        snapshot = {
+            "has_root_ap": "additionalProperties" in caller_schema,
+            "anyof_required": list(
+                caller_schema["properties"]["queries"]["items"]["anyOf"][1]["required"]
+            ),
+            "defs_ap": caller_schema["$defs"]["Meta"]["additionalProperties"],
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"queries": [{"query": "q1", "aspect": "arch"}], "gaps": []}
+        wire_schema = mock_openai.call_args[1]["response_format"]["json_schema"][
+            "schema"
+        ]
+        assert wire_schema["additionalProperties"] is False
+        assert wire_schema["required"] == ["queries", "gaps"]
+
+        anyof_obj = wire_schema["properties"]["queries"]["items"]["anyOf"][1]
+        assert anyof_obj["additionalProperties"] is False
+        assert anyof_obj["required"] == ["query", "aspect"]
+        assert anyof_obj["properties"]["query"] == {"type": "string"}
+        assert anyof_obj["properties"]["aspect"] == {"type": ["string", "null"]}
+
+        gap_item = wire_schema["properties"]["gaps"]["items"]
+        assert gap_item["additionalProperties"] is False
+        assert gap_item["required"] == ["query", "confidence"]
+        assert "minimum" not in gap_item["properties"]["confidence"]
+        assert "maximum" not in gap_item["properties"]["confidence"]
+
+        meta_def = wire_schema["$defs"]["Meta"]
+        assert meta_def["additionalProperties"] is False
+        assert meta_def["required"] == ["source"]
+        assert meta_def["properties"]["source"] == {"type": ["string", "null"]}
+
+        # Caller schema must not be mutated
+        assert ("additionalProperties" in caller_schema) == snapshot["has_root_ap"]
+        assert (
+            caller_schema["properties"]["queries"]["items"]["anyOf"][1]["required"]
+            == snapshot["anyof_required"]
+        )
+        assert (
+            caller_schema["$defs"]["Meta"]["additionalProperties"]
+            is snapshot["defs_ap"]
+        )
+        assert (
+            caller_schema["properties"]["gaps"]["items"]["properties"]["confidence"][
+                "minimum"
+            ]
+            == 0.0
+        )
+        assert (
+            caller_schema["properties"]["gaps"]["items"]["properties"]["confidence"][
+                "maximum"
+            ]
+            == 1.0
+        )
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_normalizes_all_traversal_branches(
+        self, mock_openai
+    ):
+        """Strict normalization covers all documented containers and edge cases."""
+        import copy
+        import json
+
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "dup": None,
+                    "nullable_obj": None,
+                    "empty_obj": None,
+                    "one": None,
+                    "all": {"y": "ok"},
+                    "tuple_prefix": None,
+                    "tuple_items": None,
+                    "arr_contains": None,
+                    "negated": "ok",
+                    "conditional": {},
+                    "patterned": None,
+                    "dependent": None,
+                }
+            )
+        )
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "dup": {
+                    "type": "object",
+                    "properties": {
+                        "a": {"type": "string"},
+                        "b": {"type": "integer"},
+                    },
+                    "required": ["b", "b", "ghost", "a", "b"],
+                },
+                "nullable_obj": {
+                    "type": ["object", "null"],
+                    "properties": {"name": {"type": "string"}},
+                },
+                "empty_obj": {"type": "object"},
+                "one": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {"x": {"type": "string"}},
+                        }
+                    ]
+                },
+                "all": {
+                    "allOf": [
+                        {
+                            "type": "object",
+                            "properties": {"y": {"type": "string"}},
+                        }
+                    ]
+                },
+                "tuple_prefix": {
+                    "type": "array",
+                    "prefixItems": [
+                        {
+                            "type": "object",
+                            "properties": {"p": {"type": "integer"}},
+                        }
+                    ],
+                },
+                "tuple_items": {
+                    "type": "array",
+                    "items": [
+                        {
+                            "type": "object",
+                            "properties": {"i": {"type": "boolean"}},
+                        }
+                    ],
+                },
+                "arr_contains": {
+                    "type": "array",
+                    "contains": {
+                        "type": "object",
+                        "properties": {"c": {"type": "string"}},
+                    },
+                },
+                "negated": {
+                    "not": {
+                        "type": "object",
+                        "properties": {"n": {"type": "string"}},
+                    }
+                },
+                "conditional": {
+                    "if": {
+                        "type": "object",
+                        "properties": {"kind": {"type": "string"}},
+                    },
+                    "then": {
+                        "type": "object",
+                        "properties": {"t": {"type": "string"}},
+                    },
+                    "else": {
+                        "type": "object",
+                        "properties": {"e": {"type": "string"}},
+                    },
+                },
+                "patterned": {
+                    "type": "object",
+                    "patternProperties": {
+                        "^x_": {
+                            "type": "object",
+                            "properties": {"v": {"type": "string"}},
+                        }
+                    },
+                },
+                "dependent": {
+                    "type": "object",
+                    "dependentSchemas": {
+                        "flag": {
+                            "type": "object",
+                            "properties": {"detail": {"type": "string"}},
+                        }
+                    },
+                },
+            },
+            "definitions": {
+                "Legacy": {
+                    "type": "object",
+                    "properties": {"d": {"type": "string"}},
+                }
+            },
+        }
+        snapshot = copy.deepcopy(caller_schema)
+
+        provider = _provider(supports_structured_outputs=True)
+        await provider.complete_structured("?", json_schema=caller_schema)
+
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        props = wire["properties"]
+
+        assert wire["additionalProperties"] is False
+        assert wire["required"] == list(caller_schema["properties"].keys())
+
+        assert props["dup"]["type"] == ["object", "null"]
+        assert props["dup"]["additionalProperties"] is False
+        assert props["dup"]["required"] == ["b", "a"]
+        assert props["dup"]["properties"]["a"] == {"type": "string"}
+        assert props["dup"]["properties"]["b"] == {"type": "integer"}
+
+        assert props["nullable_obj"]["additionalProperties"] is False
+        assert props["nullable_obj"]["required"] == ["name"]
+        assert props["nullable_obj"]["properties"]["name"] == {
+            "type": ["string", "null"]
+        }
+
+        assert props["empty_obj"]["additionalProperties"] is False
+        assert "required" not in props["empty_obj"]
+
+        assert props["one"]["oneOf"][0]["additionalProperties"] is False
+        assert props["one"]["oneOf"][0]["required"] == ["x"]
+        assert props["one"]["oneOf"][0]["properties"]["x"] == {
+            "type": ["string", "null"]
+        }
+        assert props["one"]["oneOf"][1] == {"type": "null"}
+
+        assert props["all"]["allOf"] == snapshot["properties"]["all"]["allOf"]
+
+        assert props["tuple_prefix"]["prefixItems"][0]["additionalProperties"] is False
+        assert props["tuple_prefix"]["prefixItems"][0]["required"] == ["p"]
+        assert props["tuple_prefix"]["prefixItems"][0]["properties"]["p"] == {
+            "type": ["integer", "null"]
+        }
+
+        assert props["tuple_items"]["items"][0]["additionalProperties"] is False
+        assert props["tuple_items"]["items"][0]["required"] == ["i"]
+        assert props["tuple_items"]["items"][0]["properties"]["i"] == {
+            "type": ["boolean", "null"]
+        }
+
+        assert (
+            props["arr_contains"]["contains"]
+            == snapshot["properties"]["arr_contains"]["contains"]
+        )
+        assert props["negated"] == snapshot["properties"]["negated"]
+        assert props["conditional"] == snapshot["properties"]["conditional"]
+        assert (
+            props["patterned"]["patternProperties"]
+            == snapshot["properties"]["patterned"]["patternProperties"]
+        )
+        assert (
+            props["dependent"]["dependentSchemas"]
+            == snapshot["properties"]["dependent"]["dependentSchemas"]
+        )
+
+        legacy_node = wire["definitions"]["Legacy"]
+        assert legacy_node["additionalProperties"] is False
+        assert legacy_node["required"] == ["d"]
+        assert legacy_node["properties"]["d"] == {"type": ["string", "null"]}
+
+        assert caller_schema == snapshot
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_accepts_null_for_promoted_optional_property(
+        self, mock_openai
+    ):
+        """Response validation uses the strict wire schema, allowing promoted nulls."""
+        mock_openai.return_value = self._make_resp(
+            '{"queries": [{"query": "q", "aspect": null}]}'
+        )
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "queries": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "query": {"type": "string"},
+                                    "aspect": {"type": "string"},
+                                },
+                                "required": ["query"],
+                                "additionalProperties": False,
+                            },
+                        ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 3,
+                }
+            },
+            "required": ["queries"],
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"queries": [{"query": "q", "aspect": None}]}
+        wire_queries = mock_openai.call_args[1]["response_format"]["json_schema"][
+            "schema"
+        ]["properties"]["queries"]
+        assert "minItems" not in wire_queries
+        assert "maxItems" not in wire_queries
+        wire_obj = wire_queries["items"]["anyOf"][1]
+        assert wire_obj["required"] == ["query", "aspect"]
+        assert wire_obj["properties"]["aspect"] == {"type": ["string", "null"]}
+        assert caller_schema["properties"]["queries"]["minItems"] == 1
+        assert caller_schema["properties"]["queries"]["maxItems"] == 3
+        assert caller_schema["properties"]["queries"]["items"]["anyOf"][1][
+            "required"
+        ] == ["query"]
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_accepts_omitted_optional_property(
+        self, mock_openai
+    ):
+        """Strict wire promotes optional keys while validation accepts omitting them."""
+        mock_openai.return_value = self._make_resp('{"query": "q1"}')
+        caller_schema = {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "aspect": {"type": "string"},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"query": "q1"}
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["required"] == ["query", "aspect"]
+        assert wire["properties"]["aspect"] == {"type": ["string", "null"]}
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_oneof_ref_nullable_and_typed_enum_null(
+        self, mock_openai
+    ):
+        """Wire mode avoids duplicate oneOf null and handles typed enum with None."""
+        mock_openai.return_value = self._make_resp(
+            '{"oneof_ref": null, "typed_enum": null}'
+        )
+        caller_schema = {
+            "$defs": {
+                "NullableStr": {"type": ["string", "null"]},
+            },
+            "type": "object",
+            "properties": {
+                "oneof_ref": {
+                    "oneOf": [
+                        {"$ref": "#/$defs/NullableStr"},
+                        {"type": "integer"},
+                    ]
+                },
+                "typed_enum": {"type": "string", "enum": ["x", None]},
+            },
+        }
+
+        provider = _provider(supports_structured_outputs=True)
+        result = await provider.complete_structured("?", json_schema=caller_schema)
+
+        assert result == {"oneof_ref": None, "typed_enum": None}
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["properties"]["oneof_ref"]["oneOf"] == [
+            {"$ref": "#/$defs/NullableStr"},
+            {"type": "integer"},
+        ]
+        assert wire["properties"]["typed_enum"] == {
+            "type": ["string", "null"],
+            "enum": ["x", None],
+        }
+
+    @pytest.mark.asyncio
+    async def test_complete_structured_typed_normalizes_for_strict_mode(
+        self, mock_openai
+    ):
+        """complete_structured_typed fills required on the OpenAI wire path."""
+        from pydantic import BaseModel
+
+        class TypedPayload(BaseModel):
+            title: str
+            note: str | None = None
+
+        mock_openai.return_value = self._make_resp('{"title": "ok", "note": null}')
+        provider = _provider(supports_structured_outputs=True)
+
+        parsed = await provider.complete_structured_typed("?", TypedPayload)
+
+        assert parsed == TypedPayload(title="ok", note=None)
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["additionalProperties"] is False
+        assert wire["required"] == ["title", "note"]
+
+    @pytest.mark.asyncio
+    async def test_complete_structured_typed_handles_default_factory_nulls(
+        self, mock_openai
+    ):
+        """Promoted nulls on Field(default_factory=...) invoke the factory."""
+        import json
+
+        from pydantic import BaseModel, Field
+
+        class Child(BaseModel):
+            name: str
+            items: list[str] = Field(default_factory=list)
+
+        class Payload(BaseModel):
+            title: str
+            tags: list[str] = Field(default_factory=list)
+            opt_tags: list[str] | None = Field(default_factory=list)
+            note: str = "default"
+            child: Child = Field(default_factory=lambda: Child(name="fallback"))
+            children: list[Child] = Field(default_factory=list)
+
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "title": "ok",
+                    "tags": None,
+                    "opt_tags": None,
+                    "note": "default",
+                    "child": None,
+                    "children": [{"name": "c1", "items": None}],
+                }
+            )
+        )
+        provider = _provider(supports_structured_outputs=True)
+
+        parsed = await provider.complete_structured_typed("?", Payload)
+
+        assert parsed == Payload(
+            title="ok",
+            tags=[],
+            opt_tags=None,
+            note="default",
+            child=Child(name="fallback", items=[]),
+            children=[Child(name="c1", items=[])],
+        )
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["properties"]["tags"]["type"] == ["array", "null"]
+        assert wire["properties"]["note"]["type"] == "string"
+
+        # Non-null values pass through unchanged.
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "title": "ok",
+                    "tags": ["a"],
+                    "opt_tags": ["b"],
+                    "note": "custom",
+                    "child": {"name": "c0", "items": ["x"]},
+                    "children": [],
+                }
+            )
+        )
+        populated = await provider.complete_structured_typed("?", Payload)
+        assert populated == Payload(
+            title="ok",
+            tags=["a"],
+            opt_tags=["b"],
+            note="custom",
+            child=Child(name="c0", items=["x"]),
+            children=[],
+        )
+
+        # Required fields still reject null.
+        mock_openai.return_value = self._make_resp(
+            json.dumps(
+                {
+                    "title": None,
+                    "tags": None,
+                    "opt_tags": None,
+                    "note": "default",
+                    "child": None,
+                    "children": None,
+                }
+            )
+        )
+        with pytest.raises(RuntimeError, match="schema validation failed at title"):
+            await provider.complete_structured_typed("?", Payload)
+
+    @pytest.mark.asyncio
+    async def test_complete_structured_typed_union_branches_by_field_type(
+        self, mock_openai
+    ):
+        """Union members with shared keys match by type before restoring defaults."""
+        from pydantic import BaseModel, Field
+
+        class Text(BaseModel):
+            code: str
+            tags: list[str] = Field(default_factory=list)
+
+        class Numeric(BaseModel):
+            code: int
+            tags: list[str] = Field(default_factory=list)
+
+        class Wrapper(BaseModel):
+            item: Text | Numeric
+
+        provider = _provider(supports_structured_outputs=True)
+
+        mock_openai.return_value = self._make_resp(
+            '{"item": {"code": "hello", "tags": null}}'
+        )
+        parsed_text = await provider.complete_structured_typed("?", Wrapper)
+        assert parsed_text == Wrapper(item=Text(code="hello", tags=[]))
+
+        mock_openai.return_value = self._make_resp(
+            '{"item": {"code": 42, "tags": null}}'
+        )
+        parsed_num = await provider.complete_structured_typed("?", Wrapper)
+        assert parsed_num == Wrapper(item=Numeric(code=42, tags=[]))
+
+    @pytest.mark.asyncio
+    async def test_non_strict_complete_structured_typed_rejects_null_default_factory(
+        self, mock_openai
+    ):
+        """sso=False does not strip promoted nulls; null on non-nullable list fails."""
+        from pydantic import BaseModel, Field
+
+        class Payload(BaseModel):
+            title: str
+            tags: list[str] = Field(default_factory=list)
+
+        mock_openai.return_value = self._make_resp('{"title": "ok", "tags": null}')
+        provider = _provider(supports_structured_outputs=False)
+
+        with pytest.raises(RuntimeError, match="schema validation failed at tags"):
+            await provider.complete_structured_typed("?", Payload)
+
+    @pytest.mark.asyncio
+    async def test_native_json_schema_rejects_null_for_originally_required_properties(
+        self, mock_openai
+    ):
+        """All-required caller schemas (e.g. autodoc IA, gap detection) reject null."""
+        from chunkhound.autodoc.ia import _site_ia_schema
+
+        ia_schema = _site_ia_schema()
+        mock_openai.return_value = self._make_resp('{"nav": null, "glossary": []}')
+        provider = _provider(supports_structured_outputs=True)
+
+        with pytest.raises(RuntimeError, match="schema validation failed at nav"):
+            await provider.complete_structured("?", json_schema=ia_schema)
+
+        wire = mock_openai.call_args[1]["response_format"]["json_schema"]["schema"]
+        assert wire["properties"]["nav"]["type"] == "object"
+        assert wire["properties"]["glossary"]["type"] == "array"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structured", [False, True], ids=["text", "structured"])

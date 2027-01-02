@@ -14,6 +14,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
+    normalize_schema_for_structured_outputs,
 )
 from chunkhound.providers.llm.openai_compatible_provider import OpenAICompatibleProvider
 from chunkhound.utils.json_extraction import build_schema_system_instruction
@@ -389,14 +390,21 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
         if resolved_max_tokens is not None:
             request_params["max_output_tokens"] = resolved_max_tokens
 
+        validation_schema = json_schema
         if self._supports_structured_outputs:
+            wire_schema = normalize_schema_for_structured_outputs(
+                json_schema, require_all_properties=True
+            )
+            validation_schema = normalize_schema_for_structured_outputs(
+                json_schema, widen_optional_properties=True
+            )
             # Responses API uses text.format for native structured outputs.
             request_params["text"] = {
                 "format": {
                     "type": "json_schema",
                     "name": "structured_response",
                     "strict": True,
-                    "schema": json_schema,
+                    "schema": wire_schema,
                 }
             }
         else:
@@ -472,7 +480,7 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
                 )
 
             # Parse JSON
-            parsed = self._parse_structured_response(content, json_schema)
+            parsed = self._parse_structured_response(content, validation_schema)
             return parsed
 
         except json.JSONDecodeError as e:

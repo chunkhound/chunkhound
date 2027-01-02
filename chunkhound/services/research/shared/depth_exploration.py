@@ -510,7 +510,7 @@ Output JSON with queries array."""
             elif (
                 isinstance(item, dict)
                 and isinstance(item.get("query"), str)
-                and isinstance(item.get("aspect", ""), str)
+                and (item.get("aspect") is None or isinstance(item["aspect"], str))
                 and set(item) <= {"query", "aspect"}
             ):
                 logger.debug(
