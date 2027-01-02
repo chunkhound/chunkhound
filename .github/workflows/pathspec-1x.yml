@@ -1,0 +1,41 @@
+name: Newest pathspec 1.x
+
+# ignore_engine reads pathspec's compiled patterns, whose regex shape is not
+# public API. The lock pins pathspec 0.12, so ci.yml covers 0.12; this workflow
+# runs the ignore tests on the newest 1.x, which is what a fresh install
+# resolves. A pathspec release that changes the shape fails here, on a schedule
+# rather than on an unrelated PR.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pathspec-1x:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # hatch-vcs requires tags
+
+      - uses: ./.github/actions/ci-python-setup
+        with:
+          python-version: "3.14"
+
+      - name: Install newest pathspec 1.x over the lock
+        run: |
+          uv pip install "pathspec>=1,<2"
+          uv run --no-sync python -c "import pathspec; print('pathspec', pathspec.__version__)"
+
+      - name: Run ignore tests on pathspec 1.x
+        run: >
+          uv run --no-sync pytest
+          tests/ignore
+          tests/realtime/test_filter_consistency_realtime_cleanup.py
+          -v

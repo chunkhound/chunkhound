@@ -22,6 +22,7 @@ from chunkhound.database_factory import DatabaseServices
 from chunkhound.providers.database.serial_executor import (
     COMPACTION_OPERATION_TIMEOUT_SECONDS,
 )
+from chunkhound.services.realtime_path_filter import RealtimePathFilter
 from chunkhound.watchman import (
     PrivateWatchmanSidecar,
     WatchmanCliSession,
@@ -132,6 +133,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self.watchman_scope_plan: WatchmanScopePlan | None = None
         self.watchman_subscription_queue: asyncio.Queue[dict[str, object]] | None = None
         self.failed_files: set[str] = set()
+        self._warnings: dict[str | None, tuple[str, str]] = {}
         self._last_warning: str | None = None
         self._last_warning_at: str | None = None
         self._last_error: str | None = None
@@ -231,9 +233,12 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     def _discover_nested_linux_mount_roots(watch_path: Path) -> tuple[Path, ...]:
         return discover_nested_linux_mount_roots(watch_path)
 
-    @staticmethod
-    def _discover_nested_windows_junction_scopes(watch_path: Path) -> Any:
-        return discover_nested_windows_junction_scopes(watch_path)
+    def _discover_nested_windows_junction_scopes(self, watch_path: Path) -> Any:
+        # Judged by the same filter the root scope's events go through.
+        path_filter = RealtimePathFilter(config=self.config, root_path=watch_path)
+        return discover_nested_windows_junction_scopes(
+            watch_path, excludes_directory=path_filter.excludes_directory
+        )
 
     @staticmethod
     def _build_watchman_scope_plan(
