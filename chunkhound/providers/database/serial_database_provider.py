@@ -2,7 +2,7 @@
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -354,6 +354,8 @@ class SerialDatabaseProvider(ABC):
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic vector search if supported."""
         if not hasattr(self, "_executor_search_semantic"):
@@ -368,6 +370,8 @@ class SerialDatabaseProvider(ABC):
             offset,
             threshold,
             path_filter,
+            chunk_types,
+            languages,
         )
 
     def search_regex(
@@ -376,13 +380,21 @@ class SerialDatabaseProvider(ABC):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search if supported (synchronous)."""
         if not hasattr(self, "_executor_search_regex"):
             return [], {"error": "Regex search not supported by this provider"}
 
         return self._execute_in_db_thread_sync(
-            "search_regex", pattern, page_size, offset, path_filter
+            "search_regex",
+            pattern,
+            page_size,
+            offset,
+            path_filter,
+            chunk_types,
+            languages,
         )
 
     async def search_regex_async(
@@ -391,13 +403,21 @@ class SerialDatabaseProvider(ABC):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Async variant of search_regex."""
         if not hasattr(self, "_executor_search_regex"):
             return [], {"error": "Regex search not supported by this provider"}
 
         return await self._execute_in_db_thread(
-            "search_regex", pattern, page_size, offset, path_filter
+            "search_regex",
+            pattern,
+            page_size,
+            offset,
+            path_filter,
+            chunk_types,
+            languages,
         )
 
     async def get_chunk_similarities_async(

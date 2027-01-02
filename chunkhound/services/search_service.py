@@ -1,6 +1,7 @@
 """Search service for ChunkHound - handles semantic and regex search operations."""
 
 import asyncio
+from collections.abc import Sequence
 from typing import Any
 
 from loguru import logger
@@ -65,6 +66,8 @@ class SearchService(BaseService):
         force_strategy: str | None = None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic search using vector similarity.
 
@@ -82,6 +85,8 @@ class SearchService(BaseService):
             model: Optional specific model to use
             path_filter: Optional relative path to limit search scope
                 (e.g., 'src/', 'tests/')
+            chunk_types: Optional chunk types to limit the search to
+            languages: Optional languages to limit the search to
             force_strategy: Optional strategy override ('single_hop', 'multi_hop')
             time_limit: Optional time limit for multi-hop expansion (default: 5.0s)
             result_limit: Optional result limit for multi-hop expansion (default: 500, None = unlimited)
@@ -142,6 +147,8 @@ class SearchService(BaseService):
                     provider=search_provider,
                     model=search_model,
                     path_filter=path_filter,
+                    chunk_types=chunk_types,
+                    languages=languages,
                     time_limit=time_limit,
                     result_limit=result_limit,
                 )
@@ -156,6 +163,8 @@ class SearchService(BaseService):
                     provider=search_provider,
                     model=search_model,
                     path_filter=path_filter,
+                    chunk_types=chunk_types,
+                    languages=languages,
                 )
 
             # Enhance results with additional metadata
@@ -176,6 +185,8 @@ class SearchService(BaseService):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content (synchronous).
 
@@ -185,6 +196,8 @@ class SearchService(BaseService):
             offset: Starting position for pagination
             path_filter: Optional relative path to limit search scope
                 (e.g., 'src/', 'tests/')
+            chunk_types: Optional chunk types to limit the search to
+            languages: Optional languages to limit the search to
 
         Returns:
             Tuple of (results, pagination_metadata)
@@ -198,6 +211,8 @@ class SearchService(BaseService):
                 page_size=page_size,
                 offset=offset,
                 path_filter=path_filter,
+                chunk_types=chunk_types,
+                languages=languages,
             )
 
             # Enhance results with additional metadata
@@ -222,6 +237,8 @@ class SearchService(BaseService):
         offset: int = 0,
         path_filter: str | None = None,
         query: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content (asynchronous).
 
@@ -234,6 +251,8 @@ class SearchService(BaseService):
             offset: Starting position for pagination
             path_filter: Optional relative path to limit search scope
                 (e.g., 'src/', 'tests/')
+            chunk_types: Optional chunk types to limit the search to
+            languages: Optional languages to limit the search to
             query: Optional natural-language query used to score results via
                 cosine similarity against stored chunk embeddings.  When set and
                 an embedding provider is available, each returned chunk receives
@@ -251,6 +270,8 @@ class SearchService(BaseService):
                 page_size=page_size,
                 offset=offset,
                 path_filter=path_filter,
+                chunk_types=chunk_types,
+                languages=languages,
             )
 
             # Score by cosine similarity before enhancement so similarity_percentage

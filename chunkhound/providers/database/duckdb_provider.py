@@ -17,7 +17,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -27,6 +27,7 @@ from loguru import logger
 from chunkhound.core.exceptions import DatabaseError
 from chunkhound.core.index_format import INDEX_FORMAT_VERSION
 from chunkhound.core.models import Chunk, Embedding, File
+from chunkhound.core.search_scope import normalize_scope_filters
 from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.core.utils import normalize_path_for_lookup
 
@@ -3929,6 +3930,36 @@ class DuckDBProvider(SerialDatabaseProvider):
             return f"%/{escaped}_%"
         return f"%/{escaped}/%"
 
+    def _build_scope_conditions(
+        self,
+        normalized_path: str | None,
+        chunk_types: Sequence[str] | None,
+        languages: Sequence[str] | None,
+    ) -> tuple[list[str], list[Any]]:
+        """SQL conditions, with their parameters, that limit a search's scope.
+
+        They refer to the chunks table as ``c`` and the files table as ``f``.
+        """
+        conditions: list[str] = []
+        params: list[Any] = []
+        if normalized_path is not None:
+            # Prepend / so %/repo_a/% only matches repo_a as a complete directory
+            # component.
+            conditions.append("CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'")
+            params.append(self._build_path_like_pattern(normalized_path))
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
+        )
+        for column, values in (
+            ("c.chunk_type", chunk_types),
+            ("f.language", languages),
+        ):
+            if values:
+                placeholders = ", ".join("?" for _ in values)
+                conditions.append(f"{column} IN ({placeholders})")
+                params.extend(values)
+        return conditions, params
+
     def search_semantic(
         self,
         query_embedding: list[float],
@@ -3938,6 +3969,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         offset: int = 0,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform semantic vector search using HNSW index with multi-dimension support.
 
@@ -3945,6 +3978,9 @@ class DuckDBProvider(SerialDatabaseProvider):
         # ACCURACY: Cosine similarity metric
         # OPTIMIZATION: Dimension-specific tables (1536D, 3072D, etc.)
         """
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
+        )
         return self._execute_in_db_thread_sync(
             "search_semantic",
             query_embedding,
@@ -3954,6 +3990,8 @@ class DuckDBProvider(SerialDatabaseProvider):
             offset,
             threshold,
             path_filter,
+            chunk_types,
+            languages,
         )
 
     def _executor_search_semantic(
@@ -3967,6 +4005,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         offset: int,
         threshold: float | None,
         path_filter: str | None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Executor method for search_semantic - runs in DB thread."""
         try:
@@ -4004,9 +4044,10 @@ class DuckDBProvider(SerialDatabaseProvider):
 
             # Both shapes score into (chunk_id, similarity), so no vector passes
             # through the chunk/file joins, and fetch chunk rows for the page only.
-            # - Path-scoped: find the eligible chunk ids (chunk and file present,
-            #   path matches), then score only their embeddings, so a narrow
-            #   filter scores its own chunks rather than the whole corpus.
+            # - Scoped: find the eligible chunk ids (chunk and file present, and
+            #   path, chunk type and language match), then score only their
+            #   embeddings, so a narrow filter scores its own chunks rather than
+            #   the whole corpus.
             # - Unscoped: score every embedding, then join to drop any whose
             #   chunk or file is gone. Finding eligible ids first here makes
             #   DuckDB hash the embeddings side, vectors included, which is as
@@ -4026,19 +4067,17 @@ class DuckDBProvider(SerialDatabaseProvider):
             )
             params: list[Any] = []
 
-            path_like: str | None = None
-            if normalized_path is not None:
-                path_like = self._build_path_like_pattern(normalized_path)
-
-            if path_like is not None:
-                # Prepend / so %/repo_a/% only matches repo_a as a complete directory component.
-                params.extend([path_like, query_embedding, provider, model])
+            scope_conditions, scope_params = self._build_scope_conditions(
+                normalized_path, chunk_types, languages
+            )
+            if scope_conditions:
+                params.extend([*scope_params, query_embedding, provider, model])
                 ranked = f"""
                 eligible AS (
                     SELECT c.id AS chunk_id
                     FROM chunks c
                     JOIN files f ON c.file_id = f.id
-                    WHERE CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'
+                    WHERE {" AND ".join(scope_conditions)}
                 ),
                 candidates AS MATERIALIZED (
                     SELECT e.chunk_id, {similarity} AS similarity
@@ -4169,13 +4208,46 @@ class DuckDBProvider(SerialDatabaseProvider):
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Perform regex search on code content."""
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
+        )
         return cast(
             tuple[list[dict[str, Any]], dict[str, Any]],
             self._execute_in_db_thread_sync(
-                "search_regex", pattern, page_size, offset, path_filter
+                "search_regex",
+                pattern,
+                page_size,
+                offset,
+                path_filter,
+                chunk_types,
+                languages,
             ),
+        )
+
+    async def search_regex_async(
+        self,
+        pattern: str,
+        page_size: int = 10,
+        offset: int = 0,
+        path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Async regex search; validate filters before the DB-thread dispatch."""
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
+        )
+        return await super().search_regex_async(
+            pattern,
+            page_size=page_size,
+            offset=offset,
+            path_filter=path_filter,
+            chunk_types=chunk_types,
+            languages=languages,
         )
 
     def search_chunks_regex(
@@ -4197,6 +4269,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         page_size: int,
         offset: int,
         path_filter: str | None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Executor method for search_regex - runs in DB thread."""
         try:
@@ -4207,9 +4281,11 @@ class DuckDBProvider(SerialDatabaseProvider):
             where_conditions = ["regexp_matches(c.code, ?)"]
             params = [pattern]
 
-            if normalized_path is not None:
-                where_conditions.append("CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'")
-                params.append(self._build_path_like_pattern(normalized_path))
+            scope_conditions, scope_params = self._build_scope_conditions(
+                normalized_path, chunk_types, languages
+            )
+            where_conditions.extend(scope_conditions)
+            params.extend(scope_params)
 
             where_clause = " AND ".join(where_conditions)
 
@@ -4317,8 +4393,13 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given chunk using its embedding."""
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
+        )
         return self._execute_in_db_thread_sync(
             "find_similar_chunks",
             chunk_id,
@@ -4327,6 +4408,8 @@ class DuckDBProvider(SerialDatabaseProvider):
             limit,
             threshold,
             path_filter,
+            chunk_types,
+            languages,
         )
 
     def _executor_find_similar_chunks(
@@ -4339,6 +4422,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int,
         threshold: float | None,
         path_filter: str | None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Executor method for find_similar_chunks - runs in DB thread."""
         try:
@@ -4413,12 +4498,15 @@ class DuckDBProvider(SerialDatabaseProvider):
                 f"AND distance <= {threshold}" if threshold is not None else ""
             )
 
-            # Optional path scoping condition
-            path_condition = ""
+            # Optional path, chunk type and language scoping conditions
             params: list[Any] = [target_embedding, provider, model, chunk_id]
-            if normalized_path is not None:
-                path_condition = "AND CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'"
-                params.append(self._build_path_like_pattern(normalized_path))
+            scope_conditions, scope_params = self._build_scope_conditions(
+                normalized_path, chunk_types, languages
+            )
+            scope_condition = "".join(
+                f" AND {condition}" for condition in scope_conditions
+            )
+            params.extend(scope_params)
 
             # Query for similar chunks (exclude the original chunk)
             # Cast the target embedding to match the table's embedding type
@@ -4440,7 +4528,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 WHERE e.provider = ?
                 AND e.model = ?
                 AND c.id != ?
-                {path_condition}
+                {scope_condition}
                 {threshold_condition}
                 ORDER BY distance ASC NULLS LAST
                 LIMIT ?
@@ -4483,8 +4571,13 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given embedding vector."""
+        chunk_types, languages = normalize_scope_filters(
+            chunk_types, languages, deduplicate=True
+        )
         return cast(
             list[dict[str, Any]],
             self._execute_in_db_thread_sync(
@@ -4495,6 +4588,8 @@ class DuckDBProvider(SerialDatabaseProvider):
                 limit,
                 threshold,
                 path_filter,
+                chunk_types,
+                languages,
             ),
         )
 
@@ -4508,6 +4603,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int,
         threshold: float | None,
         path_filter: str | None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Executor method for search_by_embedding - runs in DB thread."""
         try:
@@ -4522,15 +4619,16 @@ class DuckDBProvider(SerialDatabaseProvider):
                 )
                 return []
 
-            # Build path filter condition
+            # Build scope conditions (path, chunk types, languages)
             normalized_path = self._validate_and_normalize_path_filter(path_filter)
-            path_condition = ""
+            scope_conditions, scope_params = self._build_scope_conditions(
+                normalized_path, chunk_types, languages
+            )
+            scope_condition = ""
             query_params: list[Any] = [query_embedding, provider, model]
-
-            if normalized_path is not None:
-                path_pattern = self._build_path_like_pattern(normalized_path)
-                path_condition = "AND CONCAT('/', f.path, '/') LIKE ? ESCAPE '\\'"
-                query_params.append(path_pattern)
+            if scope_conditions:
+                scope_condition = "AND " + " AND ".join(scope_conditions)
+                query_params.extend(scope_params)
             query_params.append(limit)
 
             # Build threshold condition
@@ -4555,7 +4653,7 @@ class DuckDBProvider(SerialDatabaseProvider):
                 JOIN files f ON c.file_id = f.id
                 WHERE e.provider = ?
                 AND e.model = ?
-                {path_condition}
+                {scope_condition}
                 {threshold_condition}
                 ORDER BY distance ASC NULLS LAST
                 LIMIT ?

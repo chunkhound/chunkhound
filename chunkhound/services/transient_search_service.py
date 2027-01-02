@@ -714,6 +714,19 @@ class TransientSearchService:
             )
         return outputs
 
+    def _refuse_scope(
+        self, chunk_types: Sequence[str] | None, languages: Sequence[str] | None
+    ) -> None:
+        """Raise for filters that the transient index does not have.
+
+        Ignoring them would return chunks that the caller asked to leave out.
+        """
+        if self._vector_source != "db" and (chunk_types or languages):
+            raise ValueError(
+                "chunk_types and languages cannot be combined with commit_range/"
+                "commit_hash/last_n_commits unless vector_source='db'."
+            )
+
     async def search_semantic(
         self,
         query: str,
@@ -726,12 +739,15 @@ class TransientSearchService:
         force_strategy: str | None = None,
         time_limit: float | None = None,
         result_limit: int | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Search semantically across the selected vector sources.
 
         ``time_limit`` only bounds DB multi-hop exploration. It does not bound
         transient streaming or the combined final rerank.
         """
+        self._refuse_scope(chunk_types, languages)
         if not query or not query.strip():
             raise ValueError("Search query must not be blank")
         if self._vector_source == "db":
@@ -746,6 +762,8 @@ class TransientSearchService:
                 force_strategy=force_strategy,
                 time_limit=time_limit,
                 result_limit=result_limit,
+                chunk_types=chunk_types,
+                languages=languages,
             )
         if offset + page_size > _MAX_RESULT_WINDOW:
             raise ValueError(
@@ -990,9 +1008,17 @@ class TransientSearchService:
         page_size: int = 10,
         offset: int = 0,
         path_filter: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        self._refuse_scope(chunk_types, languages)
         return self._original.search_regex(
-            pattern, page_size=page_size, offset=offset, path_filter=path_filter
+            pattern,
+            page_size=page_size,
+            offset=offset,
+            path_filter=path_filter,
+            chunk_types=chunk_types,
+            languages=languages,
         )
 
     async def _search_transient_regex(
@@ -1064,7 +1090,10 @@ class TransientSearchService:
         offset: int = 0,
         path_filter: str | None = None,
         query: str | None = None,
+        chunk_types: Sequence[str] | None = None,
+        languages: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        self._refuse_scope(chunk_types, languages)
         if self._vector_source == "db":
             return await self._original.search_regex_async(
                 pattern,
@@ -1072,6 +1101,8 @@ class TransientSearchService:
                 offset=offset,
                 path_filter=path_filter,
                 query=query,
+                chunk_types=chunk_types,
+                languages=languages,
             )
         if self._vector_source == "diff":
             return await self._search_transient_regex(
