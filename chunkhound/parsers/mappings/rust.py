@@ -6,10 +6,14 @@ semantic concepts used by the unified parser.
 """
 
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import tree_sitter_rust as ts_rust
+from tree_sitter import Language as TSLanguage
 from tree_sitter import Node
+from tree_sitter import Parser as TSParser
 
 from chunkhound.core.types.common import Language
 from chunkhound.parsers.mappings.base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
@@ -88,13 +92,13 @@ class RustMapping(BaseMapping):
                 name: (identifier) @name
             ) @definition
 
+            ; In a trait or an extern block
+            (function_signature_item
+                name: (identifier) @name
+            ) @definition
+
             (impl_item
                 type: (_) @impl_type
-                body: (declaration_list
-                    (function_item
-                        name: (identifier) @name
-                    ) @method
-                )*
             ) @definition
 
             (struct_item
@@ -174,8 +178,11 @@ class RustMapping(BaseMapping):
 
         elif concept == UniversalConcept.IMPORT:
             return """
-            (use_declaration) @definition
+            (use_declaration
+                argument: (_) @use_clause
+            ) @definition
 
+            ; mod name; is another file, a mod with a body is a definition
             (mod_item
                 name: (identifier) @mod_name
                 !body
@@ -205,27 +212,22 @@ class RustMapping(BaseMapping):
         source = content.decode("utf-8")
 
         if concept == UniversalConcept.DEFINITION:
-            # Try to get the name from various capture groups
             if "name" in captures:
-                name_node = captures["name"]
-                name = self.get_node_text(name_node, source).strip()
-
-                # For impl methods, prepend the impl type
-                if "impl_type" in captures:
-                    impl_type_node = captures["impl_type"]
-                    impl_type = self.get_node_text(impl_type_node, source).strip()
-                    # Clean up generic parameters for display
-                    if "<" in impl_type:
-                        impl_type = impl_type.split("<")[0]
-                    return f"{impl_type}::{name}"
-
+                name = self.get_node_text(captures["name"], source).strip()
+                # Methods of an impl block are called Foo::new
+                def_node = captures.get("definition")
+                if type_node := self._enclosing_impl_type(def_node):
+                    return f"{self._type_name(type_node, source)}::{name}"
                 return name
 
-            # For impl blocks without specific method
             if "impl_type" in captures:
-                impl_type_node = captures["impl_type"]
-                impl_type = self.get_node_text(impl_type_node, source).strip()
-                return f"impl_{impl_type}"
+                # impl<T> Shape for Box<T> is called impl_Shape_for_Box
+                name = self._type_name(captures["impl_type"], source)
+                trait_node = captures["definition"].child_by_field_name("trait")
+                if trait_node is not None:
+                    trait = self._type_name(trait_node, source)
+                    return f"impl_{trait}_for_{name}"
+                return f"impl_{name}"
 
             return "unnamed_definition"
 
@@ -265,19 +267,7 @@ class RustMapping(BaseMapping):
 
         elif concept == UniversalConcept.IMPORT:
             if "use_clause" in captures:
-                use_node = captures["use_clause"]
-                use_text = self.get_node_text(use_node, source).strip()
-                # Extract the last part of the use path
-                parts = use_text.replace("::", "/").split("/")
-                if parts:
-                    last_part = parts[-1].strip("{}")
-                    # Handle glob imports
-                    if last_part == "*":
-                        if len(parts) > 1:
-                            return f"use_{parts[-2]}_all"
-                        return "use_glob"
-                    return f"use_{last_part}"
-                return "use_unknown"
+                return f"use_{self._use_name(captures['use_clause'], source)}"
             elif "mod_name" in captures:
                 mod_node = captures["mod_name"]
                 mod_name = self.get_node_text(mod_node, source).strip()
@@ -293,6 +283,67 @@ class RustMapping(BaseMapping):
             return "file_structure"
 
         return "unnamed"
+
+    def _type_name(self, node: Node, source: str) -> str:
+        """Get the name of a type without its path, generics, &, * or dyn."""
+        while True:
+            if node.type in ("reference_type", "pointer_type", "generic_type"):
+                inner = node.child_by_field_name("type")
+            elif node.type == "scoped_type_identifier":
+                inner = node.child_by_field_name("name")
+            elif node.type == "dynamic_type":
+                inner = node.child_by_field_name("trait")
+            elif node.type == "bounded_type":  # dyn Foo + Send
+                inner = node.named_children[0]
+            else:
+                return self.get_node_text(node, source).strip()
+            if inner is None:
+                return self.get_node_text(node, source).strip()
+            node = inner
+
+    def _enclosing_impl_type(self, node: Node | None) -> Node | None:
+        """Get the type of the impl block that a method is directly in."""
+        if node is None or node.type != "function_item" or node.parent is None:
+            return None
+        impl = node.parent.parent
+        if impl is None or impl.type != "impl_item":
+            return None
+        return impl.child_by_field_name("type")
+
+    def _use_name(self, node: Node, source: str) -> str:
+        """Get the name a use declaration brings into scope.
+
+        For several names it is the module that they come from.
+        """
+        if node.type == "use_as_clause":
+            alias = node.child_by_field_name("alias")
+            # use foo::Bar as _ brings no name into scope, so keep the original
+            if alias is not None and self.get_node_text(alias, source) != "_":
+                node = alias
+            else:
+                node = node.child_by_field_name("path") or node
+        elif node.type == "use_wildcard":
+            # The path is its only child: use super::*
+            path = next(iter(node.named_children), None)
+            return f"{self._use_name(path, source)}_all" if path else "all"
+        elif node.type == "use_list":
+            names = [self._use_name(child, source) for child in node.named_children]
+            return "_".join(names)
+        elif node.type == "scoped_use_list":
+            return self._use_group_name(node, source)
+        return self.get_node_text(node, source).strip().split("::")[-1]
+
+    def _use_group_name(self, node: Node, source: str) -> str:
+        """Name a::{..} by its items if the path alone does not tell it apart."""
+        path = node.child_by_field_name("path")
+        braces = node.child_by_field_name("list")
+        children = braces.named_children if braces else []
+        items = [c for c in children if not c.type.endswith("comment")]
+        prefix = self._use_name(path, source) if path else ""
+        single = len(items) == 1 and items[0].type != "self"
+        if path is None or single or prefix in ("crate", "self", "super"):
+            return "_".join(self._use_name(i, source) for i in items) or "group"
+        return self._use_name(path, source)
 
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
@@ -330,10 +381,14 @@ class RustMapping(BaseMapping):
                 metadata["node_type"] = def_node.type
 
                 # For functions, extract parameters, return type, and attributes
-                if def_node.type == "function_item":
+                if def_node.type in ("function_item", "function_signature_item"):
                     metadata["kind"] = "function"
                     params = self._extract_function_parameters(def_node, source)
                     metadata["parameters"] = params
+                    if type_node := self._enclosing_impl_type(def_node):
+                        # As written, without generics
+                        text = self.get_node_text(type_node, source).strip()
+                        metadata["impl_type"] = text.split("<")[0]
                     return_type = self._extract_function_return_type(def_node, source)
                     if return_type:
                         metadata["return_type"] = return_type
@@ -354,6 +409,7 @@ class RustMapping(BaseMapping):
                 # For impl blocks
                 elif def_node.type == "impl_item":
                     metadata["kind"] = "impl"
+                    metadata["chunk_type_hint"] = "class"
                     if "impl_type" in captures:
                         impl_type_node = captures["impl_type"]
                         metadata["impl_type"] = self.get_node_text(
@@ -372,7 +428,6 @@ class RustMapping(BaseMapping):
                 # For structs, enums and unions
                 elif def_node.type in ["struct_item", "enum_item", "union_item"]:
                     metadata["kind"] = def_node.type.replace("_item", "")
-
                     # Extract generics
                     generics = self._extract_generics(def_node, source)
                     if generics:
@@ -451,8 +506,10 @@ class RustMapping(BaseMapping):
                     metadata["is_glob"] = True
 
                 # Detect aliased imports
-                if " as " in use_text:
+                nodes = self.walk_tree(use_node)
+                if any(n and n.type == "use_as_clause" for n in nodes):
                     metadata["is_aliased"] = True
+                if use_node.type == "use_as_clause":
                     parts = use_text.split(" as ")
                     if len(parts) == 2:
                         metadata["original_name"] = parts[0].strip()
@@ -492,43 +549,15 @@ class RustMapping(BaseMapping):
         return metadata
 
     def _extract_function_parameters(self, func_node: Node, source: str) -> list[str]:
-        """Extract parameter types from a Rust function node."""
-        parameters = []
-
-        # Find parameters node
-        params_node = None
-        for child in self.walk_tree(func_node):
-            if child and child.type == "parameters":
-                params_node = child
-                break
-
-        if params_node:
-            # Find parameter nodes
-            param_nodes = self.find_children_by_type(params_node, "parameter")
-            for param_node in param_nodes:
-                # Extract parameter pattern and type
-                pattern_text = ""
-                type_text = ""
-
-                for i in range(param_node.child_count):
-                    child = param_node.child(i)
-                    if child is None:
-                        continue
-
-                    if child.type in ["identifier", "self"]:
-                        pattern_text = self.get_node_text(child, source).strip()
-                    elif child.type == ":" and i + 1 < param_node.child_count:
-                        # Next node should be the type
-                        type_child = param_node.child(i + 1)
-                        if type_child:
-                            type_text = self.get_node_text(type_child, source).strip()
-
-                if pattern_text and type_text:
-                    parameters.append(f"{pattern_text}: {type_text}")
-                elif pattern_text:
-                    parameters.append(pattern_text)
-
-        return parameters
+        """Get the parameters of a Rust function as written, self included."""
+        parameters = func_node.child_by_field_name("parameters")
+        if parameters is None:
+            return []
+        return [
+            " ".join(self.get_node_text(child, source).split())
+            for child in parameters.named_children
+            if child.type in ("parameter", "self_parameter", "variadic_parameter")
+        ]
 
     def _extract_function_return_type(self, func_node: Node, source: str) -> str | None:
         """Extract return type from a Rust function node."""
@@ -747,53 +776,194 @@ class RustMapping(BaseMapping):
     ) -> list[Path]:
         """Resolve Rust use/mod statement to file path."""
 
-        # Handle mod declarations: mod foo;
-        mod_match = re.search(r"mod\s+(\w+)\s*;", import_text)
-        if mod_match:
-            mod_name = mod_match.group(1)
-            source_dir = source_file.parent
-
-            # Try mod_name.rs
-            mod_file = source_dir / f"{mod_name}.rs"
-            if mod_file.exists():
-                return [mod_file]
-
-            # Try mod_name/mod.rs
-            mod_file = source_dir / mod_name / "mod.rs"
-            if mod_file.exists():
-                return [mod_file]
-
-            return []
-
-        # Handle use statements: use crate::foo::bar;
-        use_match = re.search(
-            r"use\s+(?:crate|self|super)::(\w+(?:::\w+)*)", import_text
+        source_file = (
+            source_file if source_file.is_absolute() else base_dir / source_file
         )
-        if use_match:
-            path_parts = use_match.group(1).split("::")
-
-            # Start from src/ for crate:: imports
-            search_dir = base_dir / "src"
-            if not search_dir.exists():
-                search_dir = base_dir
-
-            # Walk the module path
-            # All but last (which might be item, not module)
-            for part in path_parts[:-1]:
-                mod_file = search_dir / f"{part}.rs"
-                if mod_file.exists():
-                    return [mod_file]
-                mod_dir = search_dir / part
-                if mod_dir.is_dir():
-                    search_dir = mod_dir
-
-            # Try the last part
-            last = path_parts[-1]
-            mod_file = search_dir / f"{last}.rs"
-            if mod_file.exists():
-                return [mod_file]
-            mod_file = search_dir / last / "mod.rs"
-            if mod_file.exists():
-                return [mod_file]
-
+        if mod_match := re.search(r"\bmod\s+(\w+)\s*;", import_text):
+            found = _declared_module(source_file, mod_match.group(1))
+            return [found] if found else []
+        if use_match := re.search(r"\buse\s+(.+?)\s*;", import_text, re.DOTALL):
+            return _use_targets(use_match.group(1), source_file, base_dir)
         return []
+
+
+def _module_dir(source_file: Path) -> Path:
+    """Get the folder of a file's submodules: a.rs has a/b.rs, mod.rs has b.rs."""
+    if source_file.name in ("mod.rs", "lib.rs", "main.rs"):
+        return source_file.parent
+    return source_file.parent / source_file.stem
+
+
+def _declared_module(source_file: Path, name: str) -> Path | None:
+    """Get the file of ``mod name;``."""
+    # A crate root such as src/bin/tool.rs has its modules beside it
+    return _module_file(_module_dir(source_file), name) or _module_file(
+        source_file.parent, name
+    )
+
+
+def _use_targets(tree: str, source_file: Path, base_dir: Path) -> list[Path]:
+    """Get the files that a use tree imports from."""
+    resolved: list[Path] = []
+    for path in _expand_use(tree):
+        parts = path.split("::")
+        # self and super start at the inline module (mod tests { ... }) that the
+        # statement is in, and the same statement can be in more than one
+        scopes: list[list[str]] = [[]]
+        if parts[0] in ("self", "super"):
+            scopes = _inline_modules(tree, source_file)
+        for scope in scopes:
+            found = _use_target(parts, scope, source_file, base_dir)
+            if found and found != source_file and found not in resolved:
+                resolved.append(found)
+    return resolved
+
+
+def _use_target(
+    parts: list[str], scope: list[str], source_file: Path, base_dir: Path
+) -> Path | None:
+    """Get the file of one use path written inside the inline modules of scope."""
+    directory, rest = _use_start(parts, scope, source_file, base_dir)
+    if directory is None:
+        return None
+    found = _root_file(directory)
+    for part in rest:
+        module = _module_file(directory, part)
+        if module is None:
+            # The rest are items of this module
+            break
+        found = module
+        directory /= part
+    return found
+
+
+def _use_start(
+    parts: list[str], scope: list[str], source_file: Path, base_dir: Path
+) -> tuple[Path | None, list[str]]:
+    """Get the folder a use path starts from, and the names to follow from it."""
+    modules, rest = list(scope), list(parts)
+    directory = _module_dir(source_file)
+    if rest[0] == "crate":
+        return _crate_dir(source_file, base_dir), rest[1:]
+    if rest[0] == "self":
+        rest.pop(0)
+    elif rest[0] != "super":
+        # A module of this file, or of the crate root as 2015 edition paths
+        # write it. Anything else is another crate.
+        places = (directory, _crate_dir(source_file, base_dir))
+        return next((p for p in places if _module_file(p, rest[0])), None), rest
+    while rest and rest[0] == "super":
+        # super leaves the inline modules first, and then the file
+        if modules:
+            modules.pop()
+        else:
+            directory = directory.parent
+        rest.pop(0)
+    return directory.joinpath(*modules), rest
+
+
+def _use_key(tree: str) -> str:
+    """A use tree without comments and spacing, to find it again in its file."""
+    return "".join(re.sub(r"//[^\n]*", "", tree).split())
+
+
+def _inline_modules(tree: str, source_file: Path) -> list[list[str]]:
+    """Get the names of the inline modules around each use of a tree."""
+    try:
+        stat = source_file.stat()
+        scopes = _use_scopes(source_file, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return [[]]
+    # A tree that is no longer in the file has no known place
+    return scopes.get(_use_key(tree), [])
+
+
+# A file is resolved one statement at a time, so it is parsed only once
+@lru_cache(maxsize=16)
+def _use_scopes(
+    source_file: Path, mtime_ns: int, size: int
+) -> dict[str, list[list[str]]]:
+    """Get the inline modules around every use declaration of a file.
+
+    The time and size of the file are only there to drop an outdated result.
+    """
+    source = source_file.read_bytes().replace(b"\r", b"")
+
+    found: dict[str, list[list[str]]] = {}
+    nodes = [TSParser(TSLanguage(ts_rust.language())).parse(source).root_node]
+    while nodes:
+        node = nodes.pop()
+        tree = node.child_by_field_name("argument")
+        if node.type != "use_declaration" or tree is None or tree.text is None:
+            nodes.extend(node.named_children)
+            continue
+        modules: list[str] = []
+        parent = node.parent
+        while parent is not None:
+            name = parent.child_by_field_name("name")
+            if parent.type == "mod_item" and name is not None and name.text:
+                modules.insert(0, name.text.decode("utf-8", errors="replace"))
+            parent = parent.parent
+        key = _use_key(tree.text.decode("utf-8", errors="replace"))
+        scopes = found.setdefault(key, [])
+        if modules not in scopes:
+            scopes.append(modules)
+    return found
+
+
+def _module_file(directory: Path, name: str) -> Path | None:
+    """Get the file of the module ``name`` in the folder of its parent module."""
+    for file in (directory / f"{name}.rs", directory / name / "mod.rs"):
+        if file.is_file():
+            return file
+    return None
+
+
+def _root_file(directory: Path) -> Path | None:
+    """Get the file of the module that has its submodules in a folder."""
+    for file in (
+        directory / "mod.rs",
+        directory / "lib.rs",
+        directory / "main.rs",
+        directory.with_suffix(".rs"),
+    ):
+        if file.is_file():
+            return file
+    return None
+
+
+def _crate_dir(source_file: Path, base_dir: Path) -> Path:
+    """Get the folder of the crate's root module.
+
+    A workspace has several crates, so it is the closest one to the file.
+    """
+    for directory in source_file.parents:
+        if any((directory / root).is_file() for root in ("lib.rs", "main.rs")):
+            return directory
+        if directory == base_dir or (directory / "Cargo.toml").is_file():
+            break
+    else:
+        directory = base_dir
+    source_dir = directory / "src"
+    return source_dir if source_dir.is_dir() else directory
+
+
+def _expand_use(tree: str) -> list[str]:
+    """Get the paths of a use tree: ``a::{b, c::d}`` is a::b and a::c::d."""
+    tree = re.sub(r"\s+as\s+\w+", "", tree)
+    tree = re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", tree))
+    head, brace, rest = tree.partition("{")
+    head = head.removeprefix("::")  # use ::{a, b}
+    if not brace:
+        return [head] if head else []
+
+    paths: list[str] = []
+    depth, item = 0, ""
+    for character in rest:
+        if depth == 0 and character in ",}":
+            paths += [head + path for path in _expand_use(item)]
+            item = ""
+        else:
+            depth += (character == "{") - (character == "}")
+            item += character
+    return paths
