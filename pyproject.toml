@@ -111,6 +111,8 @@ dependencies = [
     "filelock>=3.20.3,<4",
     "pymupdf>=1.27.0",
     "rich>=13.0.0",
+    # Parses the markdown of research reports to find code blocks and spans
+    "markdown-it-py>=3.0",
     "readchar>=4.2.1",
     # Native per-match timeouts prevent user-supplied search regexes from
     # monopolizing transient search workers through catastrophic backtracking.
