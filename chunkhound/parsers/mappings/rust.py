@@ -330,12 +330,20 @@ class RustMapping(BaseMapping):
             names = [self._use_name(child, source) for child in node.named_children]
             return "_".join(names)
         elif node.type == "scoped_use_list":
-            path = node.child_by_field_name("path")
-            if path is None:  # use ::{a, b}
-                braces = node.child_by_field_name("list")
-                return self._use_name(braces, source) if braces else "group"
-            return self._use_name(path, source)
+            return self._use_group_name(node, source)
         return self.get_node_text(node, source).strip().split("::")[-1]
+
+    def _use_group_name(self, node: Node, source: str) -> str:
+        """Name a::{..} by its items if the path alone does not tell it apart."""
+        path = node.child_by_field_name("path")
+        braces = node.child_by_field_name("list")
+        children = braces.named_children if braces else []
+        items = [c for c in children if not c.type.endswith("comment")]
+        prefix = self._use_name(path, source) if path else ""
+        single = len(items) == 1 and items[0].type != "self"
+        if path is None or single or prefix in ("crate", "self", "super"):
+            return "_".join(self._use_name(i, source) for i in items) or "group"
+        return self._use_name(path, source)
 
     def extract_content(
         self, concept: UniversalConcept, captures: dict[str, Node], content: bytes
@@ -420,9 +428,6 @@ class RustMapping(BaseMapping):
                 # For structs, enums and unions
                 elif def_node.type in ["struct_item", "enum_item", "union_item"]:
                     metadata["kind"] = def_node.type.replace("_item", "")
-                    if def_node.type == "union_item":
-                        metadata["chunk_type_hint"] = "class"
-
                     # Extract generics
                     generics = self._extract_generics(def_node, source)
                     if generics:
@@ -771,96 +776,125 @@ class RustMapping(BaseMapping):
     ) -> list[Path]:
         """Resolve Rust use/mod statement to file path."""
 
-        # A file that is not the root of its folder has its modules in a folder of
-        # its own name: a.rs has a/b.rs
         source_file = (
             source_file if source_file.is_absolute() else base_dir / source_file
         )
-        module_dir = source_file.parent
-        if source_file.name not in ("mod.rs", "lib.rs", "main.rs"):
-            module_dir /= source_file.stem
-
         if mod_match := re.search(r"\bmod\s+(\w+)\s*;", import_text):
-            found = _module_file(module_dir, mod_match.group(1))
+            found = _declared_module(source_file, mod_match.group(1))
             return [found] if found else []
-
-        use_match = re.search(r"\buse\s+(.+?)\s*;", import_text, re.DOTALL)
-        if not use_match:
-            return []
-
-        resolved: list[Path] = []
-        inline: list[list[str]] | None = None
-        for path in _expand_use(use_match.group(1)):
-            parts = path.split("::")
-            # The inline modules (mod tests { ... }) that the statement is in. The
-            # same statement can be in more than one place.
-            scopes: list[list[str]] = [[]]
-            if parts[0] in ("self", "super"):
-                if inline is None:
-                    inline = _inline_modules(import_text, source_file)
-                scopes = inline
-            elif parts[0] != "crate":
-                # Another crate, or a module of this file
-                if _module_file(module_dir, parts[0]) is None:
-                    continue
-
-            for scope in scopes:
-                modules, rest = list(scope), list(parts)
-                directory = module_dir
-                if rest[0] == "crate":
-                    directory = _crate_dir(source_file, base_dir)
-                    rest.pop(0)
-                elif rest[0] == "self":
-                    rest.pop(0)
-                while rest and rest[0] == "super":
-                    # super leaves the inline modules first, and then the file
-                    if modules:
-                        modules.pop()
-                    else:
-                        directory = directory.parent
-                    rest.pop(0)
-                directory = directory.joinpath(*modules)
-
-                found = _root_file(directory)
-                for part in rest:
-                    module = _module_file(directory, part)
-                    if module is None:
-                        # The rest are items of this module
-                        break
-                    found = module
-                    directory /= part
-                if found and found != source_file and found not in resolved:
-                    resolved.append(found)
-
-        return resolved
+        if use_match := re.search(r"\buse\s+(.+?)\s*;", import_text, re.DOTALL):
+            return _use_targets(use_match.group(1), source_file, base_dir)
+        return []
 
 
-def _inline_modules(statement: str, source_file: Path) -> list[list[str]]:
-    """Get the names of the inline modules around each use of a statement."""
+def _module_dir(source_file: Path) -> Path:
+    """Get the folder of a file's submodules: a.rs has a/b.rs, mod.rs has b.rs."""
+    if source_file.name in ("mod.rs", "lib.rs", "main.rs"):
+        return source_file.parent
+    return source_file.parent / source_file.stem
+
+
+def _declared_module(source_file: Path, name: str) -> Path | None:
+    """Get the file of ``mod name;``."""
+    # A crate root such as src/bin/tool.rs has its modules beside it
+    return _module_file(_module_dir(source_file), name) or _module_file(
+        source_file.parent, name
+    )
+
+
+def _use_targets(tree: str, source_file: Path, base_dir: Path) -> list[Path]:
+    """Get the files that a use tree imports from."""
+    resolved: list[Path] = []
+    for path in _expand_use(tree):
+        parts = path.split("::")
+        # self and super start at the inline module (mod tests { ... }) that the
+        # statement is in, and the same statement can be in more than one
+        scopes: list[list[str]] = [[]]
+        if parts[0] in ("self", "super"):
+            scopes = _inline_modules(tree, source_file)
+        for scope in scopes:
+            found = _use_target(parts, scope, source_file, base_dir)
+            if found and found != source_file and found not in resolved:
+                resolved.append(found)
+    return resolved
+
+
+def _use_target(
+    parts: list[str], scope: list[str], source_file: Path, base_dir: Path
+) -> Path | None:
+    """Get the file of one use path written inside the inline modules of scope."""
+    directory, rest = _use_start(parts, scope, source_file, base_dir)
+    if directory is None:
+        return None
+    found = _root_file(directory)
+    for part in rest:
+        module = _module_file(directory, part)
+        if module is None:
+            # The rest are items of this module
+            break
+        found = module
+        directory /= part
+    return found
+
+
+def _use_start(
+    parts: list[str], scope: list[str], source_file: Path, base_dir: Path
+) -> tuple[Path | None, list[str]]:
+    """Get the folder a use path starts from, and the names to follow from it."""
+    modules, rest = list(scope), list(parts)
+    directory = _module_dir(source_file)
+    if rest[0] == "crate":
+        return _crate_dir(source_file, base_dir), rest[1:]
+    if rest[0] == "self":
+        rest.pop(0)
+    elif rest[0] != "super":
+        # A module of this file, or of the crate root as 2015 edition paths
+        # write it. Anything else is another crate.
+        places = (directory, _crate_dir(source_file, base_dir))
+        return next((p for p in places if _module_file(p, rest[0])), None), rest
+    while rest and rest[0] == "super":
+        # super leaves the inline modules first, and then the file
+        if modules:
+            modules.pop()
+        else:
+            directory = directory.parent
+        rest.pop(0)
+    return directory.joinpath(*modules), rest
+
+
+def _use_key(tree: str) -> str:
+    """A use tree without comments and spacing, to find it again in its file."""
+    return "".join(re.sub(r"//[^\n]*", "", tree).split())
+
+
+def _inline_modules(tree: str, source_file: Path) -> list[list[str]]:
+    """Get the names of the inline modules around each use of a tree."""
     try:
         stat = source_file.stat()
         scopes = _use_scopes(source_file, stat.st_mtime_ns, stat.st_size)
     except OSError:
         return [[]]
-    return scopes.get(statement.replace("\r", "").strip().encode(), [[]])
+    # A tree that is no longer in the file has no known place
+    return scopes.get(_use_key(tree), [])
 
 
 # A file is resolved one statement at a time, so it is parsed only once
 @lru_cache(maxsize=16)
 def _use_scopes(
     source_file: Path, mtime_ns: int, size: int
-) -> dict[bytes, list[list[str]]]:
+) -> dict[str, list[list[str]]]:
     """Get the inline modules around every use declaration of a file.
 
     The time and size of the file are only there to drop an outdated result.
     """
     source = source_file.read_bytes().replace(b"\r", b"")
 
-    found: dict[bytes, list[list[str]]] = {}
+    found: dict[str, list[list[str]]] = {}
     nodes = [TSParser(TSLanguage(ts_rust.language())).parse(source).root_node]
     while nodes:
         node = nodes.pop()
-        if node.type != "use_declaration" or node.text is None:
+        tree = node.child_by_field_name("argument")
+        if node.type != "use_declaration" or tree is None or tree.text is None:
             nodes.extend(node.named_children)
             continue
         modules: list[str] = []
@@ -870,7 +904,8 @@ def _use_scopes(
             if parent.type == "mod_item" and name is not None and name.text:
                 modules.insert(0, name.text.decode("utf-8", errors="replace"))
             parent = parent.parent
-        scopes = found.setdefault(node.text, [])
+        key = _use_key(tree.text.decode("utf-8", errors="replace"))
+        scopes = found.setdefault(key, [])
         if modules not in scopes:
             scopes.append(modules)
     return found
@@ -918,8 +953,9 @@ def _expand_use(tree: str) -> list[str]:
     tree = re.sub(r"\s+as\s+\w+", "", tree)
     tree = re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", tree))
     head, brace, rest = tree.partition("{")
+    head = head.removeprefix("::")  # use ::{a, b}
     if not brace:
-        return [tree.removeprefix("::")] if tree else []
+        return [head] if head else []
 
     paths: list[str] = []
     depth, item = 0, ""

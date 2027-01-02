@@ -7,8 +7,16 @@ from chunkhound.parsers.parser_factory import get_parser_factory
 from chunkhound.parsers.universal_engine import UniversalConcept
 
 
+def parse(source):
+    parser = get_parser_factory().create_parser(Language.RUST)
+    return parser.parse_content(source, "lib.rs", FileId(1))
+
+
 def extract(source, concept=UniversalConcept.DEFINITION):
-    """Get the chunks of a concept before small ones are merged."""
+    """Get the chunks of a concept before small ones are merged.
+
+    Only for what merging hides, such as the names of neighbouring methods.
+    """
     parser = get_parser_factory().create_parser(Language.RUST)
     root = parser.engine.parse_to_ast(source).root_node
     return parser.extractor.extract_concept(root, source.encode(), concept)
@@ -41,9 +49,7 @@ def test_definition_names(source, names):
     ],
 )
 def test_impl_and_union_are_not_functions(source, symbol):
-    parser = get_parser_factory().create_parser(Language.RUST)
-    chunks = parser.parse_content(source, "lib.rs", FileId(1))
-    types = {chunk.symbol: chunk.chunk_type for chunk in chunks}
+    types = {chunk.symbol: chunk.chunk_type for chunk in parse(source)}
     assert types[symbol] == ChunkType.CLASS
 
 
@@ -78,13 +84,13 @@ def test_names_of_unusual_impl_types(impl, name):
     [("use a::{b as c, d};", True), ("use a::b as c;", True), ("use a::{b, d};", None)],
 )
 def test_aliased_imports(source, aliased):
-    [chunk] = extract(source, UniversalConcept.IMPORT)
+    [chunk] = parse(source)
     assert chunk.metadata.get("is_aliased") is aliased
 
 
 def test_parameters_as_written():
     source = "fn run(&mut self, mut a: &str, (x, y): (i32, i32), _: u8) {}"
-    assert extract(source)[0].metadata["parameters"] == [
+    assert parse(source)[0].metadata["parameters"] == [
         "&mut self",
         "mut a: &str",
         "(x, y): (i32, i32)",
@@ -101,13 +107,21 @@ def test_parameters_as_written():
         ("use std::io::{self, Read};", "use_io"),
         ("use serde;", "use_serde"),
         ("use std::io::Write as _;", "use_Write"),
+        ("use std::collections::{HashMap};", "use_HashMap"),
+        ("use crate::{a, b::c};", "use_a_c"),
+        ("use super::{Shape, Circle};", "use_Shape_Circle"),
+        ("use a::{b as c, d};", "use_a"),
         ("mod config;", "mod_config"),
         ("extern crate serde;", "extern_crate_serde"),
     ],
 )
 def test_import_names(source, name):
-    chunks = extract(source, UniversalConcept.IMPORT)
-    assert [chunk.name for chunk in chunks] == [name]
+    assert [chunk.symbol for chunk in parse(source)] == [name]
+
+
+def test_neighbouring_imports_share_one_chunk():
+    source = "use std::collections::HashMap;\nuse std::io::Read;\nuse crate::config;\n"
+    assert "use_HashMap_use_Read_use_config" in [c.symbol for c in parse(source)]
 
 
 @pytest.fixture
@@ -121,6 +135,8 @@ def workspace(tmp_path):
         "crates/core/src/shapes/mod.rs",
         "crates/core/src/shapes/circle.rs",
         "crates/core/src/shapes/circle/arc.rs",
+        "crates/core/src/bin/tool.rs",
+        "crates/core/src/bin/config.rs",
     ]:
         path = tmp_path / file
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,10 +166,16 @@ def workspace(tmp_path):
         ),
         ("lib.rs", "use std::io::{self, Read};", []),
         ("lib.rs", "use serde::Serialize;", []),
+        ("bin/tool.rs", "mod config;", ["bin/config.rs"]),
+        ("shapes/circle.rs", "use config::Config;", ["config.rs"]),
+        ("shapes/circle.rs", "use serde::Serialize;", []),
+        ("lib.rs", "use ::{config, shapes};", ["config.rs", "shapes/mod.rs"]),
     ],
 )
 def test_resolve_import_paths(workspace, file, statement, expected):
     source_dir = workspace / "crates/core/src"
+    # The statement comes from the file that is resolved
+    (source_dir / file).write_text(statement)
     mapping = get_parser_factory().create_parser(Language.RUST).extractor.mapping
     resolved = mapping.resolve_import_paths(statement, workspace, source_dir / file)
     assert resolved == [source_dir / path for path in expected]
@@ -165,6 +187,7 @@ def test_resolve_import_paths(workspace, file, statement, expected):
         ("use super::Shape;\n", ["mod.rs"]),
         ("mod tests {\n    use super::Shape;\n}\n", []),
         ("mod tests {\n    use super::arc::Arc;\n}\n", ["circle/arc.rs"]),
+        ("mod tests {\n    use crate::config::Config;\n}\n", ["../config.rs"]),
     ],
 )
 def test_super_in_an_inline_module_is_the_file_itself(workspace, source, expected):
@@ -173,7 +196,9 @@ def test_super_in_an_inline_module_is_the_file_itself(workspace, source, expecte
     mapping = get_parser_factory().create_parser(Language.RUST).extractor.mapping
     [statement] = [c.content for c in extract(source, UniversalConcept.IMPORT)]
     resolved = mapping.resolve_import_paths(statement, workspace, shapes / "circle.rs")
-    assert resolved == [shapes / path for path in expected]
+    assert [p.resolve() for p in resolved] == [
+        (shapes / path).resolve() for path in expected
+    ]
 
 
 @pytest.mark.parametrize(
@@ -195,6 +220,12 @@ def test_super_in_an_inline_module_is_the_file_itself(workspace, source, expecte
             "use super::Shape;",
             ["mod.rs"],
         ),
+        (
+            "mod tests {\n    use super::arc::Arc ;\n}\n",
+            "use super::arc::Arc;",
+            ["circle/arc.rs"],
+        ),
+        ("use super::Shape;\n", "use super::Gone;", []),
     ],
 )
 def test_super_counts_the_inline_modules(workspace, source, statement, expected):
