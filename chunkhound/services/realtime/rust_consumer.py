@@ -325,9 +325,9 @@ class RustRealtimeConsumer:
         # so a daemon `stop()` aborts this run mid-flight instead of blocking
         # the worker join.
         cancellation_token = batch.get("cancellation_token")
-        self._holding = True
         try:
             with rust_database_handover(provider):
+                self._holding = True
                 if files_to_delete or dir_prefixes:
                     # A native delete entry point: Python's DB is released for
                     # the whole handover window, so the provider cannot delete

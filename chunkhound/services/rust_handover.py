@@ -2,7 +2,10 @@
 
 Both bulk indexing (`run_rust_indexing_phase`) and the opt-in realtime Rust
 consumer run the native pipeline, which opens its own DuckDB connection under a
-lease. Python must disconnect first and reconnect afterwards. The sequence —
+lease. Python must disconnect first and reconnect afterwards. Releasing opens a
+Python connection and checkpoints, which damages a file another Rust run is
+writing, so a handover first waits for `db.rust_pipeline_ownership` and keeps it
+until Python has reconnected. The sequence —
 publish the ownership flag *before* the (possibly slow) release so concurrent
 submissions fast-fail for the whole window, tear down both the connection
 manager's and the serial executor's connections, and reconnect in `finally` even
@@ -12,14 +15,45 @@ Extracted from `rust_pipeline_runner.run_rust_indexing_phase` so the bulk path
 and the realtime consumer share one definition.
 """
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+import asyncio
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
+
+_OWNERSHIP_POLL_SECONDS = 0.05
 
 
 @contextmanager
 def rust_database_handover(db: Any | None) -> Iterator[None]:
-    """Hand the database file to a native Rust run, then reconnect.
+    """Hand the database file to a native Rust run once no other run owns it.
+
+    Blocks the calling thread while it waits. On an event loop, use
+    ``rust_database_handover_async``.
+    """
+    if db is None:
+        yield
+        return
+    with db.rust_pipeline_ownership, _release_and_reconnect(db):
+        yield
+
+
+@asynccontextmanager
+async def rust_database_handover_async(db: Any) -> AsyncIterator[None]:
+    """``rust_database_handover`` that waits without blocking the event loop."""
+    # Polled, not awaited in a thread: a cancelled wait then never leaves a
+    # thread behind that takes the lock with nobody to release it.
+    while not db.rust_pipeline_ownership.acquire(blocking=False):
+        await asyncio.sleep(_OWNERSHIP_POLL_SECONDS)
+    try:
+        with _release_and_reconnect(db):
+            yield
+    finally:
+        db.rust_pipeline_ownership.release()
+
+
+@contextmanager
+def _release_and_reconnect(db: Any) -> Iterator[None]:
+    """Release the database file, then reconnect. The caller holds ownership.
 
     Publishes ``set_rust_pipeline_in_progress(True)`` before the release (so the
     fast-fail guard is live for the whole, possibly seconds-long, checkpoint),
@@ -35,18 +69,15 @@ def rust_database_handover(db: Any | None) -> Iterator[None]:
     A release failure propagates (a native run must not start on an ambiguously
     closed connection) but the reconnect below still runs.
     """
-    released_for_rust = False
     release_error: Exception | None = None
-    if db is not None:
-        released_for_rust = True
-        db.set_rust_pipeline_in_progress(True)
-        try:
-            db.release_for_rust_pipeline()
-        except Exception as error:  # noqa: BLE001 - re-raised below after the flag reset
-            release_error = error
-            # Release failed, so Rust never takes ownership — don't leave other
-            # callers fast-failing against a database Python still owns.
-            db.set_rust_pipeline_in_progress(False)
+    db.set_rust_pipeline_in_progress(True)
+    try:
+        db.release_for_rust_pipeline()
+    except Exception as error:  # noqa: BLE001 - re-raised below after the flag reset
+        release_error = error
+        # Release failed, so Rust never takes ownership — don't leave other
+        # callers fast-failing against a database Python still owns.
+        db.set_rust_pipeline_in_progress(False)
 
     try:
         if release_error is not None:
@@ -56,6 +87,5 @@ def rust_database_handover(db: Any | None) -> Iterator[None]:
         # Reopen the Python-side DuckDB connection whether or not the Rust run
         # succeeded. Clear the flag before connect(): connect()'s own
         # defense-in-depth check would otherwise reject this trusted reconnect.
-        if released_for_rust and db is not None:
-            db.set_rust_pipeline_in_progress(False)
-            db.connect()
+        db.set_rust_pipeline_in_progress(False)
+        db.connect()

@@ -10,6 +10,7 @@ the database handover. They cover the Milestone 2 acceptance scenarios:
 - the database fast-fails while a batch holds it and recovers afterwards
 - a failed batch leaves the database connected and retains ``last_error``
 - bulk ``run_rust_pipeline`` regression for the shared run-core extraction
+- a file edited while the MCP startup scan writes: no edit lost, no damage
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+import duckdb
 import pytest
 
 # Native-module import policy: both the unit and integration Rust-consumer test
@@ -49,6 +51,7 @@ from chunkhound.core.config.config import Config  # noqa: E402
 from chunkhound.core.models import File  # noqa: E402
 from chunkhound.core.types.common import Language  # noqa: E402
 from chunkhound.database_factory import create_services  # noqa: E402
+from chunkhound.mcp_server.base import MCPServerBase  # noqa: E402
 from chunkhound.providers.database.duckdb_provider import (  # noqa: E402
     DuckDBProvider,
 )
@@ -1042,3 +1045,90 @@ async def test_bulk_run_core_regression_matches_python_chunking(tmp_path: Path):
     assert second["total_files"] == 0
     assert second["total_chunks"] == 0
     assert second["files_removed"] == 0
+
+
+class _Server(MCPServerBase):
+    def _register_tools(self) -> None:
+        pass
+
+    async def run(self) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_edit_during_startup_scan_is_kept_and_database_stays_readable(
+    tmp_path: Path, monkeypatch
+):
+    """A file saved while the startup scan writes must not cost any edit.
+
+    The scan is paused in its write phase until the realtime batch for the
+    saved file is running, so both want the database at the same time.
+    """
+    root, db_dir, config = _make_config(tmp_path)
+    edited = [root / f"edited_{i}.py" for i in range(20)]
+    for i, path in enumerate(edited):
+        _write(path, f"def original_{i}():\n    return {i}\n")
+
+    first = _Server(config)
+    await first.initialize()
+    await first._deferred_start_task
+    await first._scan_task
+    await first.cleanup()
+
+    for i, path in enumerate(edited):
+        _write(path, f"def offline_edit_{i}():\n    return {i}\n", advance_mtime=10.0)
+
+    server = _Server(config)
+    during_scan = root / "during_scan.py"
+    paused = threading.Event()
+    batch_started = threading.Event()
+    second_release = threading.Event()
+    real_note = DuckDBProvider.note_rust_pipeline_progress
+    real_release = DuckDBProvider.release_for_rust_pipeline
+
+    def pausing_note(self: DuckDBProvider, phase: str) -> None:
+        if phase == "write-data" and not paused.is_set():
+            paused.set()
+            during_scan.write_text("def saved_during_scan():\n    return 1\n")
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                if server.realtime_indexing.rust_consumer.status()["in_flight"]:
+                    batch_started.set()
+                    # Long enough for an overlapping release to close the file.
+                    second_release.wait(timeout=2.0)
+                    break
+                time.sleep(0.02)
+        real_note(self, phase)
+
+    def recording_release(self: DuckDBProvider) -> None:
+        real_release(self)
+        if paused.is_set():
+            second_release.set()
+
+    monkeypatch.setattr(DuckDBProvider, "note_rust_pipeline_progress", pausing_note)
+    monkeypatch.setattr(DuckDBProvider, "release_for_rust_pipeline", recording_release)
+
+    await server.initialize()
+    try:
+        await server._deferred_start_task
+        await server._scan_task
+        assert batch_started.is_set(), "no realtime batch ran during the scan"
+        provider = server.services.provider
+        await _wait_until_async(
+            lambda: _text_hits(provider, "saved_during_scan"),
+            message="file saved during the scan",
+        )
+        missing = [
+            i for i in range(20) if not _text_hits(provider, f"offline_edit_{i}(")
+        ]
+        assert missing == []
+    finally:
+        await server.cleanup()
+
+    with duckdb.connect(str(db_dir / "chunks.db"), read_only=True) as conn:
+        columns = conn.execute(
+            "SELECT table_name, column_name FROM information_schema.columns"
+        ).fetchall()
+        assert columns
+        for table, column in columns:
+            conn.execute(f'SELECT sum(hash("{column}")) FROM "{table}"').fetchone()

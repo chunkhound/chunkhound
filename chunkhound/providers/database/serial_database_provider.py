@@ -1,6 +1,7 @@
 """Base class for database providers requiring single-threaded execution."""
 
 import asyncio
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -246,6 +247,11 @@ class SerialDatabaseProvider(ABC):
             ) from e
         finally:
             self._executor.clear_thread_local()
+
+    @property
+    def rust_pipeline_ownership(self) -> threading.Lock:
+        """Lock held for the whole of one handover of the file to a Rust run."""
+        return self._executor.rust_pipeline_ownership
 
     def set_rust_pipeline_in_progress(self, active: bool) -> None:
         """Publish whether the Rust pipeline currently owns the database file."""

@@ -7,6 +7,7 @@ by Rust.
 
 import atexit
 import contextlib
+import contextvars
 import functools
 import multiprocessing
 import os
@@ -957,7 +958,11 @@ async def run_rust_pipeline(
     Called from IndexingCoordinator.process_directory() Phase 3. Resolves the
     analytics contextvar on the caller's own thread — contextvars cross asyncio
     Task boundaries but not OS thread boundaries — then offloads the blocking
-    core to ``asyncio.to_thread`` so the event loop stays responsive.
+    core to a worker thread so the event loop stays responsive.
+
+    Cancelling the caller cannot stop that thread, so a cancelled call still
+    returns only once the run has ended: the caller holds the database for
+    Rust and takes it back as soon as this returns.
 
     The opt-in realtime Rust consumer (Milestone 2) calls
     :func:`run_rust_pipeline_sync` directly from its worker thread instead, so
@@ -967,7 +972,8 @@ async def run_rust_pipeline(
     import asyncio
 
     analytics_current = ch_analytics.get_current()
-    return await asyncio.to_thread(
+    run_sync = functools.partial(
+        contextvars.copy_context().run,
         run_rust_pipeline_sync,
         files_to_process,
         db_path=db_path,
@@ -982,6 +988,17 @@ async def run_rust_pipeline(
         cancellation_token=cancellation_token,
         analytics_current=analytics_current,
     )
+    run = asyncio.get_running_loop().run_in_executor(None, run_sync)
+    try:
+        return await asyncio.shield(run)
+    except asyncio.CancelledError:
+        while not run.done():
+            try:
+                await asyncio.wait({run})
+            except asyncio.CancelledError:
+                continue
+        run.exception()  # Retrieved, so asyncio does not log it as lost.
+        raise
 
 
 def run_rust_pipeline_sync(
@@ -1190,7 +1207,7 @@ def run_rust_pipeline_sync(
         pipeline = IndexingPipeline(config_dict)
 
         # Run the pipeline in-process (the caller is already off the event
-        # loop — bulk via asyncio.to_thread, realtime from its worker thread).
+        # loop — bulk via run_rust_pipeline, realtime from its worker thread).
         report = pipeline.run(
             **run_kwargs,
             files=file_entries,

@@ -154,6 +154,10 @@ class SerialDatabaseExecutor:
         # Same idea, for the window where the Rust pipeline owns write
         # access to the DB file (Python's connection is closed).
         self._rust_pipeline_in_progress = threading.Event()
+        # Held by the one handover whose Rust run owns the file, from before
+        # Python releases it until Python has reconnected. The flag above only
+        # rejects Python operations; this lock makes handovers take turns.
+        self.rust_pipeline_ownership = threading.Lock()
         # Heartbeat of the Rust run holding the file: when the hold started,
         # and the (monotonic time, phase) of the last progress callback from
         # each stage. The main stage is the main, parse and embed threads; the
