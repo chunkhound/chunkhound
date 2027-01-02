@@ -20,6 +20,7 @@ from chunkhound.database_factory import create_services
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
+from chunkhound.services.realtime.pipeline import PollingSnapshot
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.services.realtime.startup import WatchdogBootstrap
 from chunkhound.watchman import discover_nested_linux_mount_roots
@@ -1139,10 +1140,10 @@ class TestRealtimeFunctional:
 
         async def fake_to_thread(func, *args, **kwargs):
             assert func == service._polling_snapshot
-            assert args == (watch_dir,)
+            assert args[0] == watch_dir
             assert kwargs == {}
             to_thread_called.set()
-            return {}, 0, False
+            return PollingSnapshot({}, 0, False, [])
 
         monkeypatch.setattr(asyncio, "to_thread", fake_to_thread)
         poll_task = asyncio.create_task(service._polling_monitor(watch_dir))
@@ -1165,15 +1166,15 @@ class TestRealtimeFunctional:
         submit_calls: list[tuple[str, Path]] = []
         snapshots = iter(
             [
-                ({target_file: (100, 10)}, 1, False),
-                ({target_file: (100, 30)}, 1, False),
-                ({target_file: (100, 30)}, 1, False),
+                PollingSnapshot({target_file: (100, 10)}, 1, False, []),
+                PollingSnapshot({target_file: (100, 30)}, 1, False, []),
+                PollingSnapshot({target_file: (100, 30)}, 1, False, []),
             ]
         )
 
         async def fake_to_thread(func, *args, **kwargs):
             assert func == service._polling_snapshot
-            assert args == (watch_dir,)
+            assert args[0] == watch_dir
             assert kwargs == {}
             return next(snapshots)
 

@@ -143,9 +143,10 @@ explicit tag. Multiple tags on a source commit cannot select a different version
 Every official alpha, beta, RC, and stable `chunkhound` artifact requires the
 matching `chunkhound-native` version exactly, including when a wheel is rebuilt
 from the published sdist. This release-artifact rule does not change the
-`chunkhound-native>=6.2.0` dependency range used by ordinary local, editable, and
-non-release builds. Alpha-specific allocation and approval routing remain
-separate from artifact dependency pairing.
+`chunkhound-native>=7.1.0a6` dependency range used by ordinary local, editable, and
+non-release builds. If the installed native lacks the methods realtime indexing
+needs, realtime is off and `daemon_status` names the missing methods. Alpha-specific
+allocation and approval routing remain separate from artifact dependency pairing.
 
 ### Gaps and ordering
 
@@ -160,9 +161,9 @@ Installers choose the highest version, so users still reach the newest alpha.
 pip install 'chunkhound==6.2.0a1'
 ```
 
-Alphas sort below beta, RC, and stable releases of the same base version. Alpha
-main artifacts require the matching native alpha version exactly. Stable and
-beta/RC dependency semantics remain unchanged.
+Alphas sort below beta, RC, and stable releases of the same base version. Like
+beta, RC, and stable artifacts, alpha main artifacts require the matching native
+version exactly.
 
 ### Failures and reruns
 
@@ -221,7 +222,7 @@ publication jobs.
 pip install chunkhound==1.2.0rc1
 ```
 
-**Update the lockfile** — `pyproject.toml` only pins a floor version
+**Update the lockfile** — `pyproject.toml` only declares a minimum version
 (`chunkhound-native>=X.Y.Z`), so `uv.lock` must be bumped by hand every release to pick up the
 version that was just published:
 ```bash

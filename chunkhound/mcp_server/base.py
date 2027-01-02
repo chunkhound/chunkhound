@@ -43,6 +43,10 @@ from chunkhound.services.directory_indexing_service import (
 from chunkhound.services.realtime import RealtimeStartupStatusTracker
 from chunkhound.services.realtime.service import RealtimeIndexingService
 from chunkhound.utils.logging_guard import log_if_not_mcp
+from chunkhound.utils.rust_ignore_matcher import (
+    RealtimeNativeError,
+    require_realtime_native,
+)
 from chunkhound.version import __version__
 from chunkhound.watchman_runtime.loader import (
     default_realtime_backend_for_current_install,
@@ -140,6 +144,7 @@ class MCPServerBase(ABC):
         self._deferred_start_task: asyncio.Task | None = None
         self._realtime_start_task: asyncio.Task | None = None
         self._realtime_failure_recorded = False
+        self._realtime_native_too_old = False
         self._scan_task: asyncio.Task | None = None
         self._scan_lock = asyncio.Lock()
         # The number of scans started, and the number of the latest scan that
@@ -409,6 +414,7 @@ class MCPServerBase(ABC):
             self._warm_ready_started_monotonic = time.monotonic()
             self._scan_progress["realtime"] = self._default_realtime_scan_status()
             self._realtime_failure_recorded = False
+            self._realtime_native_too_old = False
             # A start task left from an earlier run belongs to a stopped service.
             self._realtime_start_task = None
             if self._realtime_startup_mode() == "daemon":
@@ -606,6 +612,21 @@ class MCPServerBase(ABC):
             # Start real-time indexing service
             self.debug_log("Starting real-time indexing service (deferred)")
             self._start_startup_phase("realtime_start")
+            try:
+                require_realtime_native()
+            except RealtimeNativeError as error:
+                message = str(error)
+                self._startup_log(f"Realtime indexing is off: {message}")
+                self._realtime_native_too_old = True
+                self._startup_tracker.fail_phase("realtime_start", message)
+                self._record_realtime_failure(message)
+                # The daemon completes startup itself after it publishes.
+                if self._realtime_startup_mode() == "stdio":
+                    self._complete_startup()
+                self._scan_task = asyncio.create_task(
+                    self._initial_scan_without_realtime(target_path)
+                )
+                return
             self.realtime_indexing = RealtimeIndexingService(
                 self.services,
                 self.config,
@@ -668,6 +689,11 @@ class MCPServerBase(ABC):
             self._record_realtime_failure(msg)
             raise RuntimeError(msg)
 
+        if self._realtime_native_too_old:
+            # Realtime is off and status says why; search still works.
+            self._complete_startup_phase("startup_barrier")
+            return
+
         if self._realtime_start_task is None:
             message = (
                 "Watchman startup barrier requested but realtime startup task "
@@ -711,6 +737,14 @@ class MCPServerBase(ABC):
             self._record_realtime_failure(message)
             raise RuntimeError(message)
         self._complete_startup_phase("startup_barrier")
+
+    async def _initial_scan_without_realtime(self, target_path: Path) -> None:
+        """Run the initial scan once the daemon has published."""
+        await self._startup_publish_complete.wait()
+        if self._startup_failure_message is not None:
+            self.debug_log("Daemon publish never completed; skipping initial scan")
+            return
+        await self._run_initial_scan_with_retry(target_path)
 
     async def _coordinated_initial_scan(
         self, target_path: Path, monitoring_task: asyncio.Task[Any]

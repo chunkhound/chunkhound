@@ -313,6 +313,14 @@ impl IgnoreMatcher {
         self.ignored_under(&scope, scope_is_repo, &abs, is_dir) && gitignore_can_prune()
     }
 
+    /// A negated config exclude can admit a file below an excluded directory.
+    pub fn excludes_workspace_subtree(&self, directory: &Path) -> bool {
+        !self.config_patterns.iter().any(|p| p.starts_with('!'))
+            && self
+                .in_tree_path(directory)
+                .is_some_and(|abs| self.hit_config_base(&self.root, &abs, true))
+    }
+
     /// Admission check for batch/realtime callers: the complement of `matches`
     /// for a path that is already on disk.
     pub fn should_index(&self, path: &Path) -> bool {
@@ -574,6 +582,15 @@ impl IgnoreMatcher {
     /// Mirrors Python's `_in_tree_path`, which the Python engine evaluated every
     /// ignore rule on before the Phase 6 cutover.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        if let Some(abs) = self.in_tree_path(path) {
+            return Some(abs);
+        }
+        let physical = resolve_physical(path)?;
+        path_strip_prefix(&physical, &self.root).map(|rel| respell(&self.root, &rel))
+    }
+
+    /// `resolve` without following links.
+    fn in_tree_path(&self, path: &Path) -> Option<PathBuf> {
         // `lexical_abspath` collapses `..` lexically, as Git does; that differs
         // from `resolve_physical` when the `..` follows a link.
         let lexical = lexical_abspath(path)?;
@@ -585,11 +602,7 @@ impl IgnoreMatcher {
         if let Some(rel) = path_strip_prefix(&lexical, &self.root) {
             return Some(respell(&self.root, &rel));
         }
-        if let Some(rel) = path_strip_prefix(&lexical, &self.root_given) {
-            return Some(respell(&self.root, &rel));
-        }
-        let physical = resolve_physical(path)?;
-        path_strip_prefix(&physical, &self.root).map(|rel| respell(&self.root, &rel))
+        path_strip_prefix(&lexical, &self.root_given).map(|rel| respell(&self.root, &rel))
     }
 }
 
@@ -1267,6 +1280,19 @@ mod tests {
         assert!(!exceptions.matches(&r.join("X"), true));
         assert!(!exceptions.matches(&r.join("X/keep.py"), false));
         assert!(exceptions.matches(&r.join("X/skip.py"), false));
+    }
+
+    #[test]
+    fn negated_config_disables_workspace_subtree_exclusion() {
+        let t = tempfile::tempdir().expect("tmp");
+        let r = t.path();
+        let dir = r.join("cache");
+        for backend in [Backend::Python, Backend::Libgit2] {
+            let plain = m(r, backend, &["cache/"], &["gitignore"]);
+            assert!(plain.excludes_workspace_subtree(&dir));
+            let negated = m(r, backend, &["cache/", "!other/keep.py"], &["gitignore"]);
+            assert!(!negated.excludes_workspace_subtree(&dir));
+        }
     }
 
     #[test]

@@ -92,6 +92,11 @@ The fallback behavior depends on **how Watchman was selected as the backend**:
 | **Explicit** (`realtime_backend=watchman` in config) | **Fail-fast** — raises `RuntimeError`. The daemon still follows publish-then-barrier ordering, but barrier failure triggers shutdown cleanup that removes the published lock/socket before the failed daemon can linger. |
 | **Install default** (no explicit backend config; Watchman is the platform default) | **Graceful fallback** to polling. The daemon publishes its lock/socket first, then the barrier falls back. `effective_backend` reports `"polling"`; the daemon stays reachable and operational. |
 
+If the installed `chunkhound-native` lacks methods realtime needs, neither row
+applies: Watchman is not started and the barrier passes. The initial scan and
+search work, and `daemon_status` is `degraded` with the missing methods in
+`scan_progress.realtime.last_error`.
+
 Key behavioural differences:
 
 - **Explicit Watchman**: fail-fast with no fallback. If the sidecar fails to
