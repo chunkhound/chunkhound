@@ -132,6 +132,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self.watchman_scope_plan: WatchmanScopePlan | None = None
         self.watchman_subscription_queue: asyncio.Queue[dict[str, object]] | None = None
         self.failed_files: set[str] = set()
+        self._warnings: dict[str | None, tuple[str, str]] = {}
         self._last_warning: str | None = None
         self._last_warning_at: str | None = None
         self._last_error: str | None = None

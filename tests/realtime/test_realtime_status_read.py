@@ -9,21 +9,29 @@ the next filesystem event, and could never show a stall past the threshold.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from chunkhound.core.config.config import Config
+from chunkhound.daemon import ipc
+from chunkhound.daemon.server import ChunkHoundDaemon
 from chunkhound.database_factory import create_services
 from chunkhound.mcp_server.base import MCPServerBase
 from chunkhound.mcp_server.status import derive_daemon_status
+from chunkhound.mcp_server.tools import execute_tool
 from chunkhound.providers.database.serial_database_provider import (
     SerialDatabaseProvider,
 )
 from chunkhound.services.realtime.service import RealtimeIndexingService
+from chunkhound.utils import rust_ignore_matcher
 
 
 class _Server(MCPServerBase):
@@ -241,3 +249,85 @@ async def test_hold_before_the_store_reports_uses_the_long_ceiling(
         assert "last phase: embed" in realtime["live_indexing_hint"]
     finally:
         provider.set_rust_pipeline_in_progress(False)
+
+
+@pytest.mark.asyncio
+async def test_daemon_serves_search_with_a_native_too_old_for_realtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older chunkhound-native turns off realtime only, even with Watchman."""
+
+    class OldNativeIgnoreMatcher:
+        def __init__(self, *_args: object) -> None: ...
+
+        def matches(self, _path: str, _is_dir: bool) -> bool:
+            return False
+
+        def should_index(self, _path: str) -> bool:
+            return True
+
+    monkeypatch.setattr(
+        rust_ignore_matcher, "_NativeIgnoreMatcher", OldNativeIgnoreMatcher
+    )
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "module.py").write_text("def calculate_tax(income):\n    return income\n")
+    config = Config(
+        database={"path": str(tmp_path / "db.duckdb"), "provider": "duckdb"},
+        indexing={"realtime_backend": "watchman"},
+        target_dir=root,
+    )
+    daemon = ChunkHoundDaemon(
+        config,
+        args=SimpleNamespace(path=str(root)),
+        socket_path=str(tmp_path / "daemon.sock"),
+        project_dir=root,
+    )
+    discovery = MagicMock()
+    discovery.read_lock.return_value = {"pid": os.getpid()}
+    discovery.lock_owner_pid.return_value = os.getpid()
+    monkeypatch.setattr(daemon, "_discovery", discovery)
+    monkeypatch.setattr(
+        ipc,
+        "create_server",
+        AsyncMock(return_value=(MagicMock(spec=asyncio.Server), "daemon.sock")),
+    )
+
+    async def call(tool: str, arguments: dict) -> dict | str:
+        return await execute_tool(
+            tool,
+            daemon.services,
+            daemon.embedding_manager,
+            arguments,
+            scan_progress=daemon._scan_progress_for_tool(tool),
+            config=config,
+        )
+
+    run = asyncio.create_task(daemon.run())
+    try:
+        deadline = time.monotonic() + 60
+        while daemon._scan_progress["query_ready_at"] is None and not run.done():
+            assert time.monotonic() < deadline, daemon._scan_progress
+            await asyncio.sleep(0.05)
+        if run.done():
+            await run
+        assert not run.done()
+
+        found = await call("search", {"type": "regex", "query": "calculate_tax"})
+        assert "def calculate_tax(income):" in found
+
+        status = await call("daemon_status", {})
+        assert isinstance(status, dict)
+        assert status["status"] == "degraded"
+        assert status["query_ready"] is True
+        realtime = status["scan_progress"]["realtime"]
+        assert realtime["service_state"] == "degraded"
+        assert realtime["monitoring_ready"] is False
+        with pytest.raises(rust_ignore_matcher.RealtimeNativeError) as guard:
+            rust_ignore_matcher.require_realtime_native()
+        assert realtime["last_error"] == str(guard.value)
+        for expected in (version("chunkhound-native"), "realtime_target", "walk_files"):
+            assert expected in realtime["last_error"]
+    finally:
+        daemon._shutdown_event.set()
+        await asyncio.wait({run})

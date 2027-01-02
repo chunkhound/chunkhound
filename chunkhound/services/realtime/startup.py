@@ -8,10 +8,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from loguru import logger
 
+from chunkhound.utils.rust_ignore_matcher import require_realtime_native
 from chunkhound.utils.windows_constants import IS_WINDOWS
 from chunkhound.watchman import WatchmanScopePlan
 from chunkhound.watchman_runtime.loader import (
@@ -298,6 +299,14 @@ class RealtimeStartupStatusTracker:
 
 
 class RealtimeStartupMixin:
+    _warnings: dict[str | None, tuple[str, str]]
+    _last_warning: str | None
+    _last_warning_at: str | None
+
+    if TYPE_CHECKING:
+
+        def _record_dropped_watchdog_event(self) -> None: ...
+
     def _start_startup_phase(self, phase_name: str) -> None:
         self._startup_tracker.start_phase(phase_name)
         self._emit_status_update()
@@ -310,9 +319,26 @@ class RealtimeStartupMixin:
         self._startup_tracker.fail_phase(phase_name, error)
         self._emit_status_update()
 
-    def _set_warning(self, message: str) -> None:
-        self._last_warning = message
-        self._last_warning_at = self._utc_now()
+    def _set_warning(self, message: str | None, *, source: str | None = None) -> None:
+        """Set the warning of one source, or clear it with ``None``.
+
+        A named source is an ongoing condition that callers report on every
+        pass, so an unchanged message is ignored. Without a source the message
+        is an event: it replaces the previous event and is always reported, and
+        the next report of an ongoing condition drops it.
+        ``last_warning`` joins every source that has a warning, oldest first.
+        """
+        if source is not None:
+            event = self._warnings.pop(None, None) if message is not None else None
+            current = self._warnings.get(source)
+            if event is None and message == (current[0] if current else None):
+                return
+        self._warnings.pop(source, None)
+        if message is not None:
+            self._warnings[source] = (message, self._utc_now())
+        active = list(self._warnings.values())
+        self._last_warning = "; ".join(text for text, _ in active) or None
+        self._last_warning_at = active[-1][1] if active else None
         self._emit_status_update()
 
     def _set_error(self, message: str) -> None:
@@ -559,6 +585,7 @@ class RealtimeStartupMixin:
         self._start_startup_phase("realtime_start")
 
         try:
+            require_realtime_native()
             requested_watch_path = self._normalize_requested_watch_path(watch_path)
             self._stopping = False
             self._indexed_files.clear()
@@ -832,9 +859,13 @@ class RealtimeStartupMixin:
     ) -> WatchdogBootstrap | None:
         """Create and start a watchdog observer without mutating shared state."""
 
-        def on_overflow() -> None:
+        def on_events_lost(dropped: bool = False) -> None:
             # Called on the watchdog thread; the service state lives on the loop.
-            loop.call_soon_threadsafe(self._record_inotify_overflow)
+            loop.call_soon_threadsafe(
+                self._record_dropped_watchdog_event
+                if dropped
+                else self._record_inotify_overflow
+            )
 
         # Events are handed to `submit_event` directly (thread-safe, no loop
         # hop). `submit_event` records the queue result itself, so the
@@ -854,7 +885,7 @@ class RealtimeStartupMixin:
             source_event_callback=forward_to_loop(loop, self._record_source_event),
             filtered_event_callback=forward_to_loop(loop, self._record_filtered_event),
             admission_callback=self._should_admit_realtime_event,
-            events_lost_callback=on_overflow,
+            events_lost_callback=on_events_lost,
             submit_callback=submit_callback,
         )
 

@@ -24,9 +24,9 @@ def test_realtime_should_index_respects_repo_boundary(tmp_path: Path) -> None:
     h = _handler(root)
 
     # Parent ignored
-    assert h._should_index(root / "a.txt") is False
+    assert h._path_filter.should_index(root / "a.txt") is False
     # Inside subrepo should be allowed
-    assert h._should_index(root / "subrepo" / "keep.txt") is True
+    assert h._path_filter.should_index(root / "subrepo" / "keep.txt") is True
 
 
 def test_realtime_should_index_prunes_excluded_subtrees(tmp_path: Path) -> None:
@@ -37,6 +37,6 @@ def test_realtime_should_index_prunes_excluded_subtrees(tmp_path: Path) -> None:
 
     h = _handler(root)
     # node_modules content should be excluded by default config excludes
-    assert h._should_index(root / "node_modules" / "mod.txt") is False
+    assert h._path_filter.should_index(root / "node_modules" / "mod.txt") is False
     # README should be checked against include patterns (md is supported)
-    assert h._should_index(root / "README.md") is True
+    assert h._path_filter.should_index(root / "README.md") is True

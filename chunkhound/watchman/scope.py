@@ -17,6 +17,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from chunkhound.core.utils.path_utils import lexical_absolute_path
+
 
 @dataclass(frozen=True)
 class WatchmanSubscriptionScope:
@@ -50,7 +52,7 @@ def build_watchman_scope_plan(
 ) -> WatchmanScopePlan:
     """Build the Watchman scope plan for a logical live-indexing target."""
 
-    logical_requested_path = _lexical_absolute_path(target_dir)
+    logical_requested_path = lexical_absolute_path(target_dir)
     resolved_requested_path = target_dir.expanduser().resolve()
     primary_scope = _build_scope_from_watch_project(
         logical_requested_path,
@@ -92,7 +94,7 @@ def discover_nested_linux_mount_roots(
     if not sys.platform.startswith("linux"):
         return ()
 
-    requested_path = _lexical_absolute_path(target_dir)
+    requested_path = lexical_absolute_path(target_dir)
     resolved_mountinfo_path = mountinfo_path or Path("/proc/self/mountinfo")
     try:
         mountinfo_text = resolved_mountinfo_path.read_text(
@@ -112,7 +114,7 @@ def discover_nested_windows_junction_scopes(
         return ()
 
     resolved_target_path = target_dir.expanduser().resolve()
-    traversal_root = _lexical_absolute_path(target_dir)
+    traversal_root = lexical_absolute_path(target_dir)
     discovered_scopes: dict[
         tuple[str, str, str | None, str], WatchmanSubscriptionScope
     ] = {}
@@ -126,7 +128,7 @@ def discover_nested_windows_junction_scopes(
                     try:
                         if not entry.is_dir(follow_symlinks=False):
                             continue
-                        logical_path = _lexical_absolute_path(Path(entry.path))
+                        logical_path = lexical_absolute_path(Path(entry.path))
                         entry_stat = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
@@ -205,7 +207,7 @@ def _normalize_nested_mount_roots(
 ) -> tuple[Path, ...]:
     normalized_mount_roots: set[Path] = set()
     for candidate in nested_mount_roots:
-        mount_root = _lexical_absolute_path(Path(candidate))
+        mount_root = lexical_absolute_path(Path(candidate))
         if mount_root == requested_path:
             continue
         try:
@@ -225,7 +227,7 @@ def _normalize_additional_scopes(
         tuple[str, str, str | None, str], WatchmanSubscriptionScope
     ] = {}
     for candidate in additional_scopes:
-        logical_requested_path = _lexical_absolute_path(candidate.requested_path)
+        logical_requested_path = lexical_absolute_path(candidate.requested_path)
         if logical_requested_path == requested_path:
             continue
         try:
@@ -285,7 +287,7 @@ def _parse_mountinfo_mount_root(line: str) -> Path | None:
     if len(fields) < 5:
         return None
     mount_point = _unescape_mountinfo_field(fields[4])
-    return _lexical_absolute_path(Path(mount_point))
+    return lexical_absolute_path(Path(mount_point))
 
 
 def _unescape_mountinfo_field(value: str) -> str:
@@ -305,13 +307,6 @@ def _require_watch_root(watch_project_result: Mapping[str, object]) -> Path:
     if not watch_root.is_absolute():
         raise ValueError("watch-project result 'watch' must be an absolute path")
     return watch_root.resolve()
-
-
-def _lexical_absolute_path(path: Path) -> Path:
-    expanded_path = Path(path).expanduser()
-    if expanded_path.is_absolute():
-        return expanded_path
-    return Path(os.path.abspath(str(expanded_path)))
 
 
 def _path_sort_key(path: Path) -> str:
