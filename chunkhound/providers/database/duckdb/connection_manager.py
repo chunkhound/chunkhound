@@ -5,7 +5,7 @@ import shutil
 import stat
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -233,8 +233,13 @@ class DuckDBConnectionManager:
         """Check if database connection is active."""
         return self.connection is not None
 
-    def connect(self) -> None:
-        """Establish database connection and initialize schema with WAL validation."""
+    def connect(self, before_open: Callable[[], None] | None = None) -> None:
+        """Establish database connection and initialize schema with WAL validation.
+
+        ``before_open`` runs after compaction recovery and before the file is
+        touched otherwise. The provider takes its shared lease there: recovery
+        of a Rust swap needs the exclusive lease, which a shared one would block.
+        """
         logger.info(f"Connecting to DuckDB database: {self.db_path}")
 
         # Ensure parent directory exists for file-based databases. Skipped in
@@ -252,6 +257,9 @@ class DuckDBConnectionManager:
             # mutate compaction artifacts or attempt WAL replay.
             if not self._read_only:
                 self._recover_interrupted_compaction()
+            if before_open is not None:
+                before_open()
+            if not self._read_only:
                 self._preemptive_wal_cleanup()
             else:
                 logger.debug(
