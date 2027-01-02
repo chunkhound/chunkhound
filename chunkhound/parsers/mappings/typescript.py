@@ -47,6 +47,35 @@ UNEXPORTED_TYPE_DECLARATIONS = f"""
 (internal_module (statement_block {_TYPE_DECLARATION}))
 """
 
+# Ambient function signatures, ambient/module/namespace variable declarations,
+# and module/namespace declarations (.d.ts and unexported namespace blocks).
+_FUNCTION_SIGNATURE = "(function_signature name: (identifier) @name) @definition"
+_VARIABLE_DECL = (
+    "[(lexical_declaration) (variable_declaration)] @definition @top_level_variable"
+)
+AMBIENT_AND_NAMESPACE_DECLARATIONS = f"""
+(program {_FUNCTION_SIGNATURE})
+(ambient_declaration {_FUNCTION_SIGNATURE})
+(ambient_declaration (statement_block {_FUNCTION_SIGNATURE}))
+(module (statement_block {_FUNCTION_SIGNATURE}))
+(internal_module (statement_block {_FUNCTION_SIGNATURE}))
+
+(ambient_declaration {_VARIABLE_DECL})
+(ambient_declaration (statement_block {_VARIABLE_DECL}))
+(module (statement_block {_VARIABLE_DECL}))
+(internal_module (statement_block {_VARIABLE_DECL}))
+
+(ambient_declaration
+    (module name: [
+        (string (string_fragment) @name)
+        (identifier) @name
+        (nested_identifier) @name
+    ]) @definition
+)
+(ambient_declaration (internal_module name: (_) @name) @definition)
+(program (expression_statement (internal_module name: (_) @name) @definition))
+"""
+
 
 class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
     """TypeScript language mapping for tree-sitter parsing.
@@ -177,6 +206,7 @@ class TypeScriptMapping(BaseMapping, JSFamilyExtraction):
                 (export_statement !source) @definition
                 """,
                     UNEXPORTED_TYPE_DECLARATIONS,
+                    AMBIENT_AND_NAMESPACE_DECLARATIONS,
                     GENERATOR_FUNCTION_DECLARATION,
                     LEXICAL_DECLARATION_CONFIG,
                     TOP_LEVEL_VARIABLES,

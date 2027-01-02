@@ -132,9 +132,12 @@ def test_ts_type_declaration_without_export_is_indexed(
 @pytest.mark.parametrize(
     ("code", "symbols"),
     [
-        ('declare module "pay" {\n  interface Order {\n    id: 1;\n  }\n}', ["Order"]),
+        (
+            'declare module "pay" {\n  interface Order {\n    id: 1;\n  }\n}',
+            ["pay", "Order"],
+        ),
         ("declare global {\n  interface Window {\n    app: 1;\n  }\n}", ["Window"]),
-        ("namespace Pay {\n  type Id = string;\n}", ["Id"]),
+        ("namespace Pay {\n  type Id = string;\n}", ["Pay", "Id"]),
         ("declare type Id = string;", ["Id"]),
         ("function f() {\n  type Local = 1;\n  return 1;\n}", ["f"]),
     ],
@@ -173,3 +176,36 @@ def test_ts_abstract_class_merges_with_its_neighbours_like_a_class():
         ]
 
     assert parse("abstract class") == parse("class")
+
+
+@pytest.mark.parametrize("language", [Language.TYPESCRIPT, Language.TSX])
+@pytest.mark.parametrize(
+    ("code", "symbols"),
+    [
+        ("declare function trackEvent(name: string): void;", ["trackEvent"]),
+        ("declare const BUILD_ID: string;", ["BUILD_ID"]),
+        ("declare let count: number;", ["count"]),
+        ("declare var globalFlag: boolean;", ["globalFlag"]),
+        ('declare module "*.svg";', ["*.svg"]),
+        (
+            "declare namespace App {\n"
+            "  function start(): void;\n"
+            "  const version: string;\n}",
+            ["App", "start", "version"],
+        ),
+        (
+            'declare module "my-lib" {\n'
+            '  export function init(): void;\n'
+            '  const version: string;\n}',
+            ["my-lib", "init", "version"],
+        ),
+        (
+            "declare global {\n  function boot(): void;\n  const env: string;\n}",
+            ["boot", "env"],
+        ),
+    ],
+)
+def test_ts_ambient_and_namespace_declarations(language, code, symbols):
+    parser = ParserFactory().create_parser(language)
+    chunks = parser.parse_content(code, "globals.d.ts", FileId(1))
+    assert [c.symbol for c in chunks] == symbols
