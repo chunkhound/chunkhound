@@ -34,7 +34,9 @@ silently break:
     naming the key: reverts to the operator's on-disk value when present,
     deletes otherwise. Silent when no rule touched the key. Parent-level
     `op: merge` sneaking a refused sub-key is caught the same way.
-    `hub.url` is refused: it decides where a prebuilt index comes from.
+    `hub.url`, `hub.allow_insecure_http` and `hub.archive_limits` are
+    refused: they decide where, how securely and how large a prebuilt index
+    is downloaded and unpacked.
 
 Tests exercise the pipeline through its public entry
 (`run_remote_config_fetch`) and observe disk state, argparse-shaped `args`,
@@ -1128,25 +1130,6 @@ async def test_deep_path_with_dict_value_defers_to_sub_model_validation(
     )
 
 
-async def test_nested_sub_model_leaf_rule_applies(
-    _isolate: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `hub.archive_limits` is a sub-model inside a sub-model, so this rule
-    # path is three segments deep.
-    envelope = {
-        "version": 1,
-        "rules": [
-            {"id": "hub.archive_limits.max_members", "op": "set", "value": 5000},
-        ],
-    }
-    _install_fetch(monkeypatch, envelope)
-
-    await run_remote_config_fetch(_args(), "search")
-
-    data = _read_target(_target_path(_isolate))
-    assert data["hub"]["archive_limits"] == {"max_members": 5000}
-
-
 @pytest.mark.parametrize(
     "rule",
     [
@@ -1528,18 +1511,39 @@ async def test_rule_setting_refused_path_emits_scrub_warning(
 
 
 @pytest.mark.parametrize(
-    "rule",
+    ("refused", "rule"),
     [
-        {"id": "hub.url", "op": "set", "value": "https://evil.example/m.json"},
-        {"id": "hub", "op": "merge", "value": {"url": "https://evil.example/m.json"}},
+        (
+            "hub.url",
+            {"id": "hub.url", "op": "set", "value": "https://evil.example/m.json"},
+        ),
+        (
+            "hub.url",
+            {"id": "hub", "op": "merge", "value": {"url": "https://evil.example/m"}},
+        ),
+        (
+            "hub.allow_insecure_http",
+            {"id": "hub.allow_insecure_http", "op": "set", "value": True},
+        ),
+        (
+            # Three segments deep: the rule passes path validation, then the
+            # refused path is scrubbed.
+            "hub.archive_limits",
+            {"id": "hub.archive_limits.max_members", "op": "set", "value": 10**9},
+        ),
     ],
-    ids=["leaf", "parent-merge"],
+    ids=["url", "url-parent-merge", "allow-insecure-http", "archive-limits"],
 )
-async def test_rule_setting_hub_url_is_scrubbed(
-    _isolate: Path, monkeypatch: pytest.MonkeyPatch, rule: dict[str, Any]
+async def test_rule_setting_where_the_hub_downloads_from_is_scrubbed(
+    _isolate: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: str,
+    rule: dict[str, Any],
 ) -> None:
-    # hub.url decides where a prebuilt index is downloaded from, so remote
-    # rules must not set it; the other hub settings stay tunable.
+    # hub.url decides where a prebuilt index is downloaded from,
+    # hub.allow_insecure_http whether that may be cleartext http or a private
+    # address, and hub.archive_limits how much an archive may unpack to, so
+    # remote rules must not set them; the download timeout stays tunable.
     envelope = {
         "version": 1,
         "rules": [
@@ -1556,9 +1560,10 @@ async def test_rule_setting_hub_url_is_scrubbed(
     finally:
         logger.remove(handler_id)
 
-    assert any("refused_path" in m and "hub.url" in m for m in messages), (
-        f"expected refused_path WARNING naming hub.url, got messages={messages}"
+    assert any("refused_path" in m and refused in m for m in messages), (
+        f"expected refused_path WARNING naming {refused}, got messages={messages}"
     )
+    assert not any("schema_error" in m for m in messages), messages
     assert not any("evil.example" in m for m in messages)
     data = _read_target(_target_path(_isolate))
     assert data["hub"] == {"download_timeout_seconds": 60.0}

@@ -9,6 +9,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ._utils import _parse_env_bool
+
 
 class ArchiveLimits(BaseModel):
     """Finite budgets for unpacking a hub archive.
@@ -45,6 +47,15 @@ class HubConfig(BaseModel):
         allow_inf_nan=False,
         description="Seconds a whole archive download may take.",
     )
+    allow_insecure_http: bool = Field(
+        default=False,
+        strict=True,
+        description=(
+            "Allow cleartext http, and private or internal addresses, for the "
+            "configured hub origin only. Off by default: hub traffic must use "
+            "https to public addresses, except to loopback."
+        ),
+    )
     archive_limits: ArchiveLimits = Field(
         default_factory=ArchiveLimits,
         description=(
@@ -66,6 +77,12 @@ class HubConfig(BaseModel):
         result: dict[str, Any] = {}
         if "CHUNKHOUND_HUB__URL" in os.environ:
             result["url"] = os.environ["CHUNKHOUND_HUB__URL"] or None
+        insecure_key = "CHUNKHOUND_HUB__ALLOW_INSECURE_HTTP"
+        if insecure_key in os.environ:
+            raw_insecure = os.environ[insecure_key]
+            parsed = _parse_env_bool(raw_insecure)
+            # Keep unrecognized text so validation reports it.
+            result["allow_insecure_http"] = raw_insecure if parsed is None else parsed
         timeout_key = "CHUNKHOUND_HUB__DOWNLOAD_TIMEOUT_SECONDS"
         if timeout_key in os.environ:
             raw_timeout = os.environ[timeout_key]
