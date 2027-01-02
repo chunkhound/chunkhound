@@ -769,7 +769,7 @@ def test_runner_feeds_progress_phases_to_the_provider(monkeypatch, tmp_path):
 
     def fake_run(files, **kwargs):
         kwargs["progress_callback"]("parse", 1, 2)
-        return {}
+        return {"skipped_paths": [], "errors": []}
 
     monkeypatch.setattr(rc, "run_rust_pipeline_sync", fake_run)
 
@@ -823,7 +823,7 @@ def test_consumer_status_passes_through_native_state_and_layers_releasing(
     def blocking_run(files, **kwargs):
         entered.set()
         assert release.wait(10.0), "test never released the batch"
-        return {}
+        return {"skipped_paths": [], "errors": []}
 
     monkeypatch.setattr(rc, "run_rust_pipeline_sync", blocking_run)
     provider = _HandoverProvider()

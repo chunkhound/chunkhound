@@ -275,7 +275,7 @@ class TestMissingEmbeddingsTargetedQuery:
     async def test_exclude_patterns_filter_via_sql(
         self, tmp_path: Path, exclude_pattern: str
     ):
-        """Glob filtering preserves fnmatch semantics without loading chunk contents."""
+        """Exclusions match as in a scan, without loading chunk contents."""
         pytest.importorskip("duckdb")
         from chunkhound.providers.database.duckdb_provider import DuckDBProvider
         from chunkhound.services.embedding_service import EmbeddingService
@@ -308,6 +308,10 @@ class TestMissingEmbeddingsTargetedQuery:
                 embedding_provider=mock_embed,
             )
 
+            count_missing = service.count_chunks_missing_embeddings
+            assert await count_missing() == 4
+            assert await count_missing([exclude_pattern]) == 2
+
             with patch.object(
                 provider,
                 "get_all_chunks_with_metadata",
@@ -335,5 +339,110 @@ class TestMissingEmbeddingsTargetedQuery:
                 f"embedded; got {sorted(embedded_ids)}"
             )
 
+        finally:
+            provider.disconnect(skip_checkpoint=True)
+
+    @pytest.mark.asyncio
+    async def test_repair_result_separates_temporary_failures_from_rejections(
+        self, tmp_path: Path
+    ):
+        """Proxies raise bare exceptions, so only the message tells them apart."""
+        pytest.importorskip("duckdb")
+        from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+        from chunkhound.services.embedding_service import EmbeddingService
+
+        wrapped = RuntimeError("Embedding generation failed")
+        wrapped.__cause__ = Exception("connection reset")
+        temporary = [
+            RuntimeError("request timeout"),
+            RuntimeError("Request timed out."),
+            RuntimeError("rate_limit"),
+            RuntimeError("HTTP 503"),
+            RuntimeError("Error code: 429 - slow down"),
+            wrapped,
+        ]
+        rejections = [
+            RuntimeError("HTTP 400: input rejected"),
+            RuntimeError("expected 512 dimensions, got 500"),
+        ]
+        outcomes = iter([*temporary, *rejections])
+
+        class _FailingProvider(MockEmbeddingProvider):
+            def get_max_documents_per_batch(self) -> int:
+                return 1
+
+            def get_recommended_concurrency(self) -> int:
+                return 1
+
+            async def embed(self, texts: list[str]) -> list[list[float]]:
+                raise next(outcomes)
+
+        provider = DuckDBProvider(
+            db_path=tmp_path / "test.duckdb", base_directory=tmp_path
+        )
+        provider.connect()
+        try:
+            provider.connection.execute(
+                "INSERT INTO files (id, path, name, content_hash) "
+                "VALUES (1, 'app.py', 'app.py', 'aaa')"
+            )
+            ids = list(range(1, len(temporary) + len(rejections) + 1))
+            provider.connection.executemany(
+                "INSERT INTO chunks "
+                "(id, file_id, code, symbol, chunk_type, start_line, end_line) "
+                "VALUES (?, 1, ?, ?, 'function', 1, 1)",
+                [(cid, f"def f{cid}(): pass", f"f{cid}") for cid in ids],
+            )
+            result = await EmbeddingService(
+                database_provider=provider, embedding_provider=_FailingProvider()
+            ).generate_missing_embeddings()
+        finally:
+            provider.disconnect(skip_checkpoint=True)
+
+        assert result["status"] == "partial"
+        assert sorted(result["retryable"]) == ids[: len(temporary)]
+        assert sorted(result["rejected"]) == ids[len(temporary) :]
+
+    @pytest.mark.asyncio
+    async def test_missing_count_covers_the_configured_target_only(
+        self, tmp_path: Path
+    ):
+        """Coverage and repair agree on which chunks have no vector."""
+        pytest.importorskip("duckdb")
+        from chunkhound.providers.database.duckdb_provider import DuckDBProvider
+        from chunkhound.services.embedding_service import EmbeddingService
+
+        provider = DuckDBProvider(
+            db_path=tmp_path / "test.duckdb", base_directory=tmp_path
+        )
+        provider.connect()
+
+        try:
+            _seed_db(provider)
+            dims = MockEmbeddingProvider.dims
+            # A vector from another model does not cover the configured target.
+            provider.connection.execute(
+                f"INSERT INTO embeddings_{dims} "
+                "(chunk_id, provider, model, embedding, dims) "
+                "VALUES (?, ?, 'other-model', ?, ?)",
+                [_TOTAL_CHUNKS, MockEmbeddingProvider.name, [0.5] * dims, dims],
+            )
+            service = EmbeddingService(
+                database_provider=provider,
+                embedding_provider=MockEmbeddingProvider(),
+            )
+
+            missing = await service.count_chunks_missing_embeddings()
+            assert missing == _TOTAL_CHUNKS - _PRE_EMBEDDED
+            ids = service._get_chunk_ids_without_embeddings(
+                MockEmbeddingProvider.name, MockEmbeddingProvider.model
+            )
+            assert missing == len(ids)
+            assert (
+                await EmbeddingService(
+                    database_provider=provider, embedding_provider=None
+                ).count_chunks_missing_embeddings()
+                is None
+            )
         finally:
             provider.disconnect(skip_checkpoint=True)

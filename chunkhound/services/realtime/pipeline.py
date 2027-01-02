@@ -5,13 +5,18 @@ import gc
 import os
 import stat
 import time
-from collections.abc import Awaitable
-from pathlib import Path
+from collections.abc import Awaitable, Callable, Iterable
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from loguru import logger
 
-from chunkhound.core.utils.path_utils import normalize_realtime_path
+from chunkhound.core.config.config import Config
+from chunkhound.core.utils.path_utils import (
+    normalize_path_for_lookup,
+    normalize_realtime_path,
+)
+from chunkhound.database_factory import DatabaseServices
 from chunkhound.providers.database.serial_executor import (
     DatabaseTemporarilyUnavailableError,
 )
@@ -21,6 +26,30 @@ from .events import SimpleEventHandler
 
 
 class RealtimePipelineMixin:
+    config: Config
+    now: Callable[[], float]
+    _COVERAGE_RETRY_SECONDS: float
+    _EMBED_RETRY_BASE_SECONDS: float
+    _EMBED_RETRY_MAX_SECONDS: float
+    services: DatabaseServices
+    _utc_now: Callable[[], Any]
+    _set_warning: Callable[[str], None]
+    _embedding_repair_task: asyncio.Task[None] | None = None
+    _repair_wake: asyncio.Event
+    _index_generation: int
+    _index_reconciled: bool
+    _embedding_coverage: dict[str, Any]
+    _coverage_dirty: bool
+    _coverage_retry_at: float | None
+    _last_embed_generation: int | None
+    _chunks_in_flight: set[int]
+    _chunks_to_retry: set[int]
+    _rejected_chunks: set[int]
+    _embed_retry_at: float | None
+    _embed_retry_delay: float
+    _watcher_indexed: set[Path]
+    rust_consumer: Any | None
+
     def _emit_status_update(self) -> None:
         try:
             if self._status_callback:
@@ -311,8 +340,8 @@ class RealtimePipelineMixin:
                     self._emit_status_update()
 
                 # A scan that raised (e.g. a failed Rust handover) is
-                # retried after a backoff. An error status from the embedding
-                # follow-up is not: re-running the scan cannot fix it.
+                # retried after a backoff. An error or partial status from the
+                # embedding follow-up is not: re-running the scan cannot fix it.
                 delays = self._RESYNC_RETRY_DELAYS_SECONDS
                 if scan_raised and self._resync_retry_count < len(delays):
                     delay = delays[self._resync_retry_count]
@@ -330,6 +359,243 @@ class RealtimePipelineMixin:
                 details = self._last_resync_details
         finally:
             self._resync_dispatch_task = None
+
+    def _unapplied_mutations(self) -> set[tuple[str, str]]:
+        """The (operation, path) work whose effect the index does not show yet.
+
+        The one account of pending work that repair reads: queued, running,
+        retrying and failed.
+        """
+        consumer = self.rust_consumer
+        return set() if consumer is None else consumer.unapplied_work()
+
+    def _paths_pending_deletion(
+        self, file_paths: set[str], unapplied: set[tuple[str, str]]
+    ) -> set[str]:
+        """The indexed files that an unapplied delete covers."""
+        files, directories = (
+            self._indexed_paths(path for op, path in unapplied if op == operation)
+            for operation in ("delete", "dir_delete")
+        )
+        if not files and not directories:
+            return set()
+        return {
+            path
+            for path in file_paths
+            if path in files
+            or not directories.isdisjoint(map(str, PurePosixPath(path).parents))
+        }
+
+    def _indexed_paths(self, paths: Iterable[Path | str]) -> set[str]:
+        """These paths as the index stores them, relative to the database's base."""
+        base = self.services.provider.get_base_directory()
+        return {normalize_path_for_lookup(path, base) for path in paths}
+
+    def _chunks_to_send(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The chunks of a whole-index pass whose text may be sent now."""
+        paths = {chunk["path"] for chunk in chunks}
+        unapplied = self._unapplied_mutations()
+        blocked = self._paths_pending_deletion(paths, unapplied)
+        blocked |= self._indexed_paths(
+            path for op, path in unapplied if op == "change"
+        )
+        if not self._index_reconciled:
+            # Any other row may belong to a file removed while nothing watched.
+            blocked |= paths - self._indexed_paths(self._watcher_indexed)
+        held = self._chunks_in_flight | self._chunks_to_retry | self._rejected_chunks
+        return [c for c in chunks if c["path"] not in blocked and c["id"] not in held]
+
+    def _plan_embed_retry(self) -> None:
+        """Set one retry time for all chunks whose failure looked temporary."""
+        if not self._chunks_to_retry:
+            self._embed_retry_at = None
+            self._embed_retry_delay = 0.0
+        elif self._embed_retry_at is None:
+            self._embed_retry_delay = min(
+                max(self._embed_retry_delay * 2, self._EMBED_RETRY_BASE_SECONDS),
+                self._EMBED_RETRY_MAX_SECONDS,
+            )
+            self._embed_retry_at = self.now() + self._embed_retry_delay
+
+    def _idle_wait_seconds(self) -> float | None:
+        """Time until idle work is due, or None to wait for a request."""
+        if self._coverage_dirty:
+            return 0.0
+        due = [
+            at
+            for at in (self._coverage_retry_at, self._embed_retry_at)
+            if at is not None
+        ]
+        return max(0.0, min(due) - self.now()) if due else None
+
+    def _coverage_check_due(self) -> bool:
+        return self._coverage_dirty or (
+            self._coverage_retry_at is not None
+            and self.now() >= self._coverage_retry_at
+        )
+
+    def _embed_retry_due(self) -> bool:
+        return self._embed_retry_at is not None and self.now() >= self._embed_retry_at
+
+    def _rearm_due_embed_retry(self) -> None:
+        """Let the next pass send the waiting chunks again once their time comes."""
+        if self._embed_retry_due():
+            self._embed_retry_at = None
+            self._chunks_to_retry.clear()
+            self._last_embed_generation = None
+            self._coverage_dirty = True
+
+    async def _repair_missing_embeddings(self) -> dict[str, Any]:
+        """Run one whole-index pass. Every pass of a daemon goes through here.
+
+        Idle repair, scans and resyncs therefore share what may be sent and when
+        a failed chunk is sent again. A pass the busy database blocked is no
+        attempt, so idle repair may run another.
+        """
+        self._rearm_due_embed_retry()
+        sent: set[int] = set()
+
+        def admit(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            admitted = self._chunks_to_send(chunks)
+            sent.update(chunk["id"] for chunk in admitted)
+            self._chunks_in_flight |= sent
+            return admitted
+
+        self._last_embed_generation = self._index_generation
+        try:
+            coordinator = self.services.indexing_coordinator
+            result: dict[str, Any] = await coordinator.generate_missing_embeddings(
+                exclude_patterns=self.config.indexing.get_effective_config_excludes(),
+                admit=admit,
+            )
+        except DatabaseTemporarilyUnavailableError:
+            self._last_embed_generation = None
+            raise
+        finally:
+            self._chunks_in_flight -= sent
+            self._request_coverage_check()
+        self._rejected_chunks.update(result.get("rejected", ()))
+        self._chunks_to_retry.update(result.get("retryable", ()))
+        self._plan_embed_retry()
+        return result
+
+    async def repair_after_scan(self) -> dict[str, Any]:
+        """The embedding phase of a scan or resync, once its files are indexed.
+
+        The outcome counts for the index that scan wrote, so idle repair does
+        not follow it with a second attempt.
+        """
+        self.request_embedding_coverage_refresh(reconciled=True)
+        return await self._repair_missing_embeddings()
+
+    async def _run_idle_repair(self) -> None:
+        """Run the pass a coverage check asked for, and report its failure."""
+        try:
+            result = await self._repair_missing_embeddings()
+            if result["status"] == "error":
+                raise RuntimeError(result["error"])
+        except DatabaseTemporarilyUnavailableError as error:
+            logger.debug(f"Database busy, embed pass retried later: {error}")
+        except Exception as error:
+            message = f"Embedding generation failed in realtime embed pass: {error}"
+            logger.warning(message)
+            self._set_warning(message)
+
+    def record_index_change(self) -> None:
+        """Release rejected chunks only after a confirmed write or removal."""
+        self._index_generation += 1
+        self._coverage_dirty = True
+        self._rejected_chunks.clear()
+
+    def _request_coverage_check(self) -> None:
+        self._coverage_dirty = True
+        self._repair_wake.set()
+
+    def request_embedding_coverage_refresh(self, *, reconciled: bool) -> None:
+        """Measure coverage again at the next idle point.
+
+        A scan may have written chunks during a pass. Allow another check
+        without treating the refresh itself as evidence of a write.
+        """
+        self._index_reconciled = self._index_reconciled or reconciled
+        if self._index_reconciled:
+            self._last_embed_generation = None
+            self._watcher_indexed.clear()
+        self._request_coverage_check()
+
+    async def _refresh_embedding_coverage(self) -> None:
+        """Publish coverage when idle. Repeat a failed or blocked check later."""
+        self._coverage_dirty = False
+        self._coverage_retry_at = None
+        try:
+            embeddings = self.services.embedding_service
+            missing = await embeddings.count_chunks_missing_embeddings(
+                self.config.indexing.get_effective_config_excludes()
+            )
+        except DatabaseTemporarilyUnavailableError:
+            self._coverage_retry_at = self.now() + self._COVERAGE_RETRY_SECONDS
+            missing = None
+            status = "unavailable"
+        except Exception as error:
+            self._coverage_retry_at = self.now() + self._COVERAGE_RETRY_SECONDS
+            self._embedding_coverage = {
+                "status": "error",
+                "missing_chunks": None,
+                "checked_at": self._utc_now(),
+            }
+            self._set_warning(f"Embedding coverage check failed: {error}")
+            return
+        else:
+            status = "no_provider" if missing is None else "measured"
+            if missing == 0 and self._embed_retry_at is None:
+                # The chunks of the last outage are gone without a pass that
+                # stored them, for example because their file was deleted.
+                self._embed_retry_delay = 0.0
+        self._embedding_coverage = {
+            "status": status,
+            "missing_chunks": missing,
+            "checked_at": self._utc_now(),
+        }
+        self._emit_status_update()
+        if (
+            missing
+            and (self._index_reconciled or self._watcher_indexed)
+            and self._last_embed_generation != self._index_generation
+        ):
+            await self._run_idle_repair()
+
+    def _start_embedding_repair(self) -> None:
+        """Start the task that measures coverage and repairs missing vectors."""
+        self._embedding_repair_task = asyncio.create_task(self._embedding_repair_loop())
+
+    async def _stop_embedding_repair(self) -> None:
+        """End that task before the service stops."""
+        if self._embedding_repair_task:
+            self._embedding_repair_task.cancel()
+            try:
+                await self._embedding_repair_task
+            except asyncio.CancelledError:
+                pass
+            self._embedding_repair_task = None
+
+    async def _embedding_repair_loop(self) -> None:
+        """Measure coverage and repair missing vectors whenever that is due."""
+        loop = asyncio.get_running_loop()
+        while True:
+            if self._coverage_check_due():
+                await self._refresh_embedding_coverage()
+            self._repair_wake.clear()
+            wait = self._idle_wait_seconds()
+            # A timeout scope around the wait can absorb the cancel of stop().
+            timer = (
+                None if wait is None else loop.call_later(wait, self._repair_wake.set)
+            )
+            try:
+                await self._repair_wake.wait()
+            finally:
+                if timer is not None:
+                    timer.cancel()
+            self._rearm_due_embed_retry()
 
     def _polling_snapshot(
         self, watch_path: Path

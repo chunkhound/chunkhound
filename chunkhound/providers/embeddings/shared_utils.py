@@ -1,5 +1,6 @@
 """Shared utilities for embedding providers."""
 
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
@@ -97,6 +98,54 @@ def ensure_vector_count(vectors: Sequence[Any], texts: Sequence[Any]) -> None:
         raise EmbeddingProviderError(
             f"Embedding provider returned {len(vectors)} vectors for {len(texts)} texts"
         )
+
+
+# Messages of bare exceptions from proxies. A status code counts only next to a
+# word that marks it as one, so that "expected 512 dimensions" does not match.
+_TRANSIENT_MESSAGE = re.compile(
+    r"time[- ]?out|timed out"
+    r"|rate[ _-]?limit|too many requests"
+    r"|connection (?:was |has been )?"
+    r"(?:reset|refused|aborted|closed|lost|error|failed|failure)"
+    r"|failed to connect|cannot connect"
+    r"|service unavailable|temporarily unavailable|overloaded"
+    r"|bad gateway|internal server error"
+    r"|(?:http(?:/[\d.]+)?|status|code)\W*(?:error|status|code)?\W*"
+    r"(?:408|409|429|5\d\d)\b",
+    re.IGNORECASE,
+)
+
+
+def is_transient_provider_error(error: BaseException) -> bool:
+    """Whether the provider may accept the same request later.
+
+    An HTTP status decides when the SDK reports one. Otherwise the type name or
+    message does, for connection errors and for proxies that raise a bare
+    exception. Causes are checked too, because providers wrap SDK errors.
+    """
+    cause: BaseException | None = error
+    while cause is not None:
+        status = getattr(cause, "status_code", None) or getattr(
+            cause, "http_status", None
+        )
+        if isinstance(status, int):
+            return status in {408, 409, 429} or status >= 500
+        if isinstance(cause, ConnectionError) or any(
+            name in type(cause).__name__
+            for name in (
+                "ConnectionError",
+                "Timeout",
+                "RateLimitError",
+                "ServerError",
+                "ServiceUnavailableError",
+                "TryAgain",
+            )
+        ):
+            return True
+        if _TRANSIENT_MESSAGE.search(str(cause)):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 def get_usage_stats_dict(

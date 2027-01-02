@@ -41,6 +41,16 @@ from chunkhound.services.rust_handover import rust_database_handover
 # batch from stalling the daemon's event loop shutdown forever.
 DEFAULT_STOP_TIMEOUT_SECONDS = 5.0
 
+# What each event asks of the index.
+# "dir_created" asks nothing by itself: its files are known once it is expanded.
+_EVENT_OPERATIONS = {
+    "created": "change",
+    "modified": "change",
+    "deleted": "delete",
+    "dir_deleted": "dir_delete",
+}
+_SUPERSEDED_OPERATIONS = {"change": "delete", "delete": "change"}
+
 # Fallbacks for the batch flush triggers, used only when the native
 # extension is not importable (unit tests, source checkouts without a
 # build). When it is importable, the defaults below are read from the
@@ -138,6 +148,13 @@ class RustRealtimeConsumer:
         # True while a batch holds the database for the Rust run; surfaced in
         # the status snapshot as the `releasing` state.
         self._holding = False
+        # Accepted work the index does not show yet, by (operation, path), with
+        # the number of its latest event. The native status only counts it.
+        self._work_lock = threading.Lock()
+        self._work_number = 0
+        self._queued_work: dict[tuple[str, str], int] = {}
+        # Work a run took but did not apply: those rows keep their old text.
+        self._unapplied_work: set[tuple[str, str]] = set()
 
     # ── lifecycle ───────────────────────────────────────────────────
 
@@ -197,8 +214,41 @@ class RustRealtimeConsumer:
             native = self._native
         if native is None:
             return (False, "not_started")
-        accepted, reason = native.submit_event(str(event_type), str(path))
+        # One step, so a run cannot take the event before it is recorded.
+        with self._work_lock:
+            accepted, reason = native.submit_event(str(event_type), str(path))
+            operation = _EVENT_OPERATIONS.get(str(event_type))
+            if accepted and operation is not None:
+                self._record_queued_work(operation, path)
         return (bool(accepted), reason)
+
+    def unapplied_work(self) -> set[tuple[str, str]]:
+        """Accepted changes and deletes the index does not show yet.
+
+        Pairs of operation and database key, for work that is queued, running,
+        or was given up by a run.
+        """
+        with self._work_lock:
+            native = self._native
+            if native is not None:
+                status = native.status()
+                if not any(
+                    status[count]
+                    for count in (
+                        "event_buffer_len",
+                        "pending",
+                        "pending_folders",
+                        "in_flight",
+                    )
+                ):
+                    # Only events the native queue dropped as duplicates are left.
+                    self._queued_work.clear()
+            work = self._queued_work.keys() | self._unapplied_work
+        return {
+            (operation, key)
+            for operation, path in work
+            if (key := self._relative_key(path)) is not None
+        }
 
     def status(self) -> dict[str, Any]:
         """Compact status snapshot for ``daemon_status``.
@@ -278,9 +328,90 @@ class RustRealtimeConsumer:
         }
         callback(reason, details)
 
+    def _work_key(self, operation: str, path: Path | str) -> tuple[str, str]:
+        # Folder reconciliation names deleted files by their database key.
+        return operation, str(self._project_root / path)
+
+    def _record_queued_work(self, operation: str, path: Path | str) -> None:
+        """Record one unit of work. The caller holds ``_work_lock``."""
+        self._work_number += 1
+        superseded = _SUPERSEDED_OPERATIONS.get(operation)
+        if superseded is not None:
+            # The last operation on a path wins, as in the native queue.
+            self._queued_work.pop(self._work_key(superseded, path), None)
+        self._queued_work[self._work_key(operation, path)] = self._work_number
+
+    def _settle_work(
+        self, batch: dict[str, Any], *, done: bool, kept: set[str], started: int
+    ) -> None:
+        """Record what a run did with its work.
+
+        ``kept`` holds the database keys of changed files whose old rows the run
+        left in place. Events after number ``started`` came during the run, which
+        may have read the file before them, so they stay queued.
+        """
+        with self._work_lock:
+            for operation, paths in (
+                ("change", batch.get("files_to_change", [])),
+                ("delete", batch.get("files_to_delete", [])),
+                ("dir_delete", batch.get("dirs_to_delete", [])),
+            ):
+                for path in paths:
+                    work = self._work_key(operation, path)
+                    if self._queued_work.get(work, started + 1) <= started:
+                        del self._queued_work[work]
+                    if not done or (
+                        operation == "change" and self._relative_key(path) in kept
+                    ):
+                        self._unapplied_work.add(work)
+                        continue
+                    self._unapplied_work.discard(work)
+                    superseded = _SUPERSEDED_OPERATIONS.get(operation)
+                    if superseded is not None:
+                        self._unapplied_work.discard(self._work_key(superseded, path))
+
+    def _files_with_old_rows(self, stats: dict[str, Any]) -> set[str]:
+        """Database keys of the files a finished run skipped or could not parse.
+
+        A realtime run leaves their chunks in place. A file whose new chunks were
+        stored without vectors is reported among the errors too.
+        """
+        paths = [path for path, _reason in stats["skipped_paths"]]
+        paths += [
+            error["file"]
+            for error in stats["errors"]
+            if error["file"] and not error["error"].startswith("embedding failed for ")
+        ]
+        return {key for path in paths if (key := self._relative_key(path)) is not None}
+
+    def _files_still_skipped(self, files: list[Path]) -> set[str]:
+        """Database keys of the withheld ``files`` that no run has indexed since.
+
+        A run does not report a file it found unchanged. The file's row keeps the
+        reason it was skipped for until a run indexes the file.
+        """
+        withheld = [
+            key
+            for path in files
+            if self._work_key("change", path) in self._unapplied_work
+            and (key := self._relative_key(path)) is not None
+        ]
+        if not withheld:
+            return set()
+        rows = self._services.provider.execute_query(
+            "SELECT path FROM files WHERE skip_reason IS NOT NULL "
+            f"AND path IN ({', '.join('?' * len(withheld))})",
+            withheld,
+        )
+        return {row["path"] for row in rows}
+
     def _run_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
-        result = self._execute_batch(batch)
+        with self._work_lock:
+            started = self._work_number
+        kept: set[str] = set()
+        result = self._execute_batch(batch, kept)
         outcome = result.get("outcome") if isinstance(result, dict) else result
+        self._settle_work(batch, done=outcome == "done", kept=kept, started=started)
         callback = self._on_batch_completed
         if callback is not None:
             try:
@@ -292,8 +423,12 @@ class RustRealtimeConsumer:
                 logger.warning(f"realtime rust consumer batch callback failed: {error}")
         return result
 
-    def _execute_batch(self, batch: dict[str, Any]) -> str | dict[str, Any]:
+    def _execute_batch(
+        self, batch: dict[str, Any], kept: set[str]
+    ) -> str | dict[str, Any]:
         """Run one batch and return its outcome or an error dictionary.
+
+        Adds to ``kept`` the files whose old rows the run left in place.
 
         The outcome is ``"done"``, ``"database_busy"``, ``"failed"``, or
         ``"cancelled"``. The caller is the native worker thread; it holds the
@@ -341,7 +476,7 @@ class RustRealtimeConsumer:
                         cancellation_token,
                     )
                 if files_to_change:
-                    run_rust_pipeline_sync(
+                    stats = run_rust_pipeline_sync(
                         [(path, None) for path in files_to_change],
                         db_path=Path(str(provider.db_path)),
                         project_root=self._project_root,
@@ -358,6 +493,9 @@ class RustRealtimeConsumer:
                         progress_callback=self._record_progress,
                         cancellation_token=cancellation_token,
                     )
+                    kept |= self._files_with_old_rows(stats)
+            # After the handover: the provider can read the database again.
+            kept |= self._files_still_skipped(files_to_change)
         except Exception as error:  # noqa: BLE001 - mapped to a core outcome
             if _is_cancelled(error):
                 # A shutdown cancellation is a clean stop, not a failure: the
@@ -449,7 +587,21 @@ class RustRealtimeConsumer:
                     f"{error}"
                 )
                 raise
+        self._record_expanded_folder(directory, files, deletes)
         return {"files": files, "deletes": deletes}
+
+    def _record_expanded_folder(
+        self, directory: str, files: list[str], deletes: list[str]
+    ) -> None:
+        """Replace a folder's own work by that of the files found in it."""
+        with self._work_lock:
+            folder = self._work_key("dir_delete", directory)
+            self._queued_work.pop(folder, None)
+            self._unapplied_work.discard(folder)
+            for path in files:
+                self._record_queued_work("change", path)
+            for path in deletes:
+                self._record_queued_work("delete", path)
 
     def _relative_key(self, path: Path | str) -> str | None:
         """Return the database-relative key for a path, or None outside the root.

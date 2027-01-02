@@ -4,7 +4,7 @@ import asyncio
 import copy
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -298,6 +298,10 @@ class RealtimeStartupStatusTracker:
 
 
 class RealtimeStartupMixin:
+    _reset_embedding_repair_state: Callable[[], None]
+    _start_embedding_repair: Callable[[], None]
+    _stop_embedding_repair: Callable[[], Coroutine[Any, Any, None]]
+
     def _start_startup_phase(self, phase_name: str) -> None:
         self._startup_tracker.start_phase(phase_name)
         self._emit_status_update()
@@ -564,6 +568,7 @@ class RealtimeStartupMixin:
             self._indexed_files.clear()
             self._removed_files.clear()
             self.failed_files.clear()
+            self._reset_embedding_repair_state()
             logger.debug(f"Starting real-time indexing for {requested_watch_path}")
             self._debug(f"start watch on {requested_watch_path}")
             self._service_state = "starting"
@@ -588,6 +593,7 @@ class RealtimeStartupMixin:
 
             loop = asyncio.get_event_loop()
             self._realtime_loop = loop
+            self._start_embedding_repair()
 
             await self._monitor_adapter.start(effective_watch_path, loop)
             if not self._start_still_owned(start_generation):
@@ -622,6 +628,7 @@ class RealtimeStartupMixin:
             self._emit_status_update()
         except Exception as error:
             self._fail_startup_phase("realtime_start", str(error))
+            await self._stop_embedding_repair()
             await self._stop_rust_consumer()
             raise
         finally:
@@ -654,6 +661,8 @@ class RealtimeStartupMixin:
         self._watchdog_setup_task = None
         self._watchdog_bootstrap_future = None
         self._watchdog_bootstrap_abort = threading.Event()
+
+        await self._stop_embedding_repair()
 
         if self._resync_dispatch_task:
             self._resync_dispatch_task.cancel()

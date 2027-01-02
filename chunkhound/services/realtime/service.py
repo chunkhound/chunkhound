@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -90,6 +91,13 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
     # second over RustRealtimeConsumer's own join bound).
     _RUST_CONSUMER_STOP_TIMEOUT_SECONDS = 6.0
     _POLLING_STARTUP_SETTLE_SECONDS = 0.5
+    # Idle retry for a coverage check that failed or that the database could not
+    # answer yet (the Rust pipeline or compaction owns it during start-up).
+    _COVERAGE_RETRY_SECONDS = 30.0
+    # Backoff before idle repair tries again after a temporary provider
+    # failure. It doubles up to the maximum until a pass has none.
+    _EMBED_RETRY_BASE_SECONDS = 5.0
+    _EMBED_RETRY_MAX_SECONDS = 300.0
 
     def __init__(
         self,
@@ -103,9 +111,12 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         ]
         | None = None,
         startup_tracker: RealtimeStartupStatusTracker | None = None,
+        now: Callable[[], float] = time.monotonic,
     ):
         self.services = services
         self.config = config
+        # Monotonic clock for embed retries and coverage checks.
+        self.now = now
         self._debug_sink = debug_sink
         self._status_callback = status_callback
         self._resync_callback = resync_callback
@@ -131,6 +142,11 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         self._monitor_adapter: RealtimeMonitorAdapter | None = None
         self.watchman_scope_plan: WatchmanScopePlan | None = None
         self.watchman_subscription_queue: asyncio.Queue[dict[str, object]] | None = None
+        # The task that measures coverage and repairs missing vectors, and the
+        # event that ends its idle wait.
+        self._repair_wake = asyncio.Event()
+        self._index_generation = 0
+        self._reset_embedding_repair_state()
         self.failed_files: set[str] = set()
         self._last_warning: str | None = None
         self._last_warning_at: str | None = None
@@ -411,12 +427,17 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
         records it failed. Folder-expansion contents are not in the batch
         dict (only their folder prefix is), so waits on those files fall
         back to their caller's timeout — tracked in #878.
+
+        A completed run is also an index change for embedding repair: the run
+        stores chunks without vectors when the provider fails.
         """
         loop = self._realtime_loop
         if loop is None or loop.is_closed():
             return
 
         async def _apply() -> None:
+            if outcome == "done":
+                self._record_rust_index_change(batch)
             async with self._file_condition:
                 if outcome == "done":
                     for path in batch.get("files_to_change", []):
@@ -447,6 +468,16 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             asyncio.run_coroutine_threadsafe(_apply(), loop)
         except RuntimeError:  # pragma: no cover - loop closed mid-shutdown
             return
+
+    def _record_rust_index_change(self, batch: dict[str, Any]) -> None:
+        """Have coverage measured, and missing vectors repaired, after a run."""
+        self.record_index_change()
+        if not self._index_reconciled:
+            self._watcher_indexed.update(
+                self._normalize_mutation_path(path)
+                for path in batch.get("files_to_change", [])
+            )
+        self._request_coverage_check()
 
     def _schedule_rust_resync_request(
         self, reason: str, details: dict[str, Any] | None = None
@@ -530,6 +561,33 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "stall_threshold_seconds": cls._STALL_THRESHOLD_SECONDS,
         }
 
+    def _reset_embedding_repair_state(self) -> None:
+        """Forget what an earlier run measured, embedded or planned to retry."""
+        self._embedding_coverage = self._default_embedding_coverage()
+        # A count is wanted at the next idle point: at start, and after a write,
+        # removal, scan or repair pass.
+        self._coverage_dirty = True
+        # When to repeat a count that failed or found the database busy.
+        self._coverage_retry_at: float | None = None
+        # Only watcher-indexed files may be retried before reconciliation.
+        self._index_reconciled = False
+        # Limit idle repair to one attempt per index generation.
+        self._last_embed_generation: int | None = None
+        # Chunks no pass sends for now, whichever caller runs it: already being
+        # sent, waiting for _embed_retry_at after a temporary provider failure,
+        # or rejected in this index generation.
+        self._chunks_in_flight: set[int] = set()
+        self._chunks_to_retry: set[int] = set()
+        self._rejected_chunks: set[int] = set()
+        self._embed_retry_at: float | None = None
+        self._embed_retry_delay = 0.0
+        # Before the first successful scan only these files' text may be sent.
+        self._watcher_indexed: set[Path] = set()
+
+    @staticmethod
+    def _default_embedding_coverage() -> dict[str, Any]:
+        return {"status": "not_measured", "missing_chunks": None, "checked_at": None}
+
     @classmethod
     def _default_pending_mutation_snapshot(cls) -> dict[str, Any]:
         # Shapes mirror the Rust consumer's pending operations; the Rust
@@ -578,6 +636,10 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
             "pending_files": 0,
             "pending_mutations": cls._default_pending_mutation_snapshot(),
             "failed_files": 0,
+            # Chunks with no vector for the current model, measured after start-up and
+            # after every embed pass. Such chunks are invisible to semantic search while
+            # regex search still finds them, so a non-zero count is the only signal.
+            "embedding_coverage": cls._default_embedding_coverage(),
             "last_warning": None,
             "last_warning_at": None,
             "last_error": None,
@@ -786,6 +848,7 @@ class RealtimeIndexingService(RealtimeStartupMixin, RealtimePipelineMixin):
                 "watched_directories_count": len(self.watched_directories),
                 "pending_files": 0,
                 "failed_files": len(self.failed_files),
+                "embedding_coverage": dict(self._embedding_coverage),
                 "last_warning": self._last_warning,
                 "last_warning_at": self._last_warning_at,
                 "last_error": self._last_error,

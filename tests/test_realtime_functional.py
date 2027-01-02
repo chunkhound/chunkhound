@@ -7,7 +7,6 @@ Some tests expected to fail initially - helps identify implementation issues.
 import asyncio
 import os
 import shutil
-import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -97,53 +96,6 @@ def _configured_mount_regression_paths() -> tuple[Path, Path] | None:
 
 class TestRealtimeFunctional:
     """Functional tests for real-time indexing - test what really matters."""
-
-    @pytest.fixture
-    async def realtime_setup(self):
-        """Setup real service with temp database and project directory."""
-        # Resolve immediately to handle symlinks (/var -> /private/var on macOS)
-        # and Windows 8.3 short path names
-        temp_dir = Path(tempfile.mkdtemp()).resolve()
-        db_path = temp_dir / ".chunkhound" / "test.db"
-        watch_dir = temp_dir / "project"
-        watch_dir.mkdir(parents=True)
-
-        # Ensure database directory exists
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Use fake args to prevent find_project_root call that fails in CI
-        from types import SimpleNamespace
-
-        fake_args = SimpleNamespace(path=temp_dir)
-        config = Config(
-            args=fake_args,
-            database={"path": str(db_path), "provider": "duckdb"},
-            indexing={
-                "include": ["*.py", "*.js"],
-                "exclude": ["*.log"],
-                "realtime_backend": realtime_backend_for_tests(),
-            },
-        )
-
-        services = create_services(db_path, config)
-        services.provider.connect()
-
-        realtime_service = RealtimeIndexingService(services, config)
-
-        yield realtime_service, watch_dir, temp_dir, services
-
-        # Cleanup
-        try:
-            await realtime_service.stop()
-        except Exception:
-            pass  # Service might already be stopped or failed
-
-        try:
-            services.provider.disconnect()
-        except Exception:
-            pass
-
-        shutil.rmtree(temp_dir, ignore_errors=True)
 
     @pytest.mark.asyncio
     async def test_service_can_start_and_stop(self, realtime_setup):
