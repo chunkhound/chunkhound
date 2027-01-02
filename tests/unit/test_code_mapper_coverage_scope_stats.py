@@ -29,6 +29,8 @@ class _PathOnlyProvider:
         self.queries.append((query, params))
         if query.startswith("SELECT path FROM files"):
             return [{"path": p} for p in self.files]
+        if query.startswith("SELECT COUNT(*) AS n FROM files"):
+            return [{"n": len(self.files)}]
         if "LIKE" in query:
             assert params is not None
             prefix = params[0].removesuffix("%").replace("\\", "")
@@ -60,7 +62,7 @@ def test_compute_db_scope_stats_root_scope_counts_everything() -> None:
     files_total, chunks_total, scoped_files = compute_db_scope_stats(services, "/")
     assert files_total == 4
     assert chunks_total == 25
-    assert scoped_files == set(FILES)
+    assert scoped_files == set()
 
 
 def test_compute_db_scope_stats_escapes_like_metacharacters() -> None:

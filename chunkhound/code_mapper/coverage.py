@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
 
 from loguru import logger
 
 from chunkhound.code_mapper.utils import compute_scope_prefix
 from chunkhound.database_factory import DatabaseServices
+from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.providers.database.like_utils import escape_like_pattern
 
 
@@ -15,7 +15,7 @@ def _norm_path(path: str) -> str:
     return path.replace("\\", "/")
 
 
-def _scoped_paths(provider: Any, prefix: str | None) -> list[str]:
+def _scoped_paths(provider: DatabaseProvider,prefix: str | None) -> list[str]:
     """Return the indexed file paths under the scope prefix, sorted.
 
     Reads paths only, never chunk code, and includes files without chunks.
@@ -29,7 +29,7 @@ def _scoped_paths(provider: Any, prefix: str | None) -> list[str]:
     return sorted(p for p in normalized if prefix is None or p.startswith(prefix))
 
 
-def _scoped_chunk_count(provider: Any, prefix: str | None) -> int:
+def _scoped_chunk_count(provider: DatabaseProvider,prefix: str | None) -> int:
     """Count the chunks of files under the scope prefix with one COUNT query."""
     if prefix is None:
         rows = provider.execute_query("SELECT COUNT(*) AS n FROM chunks")
@@ -49,8 +49,12 @@ def compute_db_scope_stats(
     try:
         provider = services.provider
         prefix = compute_scope_prefix(scope_label)
-        scoped_files = set(_scoped_paths(provider, prefix))
         scope_total_chunks = _scoped_chunk_count(provider, prefix)
+        if prefix is None:
+            rows = provider.execute_query("SELECT COUNT(*) AS n FROM files")
+            total_files = int(rows[0]["n"]) if rows else 0
+            return total_files, scope_total_chunks, set()
+        scoped_files = set(_scoped_paths(provider, prefix))
     except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
         logger.warning(f"Code Mapper: failed to compute scope stats: {exc}")
         return 0, 0, set()
