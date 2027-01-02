@@ -17,6 +17,9 @@ from chunkhound.core.models.chunk import Chunk
 from chunkhound.core.types.common import ChunkType, Language
 from chunkhound.utils.normalization import normalize_content
 
+# Metadata flag: equal text at another place in the file is another chunk
+KEEP_EACH_OCCURRENCE = "keep_each_occurrence"
+
 
 def deduplicate_chunks(
     chunks: Sequence[Chunk | dict],
@@ -91,8 +94,24 @@ def _deduplicate_exact_content(chunks: Sequence[Chunk | dict]) -> list[Chunk | d
                 ),
             )
             result.append(best)
+            result.extend(_other_occurrences(chunk_list, best))
 
     return result
+
+
+def _other_occurrences(
+    chunk_list: list[Chunk | dict], best: Chunk | dict
+) -> list[Chunk | dict]:
+    """Flagged duplicates of `best` that stand on other lines, one per place."""
+    seen = {(_get_start_line(best), _get_end_line(best))}
+    others = []
+    for chunk in chunk_list:
+        span = (_get_start_line(chunk), _get_end_line(chunk))
+        metadata = chunk.get("metadata") if isinstance(chunk, dict) else chunk.metadata
+        if span not in seen and (metadata or {}).get(KEEP_EACH_OCCURRENCE):
+            others.append(chunk)
+            seen.add(span)
+    return others
 
 
 def _remove_substring_overlaps(chunks: Sequence[Chunk | dict]) -> list[Chunk | dict]:
