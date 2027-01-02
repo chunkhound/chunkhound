@@ -190,6 +190,13 @@ class OpenAICompatibleProvider(LLMProvider):
                     verify=False,
                 )
         self._client = AsyncOpenAI(**client_kwargs)
+        if not base_url and not is_official_openai_endpoint(effective_base_url):
+            # OPENAI_ORG_ID, OPENAI_PROJECT_ID and OPENAI_CUSTOM_HEADERS belong to
+            # OpenAI; the SDK reads them, and they could override this provider's key.
+            # Only private _custom_headers drops the last; explicit base_url keeps all.
+            self._client.organization = None
+            self._client.project = None
+            self._client._custom_headers = {}
 
         # Usage tracking
         self._requests_made = 0
