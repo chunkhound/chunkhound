@@ -16,6 +16,7 @@ if TYPE_CHECKING:  # type-checkers only; avoid runtime hard dep
 
 from chunkhound.api.cli.parsers.common_arguments import add_remote_config_arguments
 from chunkhound.core import analytics as ch_analytics
+from chunkhound.interfaces.llm_provider import OutputTruncatedError
 
 from .tools import TOOL_REGISTRY, execute_tool
 
@@ -104,6 +105,9 @@ def format_error_response(
         Formatted error dict with type and message
     """
     error_type = type(error).__name__
+    if isinstance(error, OutputTruncatedError):
+        # Preserve the error type already exposed to MCP clients for truncation.
+        error_type = "RuntimeError"
     error_message = str(error)
 
     response = {

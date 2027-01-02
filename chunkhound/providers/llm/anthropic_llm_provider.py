@@ -35,6 +35,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
+    OutputTruncatedError,
 )
 
 try:
@@ -779,7 +780,7 @@ class AnthropicLLMProvider(LLMProvider):
                         f"output={response.usage.output_tokens:,})"
                     )
 
-                raise RuntimeError(
+                raise OutputTruncatedError(
                     f"LLM response truncated - token limit exceeded{usage_info}. "
                     "For reasoning models (Claude Opus, Sonnet), this indicates "
                     "the query requires extensive reasoning that exhausted the "

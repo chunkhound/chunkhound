@@ -25,6 +25,7 @@ _DEFAULT_MAX_CHUNKS_PER_FILE_REPR = 5
 _DEFAULT_MAX_TOKENS_PER_FILE_REPR = 2000
 _DEFAULT_QUERY_EXPANSION_ENABLED = True
 _DEFAULT_NUM_EXPANDED_QUERIES = 2
+_DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS = 8_000
 # Use the query-expansion utility budget as the depth exploration default.
 _DEFAULT_DEPTH_EXPLORATION_MAX_COMPLETION_TOKENS = 10_000
 
@@ -45,6 +46,7 @@ class ResearchConfig(BaseSettings):
         CHUNKHOUND_RESEARCH_NUM_EXPANDED_QUERIES=2
         CHUNKHOUND_RESEARCH_DEPTH_EXPLORATION_MAX_COMPLETION_TOKENS=10000
         CHUNKHOUND_RESEARCH_EXHAUSTIVE_MODE=false
+        CHUNKHOUND_RESEARCH_EXTRACTION_MAX_COMPLETION_TOKENS=8000
     """
 
     model_config = SettingsConfigDict(
@@ -234,6 +236,18 @@ class ResearchConfig(BaseSettings):
     )
 
     # Phase 3: Synthesis Parameters
+    extraction_max_completion_tokens: int = Field(
+        default=_DEFAULT_EXTRACTION_MAX_COMPLETION_TOKENS,
+        ge=1,
+        le=50_000,
+        description=(
+            "Initial completion token budget (1-50,000) for extracting facts from "
+            "one source cluster, including reasoning tokens. A truncated extraction "
+            "is retried once at twice this budget (up to 100,000 tokens). If the "
+            "provider rejects the retry budget, the cluster is reported as failed."
+        ),
+    )
+
     target_tokens: int = Field(
         default=20_000,
         ge=10_000,
@@ -461,6 +475,11 @@ class ResearchConfig(BaseSettings):
 
         if min_cluster := os.getenv("CHUNKHOUND_RESEARCH_MIN_CLUSTER_SIZE"):
             config["min_cluster_size"] = int(min_cluster)
+
+        if extraction_tokens := os.getenv(
+            "CHUNKHOUND_RESEARCH_EXTRACTION_MAX_COMPLETION_TOKENS"
+        ):
+            config["extraction_max_completion_tokens"] = int(extraction_tokens)
 
         if target_tok := os.getenv("CHUNKHOUND_RESEARCH_TARGET_TOKENS"):
             config["target_tokens"] = int(target_tok)

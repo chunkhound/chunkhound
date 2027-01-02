@@ -89,6 +89,10 @@ class LLMResponse:
     finish_reason: str | None = None
 
 
+class OutputTruncatedError(RuntimeError):
+    """The provider reports that the response exhausted its output token budget."""
+
+
 class OutputLimitCapability(str, Enum):
     """Whether a provider authoritatively supports omitting its output cap."""
 
@@ -254,6 +258,7 @@ class LLMProvider(ABC):
             LLMResponse with content and metadata
 
         Raises:
+            OutputTruncatedError: If the provider reports output-token exhaustion.
             RuntimeError: If the API call fails for any reason.
         """
         ...

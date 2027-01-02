@@ -14,6 +14,7 @@ from chunkhound.interfaces.llm_provider import (
     OutputLimitCapability,
     OutputLimitIntent,
     OutputLimitMetadata,
+    OutputTruncatedError,
 )
 from chunkhound.providers.llm.openai_compatible_provider import OpenAICompatibleProvider
 from chunkhound.utils.json_extraction import build_schema_system_instruction
@@ -268,7 +269,7 @@ class OpenAILLMProvider(OpenAICompatibleProvider):
                             f"output={response.usage.output_tokens:,})"
                         )
 
-                    raise RuntimeError(
+                    raise OutputTruncatedError(
                         "LLM response incomplete - token limit exceeded"
                         f"{usage_info}. For reasoning models, this indicates the "
                         "query requires extensive reasoning that exhausted the output "
