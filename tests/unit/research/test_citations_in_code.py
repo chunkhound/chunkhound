@@ -208,6 +208,43 @@ def test_sorting_citations_leaves_code_unchanged() -> None:
             "```js\nconst m = `idx [2][1]\nmore [2][0]`; // [5][4]\n```",
             "```js\nconst m = `idx [2][1]\nmore [2][0]`; // [1][2]\n```",
         ),
+        # Spaced subscripts and array declarators in labelled code
+        (
+            "```c\nint scores [2];\n```\n```go\nvar a [2] int\n```\n"
+            "```python\nv = grid [1][0]  # [2][1]\n```",
+            "```c\nint scores [2];\n```\n```go\nvar a [2] int\n```\n"
+            "```python\nv = grid [1][0]  # [5][4]\n```",
+            "```c\nint scores [2];\n```\n```go\nvar a [2] int\n```\n"
+            "```python\nv = grid [1][0]  # [1][2]\n```",
+        ),
+        # Arithmetic operands in code spans and unlabelled fences; the arrow
+        # label after "-->" is still a citation
+        (
+            "Use `2 * [2][0]` and `n % [2][0]`.\n\n"
+            "```\nx = 2 * [2][0]\nA --> [2]\n```",
+            "Use `2 * [2][0]` and `n % [2][0]`.\n\n"
+            "```\nx = 2 * [2][0]\nA --> [5]\n```",
+            "Use `2 * [2][0]` and `n % [2][0]`.\n\n"
+            "```\nx = 2 * [2][0]\nA --> [2]\n```",
+        ),
+        # A "{" that ends a line opens a set literal in labelled code
+        (
+            "```python\nflags = {\n    [2][0],\n}\nx = 1  # [2][1]\n```",
+            "```python\nflags = {\n    [2][0],\n}\nx = 1  # [5][4]\n```",
+            "```python\nflags = {\n    [2][0],\n}\nx = 1  # [1][2]\n```",
+        ),
+        # A docstring cut before its closing quotes hides nothing after it
+        (
+            "```python\ns = \'\'\'\nparts[1]  # [2][1]\n```",
+            "```python\ns = \'\'\'\nparts[1]  # [5][4]\n```",
+            "```python\ns = \'\'\'\nparts[1]  # [1][2]\n```",
+        ),
+        # A comment-only line keeps the open list of an unlabelled fence
+        (
+            "```\nvalues = [\n    # [2][1]\n    [2][0],\n]\n```",
+            "```\nvalues = [\n    # [5][4]\n    [2][0],\n]\n```",
+            "```\nvalues = [\n    # [1][2]\n    [2][0],\n]\n```",
+        ),
     ],
     ids=[
         "list opened before a line comment",
@@ -218,6 +255,11 @@ def test_sorting_citations_leaves_code_unchanged() -> None:
         "C++ digit separator",
         "leading multiplication",
         "template literal",
+        "spaced subscripts and declarators",
+        "arithmetic operands in spans and unlabelled fences",
+        "brace opens a set literal",
+        "unclosed triple quote",
+        "comment-only line in an unlabelled fence",
     ],
 )
 def test_code_structure_survives_comments_line_breaks_and_literals(

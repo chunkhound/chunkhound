@@ -59,6 +59,9 @@ _CLOSING_FENCE_PATTERN = re.compile(r"[ \t>]*(?P<fence>[`~]{3,})[ \t\r]*$")
 # Comment syntax by fence language: (line markers, has /* */). With a known
 # language a marker starts a comment wherever it stands outside a string, so
 # "x = 10 // y" is no comment in Python and "f();/*[1]*/" is one in C.
+# A language missing here (F# "(* *)", VB "'", MATLAB "%") is scanned like an
+# unlabelled fence: its comments keep a citation's number. Not added: these need
+# block comments other than /* */ and ' or % clash with string quoting.
 _HASH = (("#",), False)
 _SLASH = (("//",), True)
 _DASH = (("--",), False)
@@ -104,16 +107,19 @@ _COMMENT_CITATION_PATTERN = re.compile(r"(?<![^\s#/*\-\u2500-\u257f])" + _CODE_R
 # not in "a//b" or "i--"
 _COMMENT_MARKER_PATTERN = re.compile(r"(?:#|//|--|/\*)(?=\s|$|\[\d)")
 _COMMENT_LINE_PATTERN = re.compile(r"[ \t]*\*(?:\s|$)")
-# x = [1], return [1], () => [1]
+# x = [1], return [1], () => [1], 2 * [2][0]. "-", ">" and "|" stay out: they
+# are diagram arrows and borders (--> [1], | [3] |) whose labels are citations;
+# "!" and "@" stay out too: "Done! [1]" is text
 _CODE_LIST_PREFIX_PATTERN = re.compile(
-    r"(?:=>|[=(\[{,:+?]|\b(?:return|yield|in|and|or|else))\s+$"
+    r"(?:=>|[=(\[{,:+?*/%&^~]|\b(?:return|yield|in|and|or|else))\s+$"
 )
 # Labelled code also has arithmetic operands: 2 * [2][0], 10 // [2][0]
 _CODE_OPERAND_PREFIX_PATTERN = re.compile(
     r"(?:=>|[-=(\[{,:+?*/%&|^<>@~!]|\b(?:return|yield|in|and|or|else|not|is))\s+$"
 )
-# grid[2] [1][0]: a bracket run after a subscript or call is another subscript
-_SUBSCRIPT_TAIL_PATTERN = re.compile(r"[\])][ \t]+$")
+# grid [1][0], int scores [2], var a [2] int: in labelled code a bracket run
+# after an identifier or a subscript is an index or an array declarator
+_SUBSCRIPT_TAIL_PATTERN = re.compile(r"(?:[\])]|\w)[ \t]+$")
 
 
 def _fence_language(info: str) -> str:
@@ -141,6 +147,10 @@ def _replace_in_code(
         _CODE_OPERAND_PREFIX_PATTERN if labelled else _CODE_LIST_PREFIX_PATTERN
     )
     quotes = "\"'`" if language in _BACKTICK_STRING_LANGUAGES else "\"'"
+    # A "{" that ends a line opens a set or dict literal in labelled code; in an
+    # unlabelled diagram braces are labels, not structure
+    openers, closers = ("([{", ")]}") if labelled else ("([", ")]")
+    carry = ("(", "[", ",", "{") if labelled else ("(", "[", ",")
     digit_separators = language in _DIGIT_SEPARATOR_LANGUAGES
     out: list[str] = []
     line_start = 0
@@ -167,11 +177,13 @@ def _replace_in_code(
             # blank lines of labelled code do not end a list, as in Python
             i += 1
             line_start = i
+            had_comment = in_comment or in_block
             in_comment = star_lines and bool(_COMMENT_LINE_PATTERN.match(code, i))
             # Single-line strings end with the line
             if len(string) == 1 and string != "`":
                 string = ""
-            if (last not in ("(", "[", ",")) if last else not labelled:
+            # A comment-only line has no code character: it keeps the open bracket
+            if (last not in carry) if last else not (labelled or had_comment):
                 depth = 0
             last = ""
             line_depth = depth
@@ -218,7 +230,11 @@ def _replace_in_code(
             and code[i + 1 : i + 2].isalnum()
             and _NUMBER_TAIL_PATTERN.search(code, line_start, i)
         ):
-            string = c * 3 if code.startswith(c * 3, i) else c
+            # A triple quote with no closer is cut text (a truncated docstring):
+            # it opens no string, or the comments after it would be hidden
+            triple = c * 3
+            unclosed = code.find(triple, i + 3) < 0
+            string = triple if code.startswith(triple, i) and not unclosed else c
             out.append(string)
             i += len(string)
             last = c
@@ -237,9 +253,9 @@ def _replace_in_code(
                     in_block = True
                 else:
                     in_comment = True
-            elif c in "([":
+            elif c in openers:
                 depth += 1
-            elif c in ")]":
+            elif c in closers:
                 depth = max(depth - 1, 0)
         out.append(c)
         if not (in_comment or in_block) and not c.isspace():
