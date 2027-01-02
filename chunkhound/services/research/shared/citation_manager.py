@@ -43,6 +43,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 from chunkhound.services.research.shared.models import (
     _CITATION_PATTERN,
@@ -83,6 +84,15 @@ _NON_CODE_LANGUAGES = frozenset(
     "text txt plain plaintext ascii diagram mermaid output console log".split()
 )
 _LANGUAGE_PATTERN = re.compile(r"[{.]*([\w+#-]+)")
+# Template literals and raw strings span lines and hold text, not indexes
+_BACKTICK_STRING_LANGUAGES = frozenset(
+    "js javascript jsx ts typescript tsx go golang".split()
+)
+# C++14 digit separators: in 1'000 the apostrophe is no character quote
+_DIGIT_SEPARATOR_LANGUAGES = frozenset("c h cpp c++ cc cxx hpp".split())
+_NUMBER_TAIL_PATTERN = re.compile(r"(?<!\w)\d[\w']*$")
+# The line breaks CommonMark knows: CRLF, a bare CR and LF
+_LINE_BREAK_PATTERN = re.compile(r"\r\n?|\n")
 
 # In code, [N] is an index or a type when it touches what is around it:
 # parts[1], grid[1][0], [2]int. Box-drawing glyphs delimit diagram labels, and a
@@ -130,8 +140,13 @@ def _replace_in_code(
     prefix_pattern = (
         _CODE_OPERAND_PREFIX_PATTERN if labelled else _CODE_LIST_PREFIX_PATTERN
     )
+    quotes = "\"'`" if language in _BACKTICK_STRING_LANGUAGES else "\"'"
+    digit_separators = language in _DIGIT_SEPARATOR_LANGUAGES
     out: list[str] = []
     line_start = 0
+    # Last character of the line that is neither space nor comment: a trailing
+    # "# [3]" must not hide the "[" that opens the list
+    last = ""
     depth = 0  # open ( and [ at the start of the current line
     line_depth = 0
     string = ""  # the quote that closes the current string
@@ -139,24 +154,26 @@ def _replace_in_code(
     i = 0
     n = len(code)
 
-    # " * text" continues a /* */ comment; in Python or SQL it is no comment
-    star_lines = not known or has_block
+    # " * text" continues a /* */ comment in an unlabelled fence; with a known
+    # language in_block tracks the comment, and a leading "*" is a multiplication
+    star_lines = not known
     in_comment = star_lines and bool(_COMMENT_LINE_PATTERN.match(code))
     while i < n:
         c = code[i]
-        if c == "\n":
+        # A bare CR ends a line too (CRLF is ended by its LF)
+        if c == "\n" or (c == "\r" and code[i + 1 : i + 2] != "\n"):
             out.append(c)
             # Only a line ending in an opener or comma continues its bracket; the
             # blank lines of labelled code do not end a list, as in Python
-            last = code[line_start:i].rstrip()
             i += 1
             line_start = i
             in_comment = star_lines and bool(_COMMENT_LINE_PATTERN.match(code, i))
             # Single-line strings end with the line
-            if len(string) == 1:
+            if len(string) == 1 and string != "`":
                 string = ""
-            if (last[-1] not in "([,") if last else not labelled:
+            if (last not in ("(", "[", ",")) if last else not labelled:
                 depth = 0
+            last = ""
             line_depth = depth
             continue
         if c == "[" and not (labelled and string):
@@ -173,6 +190,8 @@ def _replace_in_code(
                 )
                 out.append(run if is_list else replace(run))
                 i = match.end()
+                if not commented:
+                    last = "]"
                 continue
         if in_block:
             if code.startswith("*/", i):
@@ -191,11 +210,18 @@ def _replace_in_code(
                 out.append(string)
                 i += len(string)
                 string = ""
+                last = c
                 continue
-        elif c in "\"'":
+        elif c in quotes and not (
+            c == "'"
+            and digit_separators
+            and code[i + 1 : i + 2].isalnum()
+            and _NUMBER_TAIL_PATTERN.search(code, line_start, i)
+        ):
             string = c * 3 if code.startswith(c * 3, i) else c
             out.append(string)
             i += len(string)
+            last = c
             continue
         else:
             if known:
@@ -216,12 +242,38 @@ def _replace_in_code(
             elif c in ")]":
                 depth = max(depth - 1, 0)
         out.append(c)
+        if not (in_comment or in_block) and not c.isspace():
+            last = c
         i += 1
     return "".join(out)
 
 
-def _replace_in_prose(text: str, replace: Callable[[str], str]) -> str:
-    """Rewrite citation runs in a paragraph, leaving its code spans to the scanner."""
+def _span_key(content: str) -> str:
+    """Whitespace-insensitive form of a code span, so that the parser's content
+    (line breaks turned into spaces, container prefixes gone) equals the source's."""
+    return re.sub(r"[\s>]+", " ", content).strip()
+
+
+def _code_spans(tokens: list[Token]) -> list[str]:
+    """Contents of the code spans in an inline token's children, in source order."""
+    spans: list[str] = []
+    for token in tokens:
+        if token.type == "code_inline":
+            spans.append(_span_key(token.content))
+        if token.children:
+            spans.extend(_code_spans(token.children))
+    return spans
+
+
+def _replace_in_prose(
+    text: str, replace: Callable[[str], str], spans: list[str]
+) -> str:
+    """Rewrite citation runs in a paragraph, leaving its code spans to the scanner.
+
+    A backtick run opens a span only when what it encloses is the next span the
+    parser found: backticks in a link destination or an HTML attribute pair up
+    textually but are no code span.
+    """
 
     def replace_run(match: re.Match[str]) -> str:
         return replace(match.group())
@@ -230,6 +282,7 @@ def _replace_in_prose(text: str, replace: Callable[[str], str]) -> str:
     position = 0
     i = 0
     n = len(text)
+    found = 0
     while i < n:
         if text[i] == "\\":
             i += 2
@@ -253,9 +306,14 @@ def _replace_in_prose(text: str, replace: Callable[[str], str]) -> str:
             if run_end - close == ticks:
                 break
             close = run_end
-        if close >= n:
-            i = end  # no closer: the backticks are literal
+        if (
+            close >= n
+            or found >= len(spans)
+            or _span_key(text[end:close]) != spans[found]
+        ):
+            i = end  # not a span: the backticks are literal
             continue
+        found += 1
         parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:end]))
         parts.append(_replace_in_code(text[end:close], replace))
         position = close
@@ -276,8 +334,14 @@ def replace_citations(text: str, replace: Callable[[str], str]) -> str:
 
     # (first line, end line, language, prose) for each block whose text is code or
     # holds code spans; every line outside them is plain prose
-    lines = text.split("\n")
-    blocks: list[tuple[int, int, str | None]] = []
+    lines: list[str] = []
+    starts = [0]
+    for line_break in _LINE_BREAK_PATTERN.finditer(text):
+        lines.append(text[starts[-1] : line_break.start()])
+        starts.append(line_break.end())
+    lines.append(text[starts[-1] :])
+    starts.append(len(text))
+    blocks: list[tuple[int, int, str | None, list[str]]] = []
     for token in _MARKDOWN.parse(text):
         if token.map is None:
             continue
@@ -296,26 +360,22 @@ def replace_citations(text: str, replace: Callable[[str], str]) -> str:
                 and len(closing["fence"]) >= len(token.markup)
             ):
                 end -= 1
-            blocks.append((first + 1, end, _fence_language(token.info)))
+            blocks.append((first + 1, end, _fence_language(token.info), []))
         elif token.type == "code_block":
-            blocks.append((first, end, ""))
+            blocks.append((first, end, "", []))
         elif token.type == "inline":
-            blocks.append((first, end, None))
-    blocks.sort()
-
-    starts = [0]
-    for line in lines:
-        starts.append(starts[-1] + len(line) + 1)
+            blocks.append((first, end, None, _code_spans(token.children or [])))
+    blocks.sort(key=lambda block: block[:2])
     size = len(text)
 
     parts: list[str] = []
     position = 0
-    for first, end, language in blocks:
+    for first, end, language, spans in blocks:
         start, stop = min(starts[first], size), min(starts[end], size)
         parts.append(_CITATION_SEQUENCE_PATTERN.sub(replace_run, text[position:start]))
         segment = text[start:stop]
         if language is None:
-            parts.append(_replace_in_prose(segment, replace))
+            parts.append(_replace_in_prose(segment, replace, spans))
         else:
             parts.append(_replace_in_code(segment, replace, language))
         position = stop
@@ -393,7 +453,9 @@ class CitationManager:
         return {file_path: idx + 1 for idx, file_path in enumerate(sorted_files)}
 
     @staticmethod
-    def _source_annotation(file_path: str, chunks: list[dict[str, Any]]) -> str:
+    def _source_annotation(
+        file_path: str, chunks: list[dict[str, Any]]
+    ) -> str:
         """Describe historical revisions represented by one citation path."""
         matching = [chunk for chunk in chunks if chunk.get("file_path") == file_path]
         revisions = sorted(

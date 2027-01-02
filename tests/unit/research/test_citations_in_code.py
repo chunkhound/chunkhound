@@ -156,6 +156,77 @@ def test_sorting_citations_leaves_code_unchanged() -> None:
     )
 
 
+# Each case was reported against 529d1618: (markdown, renumbered, sorted). The
+# citation run [2][1] in a comment or in prose is rewritten; [2][0] is code.
+@pytest.mark.parametrize(
+    ("text", "renumbered", "sorted_"),
+    [
+        # A trailing comment after "[" must not hide the open list
+        (
+            "```python\nvalues = [  # [2][1]\n    [2][0],\n]\n```",
+            "```python\nvalues = [  # [5][4]\n    [2][0],\n]\n```",
+            "```python\nvalues = [  # [1][2]\n    [2][0],\n]\n```",
+        ),
+        # Same after a block comment and after a comma
+        (
+            "```c\ng(a, /* [2][1] */\n    [2][0]);\nf(a, // [2][1]\n  [2][0]);\n```",
+            "```c\ng(a, /* [5][4] */\n    [2][0]);\nf(a, // [5][4]\n  [2][0]);\n```",
+            "```c\ng(a, /* [1][2] */\n    [2][0]);\nf(a, // [1][2]\n  [2][0]);\n```",
+        ),
+        # A bare CR is a CommonMark line break; indexing by LF alone raised IndexError
+        (
+            "See [2].\r\r```python\rgrid[2][1]\r```",
+            "See [5].\r\r```python\rgrid[2][1]\r```",
+            "See [2].\r\r```python\rgrid[2][1]\r```",
+        ),
+        (
+            "See [2].\r\n\n```python\rx = 1  # [2][1]\rgrid[2][1]\r```\r\nEnds [1].",
+            "See [5].\r\n\n```python\rx = 1  # [5][4]\rgrid[2][1]\r```\r\nEnds [4].",
+            "See [2].\r\n\n```python\rx = 1  # [1][2]\rgrid[2][1]\r```\r\nEnds [1].",
+        ),
+        # A backtick in a link destination opens no span; the real span after it is code
+        (
+            "See [link](a`b) and `grid[2][1]`.",
+            "See [link](a`b) and `grid[2][1]`.",
+            "See [link](a`b) and `grid[2][1]`.",
+        ),
+        # C++ digit separator: the apostrophe of 1'000 opens no character literal
+        (
+            "```cpp\nauto n = 1'000; // [2][1]\n```",
+            "```cpp\nauto n = 1'000; // [5][4]\n```",
+            "```cpp\nauto n = 1'000; // [1][2]\n```",
+        ),
+        # A line that starts with "*" continues no comment unless one is open
+        (
+            "```js\nconst result = 2\n  * [2][0];\n```",
+            "```js\nconst result = 2\n  * [2][0];\n```",
+            "```js\nconst result = 2\n  * [2][0];\n```",
+        ),
+        # Template literals span lines and hold text
+        (
+            "```js\nconst m = `idx [2][1]\nmore [2][0]`; // [2][1]\n```",
+            "```js\nconst m = `idx [2][1]\nmore [2][0]`; // [5][4]\n```",
+            "```js\nconst m = `idx [2][1]\nmore [2][0]`; // [1][2]\n```",
+        ),
+    ],
+    ids=[
+        "list opened before a line comment",
+        "comma before a block or line comment",
+        "bare CR line breaks",
+        "mixed CRLF, CR and LF",
+        "backtick in a link destination",
+        "C++ digit separator",
+        "leading multiplication",
+        "template literal",
+    ],
+)
+def test_code_structure_survives_comments_line_breaks_and_literals(
+    text: str, renumbered: str, sorted_: str
+) -> None:
+    assert _renumber(text) == renumbered
+    assert _sort(text) == sorted_
+
+
 @pytest.mark.asyncio
 async def test_final_synthesis_gets_the_code_that_clusters_quoted(
     capturing_llm_manager,
