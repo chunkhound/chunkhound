@@ -521,7 +521,7 @@ class SwiftMapping(BaseMapping):
             """
 
         elif concept == UniversalConcept.BLOCK:
-            statements = " ".join(f"({t})" for t in _TOP_LEVEL_STATEMENT_TYPES)
+            statements = self.statement_alternatives(_TOP_LEVEL_STATEMENT_TYPES)
             return f"(source_file [{statements}] @definition)"
 
         elif concept == UniversalConcept.COMMENT:

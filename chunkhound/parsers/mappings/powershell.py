@@ -105,7 +105,7 @@ class PowerShellMapping(BaseMapping):
             (enum_statement) @definition
             """
         elif concept == UniversalConcept.BLOCK:
-            statements = " ".join(f"({t})" for t in _TOP_LEVEL_STATEMENT_TYPES)
+            statements = self.statement_alternatives(_TOP_LEVEL_STATEMENT_TYPES)
             return f"""
             (program (param_block) @definition)
             (program (statement_list [{statements}] @definition))

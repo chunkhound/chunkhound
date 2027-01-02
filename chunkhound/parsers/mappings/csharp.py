@@ -13,6 +13,7 @@ from loguru import logger
 from tree_sitter import Node as TSNode
 
 from chunkhound.core.types.common import Language
+from chunkhound.utils.chunk_deduplication import KEEP_EACH_OCCURRENCE
 
 from .base import MAX_CONSTANT_VALUE_LENGTH, BaseMapping
 
@@ -25,6 +26,7 @@ _TOP_LEVEL_STATEMENT_TYPES = (
     "block",
     "checked_statement",
     "do_statement",
+    "empty_statement",
     "expression_statement",
     "fixed_statement",
     "for_statement",
@@ -238,7 +240,7 @@ class CSharpMapping(BaseMapping):
 
         elif concept == UniversalConcept.BLOCK:
             # Top-level statements of a Program.cs: app.MapGet("/", ...), app.Run()
-            statements = " ".join(f"({t})" for t in _TOP_LEVEL_STATEMENT_TYPES)
+            statements = self.statement_alternatives(_TOP_LEVEL_STATEMENT_TYPES)
             return "".join(
                 f"({wrapper} [{statements}] @definition)"
                 for wrapper in _TOP_LEVEL_WRAPPERS
@@ -353,13 +355,25 @@ class CSharpMapping(BaseMapping):
         """Name a top-level statement: app.MapGet("/") or statement_line_<line>."""
         call = None
         if node.type == "expression_statement":
-            call = next(iter(node.named_children), None)
+            call = self._first_code_child(node)
         if call is not None and call.type == "await_expression":
-            call = next(iter(call.named_children), None)
+            call = self._first_code_child(call)
         if call is not None and call.type == "invocation_expression":
             if name := self._invocation_name(call, source):
                 return name
         return f"statement_line_{node.start_point[0] + 1}"
+
+    def _first_code_child(self, node: TSNode) -> TSNode | None:
+        """First named child that is not a comment."""
+        return next((c for c in node.named_children if c.type != "comment"), None)
+
+    def _code_without_comments(self, node: TSNode, source: str) -> str:
+        """Text of a node's tokens, without the spaces and comments between them."""
+        return "".join(
+            self.get_node_text(token, source)
+            for token in self.walk_tree(node)
+            if token.child_count == 0 and token.type != "comment"
+        )
 
     def _invocation_name(self, call: TSNode, source: str) -> str | None:
         """Name a call, or a chain of calls by its first: a.MapGet("/x").With()."""
@@ -371,9 +385,10 @@ class CSharpMapping(BaseMapping):
             call, function = receiver, receiver.child_by_field_name("function")
         if function is None:
             return None
-        if function.type not in ("identifier", "member_access_expression"):
+        callees = ("identifier", "generic_name", "member_access_expression")
+        if function.type not in callees:
             return None
-        name = "".join(self.get_node_text(function, source).split())
+        name = self._code_without_comments(function, source)
         if "(" in name:
             return None
         route = self._first_string_argument(call, source)
@@ -385,7 +400,8 @@ class CSharpMapping(BaseMapping):
         for argument in arguments.named_children if arguments else []:
             if argument.type != "argument":
                 continue
-            value = argument.named_children[-1]
+            # The grammar has no value field here: the value follows any name
+            value = [c for c in argument.named_children if c.type != "comment"][-1]
             if value.type not in _STRING_LITERALS:
                 return None
             text = self.get_node_text(value, source)
@@ -470,6 +486,11 @@ class CSharpMapping(BaseMapping):
                 if hint := chunk_type_hints.get(def_node.type):
                     metadata["chunk_type_hint"] = hint
 
+                # A local function has content only at top level: keep it apart
+                # from the statements around it
+                if def_node.type == "local_function_statement":
+                    metadata["prevent_merge_across_concepts"] = True
+
                 # Extract modifiers
                 modifiers = self.extract_access_modifiers(def_node, source)
                 if modifiers:
@@ -479,6 +500,8 @@ class CSharpMapping(BaseMapping):
             metadata[TOP_LEVEL_STATEMENT] = True
             # Each statement keeps its own name: one route is not another
             metadata["prevent_merge_across_concepts"] = True
+            # The same call in another #if branch is another statement
+            metadata[KEEP_EACH_OCCURRENCE] = True
 
         return metadata
 
@@ -1060,6 +1083,7 @@ class CSharpMapping(BaseMapping):
                 continue
             parts = [c for c in declarator.named_children if c.type != "comment"]
             value = ""
+            # The grammar has no value field here: the initializer follows the name
             if len(parts) > 1:
                 value = self.get_node_text(parts[-1], source).strip()
             constant = {

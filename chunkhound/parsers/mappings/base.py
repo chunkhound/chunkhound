@@ -165,6 +165,10 @@ class BaseMapping(ABC):
                 children.append(child)
         return children
 
+    def statement_alternatives(self, node_types: tuple[str, ...]) -> str:
+        """Query patterns for any of the node types, to use between [ and ]."""
+        return " ".join(f"({node_type})" for node_type in node_types)
+
     def walk_tree(self, node: TSNode | None) -> Iterator[TSNode]:
         """Walk through all nodes in the tree depth-first.
 

@@ -62,8 +62,8 @@ class C { void M() {
 
 
 def test_any_kind_of_top_level_statement():
-    source = "lock (o) { x++; }\n{ x++; }\nthrow new Exception();\nreturn 42;\n"
-    assert blocks(source) == [f"statement_line_{line}" for line in range(1, 5)]
+    source = "lock (o) { x++; }\n{ x++; }\nthrow new Exception();\nreturn 42;\n;\n"
+    assert blocks(source) == [f"statement_line_{line}" for line in range(1, 6)]
 
 
 def test_names_of_calls():
@@ -72,12 +72,18 @@ app.MapGet("/a", () => "a").WithName("route");
 app.MapGet("/a\\"b", () => "b");
 app.MapGet(@"/c", () => "c");
 app.MapGet(/* route */ "/d", () => "d");
+await /* wait */ app.RunAsync();
+app /* host */ .Use(next);
+Map<int>(GetArgs());
 """
     assert blocks(source) == [
         'app.MapGet("/a")',
         'app.MapGet("/a\\"b")',
         'app.MapGet(@"/c")',
         'app.MapGet("/d")',
+        "app.RunAsync",
+        "app.Use",
+        "Map<int>",
     ]
 
 
@@ -119,3 +125,16 @@ class Limits {
         ("Key", '"k"', "string"),
         ("Tau", "Math.PI * 2", "double"),
     ]
+
+
+def test_a_local_function_keeps_its_own_lines():
+    chunks = parse("static int A() => 1;\napp.Run();\n")
+    spans = {c.symbol: (c.code, c.start_line, c.end_line) for c in chunks}
+    assert spans["A"] == ("static int A() => 1;", 1, 1)
+    assert spans["app.Run"] == ("app.Run();", 2, 2)
+
+
+def test_equal_statements_in_two_branches_have_their_own_chunks():
+    chunks = parse("#if DEBUG\napp.Run();\n#else\napp.Run();\n#endif\n")
+    lines = [c.start_line for c in chunks if c.chunk_type == ChunkType.BLOCK]
+    assert lines == [2, 4]
