@@ -16,23 +16,28 @@ class DummyProvider:
         self._chunks = [
             {"file_path": "scope/a.py", "start_line": 1, "end_line": 10},
             {"file_path": "scope/b.py", "start_line": 5, "end_line": 15},
+            # Extra indexed file never referenced in the fake deep-research
+            # results so code_mapper emits an "unreferenced files" artifact.
+            {"file_path": "scope/c.py", "start_line": 1, "end_line": 5},
         ]
-
-    def get_scope_stats(self, scope_prefix: str | None) -> tuple[int, int]:
-        # Include one extra indexed file that is never referenced in the fake
-        # deep-research results so code_mapper can emit an "unreferenced files"
-        # artifact.
-        if scope_prefix == "scope/":
-            return 3, 2
-        return 0, 0
-
-    def get_scope_file_paths(self, scope_prefix: str | None) -> list[str]:
-        if scope_prefix == "scope/":
-            return ["scope/a.py", "scope/b.py", "scope/c.py"]
-        return []
 
     def get_all_chunks_with_metadata(self) -> list[dict[str, Any]]:
         return list(self._chunks)
+
+    def _paths(self) -> list[str]:
+        return sorted({c["file_path"] for c in self._chunks})
+
+    def list_file_paths_under_directory(self, directory_prefix: str) -> list[str]:
+        return [p for p in self._paths() if p.startswith(f"{directory_prefix}/")]
+
+    def execute_query(
+        self, query: str, params: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
+        if query.startswith("SELECT path FROM files"):
+            return [{"path": p} for p in self._paths()]
+        prefix = (params or ["%"])[0].removesuffix("%").replace("\\", "")
+        paths = (c["file_path"] for c in self._chunks)
+        return [{"n": sum(1 for p in paths if p.startswith(prefix))}]
 
 
 class DummyServices:
